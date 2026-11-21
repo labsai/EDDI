@@ -1507,7 +1507,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * last write - still pointed at the old versions. The compensation writes the
      * pre-import content back as a new version through the same REST bean, so
      * validation, capability registration and cache invalidation run exactly as on
-     * the way in, and history is only ever appended to.
+     * the way in, and history is only ever appended to. (httpcalls restore through
+     * a write that skips only the save-time batch checks; see
+     * {@link #updateApiCalls}.)
      *
      * <p>
      * One resource can be updated more than once by a single merge — two workflows
