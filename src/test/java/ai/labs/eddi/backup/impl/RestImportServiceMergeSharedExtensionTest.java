@@ -7,7 +7,11 @@ package ai.labs.eddi.backup.impl;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
+import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.apicalls.model.BatchRequestBuildingInstruction;
+import ai.labs.eddi.configs.apicalls.model.HttpPreRequest;
+import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -19,6 +23,7 @@ import ai.labs.eddi.configs.dictionary.model.DictionaryConfiguration;
 import ai.labs.eddi.configs.migration.IDocumentMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
 import ai.labs.eddi.configs.migration.TemplateSyntaxMigrator;
+import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -329,6 +334,74 @@ class RestImportServiceMergeSharedExtensionTest {
     }
 
     /**
+     * The rollback writes the pre-import content back. When the ceiling was lowered
+     * after that content was saved, a restore through the save-time check was
+     * refused with a 400, the rollback only logged it, and the archive's content
+     * stayed in place after the import had failed.
+     */
+    @Test
+    @DisplayName("a merged httpcalls resource over a since-lowered ceiling is restored when the merge fails")
+    void apiCallsOverALoweredCeilingAreRestored() throws Exception {
+        stubArchiveWithOneApiCalls();
+
+        // Saved under a ceiling of 1000; the deployment now allows 50.
+        var original = new ApiCallsConfiguration();
+        var batch = new BatchRequestBuildingInstruction();
+        batch.setMaxBatchSize(1000);
+        var preRequest = new HttpPreRequest();
+        preRequest.setBatchRequests(batch);
+        var call = new ApiCall();
+        call.setName("fan-out");
+        call.setPreRequest(preRequest);
+        original.setHttpCalls(List.of(call));
+
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.read(LOCAL_API_CALLS_ID, 1)).thenReturn(original);
+        var current = new AtomicInteger(1);
+        List<Object> written = new ArrayList<>();
+        when(apiCallsStore.update(eq(LOCAL_API_CALLS_ID), anyInt(), any())).thenAnswer(i -> {
+            int version = i.getArgument(1);
+            if (version != current.get()) {
+                throw new IResourceStore.ResourceModifiedException("stale version");
+            }
+            written.add(i.getArgument(2));
+            return current.incrementAndGet();
+        });
+        var restApiCallsStore = new RestApiCallsStore(apiCallsStore, documentDescriptorStore, mock(IJsonSchemaCreator.class),
+                mock(ResourceAccessGuard.class));
+        // The config-property field is package-private to the store.
+        var ceiling = RestApiCallsStore.class.getDeclaredField("maxBatchSizeCeiling");
+        ceiling.setAccessible(true);
+        ceiling.setInt(restApiCallsStore, 50);
+        // The import itself must still meet the ceiling.
+        assertEquals(400, restApiCallsStore.updateApiCalls(LOCAL_API_CALLS_ID, 1, original).getStatus());
+
+        var workflowStore = mock(IWorkflowStore.class);
+        when(workflowStore.create(any())).thenReturn(resourceId("cccc11112222333344445551", 1));
+        var agentStore = mock(IAgentStore.class);
+        when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store unavailable"));
+
+        try (MockedStatic<CDI> cdiMock = mockStatic(CDI.class)) {
+            CDI cdi = mock(CDI.class);
+            cdiMock.when(CDI::current).thenReturn(cdi);
+            stubBean(cdi, IWorkflowStore.class, workflowStore);
+            stubBean(cdi, IAgentStore.class, agentStore);
+            stubBean(cdi, IApiCallsStore.class, apiCallsStore);
+            stubBean(cdi, IRestApiCallsStore.class, restApiCallsStore);
+            stubBean(cdi, RestApiCallsStore.class, restApiCallsStore);
+            stubBean(cdi, CapabilityRegistryService.class, mock(CapabilityRegistryService.class));
+
+            assertThrows(InternalServerErrorException.class, () -> importService.importAgent(
+                    new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+        }
+
+        // v1 -> v2 (the merge), and the rollback v2 -> v3
+        assertEquals(3, current.get(), "the rollback must write the pre-import content back");
+        assertEquals(2, written.size());
+        assertSame(original, written.get(1), "restored to the content from before the import");
+    }
+
+    /**
      * The store's answer is passed on only when it is an error. No answer, or a
      * success that is not the 200 an update gives, is a broken contract: passing a
      * 204 on would report the failed, rolled-back import to the client as a
@@ -347,34 +420,12 @@ class RestImportServiceMergeSharedExtensionTest {
      * asserts that nothing past the refusal was written.
      */
     private WebApplicationException mergeApiCallsAnswering(Response answer) throws Exception {
-        String apiCallsUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + API_CALLS_ORIGIN_ID + "?version=1";
-        doAnswer(inv -> {
-            File dir = inv.getArgument(1);
-            dir.mkdirs();
-            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "AGENTJSON");
-            File workflowDir = new File(new File(dir, WORKFLOW_1), "1");
-            workflowDir.mkdirs();
-            Files.writeString(new File(workflowDir, WORKFLOW_1 + ".workflow.json").toPath(),
-                    "{\"workflowSteps\":[{\"config\":{\"uri\":\"" + apiCallsUri + "\"}}]}");
-            Files.writeString(new File(workflowDir, API_CALLS_ORIGIN_ID + ".httpcalls.json").toPath(), "APICALLSJSON");
-            return null;
-        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
-        var agentConfig = new AgentConfiguration();
-        agentConfig.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW_1 + "?version=1")));
-        when(jsonSerialization.deserialize(eq("AGENTJSON"), eq(AgentConfiguration.class))).thenReturn(agentConfig);
-        when(jsonSerialization.deserialize(eq("APICALLSJSON"), eq(ApiCallsConfiguration.class))).thenAnswer(i -> new ApiCallsConfiguration());
-        // The archive's httpcalls pass through the document migration on the way in.
-        when(jsonSerialization.deserialize(eq("APICALLSJSON"), eq(Map.class))).thenReturn(Map.of());
-        when(migrationManager.migrateApiCalls()).thenReturn(mock(IDocumentMigration.class));
-        when(jsonSerialization.deserialize(anyString(), eq(WorkflowConfiguration.class))).thenAnswer(i -> new WorkflowConfiguration());
+        stubArchiveWithOneApiCalls();
 
         var apiCallsStore = mock(IApiCallsStore.class);
         when(apiCallsStore.read(LOCAL_API_CALLS_ID, 1)).thenReturn(new ApiCallsConfiguration());
         var restApiCallsStore = mock(IRestApiCallsStore.class);
         when(restApiCallsStore.updateApiCalls(eq(LOCAL_API_CALLS_ID), eq(1), any())).thenReturn(answer);
-        var descriptor = new DocumentDescriptor();
-        descriptor.setResource(URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + LOCAL_API_CALLS_ID + "?version=1"));
-        when(documentDescriptorStore.findByOriginId(API_CALLS_ORIGIN_ID)).thenReturn(List.of(descriptor));
 
         var workflowStore = mock(IWorkflowStore.class);
         var agentStore = mock(IAgentStore.class);
@@ -398,6 +449,36 @@ class RestImportServiceMergeSharedExtensionTest {
         verify(workflowStore, never()).create(any());
         verify(agentStore, never()).create(any());
         return failure;
+    }
+
+    /**
+     * An archive whose one workflow carries one httpcalls document that exists here
+     * as {@link #LOCAL_API_CALLS_ID} v1.
+     */
+    private void stubArchiveWithOneApiCalls() throws Exception {
+        String apiCallsUri = "eddi://ai.labs.apicalls/apicallstore/apicalls/" + API_CALLS_ORIGIN_ID + "?version=1";
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            dir.mkdirs();
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "AGENTJSON");
+            File workflowDir = new File(new File(dir, WORKFLOW_1), "1");
+            workflowDir.mkdirs();
+            Files.writeString(new File(workflowDir, WORKFLOW_1 + ".workflow.json").toPath(),
+                    "{\"workflowSteps\":[{\"config\":{\"uri\":\"" + apiCallsUri + "\"}}]}");
+            Files.writeString(new File(workflowDir, API_CALLS_ORIGIN_ID + ".httpcalls.json").toPath(), "APICALLSJSON");
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        var agentConfig = new AgentConfiguration();
+        agentConfig.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW_1 + "?version=1")));
+        when(jsonSerialization.deserialize(eq("AGENTJSON"), eq(AgentConfiguration.class))).thenReturn(agentConfig);
+        when(jsonSerialization.deserialize(eq("APICALLSJSON"), eq(ApiCallsConfiguration.class))).thenAnswer(i -> new ApiCallsConfiguration());
+        // The archive's httpcalls pass through the document migration on the way in.
+        when(jsonSerialization.deserialize(eq("APICALLSJSON"), eq(Map.class))).thenReturn(Map.of());
+        when(migrationManager.migrateApiCalls()).thenReturn(mock(IDocumentMigration.class));
+        when(jsonSerialization.deserialize(anyString(), eq(WorkflowConfiguration.class))).thenAnswer(i -> new WorkflowConfiguration());
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + LOCAL_API_CALLS_ID + "?version=1"));
+        when(documentDescriptorStore.findByOriginId(API_CALLS_ORIGIN_ID)).thenReturn(List.of(descriptor));
     }
 
     private static DocumentDescriptor localDescriptorAt(String localId, int version) {

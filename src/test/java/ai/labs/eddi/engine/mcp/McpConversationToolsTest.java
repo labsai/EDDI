@@ -988,4 +988,39 @@ class McpConversationToolsTest {
         verify(conversationService, never()).say(any(), anyBoolean(), anyBoolean(), anyList(), any(InputData.class), anyBoolean(),
                 any(ConversationResponseHandler.class));
     }
+
+    @Test
+    void chatManaged_claimFailsButMappingNamesOwnConversation_leavesItRunning() throws Exception {
+        // The insert committed and the store failed afterwards: the mapping names the
+        // conversation started here, and a concurrent call may already be using it.
+        var own = new UserConversation("support", "user1", Environment.production, AGENT_ID, "own-conv-id");
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null).thenReturn(own);
+        givenSupportTrigger();
+        when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
+                .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));
+        doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                .when(userConversationStore).createUserConversation(any());
+
+        String result = tools.chatManaged("support", "user1", "Hello!", "production");
+
+        assertTrue(result.contains("error"), result);
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void chatManaged_claimFailsAndMappingCannotBeReRead_leavesItRunning() throws Exception {
+        // Whether the mapping names the conversation is unknown, so it is not ended.
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null)
+                .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        givenSupportTrigger();
+        when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
+                .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));
+        doThrow(new IResourceStore.ResourceStoreException("write timeout"))
+                .when(userConversationStore).createUserConversation(any());
+
+        String result = tools.chatManaged("support", "user1", "Hello!", "production");
+
+        assertTrue(result.contains("error"), result);
+        verify(conversationService, never()).endConversation(any(), any());
+    }
 }

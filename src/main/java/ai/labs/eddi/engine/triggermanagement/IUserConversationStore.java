@@ -39,9 +39,17 @@ public interface IUserConversationStore {
      * <p>
      * <b>The caller owns the conversation it started.</b> When the returned mapping
      * names a different conversation than {@code candidate}, nothing points at the
-     * caller's own conversation any more, and the caller must end it. The same goes
-     * when this method throws, and not only the checked exception: the MongoDB
-     * store lets driver failures through unchecked.
+     * caller's own conversation any more, and the caller must end it.
+     * <p>
+     * <b>A throw is ambiguous.</b> It does not prove that {@code candidate} was not
+     * stored: an insert can commit and the store still fail afterwards (an
+     * acknowledgement or a connection close that throws), and a concurrent caller
+     * may already have adopted the committed mapping. So after a throw — checked or
+     * unchecked, as the MongoDB store lets driver failures through unchecked — the
+     * caller re-reads the mapping with {@link #readUserConversation} and ends its
+     * own conversation only when no mapping exists or the mapping names another
+     * conversation. When the mapping names the caller's conversation, or the
+     * re-read fails too, the caller leaves its conversation running.
      *
      * @return {@code candidate} if it was stored, otherwise the mapping that won
      * @throws IResourceStore.ResourceStoreException

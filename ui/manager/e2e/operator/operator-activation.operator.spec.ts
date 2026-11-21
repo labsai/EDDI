@@ -174,7 +174,12 @@ test.describe("Platform Operator activation against a real backend", () => {
     await expect
       .poll(() => conversationEnds.length, { message: "the probes did not end their conversations", timeout: 60_000 })
       .toBeGreaterThanOrEqual(2);
-    // The read canary reports only by failing: a warning on the page.
+    // The read canary reports a pass silently, so wait for it to settle before
+    // checking that it left no warning: the page records its outcome.
+    await expect(page.getByTestId("operator-page"), `the read canary never finished
+browser console:
+${recentConsole()}`)
+      .toHaveAttribute("data-read-canary", /^(pass|fail)$/, { timeout: ACTIVATION_TIMEOUT });
     const canaryWarning = page.getByTestId("operator-canary-warning");
     await expect
       .poll(async () => ((await canaryWarning.count()) > 0 ? await canaryWarning.innerText() : ""), {

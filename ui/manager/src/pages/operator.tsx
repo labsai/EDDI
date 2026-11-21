@@ -72,6 +72,13 @@ export function OperatorPage() {
    */
   const [canaryWarning, setCanaryWarning] = useState<string | null>(null);
   /**
+   * Where the background read canary is, exposed as `data-read-canary` on the
+   * page so the operator E2E can wait for its outcome before asserting that no
+   * warning appeared. The canary reports a pass silently, so without it the
+   * absence of a warning cannot be told apart from a canary still running.
+   */
+  const [readCanaryStatus, setReadCanaryStatus] = useState<"idle" | "running" | "pass" | "fail">("idle");
+  /**
    * Set when a reconfigure could not retire the operator it replaced, so the old
    * agent is probably still deployed. Its own state rather than `activationError`:
    * that one renders inside the activation form, which is already closed by the
@@ -288,6 +295,7 @@ export function OperatorPage() {
             // live and usable RIGHT NOW. The LLM probes (read canary + live
             // write probe) verify in the background and report as they land.
             setCanaryWarning(null);
+            setReadCanaryStatus("running");
             toast.success(
               outcome.config.scope === "read_write" && outcome.policyVerified
                 ? t("operator.toast.activatedGateVerified",
@@ -297,6 +305,7 @@ export function OperatorPage() {
             );
             void runPostActivationProbes(outcome, {
               onReadResult: (result) => {
+                setReadCanaryStatus(result.ok ? "pass" : "fail");
                 if (result.ok) {
                   setCanaryWarning(null);
                 } else {
@@ -598,7 +607,7 @@ export function OperatorPage() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 py-4">
+    <div className="flex h-full min-h-0 flex-col gap-4 py-4" data-testid="operator-page" data-read-canary={readCanaryStatus}>
       <header className="flex items-center gap-3">
         <Sparkles className="h-6 w-6 text-primary" />
         <div>

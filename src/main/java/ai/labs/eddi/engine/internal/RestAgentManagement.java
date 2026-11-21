@@ -195,8 +195,9 @@ public class RestAgentManagement implements IRestAgentManagement {
         if (userConversation == null) {
             AgentDeployment agentDeployment = selectAgentDeployment(intent);
             checkUserAuthIfApplicable(agentDeployment.getEnvironment());
-            userConversation = createNewConversation(intent, userId, language, agentDeployment);
-            newlyCreatedConversation = true;
+            var created = createNewConversation(intent, userId, language, agentDeployment);
+            userConversation = created.getUserConversation();
+            newlyCreatedConversation = created.isNewlyCreatedConversation();
         }
 
         if (isConversationEnded(userConversation)) {
@@ -205,8 +206,9 @@ public class RestAgentManagement implements IRestAgentManagement {
             // Conditioned on the ended id: a concurrent request that replaced it
             // already must keep its fresh mapping, and this one then adopts it.
             deleteUserConversationIfMatches(intent, userId, userConversation.getConversationId());
-            userConversation = createNewConversation(intent, userId, language, agentDeployment);
-            newlyCreatedConversation = true;
+            var created = createNewConversation(intent, userId, language, agentDeployment);
+            userConversation = created.getUserConversation();
+            newlyCreatedConversation = created.isNewlyCreatedConversation();
         }
 
         // The conversation the request acts on. For a live existing conversation this
@@ -340,8 +342,13 @@ public class RestAgentManagement implements IRestAgentManagement {
      * userId) mapping for it. When a concurrent request stored its mapping first,
      * that one is returned and the conversation started here, which nothing points
      * at, is ended.
+     * <p>
+     * The result says whether this request's own conversation is the one mapped. An
+     * adopted conversation was created by the other request and may already carry
+     * another language, so {@link #loadConversationMemory} must treat it as an
+     * existing conversation and still compare languages.
      */
-    private UserConversation createNewConversation(String intent, String userId, String language, AgentDeployment agentDeployment)
+    private UserConversationResult createNewConversation(String intent, String userId, String language, AgentDeployment agentDeployment)
             throws CannotCreateConversationException {
 
         String agentId = agentDeployment.getAgentId();
@@ -373,19 +380,47 @@ public class RestAgentManagement implements IRestAgentManagement {
             try {
                 claimed = userConversationStore.createOrAdopt(candidate);
             } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-                // Not claimed, so nothing reaches this conversation. Unchecked too: the
-                // MongoDB store lets driver failures through as they are.
-                endOrphanedConversation(conversationId);
+                // Unchecked too: the MongoDB store lets driver failures through as they
+                // are. A failed claim does not prove the mapping was not stored, so the
+                // conversation is ended only once the mapping is known not to name it.
+                endConversationUnlessMapped(intent, userId, conversationId);
                 throw sneakyThrow(e);
             }
-            if (!conversationId.equals(claimed.getConversationId())) {
+            boolean claimedHere = conversationId.equals(claimed.getConversationId());
+            if (!claimedHere) {
+                // The returned mapping was read after the collision and names another
+                // conversation, so nothing points at this one.
                 endOrphanedConversation(conversationId);
             }
-            return claimed;
+            return new UserConversationResult(claimedHere, claimed);
         } else {
             throw new CannotCreateConversationException(String.format("Cannot create conversation for agentId=%s in environment=%s (httpCode=%s)",
                     agentId, agentDeployment.getEnvironment(), responseHttpCode));
         }
+    }
+
+    /**
+     * After a failed claim: ends {@code conversationId} only when the (intent,
+     * userId) mapping is absent or names another conversation. A store can commit
+     * the insert and still fail afterwards (an acknowledgement or connection close
+     * that throws), and a concurrent request may already be talking to the
+     * committed mapping, so the conversation is left running when the mapping names
+     * it or when the mapping cannot be read.
+     */
+    private void endConversationUnlessMapped(String intent, String userId, String conversationId) {
+        UserConversation mapped;
+        try {
+            mapped = userConversationStore.readUserConversation(intent, userId);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException readFailure) {
+            log.warnf(readFailure, "Claim for managed conversation %s failed and the mapping could not be re-read; leaving it running",
+                    sanitize(conversationId));
+            return;
+        }
+        if (mapped != null && conversationId.equals(mapped.getConversationId())) {
+            log.warnf("Claim for managed conversation %s failed, but the mapping names it; leaving it running", sanitize(conversationId));
+            return;
+        }
+        endOrphanedConversation(conversationId);
     }
 
     /**

@@ -60,6 +60,7 @@ import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
@@ -1540,6 +1541,16 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      */
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, ImportTransaction transaction) {
+        return updateTracked(storeClass, resourceUri, localId, localVersion, document, restUpdate, restUpdate, transaction);
+    }
+
+    /**
+     * {@link #updateTracked} with a separate write for the compensation, for a
+     * store whose save-time checks can refuse content it already holds — see
+     * {@link #updateApiCalls}.
+     */
+    private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
+                                  RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
@@ -1570,7 +1581,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             T original = previous;
             DocumentDescriptor originalDescriptor = previousDescriptor;
             transaction.recordCompensation(() -> restorePreviousVersion(storeClass, resourceUri, localId,
-                    update.latestImportedVersion, original, originalDescriptor, restUpdate));
+                    update.latestImportedVersion, original, originalDescriptor, restoreUpdate));
         }
         return URI.create(resourceUri + localId + IRestVersionInfo.versionQueryParam + newVersion);
     }
@@ -2033,10 +2044,21 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 transaction);
     }
 
+    /**
+     * The rollback restores through {@link RestApiCallsStore#restoreApiCalls}, not
+     * {@code updateApiCalls}: the content it writes back is what this deployment
+     * already stored, and an {@code eddi.httpcalls.batch.max-size-ceiling} lowered
+     * since it was saved would otherwise refuse it and leave the merged content in
+     * place. The archive's own content still goes through {@code updateApiCalls}
+     * and its ceiling.
+     */
     private URI updateApiCalls(ApiCallsConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestApiCallsStore store = getRestResourceStore(IRestApiCallsStore.class);
+        // Resolved when the compensation runs: a merge that never fails never needs it.
+        RestUpdate<ApiCallsConfiguration> restore = (id, version, previous) -> getRestResourceStore(RestApiCallsStore.class)
+                .restoreApiCalls(id, version, previous);
         return updateTracked(IApiCallsStore.class, IRestApiCallsStore.resourceURI, localId, localVersion, config, store::updateApiCalls,
-                transaction);
+                restore, transaction);
     }
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
