@@ -8,17 +8,26 @@ import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import dev.langchain4j.http.client.HttpClientBuilder;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ResponseFormat;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiChatRequestParameters;
+import dev.langchain4j.model.openai.OpenAiResponsesChatModel;
+import dev.langchain4j.model.openai.OpenAiResponsesChatRequestParameters;
+import dev.langchain4j.model.openai.OpenAiResponsesStreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
+import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.booleanOrNull;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.booleanValue;
@@ -33,9 +42,19 @@ import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.stringV
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 
 /**
- * OpenAI Chat Completions, and (through
+ * OpenAI, over Chat Completions or the Responses API, and (through
  * {@link OpenAiCompatibleLanguageModelBuilder}) every OpenAI-compatible
  * provider.
+ * <p>
+ * <b>Which API.</b> The {@code api} parameter picks the endpoint:
+ * {@code chat-completions}, {@code responses}, or {@code auto} (the default).
+ * {@code auto} uses the Responses API for the models OpenAI documents as
+ * calling tools only there ({@link #RESPONSES_ONLY_TOOL_MODELS}), and only when
+ * the endpoint is OpenAI's own; everything else stays on Chat Completions. Both
+ * APIs go through the same bounded, SSRF-checked HTTP client. The Responses API
+ * has no field for some Chat Completions settings
+ * ({@link #RESPONSES_UNSUPPORTED}); those are left out of the request, with a
+ * warning.
  * <p>
  * Parameters are read once into a {@link Settings}. The request-level ones
  * reach both clients as one set of request parameters
@@ -57,6 +76,7 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
      */
     @Inject
     OutboundTargetPolicy targetPolicy;
+    private static final Logger LOGGER = Logger.getLogger(OpenAILanguageModelBuilder.class);
     private static final String KEY_API_KEY = "apiKey";
     private static final String KEY_TEMPERATURE = "temperature";
     private static final String KEY_MODEL_NAME = "modelName";
@@ -92,7 +112,38 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
     static final String KEY_CUSTOM_HEADERS = "customHeaders";
     static final String KEY_CUSTOM_QUERY_PARAMS = "customQueryParams";
     static final String KEY_CUSTOM_PARAMETERS = "customParameters";
+    static final String KEY_API = "api";
     private static final String TYPE_JSON = "json";
+    static final String API_AUTO = "auto";
+    static final String API_CHAT_COMPLETIONS = "chat-completions";
+    static final String API_RESPONSES = "responses";
+    private static final String OPENAI_HOST = "api.openai.com";
+    static final String HEADER_OPENAI_PROJECT = "OpenAI-Project";
+    /** Chat Completions' client defaults, kept when the Responses API is used. */
+    private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(15);
+    private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(60);
+
+    /**
+     * The models {@code api: auto} sends to the Responses API: those OpenAI's model
+     * pages and function-calling guide say call tools only there (gpt-6-astra,
+     * gpt-6.1-sol, gpt-6.1-terra), call them on Chat Completions only with
+     * {@code reasoning_effort: none} (gpt-6-luna), or are not served on Chat
+     * Completions at all (o1-pro, o3-pro). Dated snapshots match too. gpt-6.2-astra
+     * and gpt-6.2-sol are not here: OpenAI documents no such restriction for them,
+     * and {@code api: responses} moves them should that change.
+     */
+    static final Pattern RESPONSES_ONLY_TOOL_MODELS = Pattern
+            .compile("^(gpt-6-(astra|luna)|gpt-6\\.1-(sol|terra)|o1-pro|o3-pro)(-\\d{4}-\\d{2}-\\d{2})?$");
+
+    /** Settings the Responses API has no field for; never sent there. */
+    static final List<String> RESPONSES_UNSUPPORTED = List.of(KEY_FREQUENCY_PENALTY, KEY_PRESENCE_PENALTY,
+            KEY_STOP_SEQUENCES, KEY_SEED, KEY_LOGIT_BIAS, KEY_METADATA, KEY_USER, KEY_SEND_THINKING, KEY_CUSTOM_QUERY_PARAMS,
+            KEY_CUSTOM_PARAMETERS);
+
+    /** The two OpenAI APIs a model can be built for. */
+    enum Api {
+        CHAT_COMPLETIONS, RESPONSES
+    }
 
     @Override
     public Set<String> recognisedParameters() {
@@ -102,7 +153,46 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
                 KEY_MAX_COMPLETION_TOKENS, KEY_REASONING_EFFORT, KEY_VERBOSITY, KEY_SERVICE_TIER,
                 KEY_PARALLEL_TOOL_CALLS, KEY_STRICT_TOOLS, KEY_STRICT_JSON_SCHEMA, KEY_STORE, KEY_METADATA, KEY_USER,
                 KEY_SAFETY_IDENTIFIER, KEY_ORGANIZATION_ID, KEY_PROJECT_ID, KEY_PROMPT_CACHE_KEY,
-                KEY_PROMPT_CACHE_RETENTION, KEY_CUSTOM_HEADERS, KEY_CUSTOM_QUERY_PARAMS, KEY_CUSTOM_PARAMETERS);
+                KEY_PROMPT_CACHE_RETENTION, KEY_CUSTOM_HEADERS, KEY_CUSTOM_QUERY_PARAMS, KEY_CUSTOM_PARAMETERS, KEY_API);
+    }
+
+    /**
+     * The API a model is built for. An explicit {@code chat-completions} or
+     * {@code responses} wins; {@code auto}, unset or an unknown value picks the
+     * Responses API only for {@link #RESPONSES_ONLY_TOOL_MODELS} on OpenAI's own
+     * endpoint (no {@code baseUrl}, or one on {@code api.openai.com}), because an
+     * OpenAI-compatible provider need not serve {@code /responses} at all.
+     */
+    static Api resolveApi(String configured, String modelName, String baseUrl) {
+        String api = configured == null ? API_AUTO : configured.trim().toLowerCase(Locale.ROOT);
+        switch (api) {
+            case API_CHAT_COMPLETIONS :
+                return Api.CHAT_COMPLETIONS;
+            case API_RESPONSES :
+                return Api.RESPONSES;
+            case API_AUTO, "" :
+                break;
+            default :
+                LOGGER.warnf("Unknown OpenAI api '%s'; expected auto, chat-completions or responses. Using auto.", configured);
+        }
+        if (modelName == null || !isOpenAiEndpoint(baseUrl)) {
+            return Api.CHAT_COMPLETIONS;
+        }
+        return RESPONSES_ONLY_TOOL_MODELS.matcher(modelName.trim().toLowerCase(Locale.ROOT)).matches()
+                ? Api.RESPONSES
+                : Api.CHAT_COMPLETIONS;
+    }
+
+    private static boolean isOpenAiEndpoint(String baseUrl) {
+        if (baseUrl == null) {
+            return true;
+        }
+        try {
+            String host = URI.create(baseUrl.trim()).getHost();
+            return OPENAI_HOST.equalsIgnoreCase(host);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**
@@ -115,7 +205,8 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
             Boolean parallelToolCalls, Boolean strictTools, Boolean strictJsonSchema, Boolean store, Map<String, String> metadata,
             String user, String organizationId, String projectId, String promptCacheKey, Boolean logRequests, Boolean logResponses,
             boolean jsonObject, boolean returnThinking, boolean sendThinking, Map<String, String> customHeaders,
-            Map<String, String> customQueryParams, Map<String, Object> customParameters) {
+            Map<String, String> customQueryParams, Map<String, Object> customParameters, Api api, String verbosity,
+            String safetyIdentifier, String promptCacheRetention, List<String> responsesUnsupported) {
     }
 
     private static Settings read(Map<String, String> p, Map<String, Object> providerCustomParameters, OutboundTargetPolicy targetPolicy) {
@@ -142,8 +233,11 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
             body = ModelParameterValues.deepMerge(body, userBody);
         }
 
-        return new Settings(baseUrl, isNullOrEmpty(p.get(KEY_API_KEY)) ? null : p.get(KEY_API_KEY),
-                isNullOrEmpty(p.get(KEY_MODEL_NAME)) ? null : p.get(KEY_MODEL_NAME), longValue(p, KEY_TIMEOUT),
+        String modelName = isNullOrEmpty(p.get(KEY_MODEL_NAME)) ? null : p.get(KEY_MODEL_NAME);
+        Api api = resolveApi(p.get(KEY_API), modelName, baseUrl);
+
+        return new Settings(baseUrl, isNullOrEmpty(p.get(KEY_API_KEY)) ? null : p.get(KEY_API_KEY), modelName,
+                longValue(p, KEY_TIMEOUT),
                 doubleValue(p, KEY_TEMPERATURE), doubleValue(p, KEY_TOP_P), doubleValue(p, KEY_FREQUENCY_PENALTY),
                 doubleValue(p, KEY_PRESENCE_PENALTY), intValue(p, KEY_MAX_TOKENS), intValue(p, KEY_MAX_COMPLETION_TOKENS),
                 stringList(p, KEY_STOP_SEQUENCES), intValue(p, KEY_SEED), intMap(p, KEY_LOGIT_BIAS),
@@ -153,7 +247,29 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
                 stringValue(p, KEY_PROJECT_ID), stringValue(p, KEY_PROMPT_CACHE_KEY), booleanOrNull(p, KEY_LOG_REQUESTS),
                 booleanOrNull(p, KEY_LOG_RESPONSES), TYPE_JSON.equalsIgnoreCase(p.get(KEY_RESPONSE_FORMAT)),
                 booleanValue(p, KEY_RETURN_THINKING, false), booleanValue(p, KEY_SEND_THINKING, false),
-                stringMap(p, KEY_CUSTOM_HEADERS), stringMap(p, KEY_CUSTOM_QUERY_PARAMS), body.isEmpty() ? null : body);
+                stringMap(p, KEY_CUSTOM_HEADERS), stringMap(p, KEY_CUSTOM_QUERY_PARAMS), body.isEmpty() ? null : body, api,
+                stringValue(p, KEY_VERBOSITY), stringValue(p, KEY_SAFETY_IDENTIFIER), stringValue(p, KEY_PROMPT_CACHE_RETENTION),
+                api == Api.RESPONSES ? responsesUnsupported(p, providerCustomParameters) : List.of());
+    }
+
+    /**
+     * What a Responses request leaves out of the configured settings: those with no
+     * Responses field, and any body field passed as a custom parameter (the
+     * provider's own or the user's), since the Responses client takes no free-form
+     * body.
+     */
+    static List<String> responsesUnsupported(Map<String, String> p, Map<String, Object> providerCustomParameters) {
+        List<String> dropped = new ArrayList<>();
+        for (String key : RESPONSES_UNSUPPORTED) {
+            boolean set = KEY_SEND_THINKING.equals(key) ? booleanValue(p, key, false) : !isNullOrEmpty(p.get(key));
+            if (set) {
+                dropped.add(key);
+            }
+        }
+        if (providerCustomParameters != null && !providerCustomParameters.isEmpty() && !dropped.contains(KEY_CUSTOM_PARAMETERS)) {
+            dropped.add(KEY_CUSTOM_PARAMETERS);
+        }
+        return List.copyOf(dropped);
     }
 
     private static void putIfPresent(Map<String, Object> body, String field, String value) {
@@ -196,6 +312,9 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
      */
     ChatModel build(Map<String, String> parameters, Map<String, Object> customParameters, HttpClientBuilder httpClientBuilder) {
         Settings s = read(parameters, customParameters, OutboundTargetPolicy.orPermissive(targetPolicy));
+        if (s.api() == Api.RESPONSES) {
+            return buildResponses(s, httpClientBuilder);
+        }
         var b = OpenAiChatModel.builder().httpClientBuilder(httpClientBuilder).defaultRequestParameters(requestParameters(s));
         if (s.baseUrl() != null)
             b.baseUrl(s.baseUrl());
@@ -241,6 +360,9 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
     StreamingChatModel buildStreaming(Map<String, String> parameters, Map<String, Object> customParameters,
                                       HttpClientBuilder httpClientBuilder) {
         Settings s = read(parameters, customParameters, OutboundTargetPolicy.orPermissive(targetPolicy));
+        if (s.api() == Api.RESPONSES) {
+            return buildResponsesStreaming(s, httpClientBuilder);
+        }
         var b = OpenAiStreamingChatModel.builder().httpClientBuilder(httpClientBuilder)
                 .defaultRequestParameters(requestParameters(s));
         if (s.baseUrl() != null)
@@ -269,6 +391,104 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
             b.customQueryParams(s.customQueryParams());
         b.returnThinking(s.returnThinking());
         b.sendThinking(s.sendThinking());
+        return b.build();
+    }
+
+    // ==================== Responses API ====================
+
+    /**
+     * The request-level settings for the Responses API. {@code maxCompletionTokens}
+     * (or, without it, {@code maxTokens}) becomes {@code max_output_tokens},
+     * {@code verbosity} becomes {@code text.verbosity}, and {@code returnThinking}
+     * asks for a reasoning summary, which is the reasoning the Responses API
+     * returns. Settings without a Responses field are not set at all: the client
+     * validates its default parameters and refuses them.
+     */
+    private static OpenAiResponsesChatRequestParameters responsesParameters(Settings s) {
+        return OpenAiResponsesChatRequestParameters.builder().modelName(s.modelName()).temperature(s.temperature()).topP(s.topP())
+                .maxOutputTokens(s.maxCompletionTokens() != null ? s.maxCompletionTokens() : s.maxTokens())
+                .responseFormat(s.jsonObject() ? ResponseFormat.JSON : null).reasoningEffort(s.reasoningEffort())
+                .reasoningSummary(s.returnThinking() ? "auto" : null).textVerbosity(s.verbosity()).serviceTier(s.serviceTier())
+                .parallelToolCalls(s.parallelToolCalls()).store(s.store()).strictTools(s.strictTools())
+                .strictJsonSchema(s.strictJsonSchema()).safetyIdentifier(s.safetyIdentifier()).promptCacheKey(s.promptCacheKey())
+                .promptCacheRetention(s.promptCacheRetention()).build();
+    }
+
+    /**
+     * {@code projectId} travels as the {@code OpenAI-Project} header, which is what
+     * the Chat Completions client sends for it; the Responses client has no setter.
+     * The user's {@code customHeaders} win.
+     */
+    private static Map<String, String> responsesHeaders(Settings s) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (s.projectId() != null) {
+            headers.put(HEADER_OPENAI_PROJECT, s.projectId());
+        }
+        if (s.customHeaders() != null) {
+            headers.putAll(s.customHeaders());
+        }
+        return headers;
+    }
+
+    /**
+     * The Responses client sets no timeout, so the configured one (or the Chat
+     * Completions client's defaults) goes on the HTTP client itself.
+     */
+    private static HttpClientBuilder withTimeouts(HttpClientBuilder http, Long timeoutMs) {
+        Duration timeout = timeoutMs == null ? null : Duration.ofMillis(timeoutMs);
+        Duration connect = timeout != null ? timeout : http.connectTimeout();
+        Duration read = timeout != null ? timeout : http.readTimeout();
+        return http.connectTimeout(connect != null ? connect : DEFAULT_CONNECT_TIMEOUT)
+                .readTimeout(read != null ? read : DEFAULT_READ_TIMEOUT);
+    }
+
+    private static void warnUnsupported(Settings s) {
+        if (!s.responsesUnsupported().isEmpty()) {
+            LOGGER.warnf("OpenAI model '%s' is built for the Responses API, which has no field for %s; "
+                    + "these settings are not sent. Set api to chat-completions to keep them.", s.modelName(),
+                    s.responsesUnsupported());
+        }
+    }
+
+    // The Responses clients have no retry loop of their own, so executeWithRetry
+    // stays the single retry owner without a maxRetries setting.
+    private static ChatModel buildResponses(Settings s, HttpClientBuilder httpClientBuilder) {
+        warnUnsupported(s);
+        var b = OpenAiResponsesChatModel.builder().httpClientBuilder(withTimeouts(httpClientBuilder, s.timeoutMs()))
+                .defaultRequestParameters(responsesParameters(s));
+        if (s.baseUrl() != null)
+            b.baseUrl(s.baseUrl());
+        if (s.apiKey() != null)
+            b.apiKey(s.apiKey());
+        if (s.organizationId() != null)
+            b.organizationId(s.organizationId());
+        if (s.logRequests() != null)
+            b.logRequests(s.logRequests());
+        if (s.logResponses() != null)
+            b.logResponses(s.logResponses());
+        Map<String, String> headers = responsesHeaders(s);
+        if (!headers.isEmpty())
+            b.customHeaders(headers);
+        return b.build();
+    }
+
+    private static StreamingChatModel buildResponsesStreaming(Settings s, HttpClientBuilder httpClientBuilder) {
+        warnUnsupported(s);
+        var b = OpenAiResponsesStreamingChatModel.builder().httpClientBuilder(withTimeouts(httpClientBuilder, s.timeoutMs()))
+                .defaultRequestParameters(responsesParameters(s));
+        if (s.baseUrl() != null)
+            b.baseUrl(s.baseUrl());
+        if (s.apiKey() != null)
+            b.apiKey(s.apiKey());
+        if (s.organizationId() != null)
+            b.organizationId(s.organizationId());
+        if (s.logRequests() != null)
+            b.logRequests(s.logRequests());
+        if (s.logResponses() != null)
+            b.logResponses(s.logResponses());
+        Map<String, String> headers = responsesHeaders(s);
+        if (!headers.isEmpty())
+            b.customHeaders(headers);
         return b.build();
     }
 }

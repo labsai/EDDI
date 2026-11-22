@@ -84,9 +84,11 @@ class ProviderChatStreamingParityTest {
     /**
      * Headers that differ between any two requests: the body is compared without
      * the streaming switch, so its length is not compared either, and the Azure SDK
-     * stamps each request with the current time and a fresh id.
+     * stamps each request with the current time and a fresh id. {@code accept} is
+     * the streaming switch again: the Responses API client asks for
+     * {@code text/event-stream} when it streams.
      */
-    private static final Set<String> UNCOMPARED_HEADERS = Set.of("content-length", "date", "x-ms-client-request-id");
+    private static final Set<String> UNCOMPARED_HEADERS = Set.of("content-length", "date", "x-ms-client-request-id", "accept");
 
     /**
      * One provider: the parameter maps that together set every recognised key, and
@@ -112,7 +114,11 @@ class ProviderChatStreamingParityTest {
         List<Case> cases = new ArrayList<>();
 
         var openAi = new OpenAILanguageModelBuilder();
-        cases.add(httpCase("openai", openAi.recognisedParameters(), List.of(openAiParameters()),
+        // The second variant runs the Responses API clients (api=responses).
+        Map<String, String> openAiResponses = openAiParameters();
+        openAiResponses.put("api", "responses");
+        openAiResponses.put("modelName", "gpt-6-astra");
+        cases.add(httpCase("openai", openAi.recognisedParameters(), List.of(openAiParameters(), openAiResponses),
                 (p, http) -> openAi.build(p, Map.of(), http), (p, http) -> openAi.buildStreaming(p, Map.of(), http)));
 
         for (OpenAiCompatibleProvider provider : OpenAiCompatibleProviders.all()) {

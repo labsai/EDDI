@@ -1724,6 +1724,14 @@ your tool schemas do not cover it, not as a routine first step:
   it, so "my temperature/topP has no effect" usually means the model rejects or
   ignores it — read that page instead of guessing; on Azure OpenAI the
   deployment name hides the model, so \`baseModel\` names it for that check.
+- OpenAI's \`api\` parameter picks Chat Completions or the Responses API. The
+  default \`auto\` sends gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna,
+  o1-pro and o3-pro to the Responses API (on OpenAI's own endpoint only),
+  because they call tools only there. On that API frequencyPenalty,
+  presencePenalty, stopSequences, seed, logitBias, metadata, user and
+  customParameters are not sent (a WARN names them). "Tool calls fail on
+  gpt-6.2-*" or on a compatible provider: try \`"api": "responses"\`; never set
+  \`chat-completions\` on the six models above for an agent with tools.
 - Self-hosted model servers (vLLM, llama-server, TGI, KServe, LiteLLM) use type
   \`openai-compatible\`: \`baseUrl\` and \`modelName\` are required (http:// is
   fine), \`apiKey\` is optional. What the server supports is declared, not
