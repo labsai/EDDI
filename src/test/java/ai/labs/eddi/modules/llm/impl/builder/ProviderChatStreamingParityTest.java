@@ -84,11 +84,21 @@ class ProviderChatStreamingParityTest {
     /**
      * Headers that differ between any two requests: the body is compared without
      * the streaming switch, so its length is not compared either, and the Azure SDK
-     * stamps each request with the current time and a fresh id. {@code accept} is
-     * the streaming switch again: the Responses API client asks for
-     * {@code text/event-stream} when it streams.
+     * stamps each request with the current time and a fresh id.
      */
-    private static final Set<String> UNCOMPARED_HEADERS = Set.of("content-length", "date", "x-ms-client-request-id", "accept");
+    private static final Set<String> UNCOMPARED_HEADERS = Set.of("content-length", "date", "x-ms-client-request-id");
+
+    /**
+     * The streaming switch again, in a header: the Responses API client asks for
+     * {@code text/event-stream} when it streams and for JSON when it does not. Only
+     * that pair is normalised; any other {@code accept} difference still fails.
+     */
+    private static List<String> normalisedAccept(String name, List<String> values) {
+        if ("accept".equals(name) && (values.equals(List.of("text/event-stream")) || values.equals(List.of("application/json")))) {
+            return List.of("<streaming switch>");
+        }
+        return values;
+    }
 
     /**
      * One provider: the parameter maps that together set every recognised key, and
@@ -412,8 +422,9 @@ class ProviderChatStreamingParityTest {
     private static Sent sent(RecordingHttpClient http) {
         Map<String, List<String>> headers = new TreeMap<>();
         http.request().headers().forEach((name, values) -> {
-            if (!UNCOMPARED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
-                headers.put(name.toLowerCase(Locale.ROOT), values);
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!UNCOMPARED_HEADERS.contains(lower)) {
+                headers.put(lower, normalisedAccept(lower, values));
             }
         });
         return new Sent(sameMethod(http.request().url()), headers, withoutStreamingFields(http.body()), http.connectTimeout(),

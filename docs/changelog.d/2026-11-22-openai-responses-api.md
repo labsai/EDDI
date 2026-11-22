@@ -19,8 +19,12 @@ and lands on `main` (raised by CodeRabbit on labsai/EDDI#1500).
   `api.openai.com`). Every other model, and every OpenAI-compatible provider, stays on Chat Completions unless
   `api: responses` is set explicitly. An unknown value logs a warning and counts as `auto`.
 - **`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions.** A third-party page claims they need Responses for
-  tools too, but OpenAI's model pages list function calling on both APIs and state no such limit. `api: responses`
-  moves them if that turns out to be wrong.
+  tools too. OpenAI's model pages list both APIs and function calling and say nothing that limits function tools to
+  Responses, though the `gpt-6.2-sol` page points to Responses for its built-in tools. It is not confirmed either
+  way, and `api: responses` moves them.
+- **Reasoning across tool rounds.** Responses are unstored unless `store: true`, so for `o*`, `gpt-5*` and
+  `gpt-6*` the request carries `include: ["reasoning.encrypted_content"]`. langchain4j keeps the encrypted item on
+  the `AiMessage` and sends it back with the next tool round.
 - **Same seam, both paths.** The Responses clients get the same `BoundedJdkHttpClient` (response cap, SSRF check per
   request) and the same `baseUrl` validation as Chat Completions. The streaming and the synchronous model pick the
   same API. The Responses client sets no timeout of its own, so `timeout` (or Chat Completions' 15 s connect and
@@ -52,5 +56,8 @@ and gives up tool calls on those models.
   timeouts must be present, and the unsupported ones absent.
 - `ProviderChatStreamingParityTest` gained an `api: responses` variant for `openai`. `accept` is no longer compared,
   since the Responses streaming client asks for `text/event-stream`, the streaming switch again.
-- **Not covered:** a live multi-turn tool loop against OpenAI. The wire shape is tested; whether reasoning items need
-  carrying across turns with `store: false` is not.
+- **Not covered:** a live tool loop against OpenAI. No real call was made. The wire shape, including the
+  encrypted-reasoning `include`, is tested; that OpenAI accepts the replayed reasoning item is not. Classes that bind
+  loopback sockets (`NoLibraryRetriesTest`, `LanguageModelBuilderTargetPolicyTest`, most of
+  `ProviderParameterCoverageTest` and `LanguageModelBuildersTest`) could not run on the authoring machine; CI is the
+  check for them.

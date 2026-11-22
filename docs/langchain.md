@@ -258,8 +258,13 @@ chooses the API:
 - **`auto` routes only on OpenAI's own endpoint**, with no `baseUrl` set or one on `api.openai.com`. An
   OpenAI-compatible provider (xAI, OpenRouter, Groq, a self-hosted server and so on) stays on Chat Completions
   unless you set `"api": "responses"`, because not every compatible server has `/responses`.
-- **`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions.** Their model pages list function calling with
-  both APIs and do not limit tools to Responses. If a tool call is rejected there, set `"api": "responses"`.
+- **`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions.** Their model pages list both APIs and function
+  calling, and nothing on them limits function tools to Responses. The `gpt-6.2-sol` page does point to the
+  Responses API for its built-in tools such as web search. Whether their function tools work on Chat Completions
+  is not confirmed either way, so if a tool call is rejected there, set `"api": "responses"`.
+- **Reasoning survives tool rounds.** Responses are not stored at OpenAI unless `store` is `true`, so for the
+  reasoning families (`o*`, `gpt-5*`, `gpt-6*`) EDDI asks for `include: ["reasoning.encrypted_content"]`, and the
+  encrypted reasoning item goes back with the next request of the tool loop.
 - **The streaming and the non-streaming path pick the same API.** Both go through the same bounded, SSRF-checked
   HTTP client as Chat Completions, and EDDI's retry loop is the only one, since the Responses client has none of
   its own.
@@ -277,7 +282,7 @@ chooses the API:
 
 ```json
 "parameters": {
-  "apiKey": "${eddivault:openai-key}",
+  "apiKey": "${vault:openai-key}",
   "modelName": "gpt-6.1-sol",
   "reasoningEffort": "high",
   "api": "auto"

@@ -235,6 +235,7 @@ class OpenAiResponsesApiRoutingTest {
             assertEquals("flex", body.path("service_tier").asText());
             assertFalse(body.path("parallel_tool_calls").asBoolean(true));
             assertTrue(body.path("store").asBoolean(false));
+            assertFalse(body.has("include"), "stored responses need no encrypted reasoning: " + body);
             assertEquals("s-1", body.path("safety_identifier").asText());
             assertEquals("cache-1", body.path("prompt_cache_key").asText());
             assertEquals("24h", body.path("prompt_cache_retention").asText());
@@ -267,6 +268,32 @@ class OpenAiResponsesApiRoutingTest {
             assertResponsesToolRequest(http);
             assertMappedSettings(http);
             assertTrue(http.body().path("stream").asBoolean(false));
+        }
+
+        @Test
+        @DisplayName("an unstored reasoning model asks for encrypted reasoning, sync and streaming")
+        void encryptedReasoningWhenNotStored() throws Exception {
+            Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-6.1-sol");
+            for (RecordingHttpClient http : List.of(sendSync(p), sendStreaming(p))) {
+                JsonNode include = http.body().path("include");
+                assertEquals(1, include.size(), "include: " + include);
+                assertEquals("reasoning.encrypted_content", include.path(0).asText());
+            }
+        }
+
+        @Test
+        @DisplayName("a non-reasoning model on the Responses API asks for no reasoning")
+        void noEncryptedReasoningForOtherModels() {
+            RecordingHttpClient http = sendSync(params("apiKey", "sk-test", "modelName", "gpt-4o", "api", "responses"));
+            assertFalse(http.body().has("include"), "include sent for gpt-4o: " + http.body());
+        }
+
+        @ParameterizedTest(name = "include for {0}, store={1}")
+        @CsvSource(value = {"gpt-6-astra,,true", "o3-pro,false,true", "gpt-5.5,,true", "gpt-6-astra,true,false", "gpt-4o,,false",
+                "grok-4.7,,false", ",,false"})
+        void includeRule(String model, Boolean store, boolean expected) {
+            assertEquals(expected ? List.of("reasoning.encrypted_content") : null,
+                    OpenAILanguageModelBuilder.reasoningInclude(model, store));
         }
 
         @Test

@@ -129,11 +129,18 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
      * gpt-6.1-sol, gpt-6.1-terra), call them on Chat Completions only with
      * {@code reasoning_effort: none} (gpt-6-luna), or are not served on Chat
      * Completions at all (o1-pro, o3-pro). Dated snapshots match too. gpt-6.2-astra
-     * and gpt-6.2-sol are not here: OpenAI documents no such restriction for them,
-     * and {@code api: responses} moves them should that change.
+     * and gpt-6.2-sol are not here: their pages list both APIs and function
+     * calling, and say nothing that limits function tools to Responses (the
+     * gpt-6.2-sol page points to Responses for its built-in tools). Whether their
+     * function tools work on Chat Completions is not confirmed either way, and
+     * {@code api: responses} moves them.
      */
     static final Pattern RESPONSES_ONLY_TOOL_MODELS = Pattern
             .compile("^(gpt-6-(astra|luna)|gpt-6\\.1-(sol|terra)|o1-pro|o3-pro)(-\\d{4}-\\d{2}-\\d{2})?$");
+
+    /** The OpenAI reasoning families, which return encrypted reasoning items. */
+    private static final Pattern REASONING_MODELS = Pattern.compile("^(o\\d|gpt-5|gpt-6)");
+    static final String INCLUDE_ENCRYPTED_REASONING = "reasoning.encrypted_content";
 
     /** Settings the Responses API has no field for; never sent there. */
     static final List<String> RESPONSES_UNSUPPORTED = List.of(KEY_FREQUENCY_PENALTY, KEY_PRESENCE_PENALTY,
@@ -411,7 +418,26 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
                 .reasoningSummary(s.returnThinking() ? "auto" : null).textVerbosity(s.verbosity()).serviceTier(s.serviceTier())
                 .parallelToolCalls(s.parallelToolCalls()).store(s.store()).strictTools(s.strictTools())
                 .strictJsonSchema(s.strictJsonSchema()).safetyIdentifier(s.safetyIdentifier()).promptCacheKey(s.promptCacheKey())
-                .promptCacheRetention(s.promptCacheRetention()).build();
+                .promptCacheRetention(s.promptCacheRetention()).include(reasoningInclude(s)).build();
+    }
+
+    /**
+     * {@code reasoning.encrypted_content} for a reasoning model whose responses are
+     * not stored ({@code store} is false unless set). Without it the response
+     * carries no reasoning item to send back, so the reasoning behind a tool call
+     * is lost before the next tool round; langchain4j keeps the encrypted item on
+     * the {@code AiMessage} and returns it with the following request.
+     */
+    static List<String> reasoningInclude(String modelName, Boolean store) {
+        if (Boolean.TRUE.equals(store) || modelName == null
+                || !REASONING_MODELS.matcher(modelName.trim().toLowerCase(Locale.ROOT)).find()) {
+            return null;
+        }
+        return List.of(INCLUDE_ENCRYPTED_REASONING);
+    }
+
+    private static List<String> reasoningInclude(Settings s) {
+        return reasoningInclude(s.modelName(), s.store());
     }
 
     /**
