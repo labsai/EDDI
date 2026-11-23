@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.sendout;
 
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
@@ -374,6 +375,23 @@ class SendMailToolTest {
             var ctx = mock(ToolAssemblyContext.class);
             when(ctx.memory()).thenReturn(other);
             assertTrue(new SendMailToolsProvider(support.service).contribute(ctx).specs().isEmpty());
+        }
+
+        @Test
+        @DisplayName("a grant for one send-out agent does not serve another send-out agent of the same integration")
+        void grantIsForOneAgent() {
+            var second = new ChannelTarget();
+            second.setName("clerk-2");
+            second.setType(ChannelTarget.TargetType.AGENT);
+            second.setTargetId("0e0e0e0e0e0e0e0e0e0e0e0e");
+            second.setSendOutTarget(true);
+            var targets = new ArrayList<>(support.configuration.getTargets());
+            targets.add(second);
+            support.configuration.setTargets(targets);
+
+            assertEquals(Need.APPROVAL, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need());
+            assertEquals(Need.REFUSED, support.service.check(grant(), "0e0e0e0e0e0e0e0e0e0e0e0e", args(JANE, "Offer", "Body")).need(),
+                    "the grant names the first clerk");
         }
 
         @Test
