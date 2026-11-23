@@ -221,11 +221,6 @@ class OrgResolutionTest {
         public String rest() {
             return "ok";
         }
-
-        @PlatformPlane("a scheduled job on an org-plane class")
-        public String job() {
-            return "ok";
-        }
     }
 
     private static InvocationContext invocation(String method) throws Exception {
@@ -260,18 +255,6 @@ class OrgResolutionTest {
 
         OrgResolutionException rest = assertThrows(OrgResolutionException.class, () -> interceptor.bind(invocation("rest")));
         assertEquals(OrgResolutionException.CLIENT_MESSAGE, rest.getMessage());
-    }
-
-    @Test
-    void aPlatformPlaneMethodOnAnOrgBoundClassRunsUnbound() throws Exception {
-        OrgResolution resolution = mock(OrgResolution.class);
-        InvocationContext job = invocation("job");
-        when(job.proceed()).thenAnswer(i -> OrgContext.current());
-
-        Object result = new OrgBoundInterceptor(new OrgRequest(resolution)).bind(job);
-
-        assertEquals(Optional.empty(), result);
-        verify(resolution, never()).resolve();
     }
 
     @Test

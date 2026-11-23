@@ -10,6 +10,7 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
 import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
@@ -141,6 +142,10 @@ public class EmailInboundSweeper {
     @Scheduled(every = "${eddi.email.inbound.sweep-interval:5m}", delayed = "60s", identity = "email-inbound-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
+        OrgJobs.run("job:EmailInboundSweeper.sweep", () -> sweepBound());
+    }
+
+    private void sweepBound() {
         Instant now = Instant.now();
         try {
             resolveStranded(now);

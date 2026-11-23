@@ -22,7 +22,6 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.org.OrgBound;
-import ai.labs.eddi.engine.org.PlatformPlane;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
@@ -44,7 +43,6 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -1065,8 +1063,10 @@ public class RestConversationStore implements IRestConversationStore {
         }
     }
 
-    @Scheduled(every = "24h")
-    @PlatformPlane("a cleanup job across all conversations, not a request: binds per item later (plan §7.4)")
+    /**
+     * The ended-conversation retention sweep; {@link ConversationRetentionJobs}
+     * fires it.
+     */
     public void deleteEndedConversationsOlderThanXDays() {
         if (deleteEndedConversationsOnceOlderThanDays == null || deleteEndedConversationsOnceOlderThanDays < MIN_RETENTION_DAYS) {
             log.debugf("Ended-conversation retention sweep disabled (deleteEndedConversationsOnceOlderThanDays < %d)", MIN_RETENTION_DAYS);
@@ -1150,8 +1150,9 @@ public class RestConversationStore implements IRestConversationStore {
         return eligible;
     }
 
-    @Scheduled(every = "24h", delayed = "2m")
-    @PlatformPlane("a cleanup job across all user memories, not a request: binds per item later (plan §7.4)")
+    /**
+     * The user-memory retention sweep; {@link ConversationRetentionJobs} fires it.
+     */
     void cleanupOldUserMemories() {
         if (deleteMemoriesOlderThanDays == null || deleteMemoriesOlderThanDays <= 0) {
             return; // Disabled

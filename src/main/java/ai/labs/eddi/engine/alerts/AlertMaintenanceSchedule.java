@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.alerts;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
@@ -44,6 +45,10 @@ public class AlertMaintenanceSchedule {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:AlertMaintenanceSchedule.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         ensure();
     }
 

@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -278,6 +279,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.poll-interval:15s}", identity = "schedule-poller",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pollDueSchedules() {
+        OrgJobs.run("job:SchedulePollerService.pollDueSchedules", () -> pollDueSchedulesBound());
+    }
+
+    private void pollDueSchedulesBound() {
         if (!schedulingEnabled || stopping) {
             return;
         }
@@ -370,6 +375,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.fire-log-prune-interval:1h}", identity = "schedule-fire-log-prune",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pruneFireLogs() {
+        OrgJobs.run("job:SchedulePollerService.pruneFireLogs", () -> pruneFireLogsBound());
+    }
+
+    private void pruneFireLogsBound() {
         if (!schedulingEnabled || fireLogRetention == null || fireLogRetention.isZero() || fireLogRetention.isNegative()) {
             return;
         }

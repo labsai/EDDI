@@ -16,7 +16,6 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.org.OrgBound;
-import ai.labs.eddi.engine.org.PlatformPlane;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.apicalls.IApiCallsStore;
@@ -49,7 +48,6 @@ import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import ai.labs.eddi.utils.FileUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
-import io.quarkus.scheduler.Scheduled;
 import io.quarkus.security.ForbiddenException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -258,14 +256,12 @@ public class RestExportService extends AbstractBackupService implements IRestExp
     }
 
     /**
-     * The retention sweep on a timer, so an instance that stops exporting still
-     * reclaims what it already wrote. Sweeping only from {@link #exportAgent} meant
-     * the last archives an instance produced sat on disk until the next export —
-     * which on a deployment that exports occasionally is indefinitely.
+     * The retention sweep {@link ExportArchiveRetentionJob} fires on a timer, so an
+     * instance that stops exporting still reclaims what it already wrote. Sweeping
+     * only from {@link #exportAgent} meant the last archives an instance produced
+     * sat on disk until the next export — which on a deployment that exports
+     * occasionally is indefinitely.
      */
-    @Scheduled(every = "${eddi.backup.export.sweep-interval:15m}", delayed = "1m",
-               identity = "backup-export-archive-retention")
-    @PlatformPlane("a retention sweep across all export archives, not a request (plan §8.9)")
     void sweepExpiredArchivesOnSchedule() {
         sweepExpiredArchives();
     }

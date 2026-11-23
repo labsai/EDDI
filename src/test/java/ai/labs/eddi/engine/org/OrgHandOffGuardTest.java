@@ -60,7 +60,7 @@ class OrgHandOffGuardTest {
      * deciding the hand-off needs no org (and then say so in the class instead).
      */
     private static final Set<String> NOT_YET_PROPAGATING = Set.of(
-            "A2AInFlightLimiter", "AgentDeploymentManagement", "AgentTestRunner", "AgentTestService", "AlertDispatcher",
+            "A2AInFlightLimiter", "AgentTestRunner", "AgentTestService", "AlertDispatcher",
             "ApiCallsTask", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader", "BoundedFanOut", "BoundedHostResolver",
             "BoundedLogStore", "CascadingModelExecutor", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
             "ClusterPresence", "ClusterWatcher", "ConversationTitleService", "EmailReplyComposer", "EmailReplySender",

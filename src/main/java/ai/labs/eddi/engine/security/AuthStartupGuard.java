@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.LaunchMode;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -95,6 +96,10 @@ public class AuthStartupGuard {
      */
     void onStart(@Observes
     @Priority(STARTUP_PRIORITY) StartupEvent event) {
+        OrgJobs.run("startup:AuthStartupGuard.onStart", () -> onStartBound(event));
+    }
+
+    private void onStartBound(StartupEvent event) {
         LaunchMode mode = getLaunchMode();
 
         // Runs before the launch-mode branch below: this one matters in every mode
@@ -144,6 +149,10 @@ public class AuthStartupGuard {
      */
     @Scheduled(every = "${eddi.security.unauthenticated-reminder-interval:off}", identity = "auth-unauthenticated-reminder")
     void periodicAuthWarning() {
+        OrgJobs.run("job:AuthStartupGuard.periodicAuthWarning", () -> periodicAuthWarningBound());
+    }
+
+    private void periodicAuthWarningBound() {
         if (!warnMode) {
             return;
         }

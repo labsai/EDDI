@@ -10,6 +10,7 @@ import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -223,6 +224,10 @@ public class SystemMailer {
     }
 
     void logStatus(@Observes StartupEvent event) {
+        OrgJobs.run("startup:SystemMailer.logStatus", () -> logStatusBound(event));
+    }
+
+    private void logStatusBound(StartupEvent event) {
         if (settings != null) {
             LOGGER.infof("System mailer enabled: %s (%s)%s", settings.host() + ":" + settings.port(), settings.tls(),
                     settings.tls() == Tls.NONE ? " — PLAINTEXT, eddi.mail.smtp.allow-plaintext=true" : "");

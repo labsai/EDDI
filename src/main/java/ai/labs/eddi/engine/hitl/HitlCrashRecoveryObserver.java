@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
@@ -155,6 +156,10 @@ public class HitlCrashRecoveryObserver {
     // StartupEvent regardless of whether the payload is read.
     @SuppressWarnings("unused")
     void onStartup(@Observes StartupEvent event) {
+        OrgJobs.run("startup:HitlCrashRecoveryObserver.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         if (!enabled) {
             LOGGER.info("HITL crash recovery disabled via config.");
             return;
@@ -219,6 +224,10 @@ public class HitlCrashRecoveryObserver {
      */
     @Scheduled(every = "${eddi.hitl.pending.sweep-interval:6h}", delayed = "5m", identity = "hitl-pending-retention")
     void sweepExpiredPendingApprovals() {
+        OrgJobs.run("job:HitlCrashRecoveryObserver.sweepExpiredPendingApprovals", () -> sweepExpiredPendingApprovalsBound());
+    }
+
+    private void sweepExpiredPendingApprovalsBound() {
         if (!enabled || pendingMaxAge.isEmpty()) {
             return; // retention disabled — the default
         }

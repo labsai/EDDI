@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import java.util.concurrent.ConcurrentHashMap;
 import io.quarkus.scheduler.Scheduled;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
@@ -240,6 +241,10 @@ public class ChatModelRegistry {
      */
     @Scheduled(every = "60s", delayed = "60s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void expireOldModels() {
+        OrgJobs.run("job:ChatModelRegistry.expireOldModels", () -> expireOldModelsBound());
+    }
+
+    private void expireOldModelsBound() {
         if (clusterConfig == null || !clusterConfig.isNats() || builtAtMillis.isEmpty()) {
             return;
         }
