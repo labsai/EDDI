@@ -536,6 +536,29 @@ public class ChannelTargetRouter {
         return integrationMap.get(typeAndChannel);
     }
 
+    /**
+     * Every indexed integration of {@code channelType} that declares
+     * {@code applicationId}, channel-bound ones included, lowest routing key first.
+     * For an adapter that verifies a request with a key the application's
+     * integrations carry (Discord's public key) before it may route by channel.
+     * Treat the result as routing data: it says nothing about which of them owns
+     * the request.
+     */
+    public List<ChannelIntegrationConfiguration> integrationsDeclaringApplication(String channelType, String applicationId) {
+        refreshIfNeeded();
+        if (applicationId == null || applicationId.isBlank()) {
+            return List.of();
+        }
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        Optional<ChannelTypeDescriptor> descriptor = channelTypes.find(normalizedType);
+        if (descriptor.isEmpty()) {
+            return List.of();
+        }
+        return integrationsOf(normalizedType).stream()
+                .filter(cfg -> descriptor.get().applicationId(cfg.getPlatformConfig()).filter(applicationId::equals).isPresent())
+                .toList();
+    }
+
     /** The distinct indexed integrations of a type, lowest routing key first. */
     private List<ChannelIntegrationConfiguration> integrationsOf(String channelType) {
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
