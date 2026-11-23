@@ -115,13 +115,14 @@ class EmailSenderRolesTest {
     }
 
     @Test
-    @DisplayName("settings of phases that have not shipped are refused, not silently ignored")
-    void unshippedSettings() {
+    @DisplayName("approvalPolicy and sendOut are accepted now that the gate (C4) and send-out (C6) exist; nonsense is refused")
+    void approvalPolicyAndSendOut() {
         var roles = List.of(new SenderRole("exec", List.of("cfo@company.com")));
-        assertTrue(refusal(control(roles, Map.of("exec", new RolePolicy(null, null, "actions", null, null)))).contains("approval gate"));
-        assertTrue(refusal(control(roles, Map.of("exec", new RolePolicy(null, null, null, true, null)))).contains("send-out"));
-        // the values that change nothing are accepted
+        EmailSenderRoles.validate(control(roles, Map.of("exec", new RolePolicy(List.of("support"), null, "actions", true, null))), TARGETS, 50);
         EmailSenderRoles.validate(control(roles, Map.of("exec", new RolePolicy(null, null, "none", false, null))), TARGETS, 50);
+        assertTrue(refusal(control(roles, Map.of("exec", new RolePolicy(null, null, "always", null, null)))).contains("approvalPolicy"));
+        assertTrue(refusal(control(roles, Map.of("anonymous", new RolePolicy(null, null, null, true, null), "exec", policy(null, null, null))))
+                .contains("never causes outgoing mail"));
     }
 
     @Test

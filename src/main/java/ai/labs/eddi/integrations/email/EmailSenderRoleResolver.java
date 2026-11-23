@@ -56,8 +56,37 @@ public final class EmailSenderRoleResolver {
      * @param refusal
      *            non-null when the mail must be refused outright (a role without a
      *            policy: fail closed)
+     * @param approvalPolicy
+     *            the email approval gate the role asks for at least; the stricter
+     *            of this and the target's own applies ({@link #effectivePolicy})
+     * @param sendOut
+     *            whether a mail of this role may have a send-out target mail a
+     *            third party (email plan v3 §10); never for {@code anonymous}
      */
-    public record Resolved(String role, Set<String> targets, Set<String> toolCeiling, int maxTurnsPerSenderPerDay, String refusal) {
+    public record Resolved(String role, Set<String> targets, Set<String> toolCeiling, int maxTurnsPerSenderPerDay, String refusal,
+            ChannelTarget.ApprovalPolicy approvalPolicy, boolean sendOut) {
+
+        public Resolved {
+            approvalPolicy = approvalPolicy == null ? ChannelTarget.ApprovalPolicy.NONE : approvalPolicy;
+        }
+
+        /** A role that asks for no approval of its own and never sends out. */
+        public Resolved(String role, Set<String> targets, Set<String> toolCeiling, int maxTurnsPerSenderPerDay, String refusal) {
+            this(role, targets, toolCeiling, maxTurnsPerSenderPerDay, refusal, ChannelTarget.ApprovalPolicy.NONE, false);
+        }
+
+        /**
+         * The approval policy a mail for {@code target} runs under: the stricter of the
+         * target's and the role's - a role can only narrow. A GROUP target has none
+         * (refused at save for a role that asks for one, and a group turn cannot wait).
+         */
+        public ChannelTarget.ApprovalPolicy effectivePolicy(ChannelTarget target) {
+            if (target == null || target.getType() == ChannelTarget.TargetType.GROUP) {
+                return ChannelTarget.ApprovalPolicy.NONE;
+            }
+            ChannelTarget.ApprovalPolicy own = target.effectiveApprovalPolicy();
+            return approvalPolicy.ordinal() > own.ordinal() ? approvalPolicy : own;
+        }
 
         /** Whether the role lets the mail reach {@code target}. */
         public boolean allowsTarget(ChannelTarget target) {
@@ -119,7 +148,25 @@ public final class EmailSenderRoleResolver {
     private static Resolved narrowed(String role, RolePolicy policy, Set<String> toolCeiling, int integrationCap) {
         Set<String> targets = policy == null ? null : targets(policy.targets());
         int cap = cap(integrationCap, policy == null ? null : policy.maxTurnsPerSenderPerDay());
-        return new Resolved(role, targets, toolCeiling, cap, null);
+        // Never send-out for an unauthenticated mail, whatever is stored (email plan
+        // v3 §9.1: "never outgoing mail").
+        boolean sendOut = policy != null && Boolean.TRUE.equals(policy.sendOut()) && !EmailSenderRoles.ROLE_ANONYMOUS.equals(role);
+        return new Resolved(role, targets, toolCeiling, cap, null, approvalPolicy(policy), sendOut);
+    }
+
+    /**
+     * The role's approval policy; one that cannot be read is the strictest - a
+     * stored document that slipped past validation must not open the gate.
+     */
+    static ChannelTarget.ApprovalPolicy approvalPolicy(RolePolicy policy) {
+        if (policy == null || policy.approvalPolicy() == null) {
+            return ChannelTarget.ApprovalPolicy.NONE;
+        }
+        try {
+            return ChannelTarget.ApprovalPolicy.parse(policy.approvalPolicy());
+        } catch (IllegalArgumentException e) {
+            return ChannelTarget.ApprovalPolicy.EVERY_TURN;
+        }
     }
 
     /** The lower of two caps, where {@code 0} (or absent) means none. */

@@ -100,6 +100,7 @@ public class ChannelTarget {
     private ApprovalPolicy approvalPolicy;
     private List<String> readOnlyTools;
     private String rejectedReply;
+    private Boolean sendOutTarget;
 
     /**
      * {@link #getKind()} of a webhook target whose events are Agent Health business
@@ -319,5 +320,24 @@ public class ChannelTarget {
 
     public void setRejectedReply(String rejectedReply) {
         this.rejectedReply = rejectedReply;
+    }
+
+    /**
+     * Email integrations only: this AGENT target is a send-out target (email plan
+     * v3 §10): its agent gets the {@code sendMail} tool for a mail whose sender's
+     * role allows send-out, when {@code emailControl.sendOut} is enabled.
+     * {@code null} or {@code false}: an ordinary target.
+     */
+    public Boolean getSendOutTarget() {
+        return sendOutTarget;
+    }
+
+    public void setSendOutTarget(Boolean sendOutTarget) {
+        this.sendOutTarget = sendOutTarget;
+    }
+
+    /** Whether {@link #getSendOutTarget()} is {@code true}. */
+    public boolean sendsOut() {
+        return Boolean.TRUE.equals(sendOutTarget);
     }
 }

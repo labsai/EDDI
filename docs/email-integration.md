@@ -1150,8 +1150,116 @@ anonymously with every tool its agent has — and saving one warns `email.anonym
 **Not in this version:** the mail log's state filter and the owner digest's "held" count (the mail log and digest are
 not on this base yet), and held-mail cards in Slack.
 
+## Send-out to third parties
+
+"Please send customer Jane the offer we discussed": an authorised sender asks, a purpose-built agent writes the mail,
+a person approves it, and EDDI sends it — to an address the administrator allowed, and to nobody else. This amends
+the email plan's "no LLM-chosen recipients" rule (v2 §2.3) in exactly three ways: the model never sends to an address
+outside `outboundRecipients` (refused in code before anyone is asked); a send outside `internalDomains` is approved
+by a person **every time**, bound to the exact recipient, subject and body; and only a sender whose role allows
+send-out can cause one.
+
+```json
+"targets": [
+  { "name": "clerk", "type": "AGENT", "targetId": "<mail clerk agent>", "triggers": ["send"], "sendOutTarget": true }
+],
+"emailControl": {
+  "senderRoles":  [{ "role": "staff", "senders": ["*@company.com"] }],
+  "rolePolicies": { "staff": { "sendOut": true } },
+  "internalDomains": ["company.com"],
+  "sendOut": {
+    "enabled": true,
+    "outboundRecipients": ["*@customer-a.com", "jane@partner.example"],
+    "approveExternal": "every",
+    "approveInternal": "new",
+    "maxPerDay": 20,
+    "copyRequester": true,
+    "allowReplies": true,
+    "replyWindow": "P14D"
+  }
+}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `sendOut.enabled` | `false` | Give `sendMail` to a send-out target, for senders whose role has `sendOut: true` |
+| `sendOut.outboundRecipients` | — (required when enabled) | `user@domain`, `*@domain` or `*@*.domain`, at most 500. Nothing outside it is ever mailed |
+| `sendOut.approveExternal` | `every` | Fixed: every send outside `internalDomains` is approved. Any other value is refused at save |
+| `sendOut.approveInternal` | `new` | `every`, `new` (the first send to an address, counted from the ledger and so for `eddi.email.ledger-retention`) or `never` |
+| `sendOut.maxPerDay` | `20` | Sends per integration and UTC day, at most 500 |
+| `sendOut.copyRequester` | `true` | The engine copies the requester — the authenticated sender who asked — in `Cc`. The one exception to `outboundRecipients`: only that address, added by the send path, never by the model |
+| `sendOut.allowReplies` | `true` | The recipient's answer opens a separate conversation (below) |
+| `sendOut.replyWindow` | `P14D` | How long after the send an answer is accepted, at most `P90D` |
+| `internalDomains` | empty | `example.com` or `*.example.com`; with none, every address is external |
+| target `sendOutTarget` | `false` | This AGENT target's agent gets `sendMail`; refused on GROUP targets and other channel types |
+
+Saving refuses send-out without `outboundRecipients`, without a send-out target, and — in this version — on a
+trigger-mode integration: the mail leaves through the integration's SMTP settings, which only conversation mode has.
+
+**The tool.** `sendMail(recipient, subject, body)` takes one plain address (no display name, no list, no `%` or `!`
+source routing), a subject on one line (CR, LF and bidirectional format characters are removed) and a body of at most
+8 KB in UTF-8 — what the approver's preview shows in full, so nobody approves text they cannot see; bidirectional
+overrides in the body are written out (`<U+202E>`) in the preview. Only the send-out target's own agent gets the tool:
+a mail that continues another agent's conversation runs that agent without it. At every check the agent must still be
+a send-out target and the requester's role must still allow send-out; the `default` and `anonymous` roles never may. In code, in this order: send-out still on → one bare address → on
+`outboundRecipients` → not on the suppression list → today's cap not spent → the approval. A call that fails a check
+is refused before an approval is asked for, with a reason for the model that names the rule, never a value.
+
+**The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
+neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
+gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
+the pause pins a SHA-256 over recipient, subject and body. The tool itself refuses to send unless it runs as that
+approved call and what it would send hashes as approved — so a path that never paused cannot send either. The
+approver may edit subject and body, **never the recipient**: an amended call runs only with the approved recipient,
+and every check runs again. An unanswered send expires as a rejection after `eddi.email.approval-gate.expiry`,
+whatever the agent's timeout policy. Each call sends at most once.
+
+**What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
+submitted to both. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
+agent, and names **no conversation**: an answer can never be correlated into the requester's conversation. The mail
+is not S/MIME-signed in this version.
+
+**The recipient's answer** runs in a **separate conversation** and never in the requester's, which holds internal
+context and `sendMail`. A mail is an answer only when its `In-Reply-To` (or, failing that, the last id of its
+`References` that EDDI sent) is a sent `SENDOUT` row of this integration, its authenticated `From` is **exactly** that
+row's recipient, and it arrives within `replyWindow`. That replaces the allowlist check only; loop, blocklist,
+authentication and replay checks still run. Anyone else carrying the Message-ID — the requester answering all
+included — is an ordinary mail. The answer:
+
+- runs as `email-sendout:<integrationId>:<sha256(Message-ID of the sent mail)>` — a reserved identity with **no
+  persistent memory** — in a conversation of the agent that sent the mail, one per send-out thread;
+- has **no tools at all** and never `sendMail`, and **waits for a person before the agent runs** (`everyTurn`): the
+  approver sees the answer, as for any [held mail](#waiting-before-the-agent-runs);
+- is **not mailed back** in this version: the agent's answer to
+  a third party stays in the conversation, where the Manager, the approvals page and MCP show it.
+
+Edit the settings without rewriting the integration:
+
+| Method | Path | Body |
+|---|---|---|
+| `GET` | `/channelstore/channels/{id}/email-send-out` | — answers `{version, sendOut, internalDomains}` (view access) |
+| `PUT` | `/channelstore/channels/{id}/email-send-out` | `{expectedVersion, sendOut, internalDomains, reason}` (edit access); the roles are kept |
+
+The `PUT` is a JSON merge patch: a field left out keeps its stored value (so a partial update never falls back to a
+looser default), and an empty list clears it — `internalDomains` included; `{"enabled": false}` switches send-out
+off. A stale `expectedVersion` answers `409` with the current settings. Every change — here or in a whole-document save —
+is a new version of the integration and one `EMAIL_SEND_OUT_CHANGED` audit entry naming the changed fields and how
+many recipient patterns were added or removed, never a pattern. The MCP tools are `list_email_send_out` and
+`update_email_send_out`. Like every channel write, a conversation an email started can never change them: the path and
+the tool are on the [escalation guard](#a-mail-cannot-change-its-own-rules)'s lists. The Platform Operator can read
+them but not change them.
+
+**Not in this version:** a contact lookup (`contactSource`, plan §10.2), signing, mailing the answer conversation's
+replies, the starter "Mail clerk" configuration, send-out counts in the owner digest, and bounce handling or retries
+for a send (a failed send is reported to the agent as not sent). The daily cap is reserved by writing the send's row
+first and counting it with the day's others: of two sends racing for the last slot at most one goes out.
+
+
 ## Personal data
 
+- **Send-out** rows keep the recipient, the requester, the Message-ID and the outcome — no subject or body; the body
+  stays in the requester's conversation, as the approved tool call. Erasure and export by address reach those rows as
+  recipient and as requester.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or

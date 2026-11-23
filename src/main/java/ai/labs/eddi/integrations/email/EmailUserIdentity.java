@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.engine.security.SendOutGrant;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -53,6 +55,12 @@ public final class EmailUserIdentity {
      */
     public static final String THREAD_PREFIX = "email-thread:";
 
+    /**
+     * Prefix of the user id a send-out recipient's answer runs as (email plan v3
+     * §10.4): one per send-out thread, never the requester's identity.
+     */
+    public static final String SENDOUT_PREFIX = SendOutGrant.RECIPIENT_PREFIX;
+
     private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
 
     private EmailUserIdentity() {
@@ -66,6 +74,19 @@ public final class EmailUserIdentity {
     /** {@code email:<integrationId>}. */
     public static String integration(String integrationId) {
         return PREFIX + integrationId;
+    }
+
+    /**
+     * {@code email-sendout:<integrationId>:<sha256(threadRoot)>}: the identity of
+     * the answers to one send-out, keyed by the Message-ID of the mail EDDI sent.
+     */
+    public static String sendOut(String integrationId, String threadRoot) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(String.valueOf(threadRoot).getBytes(StandardCharsets.UTF_8));
+            return SENDOUT_PREFIX + integrationId + ":" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /** A fresh {@code email-anon:<random>}. */
@@ -118,7 +139,8 @@ public final class EmailUserIdentity {
 
     /** Whether {@code userId} is any email identity, anonymous ones included. */
     public static boolean isEmailIdentity(String userId) {
-        return userId != null && (userId.startsWith(PREFIX) || userId.startsWith(ANONYMOUS_PREFIX) || userId.startsWith(THREAD_PREFIX));
+        return userId != null && (userId.startsWith(PREFIX) || userId.startsWith(ANONYMOUS_PREFIX) || userId.startsWith(THREAD_PREFIX)
+                || userId.startsWith(SENDOUT_PREFIX));
     }
 
     private static String sha256(String value) {

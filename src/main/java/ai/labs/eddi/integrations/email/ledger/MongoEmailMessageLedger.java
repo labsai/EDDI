@@ -100,6 +100,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     static final String F_REVIEW = "review";
     /** Inbound rows held for review: when they were held. */
     static final String F_HELD_AT = "heldAt";
+    /** SENDOUT rows: the authenticated sender who asked for the send. */
+    static final String F_REQUESTER = "requester";
 
     private static final Logger LOGGER = Logger.getLogger(MongoEmailMessageLedger.class);
 
@@ -120,7 +122,9 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
             // Held mail (v3 phase C3): the held queue and the daily caps, by hold time
             new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_STATE), Indexes.ascending(F_CREATED)),
                     "idx_email_ledger_held"),
-            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_HELD_AT)), "idx_email_ledger_held_at", true));
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_HELD_AT)), "idx_email_ledger_held_at", true),
+            // Send-out (v3 phase C6): rows found by their requester for export and erasure
+            new LateIndex(Indexes.ascending(F_REQUESTER), "idx_email_ledger_requester", true));
 
     /**
      * @param sparse
@@ -589,6 +593,13 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasSentOut(String integrationId, String recipient) {
+        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_KIND, Kind.SENDOUT.name()),
+                Filters.eq(F_DIRECTION, Direction.OUT.name()), Filters.eq(F_STATE, State.SENT.name()), Filters.eq(F_RECIPIENT, recipient)))
+                .first() != null;
+    }
+
+    @Override
     public long countByConversationSince(String conversationId, Kind kind, Instant since) {
         return rows.countDocuments(Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(F_KIND, kind.name()),
                 Filters.gte(F_CREATED, Date.from(since)), Filters.ne(F_STATE, State.SUPPRESSED.name())));
@@ -606,7 +617,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public List<LedgerEntry> findByRecipient(String recipient) {
         List<LedgerEntry> result = new ArrayList<>();
-        for (Document document : rows.find(Filters.eq(F_RECIPIENT, recipient))) {
+        for (Document document : rows.find(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient)))) {
             result.add(toEntry(document));
         }
         return result;
@@ -615,14 +626,15 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public long deleteByRecipient(String recipient) {
         List<String> rowIds = new ArrayList<>();
-        for (Document document : rows.find(Filters.eq(F_RECIPIENT, recipient)).projection(new Document(F_ID, 1))) {
+        for (Document document : rows.find(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient)))
+                .projection(new Document(F_ID, 1))) {
             rowIds.add(document.getString(F_ID));
         }
         if (!rowIds.isEmpty()) {
             recipients.deleteMany(Filters.in(R_ROW, rowIds));
         }
         recipients.deleteMany(Filters.eq(R_ADDRESS, recipient));
-        return rows.deleteMany(Filters.eq(F_RECIPIENT, recipient)).getDeletedCount();
+        return rows.deleteMany(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient))).getDeletedCount();
     }
 
     @Override
@@ -698,7 +710,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 .append(F_THREAD, entry.threadKey())
                 .append(F_APPROVAL, IEmailMessageLedger.cap(entry.approvalState(), MAX_APPROVAL_STATE)).append(F_CONTENT_HASH, entry.contentHash())
                 .append(F_SIGNED, entry.signed()).append(F_AUTH_VERDICT, IEmailMessageLedger.cap(entry.authVerdict(), MAX_AUTH_VERDICT))
-                .append(F_REVIEW, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW)).append(F_HELD_AT, date(entry.heldAt()));
+                .append(F_REVIEW, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW)).append(F_HELD_AT, date(entry.heldAt()))
+                .append(F_REQUESTER, entry.requester());
     }
 
     static LedgerEntry toEntry(Document document) {
@@ -710,7 +723,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 document.getString(F_CLAIM), document.getString(F_PROVIDER), document.getString(F_ERROR), instant(document.getDate(F_CREATED)),
                 instant(document.getDate(F_UPDATED)), instant(document.getDate(F_EXPIRES)), document.getString(F_THREAD),
                 document.getString(F_APPROVAL), document.getString(F_CONTENT_HASH), document.getBoolean(F_SIGNED), document.getString(F_AUTH_VERDICT),
-                document.getString(F_REVIEW), instant(document.getDate(F_HELD_AT)));
+                document.getString(F_REVIEW), instant(document.getDate(F_HELD_AT)), document.getString(F_REQUESTER));
     }
 
     private static Date date(Instant instant) {

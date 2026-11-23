@@ -45,7 +45,8 @@ interface EmailMessageLedgerContract {
     /** Every field a row may store — and no body, subject or MIME. */
     Set<String> ALLOWED_FIELDS = Set.of("id", "integrationid", "kind", "direction", "messageid", "conversationid", "sourceref",
             "idempotencykey", "recipient", "state", "attempts", "nextattemptat", "claimtoken", "providerid", "lasterror", "createdat",
-            "updatedat", "expiresat", "threadkey", "approvalstate", "contenthash", "signed", "authverdict", "review", "reviewstate", "heldat");
+            "updatedat", "expiresat", "threadkey", "approvalstate", "contenthash", "signed", "authverdict", "review", "reviewstate", "heldat",
+            "requester");
 
     IEmailMessageLedger ledger();
 
@@ -939,5 +940,27 @@ interface EmailMessageLedgerContract {
         assertTrue(ledger().transitionReview(held.id(), State.HELD, State.RECEIVED, "released:runOnce:not_allowlisted", null, null, NOW,
                 "review_released", NOW));
         assertEquals(List.of(held.id()), ledger().findDueResubmissions("int-1", NOW, 10).stream().map(LedgerEntry::id).toList());
+    }
+
+    @Test
+    @DisplayName("send-out row: the requester is stored, found and erased like the recipient; sent-to and the daily count")
+    default void sendOutRow() {
+        LedgerEntry pending = new LedgerEntry(UUID.randomUUID().toString(), "int-1", Kind.SENDOUT, Direction.OUT, "<so-1@eddi.example>", null,
+                "sendout:conv-r:call-1", "sendout:conv-r:call-1", "jane@customer.com", State.PENDING, 1, NOW, "claim-1", null, null, NOW, NOW,
+                NOW.plus(Duration.ofDays(30)), "sendout").withRequester("staff@company.com");
+        assertTrue(ledger().insertIfAbsent(pending));
+        assertEquals("staff@company.com", ledger().findById(pending.id()).orElseThrow().requester(), "the requester survives the store");
+        assertFalse(ledger().hasSentOut("int-1", "jane@customer.com"), "not sent yet");
+        assertEquals(1, ledger().countByThreadSince("int-1", "sendout", Kind.SENDOUT, NOW.minusSeconds(1)), "counted for the daily cap");
+
+        assertTrue(ledger().complete(pending.id(), "claim-1", State.SENT, "250 OK", null, NOW));
+        assertTrue(ledger().hasSentOut("int-1", "jane@customer.com"));
+        assertFalse(ledger().hasSentOut("int-2", "jane@customer.com"), "per integration");
+        assertEquals("staff@company.com", ledger().findById(pending.id()).orElseThrow().requester(), "a completion keeps the requester");
+
+        assertEquals(List.of(pending.id()), ledger().findByRecipient("staff@company.com").stream().map(LedgerEntry::id).toList(),
+                "the requester's export finds the row");
+        assertEquals(1, ledger().deleteByRecipient("staff@company.com"), "the requester's erasure removes it");
+        assertTrue(ledger().findById(pending.id()).isEmpty());
     }
 }

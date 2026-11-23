@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.channels.model.ObserveConfig;
@@ -640,6 +641,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             validateUniqueName(channelConfiguration, id);
             EmailSenderLists.Change senders = null;
             List<String> roleChanges = List.of();
+            List<String> sendOutChanges = List.of();
             if (isEmail(channelConfiguration)) {
                 // Targets the stored version already had are not inspected for guarded
                 // tools again: an edit that changes no target stays possible. Only when
@@ -668,6 +670,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     throw new BadRequestException(ROLES_DROPPED);
                 }
                 roleChanges = EmailSenderRoles.diff(storedControl, channelConfiguration.getEmailControl());
+                sendOutChanges = EmailSendOut.diff(storedControl, channelConfiguration.getEmailControl());
             }
             Response response = restVersionInfo.update(id, baseVersion, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
@@ -675,6 +678,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (!roleChanges.isEmpty() && answered.getStatus() < 300) {
                 var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
                 emailSupport().auditSenderRolesChange(id, baseVersion, saved == null ? null : saved.getVersion(), roleChanges, reason);
+            }
+            if (!sendOutChanges.isEmpty() && answered.getStatus() < 300) {
+                var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
+                emailSupport().auditSendOutChange(id, baseVersion, saved == null ? null : saved.getVersion(), sendOutChanges, reason);
             }
             if (senders == null || !senders.changed() || answered.getStatus() >= 300) {
                 return answered;
@@ -1169,18 +1176,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (request.expectedVersion() != version) {
                 return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(viewOf(version, before)).build();
             }
-            // Only the roles are replaced; the rest of emailControl (S/MIME) stays as
-            // stored.
-            EmailControl requested = new EmailControl(before == null ? null : before.getSmime(), before == null ? null : before.getOnRefused(),
-                    before == null ? null : before.getReview(), before == null ? null : before.getReplyReview(),
-                    before == null ? null : before.getInternalDomains(), request.senderRoles(), request.rolePolicies());
-            EmailControl normalised;
-            try {
-                normalised = EmailSenderRoles.validate(requested, current.getTargets(),
-                        EmailChannelSettings.from(current.getPlatformConfig()).maxTurnsPerSenderPerDay());
-            } catch (IllegalArgumentException e) {
-                throw new BadRequestException(e.getMessage());
-            }
+            // The send-out settings are kept as stored: this edit is the roles only.
+            EmailControl requested = (before == null ? new EmailControl() : before)
+                    .withRolesOf(new EmailControl(request.senderRoles(), request.rolePolicies()));
+            EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
             List<String> changes = EmailSenderRoles.diff(before, normalised);
             if (changes.isEmpty()) {
                 return Response.ok(new EmailSenderRoles.UpdateResult(version, version, false, viewOf(version, before).senderRoles(),
@@ -1214,6 +1213,73 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             EmailSenderRoles.View after = viewOf(newVersion, normalised);
             var result = new EmailSenderRoles.UpdateResult(version, newVersion, true, after.senderRoles(), after.rolePolicies(), changes,
                     warnings);
+            Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
+            if (saved.getLocation() != null) {
+                answer.location(saved.getLocation());
+            }
+            if (!warnings.isEmpty()) {
+                answer.header(WARNINGS_HEADER, String.join(",", warnings));
+            }
+            return answer.build();
+        }
+    }
+
+    @Override
+    public EmailSendOut.View readEmailSendOut(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+        return sendOutViewOf(version, current.getEmailControl());
+    }
+
+    private static EmailSendOut.View sendOutViewOf(Integer version, EmailControl control) {
+        return new EmailSendOut.View(version, control == null ? null : control.getSendOut(),
+                control == null || control.getInternalDomains() == null ? List.of() : control.getInternalDomains());
+    }
+
+    /**
+     * Replaces the send-out settings and the internal domains (email plan v3
+     * §10.2), keeping the sender roles. As for the roles, the read, the version
+     * check and the write are one step under {@link #uniquenessLock}, and the write
+     * is the ordinary save with its validation and audit entry.
+     */
+    @Override
+    public Response updateEmailSendOut(String id, EmailSendOut.UpdateRequest request) {
+        if (request == null || request.expectedVersion() == null) {
+            throw new BadRequestException("The body must name the version it was read from: {\"expectedVersion\": <n>, ...}.");
+        }
+        restVersionInfo.requireEditAccess(id);
+        synchronized (uniquenessLock) {
+            int version = currentVersion(id);
+            ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+            EmailControl before = current.getEmailControl();
+            if (request.expectedVersion() != version) {
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(sendOutViewOf(version, before))
+                        .build();
+            }
+            EmailControl requested = (before == null ? new EmailControl() : before).withSendOut(request.sendOut(), request.internalDomains());
+            EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
+            List<String> changes = EmailSendOut.diff(before, normalised);
+            if (changes.isEmpty()) {
+                EmailSendOut.View unchanged = sendOutViewOf(version, before);
+                return Response.ok(new EmailSendOut.UpdateResult(version, version, false, unchanged.sendOut(), unchanged.internalDomains(),
+                        List.of(), List.of())).type(MediaType.APPLICATION_JSON).build();
+            }
+            current.setEmailControl(normalised);
+            Response saved = saveChannel(id, version, current, null, EmailSenderLists.cleanReason(request.reason()), null, false);
+            var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
+            Integer newVersion = location == null ? null : location.getVersion();
+            List<String> warnings = new ArrayList<>();
+            String header = saved.getHeaderString(WARNINGS_HEADER);
+            if (header != null && !header.isBlank()) {
+                for (String code : header.split(",")) {
+                    if (!code.isBlank() && !warnings.contains(code.trim())) {
+                        warnings.add(code.trim());
+                    }
+                }
+            }
+            EmailSendOut.View after = sendOutViewOf(newVersion, normalised);
+            var result = new EmailSendOut.UpdateResult(version, newVersion, true, after.sendOut(), after.internalDomains(), changes, warnings);
             Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
             if (saved.getLocation() != null) {
                 answer.location(saved.getLocation());
@@ -1456,6 +1522,54 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
+    /**
+     * Checks and normalises a whole {@code emailControl}: the sender roles (which
+     * only narrow) and the send-out settings, each kept when the other is edited.
+     *
+     * @return the normalised control, or {@code null} when it holds nothing
+     * @throws BadRequestException
+     *             with every problem
+     */
+    static EmailControl validateEmailControl(EmailControl control, List<ChannelTarget> targets, Map<String, String> platformConfig) {
+        if (control == null) {
+            return null;
+        }
+        EmailChannelSettings settings = EmailChannelSettings.from(platformConfig);
+        EmailControl roles;
+        try {
+            roles = EmailSenderRoles.validate(control, targets, settings.maxTurnsPerSenderPerDay());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(e.getMessage());
+        }
+        if (roles == null) {
+            return null;
+        }
+        List<String> errors = new ArrayList<>();
+        EmailControl merged = EmailSendOut.validate(roles, targets, settings.replies(), errors);
+        if (!errors.isEmpty()) {
+            throw new BadRequestException(String.join(" ", errors));
+        }
+        return merged.isEmpty() ? null : merged;
+    }
+
+    /**
+     * {@code sendOutTarget} (email plan v3 §10): email integrations only, AGENT
+     * targets only — a group's members run their own tools, so the grant could not
+     * follow.
+     */
+    static void validateSendOutTarget(ChannelTarget target, boolean email) {
+        if (target.getSendOutTarget() == null) {
+            return;
+        }
+        if (!email) {
+            throw new BadRequestException("Target '" + target.getName() + "': sendOutTarget is only supported for email integrations.");
+        }
+        if (target.sendsOut() && target.getType() == ChannelTarget.TargetType.GROUP) {
+            throw new BadRequestException("Target '" + target.getName() + "': sendOutTarget is not supported for GROUP targets; make the "
+                    + "agent that sends the mail the target.");
+        }
+    }
+
     void validateConfiguration(ChannelIntegrationConfiguration config) {
         // A document read through the redacted view must not be stored with the
         // marker in place of the credential — see RedactionMarkerGuard.
@@ -1530,12 +1644,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // The typed email settings (email plan v3 §4): sender roles, which only narrow.
         // (Refused on any other type above.)
         if (config.getEmailControl() != null) {
-            try {
-                config.setEmailControl(EmailSenderRoles.validate(config.getEmailControl(), targets,
-                        EmailChannelSettings.from(config.getPlatformConfig()).maxTurnsPerSenderPerDay()));
-            } catch (IllegalArgumentException e) {
-                throw new BadRequestException(e.getMessage());
-            }
+            config.setEmailControl(validateEmailControl(config.getEmailControl(), targets, config.getPlatformConfig()));
         }
 
         // Default target must reference an existing target
@@ -1575,6 +1684,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             validateEmailApprovalFields(target, email);
             validateReplyReviewTarget(target, config, email);
+            validateSendOutTarget(target, email);
             if (!descriptor.supportsObserveMode() && target.isObserveMode()) {
                 // An observer watches chat traffic it was not addressed in. A mailbox or
                 // a webhook has no such traffic — every mail and event is addressed to

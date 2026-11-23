@@ -52,6 +52,9 @@ import java.util.Objects;
  * is, {@link #getRolePolicies()} what a role may reach. A role can only
  * <em>narrow</em> what the integration and its targets already allow; see
  * {@link EmailSenderRoles}.
+ * <p>
+ * <b>Send-out</b> (phase C6): {@link #getSendOut()} and
+ * {@link #getInternalDomains()}; see {@link EmailSendOut}.
  *
  * @since 6.7.0
  */
@@ -65,6 +68,7 @@ public class EmailControl {
     private Review review;
     private List<SenderRole> senderRoles;
     private Map<String, RolePolicy> rolePolicies;
+    private SendOut sendOut;
 
     public EmailControl() {
     }
@@ -100,6 +104,48 @@ public class EmailControl {
         this.internalDomains = internalDomains;
         this.senderRoles = senderRoles;
         this.rolePolicies = rolePolicies;
+    }
+
+    /**
+     * A copy of this control with the roles and policies of {@code roles} (which
+     * may be {@code null}: none), every other setting kept — so an edit of the
+     * roles never drops the send-out settings, nor the other way round.
+     */
+    public EmailControl withRolesOf(EmailControl roles) {
+        EmailControl copy = copy();
+        copy.senderRoles = roles == null ? null : roles.copy().senderRoles;
+        copy.rolePolicies = roles == null ? null : roles.copy().rolePolicies;
+        return copy;
+    }
+
+    /**
+     * A copy of this control with the send-out settings and the internal domains
+     * given (either may be {@code null}), every other setting kept.
+     */
+    public EmailControl withSendOut(SendOut sendOut, List<String> internalDomains) {
+        EmailControl copy = copy();
+        copy.sendOut = sendOut;
+        copy.internalDomains = internalDomains == null ? null : new ArrayList<>(internalDomains);
+        return copy;
+    }
+
+    /**
+     * Send-out to third parties (email plan v3 §10): which addresses a send-out
+     * agent may mail, and how each send is approved. {@code null}: off.
+     */
+    public SendOut getSendOut() {
+        return sendOut;
+    }
+
+    public void setSendOut(SendOut sendOut) {
+        this.sendOut = sendOut;
+    }
+
+    /** Whether nothing is set at all. */
+    @JsonIgnore
+    public boolean isEmpty() {
+        return !isActive() && sendOut == null && smime == null && onRefused == null && review == null && replyReview == null
+                && (internalDomains == null || internalDomains.isEmpty());
     }
 
     /**
@@ -160,7 +206,7 @@ public class EmailControl {
 
     /** A deep copy: changing the copy never changes this object. */
     public EmailControl copy() {
-        return new EmailControl(smime == null ? null : new Smime(smime.getSign(), smime.getConnection()),
+        EmailControl copy = new EmailControl(smime == null ? null : new Smime(smime.getSign(), smime.getConnection()),
                 onRefused == null ? null : new OnRefused(onRefused.getNotAllowlisted(), onRefused.getUnauthenticated(), onRefused.getNotAddressed()),
                 review == null
                         ? null
@@ -168,6 +214,8 @@ public class EmailControl {
                                 review.getReviewers() == null ? null : new ArrayList<>(review.getReviewers())),
                 replyReview, internalDomains == null ? null : new ArrayList<>(internalDomains),
                 copyRoles(senderRoles), copyPolicies(rolePolicies));
+        copy.sendOut = sendOut;
+        return copy;
     }
 
     private static List<SenderRole> copyRoles(List<SenderRole> roles) {
@@ -199,12 +247,13 @@ public class EmailControl {
     public boolean equals(Object o) {
         return o instanceof EmailControl other && Objects.equals(smime, other.smime) && Objects.equals(onRefused, other.onRefused)
                 && Objects.equals(review, other.review) && replyReview == other.replyReview && Objects.equals(internalDomains, other.internalDomains)
-                && Objects.equals(senderRoles, other.senderRoles) && Objects.equals(rolePolicies, other.rolePolicies);
+                && Objects.equals(senderRoles, other.senderRoles) && Objects.equals(rolePolicies, other.rolePolicies)
+                && Objects.equals(sendOut, other.sendOut);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(smime, onRefused, review, replyReview, internalDomains, senderRoles, rolePolicies);
+        return Objects.hash(smime, onRefused, review, replyReview, internalDomains, senderRoles, rolePolicies, sendOut);
     }
 
     /**
@@ -690,8 +739,8 @@ public class EmailControl {
      *            ({@code ChannelTarget#approvalPolicy}); only {@code none} is
      *            accepted here
      * @param sendOut
-     *            reserved for send-out (phase C6); only {@code false} is accepted
-     *            until it ships
+     *            whether a mail of this role may have a send-out target mail a
+     *            third party (phase C6); absent or {@code false}: never
      * @param maxTurnsPerSenderPerDay
      *            at most the integration's {@code maxTurnsPerSenderPerDay}; absent
      *            or {@code 0} inherits it
@@ -699,5 +748,36 @@ public class EmailControl {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record RolePolicy(List<String> targets, List<String> tools, String approvalPolicy, Boolean sendOut,
             Integer maxTurnsPerSenderPerDay) {
+    }
+
+    /**
+     * Send-out to third parties (email plan v3 §10.2). Every field but
+     * {@code outboundRecipients} has a default; see {@link EmailSendOut}.
+     *
+     * @param enabled
+     *            assemble {@code sendMail} for send-out targets, for senders whose
+     *            role allows it; absent: {@code false}
+     * @param outboundRecipients
+     *            the only addresses a send may go to: {@code user@domain},
+     *            {@code *@domain}, {@code *@*.domain}; required when enabled
+     * @param approveExternal
+     *            fixed at {@code every}: each send outside {@code internalDomains}
+     *            is approved
+     * @param approveInternal
+     *            {@code every}, {@code new} (the default: the first send to an
+     *            address) or {@code never}
+     * @param maxPerDay
+     *            sends per integration and UTC day; absent: 20
+     * @param copyRequester
+     *            the engine copies the requester (Cc); absent: {@code true}
+     * @param allowReplies
+     *            the recipient's answer opens a separate conversation; absent:
+     *            {@code true}
+     * @param replyWindow
+     *            ISO-8601 duration answers are accepted for; absent: {@code P14D}
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SendOut(Boolean enabled, List<String> outboundRecipients, String approveExternal, String approveInternal, Integer maxPerDay,
+            Boolean copyRequester, Boolean allowReplies, String replyWindow) {
     }
 }
