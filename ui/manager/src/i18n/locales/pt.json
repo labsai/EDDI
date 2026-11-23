@@ -5980,5 +5980,31 @@
     "approved": "Alteração aprovada e aplicada",
     "rejected": "Alteração rejeitada; nada foi aplicado",
     "approveBlockedDirty": "Guarde primeiro as suas alterações à quota ou recarregue a página para as descartar: guardá-las depois de uma aprovação substituiria a quota aprovada."
+  },
+  "discordChannel": {
+    "setupTitle": "Configuração do Discord",
+    "applicationId": "ID da aplicação",
+    "applicationIdHint": "Obrigatório. Developer Portal → General Information → Application ID.",
+    "publicKey": "Chave pública",
+    "publicKeyHint": "Obrigatória. Developer Portal → General Information → Public Key (64 caracteres hexadecimais). É pública; o EDDI verifica cada pedido com ela.",
+    "connection": "Conexão",
+    "connectionHint": "Obrigatória. Uma conexão estática SERVICE que envia 'Authorization: Bot ${vault:…}' com o token do bot e pode chegar a https://discord.com. Ao guardar, o EDDI pergunta ao Discord a que aplicação pertence o token.",
+    "allowedGuildIds": "IDs de servidores permitidos",
+    "allowedGuildIdsHint": "Obrigatório, separados por vírgulas. Comandos de qualquer outro servidor são recusados.",
+    "channelId": "ID do canal de texto",
+    "channelIdHint": "Obrigatório. O canal de texto em que esta integração responde; responde nos tópicos que abre lá.",
+    "commandName": "Comando de barra",
+    "commandNameHint": "Opcional, em minúsculas, 1 a 32 caracteres. Padrão: eddi.",
+    "interactionsUrl": "URL do endpoint de interações",
+    "interactionsUrlHint": "Cole-a em Developer Portal → General Information → Interactions Endpoint URL. Uma URL por aplicação; o Discord verifica-a com um PING assinado.",
+    "eventsUrl": "URL de eventos de webhook (opcional)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Subscreva Application Authorized para ser avisado quando o bot for adicionado a um servidor fora da lista permitida.",
+    "install": "Instalar o bot",
+    "installLink": "Abrir a ligação de instalação",
+    "installHint": "Instala a aplicação num servidor com os scopes bot e applications.commands e as permissões de tópico necessárias. Desative User Install no Developer Portal: comandos instalados por utilizadores são recusados.",
+    "registerHint": "Registe o comando de barra em cada servidor permitido depois de guardar, e novamente quando o nome do comando ou a lista de servidores mudar.",
+    "register": "Registar comando de barra",
+    "registered": "Comando de barra registado",
+    "registerPartial": "O registo falhou em {{failed}} de {{total}} servidores"
   }
 }

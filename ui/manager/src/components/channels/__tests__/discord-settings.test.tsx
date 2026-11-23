@@ -1,0 +1,146 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "@eddi/app-kit/test/mocks/server";
+import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
+import { CreateChannelDialog } from "@/components/channels/create-channel-dialog";
+import { DiscordSetup } from "@/components/channels/discord-settings";
+import { discordConfigProblems, discordInstallUrl, DISCORD_BOT_PERMISSIONS } from "@/lib/discord-channel";
+import { platformConfigForType } from "@/lib/channel-platform-config";
+
+const toastMock = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn() }));
+vi.mock("sonner", () => ({ toast: toastMock }));
+
+const APP = "111222333444555666";
+const GUILD = "123456789012345678";
+const CHANNEL = "987654321098765432";
+const KEY = "ab".repeat(32);
+
+const valid = (): Record<string, string> => ({
+  applicationId: APP,
+  publicKey: KEY,
+  connection: "discord-bot",
+  allowedGuildIds: GUILD,
+  channelId: CHANNEL,
+});
+
+describe("discordConfigProblems", () => {
+  it("accepts a complete configuration", () => {
+    expect(discordConfigProblems(valid())).toEqual([]);
+  });
+
+  it("requires allowedGuildIds and fails closed on a malformed list", () => {
+    expect(discordConfigProblems({ ...valid(), allowedGuildIds: "" })).toContain("allowedGuildIds");
+    expect(discordConfigProblems({ ...valid(), allowedGuildIds: `${GUILD},x` })).toContain("allowedGuildIds");
+    expect(discordConfigProblems({ ...valid(), allowedGuildIds: `${GUILD}, 223456789012345678` })).toEqual([]);
+  });
+
+  it("checks every id, the key and the command name", () => {
+    expect(discordConfigProblems({ ...valid(), applicationId: "123" })).toContain("applicationId");
+    expect(discordConfigProblems({ ...valid(), publicKey: "ab" })).toContain("publicKey");
+    expect(discordConfigProblems({ ...valid(), channelId: "" })).toContain("channelId");
+    expect(discordConfigProblems({ ...valid(), connection: " " })).toContain("connection");
+    expect(discordConfigProblems({ ...valid(), commandName: "Eddi" })).toContain("commandName");
+    expect(discordConfigProblems({ ...valid(), commandName: "ask-bot" })).toEqual([]);
+  });
+});
+
+describe("discordInstallUrl", () => {
+  it("asks for the bot and applications.commands scopes and the thread permissions, as a guild install", () => {
+    expect(DISCORD_BOT_PERMISSIONS).toBe("309237713920");
+    const url = new URL(discordInstallUrl(APP));
+    expect(url.origin).toBe("https://discord.com");
+    expect(url.searchParams.get("client_id")).toBe(APP);
+    expect(url.searchParams.get("scope")).toBe("bot applications.commands");
+    expect(url.searchParams.get("permissions")).toBe("309237713920");
+    expect(url.searchParams.get("integration_type")).toBe("0");
+  });
+});
+
+describe("platformConfigForType — discord", () => {
+  it("keeps the Discord keys and drops Slack credentials when switching type", () => {
+    const next = platformConfigForType("discord", "slack", { channelId: "C1", botToken: "${vault:x}", signingSecret: "${vault:y}" });
+    expect(next).toEqual({});
+  });
+});
+
+describe("CreateChannelDialog — discord", () => {
+  beforeEach(() => {
+    toastMock.error.mockClear();
+  });
+
+  it("creates a discord integration with ids only", async () => {
+    let body: Record<string, unknown> | undefined;
+    server.use(
+      http.post("*/channelstore/channels", async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return new HttpResponse(null, { status: 201, headers: { Location: "/channelstore/channels/dc1?version=1" } });
+      }),
+    );
+    const user = userEvent.setup();
+    const onCreated = vi.fn();
+    renderWithProviders(<CreateChannelDialog open onOpenChange={vi.fn()} onCreated={onCreated} />);
+
+    await user.type(screen.getByTestId("create-channel-name"), "Dev community");
+    await user.selectOptions(screen.getByTestId("create-channel-type"), "discord");
+    await user.click(screen.getByTestId("create-channel-next"));
+
+    expect(screen.getByTestId("create-channel-next")).toBeDisabled();
+    await user.type(screen.getByTestId("discord-applicationId"), APP);
+    await user.type(screen.getByTestId("discord-publicKey"), KEY);
+    await user.type(screen.getByTestId("discord-connection"), "discord-bot");
+    await user.type(screen.getByTestId("discord-channelId"), CHANNEL);
+    expect(screen.getByTestId("create-channel-next")).toBeDisabled();
+    await user.type(screen.getByTestId("discord-allowedGuildIds"), GUILD);
+    await user.click(screen.getByTestId("create-channel-next"));
+
+    await user.type(screen.getByTestId("create-target-agent"), "agent1");
+    await user.click(screen.getByTestId("create-channel-submit"));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("dc1"));
+    expect(body?.channelType).toBe("discord");
+    expect(body?.platformConfig).toEqual(valid());
+  });
+});
+
+describe("DiscordSetup", () => {
+  beforeEach(() => {
+    toastMock.error.mockClear();
+    toastMock.success.mockClear();
+  });
+
+  it("shows both endpoint URLs and the install link for the application", () => {
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty={false} />);
+    expect(screen.getByTestId("discord-interactions-url")).toHaveTextContent(`/integrations/discord/interactions/${APP}`);
+    expect(screen.getByTestId("discord-events-url")).toHaveTextContent(`/integrations/discord/events/${APP}`);
+    expect(screen.getByTestId("discord-install-link")).toHaveAttribute("href", discordInstallUrl(APP));
+  });
+
+  it("registers the command and lists the result per server", async () => {
+    let called = "";
+    server.use(
+      http.post("*/channelstore/discord/:id/commands", ({ params }) => {
+        called = String(params.id);
+        return HttpResponse.json({
+          commandName: "eddi",
+          guilds: [
+            { guildId: GUILD, status: 201, commandId: "9", error: null },
+            { guildId: "223456789012345678", status: 403, commandId: null, error: "Missing access" },
+          ],
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty={false} />);
+    await user.click(screen.getByTestId("discord-register-commands"));
+    await waitFor(() => expect(screen.getByTestId("discord-register-result")).toBeInTheDocument());
+    expect(called).toBe("dc1");
+    expect(screen.getByTestId("discord-register-223456789012345678")).toHaveTextContent("Missing access");
+    expect(toastMock.error).toHaveBeenCalled();
+  });
+
+  it("cannot register while there are unsaved edits", () => {
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty />);
+    expect(screen.getByTestId("discord-register-commands")).toBeDisabled();
+  });
+});

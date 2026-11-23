@@ -2168,7 +2168,7 @@ your tool schemas do not cover it, not as a routine first step:
   AWAITING_HUMAN conversation; ending or cancelling the conversation withdraws
   the next turn. Metrics: eddi_continuation_{scheduled,run,refused}_total.
   The "long-jobs" docs page explains it.
-- Channel integrations: channelType "slack", "webhook" or "email". A webhook
+- Channel integrations: channelType "slack", "webhook", "email" or "discord". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -2283,6 +2283,32 @@ your tool schemas do not cover it, not as a routine first step:
   to call a platform "webhook" channel, and answer through httpcalls against the
   helpdesk API with a connection. Admins set it up on the Channels page; point
   them there and to the "email-integration" page.
+- Discord channel (channelType "discord"): a Discord application over HTTP interactions.
+  Users type the slash command (platformConfig.commandName, default "eddi", one required
+  "message" option) in the bound text channel; the platform defers within 3 seconds, starts a
+  thread, and answers there with the bot token. Running the command again inside that thread
+  continues the same conversation (users are "discord:<userId>"). platformConfig holds ids only:
+  applicationId, publicKey (the 64-hex key Discord shows; public), connection, allowedGuildIds
+  (REQUIRED, comma-separated; any other server gets a private refusal), channelId (REQUIRED, a
+  text channel; forum, media, announcement and voice channels are refused), commandName, mode
+  "interactions" ("gateway" is not available). The connection must be SERVICE STATIC with
+  'Authorization: Bot \${vault:...}' and baseUrlAllowlist https://discord.com; saving asks
+  Discord which application the token belongs to and refuses a mismatched application id or
+  public key, and a channel outside the allowed servers. Developer Portal: Interactions Endpoint
+  URL POST /integrations/discord/interactions/<applicationId> (a bad signature gets 401),
+  optional Webhook Events URL /integrations/discord/events/<applicationId>. The bot needs the
+  bot and applications.commands scopes and Create Public Threads plus Send Messages in Threads;
+  without them it answers in the channel and says so. User installs are refused. After saving,
+  the slash command must be registered: POST /channelstore/discord/<id>/commands (a button on
+  the channel page, MCP register_discord_commands); it upserts that one command per allowed
+  server and never replaces the server's other commands. Repeated 401/403 answers from Discord
+  pause that integration's calls for 10 minutes (eddi_discord_circuit_opened_total); a bot
+  added to a server outside allowedGuildIds shows as eddi_discord_app_events_total{outcome=
+  "guild_not_allowed"}. Other metrics: eddi_discord_requests_refused_total{reason},
+  eddi_discord_interactions_total{outcome}, eddi_discord_thread_created_total{source},
+  eddi_discord_api_requests_total{route,outcome}. Buttons, approvals and group discussions in
+  Discord are not available yet. Admins set it up on the Channels page; point them there and to
+  the "discord" page.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset):
@@ -2298,6 +2324,7 @@ if the one you want is missing; this deployment may ship a subset):
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
+- Discord channel (slash command, threads, command registration, install link): "discord"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"
 - memory: "conversation-memory", "user-memory", "properties"
 - embedding the chat widget in another site (the /chat/embed.js launcher,

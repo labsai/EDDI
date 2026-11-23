@@ -5928,5 +5928,31 @@
     "approved": "Änderung genehmigt und angewendet",
     "rejected": "Änderung abgelehnt; nichts wurde angewendet",
     "approveBlockedDirty": "Speichern Sie zuerst Ihre Quota-Änderungen oder laden Sie die Seite neu, um sie zu verwerfen: Wenn Sie sie nach einer Genehmigung speichern, überschreiben sie die genehmigte Quota."
+  },
+  "discordChannel": {
+    "setupTitle": "Discord-Einrichtung",
+    "applicationId": "Anwendungs-ID",
+    "applicationIdHint": "Erforderlich. Developer Portal → General Information → Application ID.",
+    "publicKey": "Öffentlicher Schlüssel",
+    "publicKeyHint": "Erforderlich. Developer Portal → General Information → Public Key (64 Hex-Zeichen). Er ist öffentlich; EDDI prüft damit jede Anfrage.",
+    "connection": "Verbindung",
+    "connectionHint": "Erforderlich. Eine statische SERVICE-Verbindung, die 'Authorization: Bot ${vault:…}' mit dem Bot-Token sendet und https://discord.com erreichen darf. Beim Speichern fragt EDDI Discord, zu welcher Anwendung das Token gehört.",
+    "allowedGuildIds": "Erlaubte Server-IDs",
+    "allowedGuildIdsHint": "Erforderlich, durch Kommas getrennt. Befehle von anderen Servern werden abgelehnt.",
+    "channelId": "Textkanal-ID",
+    "channelIdHint": "Erforderlich. Der Textkanal, in dem diese Integration antwortet; sie antwortet in Threads, die sie dort startet.",
+    "commandName": "Slash-Befehl",
+    "commandNameHint": "Optional, Kleinbuchstaben, 1–32 Zeichen. Standard: eddi.",
+    "interactionsUrl": "URL des Interactions-Endpunkts",
+    "interactionsUrlHint": "Im Developer Portal unter General Information → Interactions Endpoint URL einfügen. Eine URL pro Anwendung; Discord prüft sie mit einem signierten PING.",
+    "eventsUrl": "URL für Webhook-Ereignisse (optional)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Abonnieren Sie Application Authorized, um gewarnt zu werden, wenn der Bot einem Server außerhalb der erlaubten Liste hinzugefügt wird.",
+    "install": "Bot installieren",
+    "installLink": "Installationslink öffnen",
+    "installHint": "Installiert die App in einem Server mit den Scopes bot und applications.commands und den nötigen Thread-Berechtigungen. Schalten Sie User Install im Developer Portal aus: von Nutzern installierte Befehle werden abgelehnt.",
+    "registerHint": "Registrieren Sie den Slash-Befehl nach dem Speichern in jedem erlaubten Server, und erneut, wenn sich der Befehlsname oder die Serverliste ändert.",
+    "register": "Slash-Befehl registrieren",
+    "registered": "Slash-Befehl registriert",
+    "registerPartial": "Registrierung in {{failed}} von {{total}} Servern fehlgeschlagen"
   }
 }

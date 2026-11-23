@@ -1,0 +1,239 @@
+# Discord
+
+EDDI answers in Discord through a **slash command** over Discord's HTTP interactions: a user types
+`/eddi message:<question>` in a text channel, EDDI starts a thread, and the agent answers in that
+thread. Running the command again inside the thread continues the same conversation. No socket and
+no privileged intent are needed — EDDI only needs a public HTTPS endpoint Discord can reach.
+
+> **What this covers (D1).** Slash commands in text channels and their threads, agent targets.
+> Not yet: buttons and approval cards (HITL), modals, group discussions in a thread (D2), and
+> listening to ordinary messages, `@mention`s and direct messages, which need Discord's Gateway
+> (D3). A `GROUP` target answers that group discussions are not available in Discord yet.
+
+## How a conversation works
+
+1. A user runs `/eddi message:What is EDDI?` in the integration's channel.
+2. EDDI verifies the request (Ed25519, see [Security](#security)) and answers within Discord's
+   three seconds with a **deferred** response — Discord shows "EDDI is thinking…".
+3. EDDI starts a public thread from that deferred message, named after the question, and edits the
+   message into a one-line pointer: *Answering in the thread #…*. If Discord does not let a thread
+   start from the deferred message, EDDI posts a short message of its own and starts the thread
+   from that instead.
+4. The agent's answer is posted into the thread with the **bot token** (a turn may run longer than
+   the 15 minutes an interaction token lives), split into messages of at most 2,000 characters at
+   line breaks; a code block cut in two is closed and reopened.
+5. To continue, the user runs `/eddi message:…` **inside the thread**. That reply replaces the
+   deferred message itself while the interaction is fresh, and is posted with the bot token after
+   that.
+
+The thread is the conversation key: one EDDI conversation per thread and user
+(`channel:discord:<applicationId>:<threadId>:<agentId>`), and the target chosen in the first turn
+stays locked for the thread. Users are named `discord:<userId>` inside EDDI.
+
+Edge cases:
+
+| Situation | What happens |
+| --- | --- |
+| The bot lacks **Create Public Threads** or **Send Messages in Threads** in the channel (read from the signed interaction, so no call is wasted) | The answer is given in the channel, through the interaction, with a line naming the missing permissions |
+| The thread was archived | EDDI unarchives it and retries; if it stays closed (locked), the answer goes to the parent channel with a link to the thread |
+| A forum, media, announcement or voice channel | A private (ephemeral) refusal: D1 answers in text channels only |
+| A server not in `allowedGuildIds` | A private refusal |
+| The command from a **user install** | A private refusal (see [Security](#security)) |
+| A direct message | A private refusal: DMs need the Gateway or a global command, neither of which D1 registers |
+| `/eddi` with no text, or `help` | A private help line |
+| A paused turn (HITL) | The output so far and a notice that the conversation waits for a reviewer; approvals happen in the Manager, Slack or over REST/MCP — Discord buttons are D2 |
+
+Every message EDDI sends carries `allowed_mentions: {"parse": []}`: an `@everyone` or a role mention
+in an agent's output does not ping anyone.
+
+## Setup
+
+### 1. Create the Discord application
+
+In the [Developer Portal](https://discord.com/developers/applications):
+
+- **General Information** — note the **Application ID** and **Public Key**.
+- **Installation** — keep **Guild Install** and switch **User Install** off. EDDI refuses
+  user-installed commands anyway (their follow-ups are limited and the bot cannot post where it is
+  not installed), but switching it off keeps them from appearing.
+- **Bot** — reset and copy the **bot token**. No privileged intent is needed.
+
+### 2. Store the bot token in a connection
+
+Put the token in the vault and create a **STATIC** connection with **SERVICE** binding that sends
+it:
+
+```http
+POST /connectionstore/connections
+{
+  "name": "discord-bot",
+  "authType": "STATIC",
+  "binding": "SERVICE",
+  "staticAuth": {
+    "headerName": "Authorization",
+    "valueTemplate": "Bot ${vault:discord-bot-token}"
+  },
+  "baseUrlAllowlist": ["https://discord.com"]
+}
+```
+
+The integration itself holds no secret: Discord's public key is public, and everything else is an
+id. See [Connections](connections.md) for the connection fields.
+
+### 3. Create the integration
+
+On the Manager's **Channels** page choose **Discord**, or `POST /channelstore/channels`:
+
+```json
+{
+  "name": "Dev community",
+  "channelType": "discord",
+  "platformConfig": {
+    "applicationId": "111222333444555666",
+    "publicKey": "<the 64-hex Public Key>",
+    "connection": "discord-bot",
+    "allowedGuildIds": "123456789012345678",
+    "channelId": "987654321098765432",
+    "commandName": "eddi"
+  },
+  "defaultTargetName": "assistant",
+  "targets": [{ "name": "assistant", "type": "AGENT", "targetId": "<agentId>" }]
+}
+```
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `applicationId` | yes | The Discord application id (a snowflake) |
+| `publicKey` | yes | The application's Ed25519 public key, 64 hex characters |
+| `connection` | yes | The EDDI connection holding the bot token (step 2); `tenant/name` for a workspace's connection |
+| `allowedGuildIds` | yes | The servers whose commands are answered, comma-separated. **Fails closed**: every other server is refused, so a stranger who adds your bot cannot spend your agent's budget |
+| `channelId` | yes | The text channel this integration answers in (and the threads it starts there). One integration per channel; several integrations may share one application |
+| `commandName` | no | The slash command, lower-case, 1–32 characters. Default `eddi` |
+| `hitlApproverUserIds` | no | Reserved for Discord approvals (D2); validated, not used yet |
+| `mode` | no | `interactions` (the default). `gateway` is refused until D3 exists |
+
+Observe-mode targets are refused for Discord: watching unaddressed messages needs the Gateway.
+
+**What saving checks.** Beyond the shape of every id, saving asks Discord with the connection's bot
+token:
+
+- `GET /applications/@me` — the token must belong to `applicationId`, and its `verify_key` must be
+  `publicKey`. Only someone who may use a connection holding that application's token can declare
+  the application, and every integration of one application therefore carries Discord's real key.
+- `GET /channels/{channelId}` — the bot must see the channel, it must be a text channel, and its
+  server must be in `allowedGuildIds`.
+
+A save that cannot reach Discord is refused rather than stored unproven. Duplicating a Discord
+integration produces a copy without `channelId`, which is refused: create the new one directly.
+
+### 4. Point Discord at EDDI
+
+The channel page shows both URLs:
+
+- **Interactions Endpoint URL** (General Information):
+  `https://<eddi-host>/integrations/discord/interactions/<applicationId>`. Discord saves it only
+  after a signed PING is answered, and keeps probing it with invalid signatures, which must get 401.
+- **Webhook Events URL** (Webhooks), optional:
+  `https://<eddi-host>/integrations/discord/events/<applicationId>`. Subscribe to
+  **Application Authorized** to be warned when the bot is added to a server outside the allowed list.
+
+Both paths are public at the HTTP layer (`quarkus.http.auth.permission.discord`); every request is
+authenticated by its signature.
+
+### 5. Install the bot
+
+Use the channel page's **install link**, or build one:
+
+```
+https://discord.com/oauth2/authorize?client_id=<applicationId>&scope=bot%20applications.commands&permissions=309237713920&integration_type=0
+```
+
+`309237713920` is View Channel, Send Messages, Read Message History, Create Public Threads and Send
+Messages in Threads. Both scopes are needed: `applications.commands` for the command, `bot` because
+EDDI posts its answers with the bot token.
+
+### 6. Register the slash command
+
+After saving, press **Register slash command** on the channel page, call the MCP tool
+`register_discord_commands`, or:
+
+```
+POST /channelstore/discord/<integrationId>/commands
+```
+
+It creates or updates **that one command** in each allowed server with
+`POST /applications/{applicationId}/guilds/{guildId}/commands` — an upsert by name — and never uses
+the bulk `PUT`, which would replace every other command the server has for the application. It needs
+edit access to the integration and answers one result per server (`guildId`, HTTP `status`,
+`commandId`, `error`). Run it again when `commandName` or `allowedGuildIds` change. Discord allows 200
+command creates per server per day.
+
+The command is a guild command with one required string option, `message` (up to 4,000 characters).
+`integration_types` and `contexts` are not sent: Discord applies them to global commands only.
+
+## Security
+
+| Risk | Control |
+| --- | --- |
+| Forged request | `X-Signature-Ed25519` over `X-Signature-Timestamp` + the raw body, checked with the application's public key **before the body is parsed**. Anything that does not verify — a missing header, a non-hex value, an unknown application — is a 401 |
+| Replay | The timestamp must be within five minutes of the clock; each interaction id is processed once (a shared de-duplication cache, `discord-interaction-dedup`) |
+| Cross-integration spoofing | The application comes from the endpoint path and is verified with its own key; the body's `application_id` must match; the integration is the one bound to the channel (or the thread's parent) **and** holding the key that verified the request |
+| Another server using your bot | `allowedGuildIds` is required and fails closed; an `APPLICATION_AUTHORIZED` event for a server outside it is logged and counted |
+| User installs | An interaction whose `authorizing_integration_owners` does not name the server under the guild-install key is refused |
+| Token sent to an attacker | The bot token goes only to `https://discord.com` — the connection's `baseUrlAllowlist`, re-checked per call — with no redirects followed |
+| Spending the shared invalid-request budget | Discord temporarily bans an IP after 10,000 401/403/429 answers in ten minutes, shared by every integration behind that IP. Five 401/403 answers in a row to an integration's bot-token calls pause those calls for ten minutes (logged, `eddi_discord_circuit_opened_total`); only a success closes the breaker, and interaction follow-ups, which carry their own token, are not paused. Rate-limit headers are honoured per route, and a 429 is retried once only when its wait is short |
+| Command flooding | At most `eddi.discord.max-concurrent-turns` turns run at once; further commands get a private "try again" answer |
+| Mass mentions | `allowed_mentions` parses nothing on every message |
+| Prompt injection | Discord text is untrusted user input, as with every channel |
+
+If an imported integration (which skipped the save-time proof) carries a different public key for
+the same application, requests are verified against the distinct keys — the three most common, so a
+few odd documents cannot push the real key out — and only integrations holding the key that verified
+a request answer it. Webhook events act for the whole application, so they are ignored until every
+integration of it carries the same key. `eddi_discord_key_disagreement_total` counts such requests;
+re-save the odd integration.
+
+### Data and erasure
+
+Conversations are ordinary EDDI conversations owned by `discord:<userId>`, so the GDPR erasure and
+export of that user id cover them (and the thread mappings). Discord sends `APPLICATION_DEAUTHORIZED`
+"when the app is deauthorized by a user", with only that user — there is no HTTP event for the bot
+being removed from a server (that is the Gateway's `GUILD_DELETE`, D3). With
+`eddi.discord.erase-on-deauthorize=true` a deauthorization erases that user's EDDI data — after
+Discord itself confirms, asked with an integration's bot token, that the key which signed the event
+is the application's. It is
+**off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
+so one application's deauthorization would erase what the user keeps with another.
+
+## Configuration
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `eddi.discord.max-body-bytes` | `262144` | Largest request body accepted (413 above), checked before verification |
+| `eddi.discord.request-timeout-seconds` | `300` | How long one turn may run before EDDI stops waiting and says so |
+| `eddi.discord.max-concurrent-turns` | `32` | Turns running at once across all Discord integrations of the node; more get a private busy answer |
+| `eddi.discord.erase-on-deauthorize` | `false` | Erase `discord:<userId>` on `APPLICATION_DEAUTHORIZED` (see above) |
+
+## Metrics
+
+`eddi_discord_requests_refused_total{reason}`, `eddi_discord_interactions_total{outcome}`,
+`eddi_discord_thread_created_total{source}`, `eddi_discord_api_requests_total{route,outcome}`,
+`eddi_discord_circuit_opened_total`, `eddi_discord_app_events_total{event,outcome}` and
+`eddi_discord_key_disagreement_total`; [Metrics](metrics.md#discord-channel-metrics) explains each,
+and the Full Metrics Reference dashboard charts them in the Integrations row.
+
+`eddi_discord_thread_created_total{source}` also settles an open question: whether Discord lets a
+thread start from a deferred interaction response is not documented. `deferred_response` means it
+does, `own_message` that EDDI fell back to its own message.
+
+## Troubleshooting
+
+- **Discord says the interactions endpoint could not be verified** — the URL's `applicationId` has
+  no saved integration yet, the `publicKey` is wrong, or the host is not reachable over HTTPS. Save
+  the integration first.
+- **"This channel is not connected to an agent."** — the command ran in a channel no integration of
+  this application is bound to.
+- **The command does not appear** — register it (step 6), and check the app is installed in the
+  server with `applications.commands`.
+- **Answers stop** — check the logs for a paused integration (repeated 401/403): a revoked token or
+  a bot that lost access to the channel.

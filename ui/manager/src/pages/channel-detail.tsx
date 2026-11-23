@@ -3,6 +3,7 @@ import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { parseChannelResourceUri, webhookEndpointUrl } from "@/lib/api/channels";
+import { DiscordPlatformFields, DiscordSetup } from "@/components/channels/discord-settings";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
 import { ErrorState } from "@/components/shared/error-state";
@@ -285,6 +286,7 @@ export function ChannelDetailPage() {
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";
+  const isDiscord = draft?.channelType === "discord";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
     : `${window.location.origin}/integrations/slack/events`;
@@ -519,6 +521,8 @@ export function ChannelDetailPage() {
           <EmailPlatformFields advancedOpen platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
+        ) : isDiscord ? (
+          <DiscordPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : (
         <div className="space-y-3">
           <div className="space-y-1">
@@ -573,8 +577,15 @@ export function ChannelDetailPage() {
         </section>
       )}
 
+      {isDiscord && (
+        <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="discord-setup-section">
+          <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("discordChannel.setupTitle", "Discord setup")}</h2>
+          <DiscordSetup integrationId={id} platformConfig={draft.platformConfig} dirty={isDirty} />
+        </section>
+      )}
+
       {/* Webhook URL */}
-      {!isEmail && (
+      {!isEmail && !isDiscord && (
       <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
         <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("channelDetail.webhookUrl", "Webhook URL")}</h2>
         <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>

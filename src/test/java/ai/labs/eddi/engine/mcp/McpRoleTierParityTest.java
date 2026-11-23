@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.agenttests.IRestAgentTestRuns;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
+import ai.labs.eddi.integrations.discord.rest.IRestDiscordCommands;
 import ai.labs.eddi.configs.groups.IRestAgentGroupStore;
 import ai.labs.eddi.configs.groups.IRestGroupLessons;
 import ai.labs.eddi.configs.groups.IRestGroupTemplates;
@@ -243,7 +244,7 @@ class McpRoleTierParityTest {
     @DisplayName("every tool admits exactly the roles of its tier — measured, one role at a time")
     void measuredMatrixEqualsTheDocumentedTiers() throws Exception {
         Map<String, Set<String>> measured = measureMatrix();
-        assertEquals(119, measured.size());
+        assertEquals(120, measured.size());
 
         var violations = new ArrayList<String>();
         for (var entry : measured.entrySet()) {
@@ -323,6 +324,7 @@ class McpRoleTierParityTest {
         mirrors.put(IRestWorkflowStore.class, McpRoles.AUTHOR); // list_workflows, read_workflow
         mirrors.put(IRestAgentTriggerStore.class, McpRoles.AUTHOR); // *_agent_trigger
         mirrors.put(IRestChannelIntegrationStore.class, McpRoles.AUTHOR); // *_channel_integration
+        mirrors.put(IRestDiscordCommands.class, McpRoles.AUTHOR); // register_discord_commands
         mirrors.put(IRestAgentGroupStore.class, McpRoles.AUTHOR); // group configuration
         mirrors.put(IRestGroupTemplates.class, McpRoles.AUTHOR); // list_group_templates, create_group_from_template
         mirrors.put(IRestGroupWorkspace.class, McpRoles.AUTHOR); // add_team_task, list_team_backlog

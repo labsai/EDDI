@@ -4,7 +4,7 @@ import { seg } from "@eddi/app-kit/lib/api/path-segment";
 
 // ─── Types ──────────────────────────────────────────────────────
 
-export const CHANNEL_TYPES = ["slack", "webhook", "email"] as const;
+export const CHANNEL_TYPES = ["slack", "webhook", "email", "discord"] as const;
 
 /** Signature schemes of a `webhook` channel integration (backend default: eddi-v1). */
 export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] as const;
@@ -12,6 +12,40 @@ export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] a
 /** The endpoint a `webhook` channel integration receives events on. */
 export function webhookEndpointUrl(origin: string, integrationId: string): string {
   return `${origin}/integrations/webhook/${integrationId}`;
+}
+
+/**
+ * The Interactions Endpoint URL of a Discord application: one per application,
+ * shared by its integrations (one per channel).
+ */
+export function discordInteractionsEndpointUrl(origin: string, applicationId: string): string {
+  return `${origin}/integrations/discord/interactions/${seg(applicationId)}`;
+}
+
+/** The Webhook Events URL of a Discord application. */
+export function discordEventsEndpointUrl(origin: string, applicationId: string): string {
+  return `${origin}/integrations/discord/events/${seg(applicationId)}`;
+}
+
+/** What registering a Discord integration's slash command did in one server. */
+export interface DiscordGuildRegistration {
+  guildId: string;
+  status: number;
+  commandId?: string | null;
+  error?: string | null;
+}
+
+export interface DiscordCommandRegistration {
+  commandName: string;
+  guilds: DiscordGuildRegistration[];
+}
+
+/**
+ * Creates or updates the integration's slash command in each allowed server,
+ * one command at a time (never Discord's replace-all PUT).
+ */
+export async function registerDiscordCommands(id: string): Promise<DiscordCommandRegistration> {
+  return api.post<DiscordCommandRegistration>(`/channelstore/discord/${seg(id)}/commands`, {});
 }
 
 export type TargetType = "AGENT" | "GROUP";

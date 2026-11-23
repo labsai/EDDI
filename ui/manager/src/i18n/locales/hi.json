@@ -5928,5 +5928,31 @@
     "approved": "परिवर्तन स्वीकृत और लागू किया गया",
     "rejected": "परिवर्तन अस्वीकार किया गया; कुछ भी लागू नहीं हुआ",
     "approveBlockedDirty": "पहले अपने कोटा परिवर्तन सहेजें, या उन्हें छोड़ने के लिए पेज फिर से लोड करें: स्वीकृति के बाद उन्हें सहेजने से स्वीकृत कोटा अधिलेखित हो जाएगा।"
+  },
+  "discordChannel": {
+    "setupTitle": "Discord सेटअप",
+    "applicationId": "एप्लिकेशन ID",
+    "applicationIdHint": "आवश्यक। Developer Portal → General Information → Application ID।",
+    "publicKey": "सार्वजनिक कुंजी",
+    "publicKeyHint": "आवश्यक। Developer Portal → General Information → Public Key (64 हेक्स वर्ण)। यह सार्वजनिक है; EDDI हर अनुरोध इसी से सत्यापित करता है।",
+    "connection": "कनेक्शन",
+    "connectionHint": "आवश्यक। एक SERVICE स्टैटिक कनेक्शन जो बॉट टोकन के साथ 'Authorization: Bot ${vault:…}' भेजता है और https://discord.com तक पहुँच सकता है। सहेजते समय EDDI Discord से पूछता है कि टोकन किस एप्लिकेशन का है।",
+    "allowedGuildIds": "अनुमत सर्वर ID",
+    "allowedGuildIdsHint": "आवश्यक, अल्पविराम से अलग। किसी अन्य सर्वर के कमांड अस्वीकार किए जाते हैं।",
+    "channelId": "टेक्स्ट चैनल ID",
+    "channelIdHint": "आवश्यक। वह टेक्स्ट चैनल जिसमें यह इंटीग्रेशन जवाब देता है; यह वहाँ शुरू किए गए थ्रेड में जवाब देता है।",
+    "commandName": "स्लैश कमांड",
+    "commandNameHint": "वैकल्पिक, छोटे अक्षर, 1–32 वर्ण। डिफ़ॉल्ट: eddi।",
+    "interactionsUrl": "इंटरैक्शन एंडपॉइंट URL",
+    "interactionsUrlHint": "इसे Developer Portal → General Information → Interactions Endpoint URL में चिपकाएँ। हर एप्लिकेशन के लिए एक URL; Discord इसे हस्ताक्षरित PING से जाँचता है।",
+    "eventsUrl": "Webhook Events URL (वैकल्पिक)",
+    "eventsUrlHint": "Developer Portal → Webhooks। Application Authorized की सदस्यता लें ताकि बॉट को अनुमत सूची के बाहर किसी सर्वर में जोड़े जाने पर चेतावनी मिले।",
+    "install": "बॉट इंस्टॉल करें",
+    "installLink": "इंस्टॉल लिंक खोलें",
+    "installHint": "ऐप को bot और applications.commands स्कोप तथा ज़रूरी थ्रेड अनुमतियों के साथ सर्वर में इंस्टॉल करता है। Developer Portal में User Install बंद करें: उपयोगकर्ता द्वारा इंस्टॉल किए गए कमांड अस्वीकार किए जाते हैं।",
+    "registerHint": "सहेजने के बाद हर अनुमत सर्वर में स्लैश कमांड पंजीकृत करें, और कमांड नाम या सर्वर सूची बदलने पर फिर से करें।",
+    "register": "स्लैश कमांड पंजीकृत करें",
+    "registered": "स्लैश कमांड पंजीकृत हो गया",
+    "registerPartial": "{{total}} में से {{failed}} सर्वर में पंजीकरण विफल रहा"
   }
 }

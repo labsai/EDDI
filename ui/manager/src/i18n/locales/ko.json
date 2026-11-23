@@ -5928,5 +5928,31 @@
     "approved": "변경이 승인되어 적용되었습니다",
     "rejected": "변경이 거부되었습니다. 아무것도 적용되지 않았습니다",
     "approveBlockedDirty": "먼저 할당량 편집 내용을 저장하거나 페이지를 새로 고쳐 버리세요. 승인 후에 저장하면 승인된 할당량을 덮어씁니다."
+  },
+  "discordChannel": {
+    "setupTitle": "Discord 설정",
+    "applicationId": "애플리케이션 ID",
+    "applicationIdHint": "필수. Developer Portal → General Information → Application ID.",
+    "publicKey": "공개 키",
+    "publicKeyHint": "필수. Developer Portal → General Information → Public Key(16진수 64자). 공개 정보이며 EDDI는 모든 요청을 이것으로 검증합니다.",
+    "connection": "연결",
+    "connectionHint": "필수. 봇 토큰과 함께 'Authorization: Bot ${vault:…}'를 보내고 https://discord.com에 접근할 수 있는 SERVICE 정적 연결. 저장할 때 EDDI가 토큰이 어느 애플리케이션의 것인지 Discord에 확인합니다.",
+    "allowedGuildIds": "허용된 서버 ID",
+    "allowedGuildIdsHint": "필수, 쉼표로 구분. 다른 서버의 명령은 거부됩니다.",
+    "channelId": "텍스트 채널 ID",
+    "channelIdHint": "필수. 이 연동이 응답하는 텍스트 채널이며, 그곳에서 직접 시작한 스레드에서 응답합니다.",
+    "commandName": "슬래시 명령",
+    "commandNameHint": "선택, 소문자, 1–32자. 기본값: eddi.",
+    "interactionsUrl": "인터랙션 엔드포인트 URL",
+    "interactionsUrlHint": "Developer Portal → General Information → Interactions Endpoint URL에 붙여 넣으세요. 애플리케이션당 하나의 URL이며 Discord가 서명된 PING으로 확인합니다.",
+    "eventsUrl": "Webhook Events URL(선택)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Application Authorized를 구독하면 허용 목록 밖의 서버에 봇이 추가될 때 경고를 받습니다.",
+    "install": "봇 설치",
+    "installLink": "설치 링크 열기",
+    "installHint": "bot 및 applications.commands 범위와 필요한 스레드 권한으로 앱을 서버에 설치합니다. Developer Portal에서 User Install을 끄세요. 사용자가 설치한 명령은 거부됩니다.",
+    "registerHint": "저장한 뒤 허용된 모든 서버에 슬래시 명령을 등록하고, 명령 이름이나 서버 목록이 바뀌면 다시 등록하세요.",
+    "register": "슬래시 명령 등록",
+    "registered": "슬래시 명령이 등록되었습니다",
+    "registerPartial": "{{total}}개 서버 중 {{failed}}개에서 등록에 실패했습니다"
   }
 }

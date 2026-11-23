@@ -5928,5 +5928,31 @@
     "approved": "Change approved and applied",
     "rejected": "Change rejected; nothing was applied",
     "approveBlockedDirty": "Save your quota edits first, or reload the page to discard them: saving them after an approval would overwrite the approved quota."
+  },
+  "discordChannel": {
+    "setupTitle": "Discord setup",
+    "applicationId": "Application ID",
+    "applicationIdHint": "Required. Developer Portal → General Information → Application ID.",
+    "publicKey": "Public key",
+    "publicKeyHint": "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; EDDI verifies every request with it.",
+    "connection": "Connection",
+    "connectionHint": "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. Saving asks Discord which application the token belongs to.",
+    "allowedGuildIds": "Allowed server IDs",
+    "allowedGuildIdsHint": "Required, comma-separated. Commands from any other server are refused.",
+    "channelId": "Text channel ID",
+    "channelIdHint": "Required. The text channel this integration answers in; it answers in threads it starts there.",
+    "commandName": "Slash command",
+    "commandNameHint": "Optional, lower-case, 1–32 characters. Default: eddi.",
+    "interactionsUrl": "Interactions Endpoint URL",
+    "interactionsUrlHint": "Paste it into the Developer Portal → General Information → Interactions Endpoint URL. One URL per application; Discord checks it with a signed PING.",
+    "eventsUrl": "Webhook Events URL (optional)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Subscribe to Application Authorized to be warned when the bot is added to a server outside the allowed list.",
+    "install": "Install the bot",
+    "installLink": "Open the install link",
+    "installHint": "Installs the app in a server with the bot and applications.commands scopes and the thread permissions it needs. Turn off User Install in the Developer Portal: user-installed commands are refused.",
+    "registerHint": "Register the slash command in every allowed server after saving, and again when the command name or the server list changes.",
+    "register": "Register slash command",
+    "registered": "Slash command registered",
+    "registerPartial": "Registration failed in {{failed}} of {{total}} servers"
   }
 }
