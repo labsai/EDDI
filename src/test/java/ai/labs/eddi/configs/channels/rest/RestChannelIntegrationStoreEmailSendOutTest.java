@@ -145,6 +145,35 @@ class RestChannelIntegrationStoreEmailSendOutTest {
     }
 
     @Test
+    @DisplayName("a partial PUT is a merge patch: omitted fields and the internal domains keep their stored values")
+    void partialUpdateKeeps() throws Exception {
+        stored = new EmailControl(stored.getSenderRoles(), stored.getRolePolicies(),
+                new SendOut(true, List.of("jane@customer-a.com"), "every", "never", 5, false, false, "P3D"), List.of("contoso.com"));
+
+        sut.updateEmailSendOut(ID, new EmailSendOut.UpdateRequest(3, new SendOut(null, null, null, null, 7, null, null, null), null, "cap"));
+
+        var captor = ArgumentCaptor.forClass(ChannelIntegrationConfiguration.class);
+        verify(channelStore).update(eq(ID), eq(3), captor.capture());
+        var saved = captor.getValue().getEmailControl();
+        assertEquals(7, saved.getSendOut().maxPerDay());
+        assertEquals(List.of("jane@customer-a.com"), saved.getSendOut().outboundRecipients());
+        assertEquals("never", saved.getSendOut().approveInternal());
+        assertEquals(false, saved.getSendOut().allowReplies());
+        assertEquals(List.of("contoso.com"), saved.getInternalDomains(), "omitted domains are kept");
+    }
+
+    @Test
+    @DisplayName("an explicit empty internalDomains clears them")
+    void explicitEmptyClears() throws Exception {
+        sut.updateEmailSendOut(ID, new EmailSendOut.UpdateRequest(3, null, List.of(), null));
+
+        var captor = ArgumentCaptor.forClass(ChannelIntegrationConfiguration.class);
+        verify(channelStore).update(eq(ID), eq(3), captor.capture());
+        assertEquals(null, captor.getValue().getEmailControl().getInternalDomains());
+        assertEquals(List.of("jane@customer-a.com"), captor.getValue().getEmailControl().getSendOut().outboundRecipients());
+    }
+
+    @Test
     @DisplayName("a stale expectedVersion is a 409 with the current settings, and nothing is written")
     void staleConflicts() throws Exception {
         Response response = sut.updateEmailSendOut(ID, new EmailSendOut.UpdateRequest(2, null, null, null));

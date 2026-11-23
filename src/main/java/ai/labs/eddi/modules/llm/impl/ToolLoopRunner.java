@@ -632,7 +632,8 @@ class ToolLoopRunner {
                         // an agent without requireApproval left the ids as the provider sent
                         // them (none, blank or repeated), and both record per id.
                         ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
-                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()),
+                                emailGate != null || !setup.mandatoryApprovalRules().isEmpty()
+                                        || ApprovalBoundToolExecutor.anyIn(toolExecutors)),
                         answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {

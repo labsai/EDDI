@@ -1257,7 +1257,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(sendOutViewOf(version, before))
                         .build();
             }
-            EmailControl requested = (before == null ? new EmailControl() : before).withSendOut(request.sendOut(), request.internalDomains());
+            // Merge-patch: a field the request leaves out keeps its stored value, so a
+            // partial update never falls back to a looser default; an explicit [] clears
+            // a list.
+            List<String> domains = request.internalDomains() != null
+                    ? request.internalDomains()
+                    : before == null ? null : before.getInternalDomains();
+            EmailControl requested = (before == null ? new EmailControl() : before)
+                    .withSendOut(EmailSendOut.merge(before == null ? null : before.getSendOut(), request.sendOut()), domains);
             EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
             List<String> changes = EmailSendOut.diff(before, normalised);
             if (changes.isEmpty()) {

@@ -259,6 +259,28 @@ public final class EmailSendOut {
     }
 
     /**
+     * {@code patch} applied to {@code stored} as a JSON merge patch: every field
+     * the patch leaves out ({@code null}) keeps the stored value; an explicit empty
+     * list clears {@code outboundRecipients}. A {@code null} patch changes nothing.
+     */
+    public static SendOut merge(SendOut stored, SendOut patch) {
+        if (patch == null) {
+            return stored;
+        }
+        if (stored == null) {
+            return patch;
+        }
+        return new SendOut(pick(patch.enabled(), stored.enabled()), pick(patch.outboundRecipients(), stored.outboundRecipients()),
+                pick(patch.approveExternal(), stored.approveExternal()), pick(patch.approveInternal(), stored.approveInternal()),
+                pick(patch.maxPerDay(), stored.maxPerDay()), pick(patch.copyRequester(), stored.copyRequester()),
+                pick(patch.allowReplies(), stored.allowReplies()), pick(patch.replyWindow(), stored.replyWindow()));
+    }
+
+    private static <T> T pick(T patch, T stored) {
+        return patch != null ? patch : stored;
+    }
+
+    /**
      * What changed between two controls' send-out settings, for the audit entry:
      * field names and how many recipient patterns were added or removed — never a
      * pattern, which can be an address.

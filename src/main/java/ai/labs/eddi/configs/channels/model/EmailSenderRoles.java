@@ -285,6 +285,10 @@ public final class EmailSenderRoles {
         if (Boolean.TRUE.equals(policy.sendOut()) && ROLE_ANONYMOUS.equals(role)) {
             errors.add(where + ".sendOut: an unauthenticated sender never causes outgoing mail; leave it out or false.");
         }
+        if (Boolean.TRUE.equals(policy.sendOut()) && ROLE_DEFAULT.equals(role)) {
+            errors.add(where + ".sendOut: the default role (every authenticated sender no role names) never sends out; give the "
+                    + "senders who may a role of their own.");
+        }
 
         Integer cap = policy.maxTurnsPerSenderPerDay();
         if (cap != null) {

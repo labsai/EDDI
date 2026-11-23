@@ -2617,7 +2617,7 @@ class ConversationHitlService {
         PendingToolCallBatch batch = memory.getHitlPendingToolCalls();
         boolean toolPause = ConversationPauseException.PauseOrigin.TOOL_CALL.name().equals(memory.getHitlPauseType());
         boolean sendOut = toolPause && batch != null && batch.getCalls() != null
-                && batch.getCalls().stream().anyMatch(call -> SendOutGrant.GATE_REASON.equals(call.getGateReason()));
+                && batch.getCalls().stream().anyMatch(SendOutGrant::isSendOutCall);
         EmailApprovalGate.Policy gate = EmailApprovalGate.of(memory);
         if (gate == null && !sendOut) {
             return;

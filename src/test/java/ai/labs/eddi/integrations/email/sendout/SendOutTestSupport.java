@@ -40,7 +40,7 @@ import static org.mockito.Mockito.when;
 public class SendOutTestSupport {
 
     public static final String INTEGRATION = "0a0a0a0a0a0a0a0a0a0a0a0a";
-    static final String AGENT = "0b0b0b0b0b0b0b0b0b0b0b0b";
+    public static final String AGENT = "0b0b0b0b0b0b0b0b0b0b0b0b";
     static final String CONVERSATION = "0c0c0c0c0c0c0c0c0c0c0c0c";
     public static final String REQUESTER = "staff@company.com";
     public static final String JANE = "jane@customer.com";
@@ -88,11 +88,14 @@ public class SendOutTestSupport {
     }
 
     void sendOut(EmailControl.SendOut sendOut, List<String> internalDomains) {
-        configuration.setEmailControl(new EmailControl(null, null, sendOut, internalDomains));
+        // staff (company.com) may send out; everyone else is the default role, which
+        // never may.
+        configuration.setEmailControl(new EmailControl(List.of(new EmailControl.SenderRole("staff", List.of("*@company.com"))),
+                Map.of("staff", new EmailControl.RolePolicy(null, null, null, true, null)), sendOut, internalDomains));
     }
 
     static SendOutGrant.Grant grant() {
-        return new SendOutGrant.Grant(INTEGRATION, REQUESTER, "row-1");
+        return new SendOutGrant.Grant(INTEGRATION, REQUESTER, "row-1", AGENT);
     }
 
     public static String args(String recipient, String subject, String body) {
@@ -118,7 +121,7 @@ public class SendOutTestSupport {
         when(memory.getOrigin()).thenReturn(TurnOrigin.EMAIL);
         when(memory.getCurrentStep()).thenReturn(step);
         if (withGrant) {
-            Context grant = SendOutGrant.contextValue(INTEGRATION, REQUESTER, "row-1");
+            Context grant = SendOutGrant.contextValue(INTEGRATION, REQUESTER, "row-1", AGENT);
             when(step.getData("context:" + SendOutGrant.CONTEXT_KEY)).thenReturn((Data) new Data<>("context:" + SendOutGrant.CONTEXT_KEY, grant));
         }
         return memory;

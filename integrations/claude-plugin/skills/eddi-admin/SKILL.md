@@ -268,7 +268,7 @@ audit trail → server log → the configuration that produced it. Follow
   policies configured it has no tool ceiling at all). Same `CONFLICT` and email-origin rules
   as the sender lists.
   Send-out to third parties: `list_email_send_out` gives the version, `sendOut` and
-  `internalDomains`; `update_email_send_out` replaces both (roles kept) with that
+  `internalDomains`; `update_email_send_out` merges a patch (omitted fields kept, `[]` clears) with that
   `expectedVersion`, a `sendOut` JSON and a `reason`. A send-out agent (a target with
   `sendOutTarget: true`) can mail only addresses on `outboundRecipients` — prefer exact
   addresses — and every send outside `internalDomains` waits for a person's approval of the

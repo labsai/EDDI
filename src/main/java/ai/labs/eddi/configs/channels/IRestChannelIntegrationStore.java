@@ -261,8 +261,8 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Path("/{id}/email-send-out")
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(description = "Replace the send-out settings and internal domains of an email integration without rewriting it; the "
-            + "sender roles are kept. The body is {\"expectedVersion\", \"sendOut\": {...}, \"internalDomains\": [...], \"reason\"}. "
+    @Operation(description = "Change the send-out settings and internal domains of an email integration without rewriting it; the "
+            + "sender roles are kept. A JSON merge patch: a field left out (or null) keeps its stored value, an empty list clears it. The body is {\"expectedVersion\", \"sendOut\": {...}, \"internalDomains\": [...], \"reason\"}. "
             + "outboundRecipients (user@domain, *@domain, *@*.domain, at most 500) is required when enabled; approveExternal is fixed "
             + "at 'every'; approveInternal is every, new or never; send-out needs conversation mode and a target with sendOutTarget. "
             + "A change is a new version of the integration, audited with its reason. 409 with the current settings when "

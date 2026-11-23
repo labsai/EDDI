@@ -226,7 +226,8 @@ class EmailApprovalGatePersistenceTest extends MongoTestBase {
         memory.setOrigin(TurnOrigin.EMAIL);
         var step = memory.getCurrentStep();
         step.storeData(new Data<>("context:" + TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL)));
-        step.storeData(new Data<>("context:" + SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue("int1", "staff@company.com", "row-1")));
+        step.storeData(
+                new Data<>("context:" + SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue("int1", "staff@company.com", "row-1", "agent-clerk")));
         var call = new PendingToolCallBatch.PendingToolCall();
         call.setCallId("c1");
         call.setToolName("sendMail");

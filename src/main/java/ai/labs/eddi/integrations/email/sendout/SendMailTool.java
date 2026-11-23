@@ -63,7 +63,7 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
 
     @Override
     public Boolean requiresApproval(ToolExecutionRequest request) {
-        Decision decision = service.check(SendOutGrant.of(memory), request.arguments());
+        Decision decision = service.check(SendOutGrant.of(memory), memory.getAgentId(), request.arguments());
         return switch (decision.need()) {
             case APPROVAL -> Boolean.TRUE;
             case DIRECT -> Boolean.FALSE;
@@ -85,27 +85,40 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
     public ToolRequestResolver resolver() {
         return request -> {
             SendOutGrant.Grant grant = SendOutGrant.of(memory);
-            Decision decision = service.check(grant, request.arguments());
+            Decision decision = service.check(grant, memory.getAgentId(), request.arguments());
             if (decision.need() == Need.REFUSED) {
                 throw new ToolCallRefusedException(decision.refusal());
             }
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("To", decision.recipient());
-            if (grant != null && !grant.requester().equals(decision.recipient())) {
-                headers.put("Cc (requester, if copyRequester)", grant.requester());
+            if (grant != null && decision.copyRequester() && !grant.requester().equals(decision.recipient())) {
+                headers.put("Cc (the requester)", grant.requester());
             }
             headers.put("Subject", decision.subject());
             headers.put("Recipient is", decision.internal() ? "internal" : "external");
-            return new ResolvedRequest("SENDMAIL", "mailto:" + decision.recipient(), Map.of(), headers, decision.body(), decision.hash());
+            // The body as the approver reads it: bidirectional overrides written out.
+            // The fingerprint covers the body as it is sent.
+            return new ResolvedRequest("SENDMAIL", "mailto:" + decision.recipient(), Map.of(), headers,
+                    EmailSendOutService.escapeForApprover(decision.body()), decision.hash());
         };
     }
 
     @Override
     public String execute(ToolExecutionRequest request, Object memoryId) {
         SendOutGrant.Grant grant = SendOutGrant.of(memory);
-        Decision decision = service.check(grant, request.arguments());
+        Decision decision = service.check(grant, memory.getAgentId(), request.arguments());
         if (decision.need() == Need.REFUSED) {
             return service.result("REFUSED", decision.refusal());
+        }
+        // An approver's amendment never changes the recipient, whatever the need: a
+        // send that would need no approval of its own is held to it too.
+        ApprovedCallScope.ApprovedCall amendment = ApprovedCallScope.approvedCall(memory.getConversationId());
+        if (amendment != null && amendment.amended() && EmailSendOut.TOOL_NAME.equals(amendment.toolName())
+                && Objects.equals(amendment.callId(), request.id())) {
+            String approvedRecipient = service.recipientOf(amendment.approvedArguments());
+            if (approvedRecipient == null || !approvedRecipient.equals(decision.recipient())) {
+                return service.result("NOT_APPROVED", "The recipient of an approved mail cannot be changed; it was not sent.");
+            }
         }
         if (decision.need() == Need.APPROVAL) {
             String refusal = approvalRefusal(request, decision);

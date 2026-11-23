@@ -75,3 +75,25 @@ and a retry sweep for `SENDOUT` rows (only `REPLY` rows are swept and bounce-mat
 until retention), the GDPR cascade over `email-sendout:` conversations, a live run against the test mailbox, a
 resume of an approved send through `ToolLoopResumer` end to end (the executor's binding is tested directly).
 `update_email_send_out` without `internalDomains` clears them. The OpenAPI snapshot was edited by hand.
+
+### Review round
+
+- `sendMail` is granted only to the send-out target's own agent: a mail that continues another agent's conversation
+  carries no grant, the grant names the agent, and the provider and every check refuse any other agent's turn. At every
+  check the agent must still be a send-out target and the requester's role must still allow send-out.
+- The `default` role can never send out: refused at save, ignored at runtime (like `anonymous`).
+- A body is at most the approver's preview (8 KB in UTF-8), so nothing is approved unseen; the Manager also refuses to
+  approve a `sendMail` whose preview was cut. Bidirectional overrides leave the subject and are written out in the
+  preview body; `%` and `!` local parts are refused; the preview's Cc follows `copyRequester`.
+- `PUT .../email-send-out` and `update_email_send_out` are merge patches (omitted fields keep their value, `[]`
+  clears), so a partial update no longer falls back to looser defaults.
+- The daily cap is reserved after the insert (recount, overflow row `SUPPRESSED` with `sendout:daily_cap`): never more
+  than `maxPerDay` sends, also under a race. The review asked for a Mongo counter document and a Postgres transaction;
+  the recount gives the same bound with the existing count query on both stores, at the cost of possibly refusing both
+  of two sends racing for the last slot.
+- Call ids are normalised whenever the email gate or an approval-bound tool is active (this also covers the C4 gate,
+  whose empty `requireApproval` skipped it), and a send-out pause is recognised by tool name and source as well as by
+  gate reason, so its expiry always rejects.
+- An approver's amendment never changes the recipient, whatever the send's own approval need; the `SENDOUT` row's
+  source is `sendout:<agentId>` (no conversation id); GDPR erasure of an address resets its cap count and "known"
+  status, documented as the stricter side. The Manager validates `maxPerDay`.

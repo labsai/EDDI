@@ -1257,9 +1257,11 @@ first and counting it with the day's others: of two sends racing for the last sl
 
 ## Personal data
 
-- **Send-out** rows keep the recipient, the requester, the Message-ID and the outcome — no subject or body; the body
-  stays in the requester's conversation, as the approved tool call. Erasure and export by address reach those rows as
-  recipient and as requester.
+- **Send-out** rows keep the recipient, the requester, the Message-ID, the sending agent and the outcome — no subject,
+  body or conversation id; the body stays in the requester's conversation, as the approved tool call. Erasure and
+  export by address reach those rows as recipient and as requester. Erasing an address removes its rows, so that day's
+  send count drops by them and the address counts as new again for `approveInternal: new` — the stricter side: its next
+  internal send needs an approval again.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or

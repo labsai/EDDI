@@ -1844,19 +1844,21 @@ public class McpAdminTools {
         }
     }
 
-    @Tool(name = "update_email_send_out", description = "Replace the send-out settings and internal domains of an email integration "
-            + "without rewriting it; the sender roles are kept. sendOut is JSON: {\"enabled\": true, \"outboundRecipients\": "
-            + "[\"*@customer.com\", \"jane@partner.com\"], \"approveInternal\": \"new\", \"maxPerDay\": 20, \"copyRequester\": "
-            + "true, \"allowReplies\": true, \"replyWindow\": \"P14D\"}. A send-out agent never mails an address outside "
+    @Tool(name = "update_email_send_out", description = "Change the send-out settings and internal domains of an email integration "
+            + "without rewriting it; the sender roles are kept. A merge patch: a field you leave out keeps its current value, an "
+            + "empty list [] clears it. sendOut is JSON, e.g. {\"outboundRecipients\": [\"*@customer.com\", \"jane@partner.com\"]} "
+            + "or {\"enabled\": false} to switch send-out off; its fields are enabled, outboundRecipients (the whole list, "
+            + "replaced), approveInternal (every, new, never), maxPerDay, copyRequester, allowReplies, replyWindow. internalDomains "
+            + "is comma-separated (the whole list, replaced), \"[]\" clears it. A send-out agent never mails an address outside "
             + "outboundRecipients, and every send outside internalDomains waits for a person's approval. Prefer exact addresses. A "
             + "change is a new version of the integration with an audit entry. A stale expectedVersion is refused with the current "
             + "settings. Never callable from a conversation an email started.")
     public String updateEmailSendOut(
                                      @ToolArg(description = "Email integration resource ID (required)") String integrationId,
                                      @ToolArg(description = "The version list_email_send_out returned (required)") Integer expectedVersion,
-                                     @ToolArg(description = "JSON of the sendOut object; {} or omitted switches send-out off",
+                                     @ToolArg(description = "JSON merge patch of the sendOut object; omitted or {} changes nothing",
                                               required = false) String sendOut,
-                                     @ToolArg(description = "Comma-separated internal domains (example.com, *.example.com)",
+                                     @ToolArg(description = "Comma-separated internal domains replacing the list (example.com, *.example.com); omitted keeps them, [] clears them",
                                               required = false) String internalDomains,
                                      @ToolArg(description = "Why, for the audit trail", required = false) String reason) {
         requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
@@ -1865,11 +1867,14 @@ public class McpAdminTools {
         if (expectedVersion == null)
             return errorJson("expectedVersion is required: read it with list_email_send_out");
         try {
-            EmailControl.SendOut parsed = sendOut == null || sendOut.isBlank() || "{}".equals(sendOut.strip())
+            EmailControl.SendOut parsed = sendOut == null || sendOut.isBlank()
                     ? null
                     : readCallerJson("sendOut", () -> jsonSerialization.deserialize(sendOut, EmailControl.SendOut.class));
-            List<String> domains = commaSeparated(internalDomains);
-            var request = new EmailSendOut.UpdateRequest(expectedVersion, parsed, domains.isEmpty() ? null : domains, reason);
+            // Omitted keeps the stored domains; "[]" clears them.
+            List<String> domains = internalDomains == null || internalDomains.isBlank()
+                    ? null
+                    : "[]".equals(internalDomains.strip()) ? List.of() : commaSeparated(internalDomains);
+            var request = new EmailSendOut.UpdateRequest(expectedVersion, parsed, domains, reason);
             Response response;
             try {
                 response = getRestStore(IRestChannelIntegrationStore.class).updateEmailSendOut(integrationId, request);

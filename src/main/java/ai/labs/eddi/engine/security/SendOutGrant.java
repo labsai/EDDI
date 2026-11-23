@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.Context;
 
 import java.util.LinkedHashMap;
@@ -58,6 +59,7 @@ public final class SendOutGrant {
     static final String FIELD_INTEGRATION = "integrationId";
     static final String FIELD_REQUESTER = "requester";
     static final String FIELD_MAIL_ROW = "mailRowId";
+    static final String FIELD_AGENT = "agentId";
 
     private SendOutGrant() {
     }
@@ -72,16 +74,20 @@ public final class SendOutGrant {
      *            may add as a copy)
      * @param mailRowId
      *            the ledger row of the mail that asked
+     * @param agentId
+     *            the send-out target's agent the grant is for: no other agent's
+     *            turn may use it
      */
-    public record Grant(String integrationId, String requester, String mailRowId) {
+    public record Grant(String integrationId, String requester, String mailRowId, String agentId) {
     }
 
     /** The context value for {@link #CONTEXT_KEY}. */
-    public static Context contextValue(String integrationId, String requester, String mailRowId) {
+    public static Context contextValue(String integrationId, String requester, String mailRowId, String agentId) {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put(FIELD_INTEGRATION, integrationId);
         value.put(FIELD_REQUESTER, requester);
         value.put(FIELD_MAIL_ROW, mailRowId);
+        value.put(FIELD_AGENT, agentId);
         return new Context(Context.ContextType.object, value);
     }
 
@@ -115,6 +121,22 @@ public final class SendOutGrant {
         }
     }
 
+    /** The tool name of a send-out ({@code sendMail}). */
+    public static final String TOOL_NAME = "sendMail";
+
+    /** The source tag of the send-out tool. */
+    public static final String TOOL_SOURCE = "email";
+
+    /**
+     * Whether a paused call is a send-out: by its gate reason, or — should another
+     * gate have recorded its own reason — by its tool name or source, so the
+     * send-out expiry always applies.
+     */
+    public static boolean isSendOutCall(PendingToolCallBatch.PendingToolCall call) {
+        return call != null && (GATE_REASON.equals(call.getGateReason()) || TOOL_NAME.equals(call.getToolName())
+                || TOOL_SOURCE.equals(call.getSource()));
+    }
+
     /** Whether {@code userId} is a send-out recipient's identity. */
     public static boolean isRecipient(String userId) {
         return userId != null && userId.toLowerCase(Locale.ROOT).startsWith(RECIPIENT_PREFIX);
@@ -132,10 +154,11 @@ public final class SendOutGrant {
         }
         String integrationId = text(map.get(FIELD_INTEGRATION));
         String requester = text(map.get(FIELD_REQUESTER));
-        if (integrationId == null || requester == null || requester.indexOf('@') <= 0) {
+        String agentId = text(map.get(FIELD_AGENT));
+        if (integrationId == null || requester == null || requester.indexOf('@') <= 0 || agentId == null) {
             return null;
         }
-        return new Grant(integrationId, requester.toLowerCase(Locale.ROOT), text(map.get(FIELD_MAIL_ROW)));
+        return new Grant(integrationId, requester.toLowerCase(Locale.ROOT), text(map.get(FIELD_MAIL_ROW)), agentId);
     }
 
     private static String stepTaint(IData<?> datum) {

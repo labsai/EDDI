@@ -1699,6 +1699,45 @@ class EmailInboundProcessorTest {
             assertFalse(granted(1), "guest");
         }
 
+        /** conv-A of {@code agentId}, which EDDI answered alice in with REPLY_ID. */
+        void continued(String agentId) throws Exception {
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-A", null, "k-in",
+                    "alice@supplier.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            ledger.insertIfAbsent(new LedgerEntry("out-1", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.reply-1@contoso.com>", "conv-A", null,
+                    "k-out", "alice@supplier.com", State.SENT, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            var owner = new SimpleConversationMemorySnapshot();
+            owner.setAgentId(agentId);
+            when(conversations.readConversation(eq("conv-A"), any(), any(), any())).thenReturn(owner);
+        }
+
+        @Test
+        @DisplayName("a mail routed to the send-out target that continues another agent's conversation gives that agent no sendMail")
+        void continuedConversationOfAnotherAgent() throws Exception {
+            continued(AGENT);
+            EmailTestMail mail = EmailTestMail.mail().subject("send: the offer to Jane").header("In-Reply-To: <eddi.reply-1@contoso.com>");
+
+            processor.process(withSendOut(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"), true), mail.polled(1), Instant.now());
+
+            assertEquals(List.of("conv-A"), sayConversations, "the mail continues intake's conversation");
+            assertFalse(granted(0), "intake is not the send-out target: no grant");
+        }
+
+        @Test
+        @DisplayName("continuing the send-out agent's own conversation keeps the grant, naming that agent")
+        void continuedConversationOfTheClerk() throws Exception {
+            continued(CLERK);
+            EmailTestMail mail = EmailTestMail.mail().subject("send: the offer to Jane").header("In-Reply-To: <eddi.reply-1@contoso.com>");
+
+            processor.process(withSendOut(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"), true), mail.polled(1), Instant.now());
+
+            assertEquals(List.of("conv-A"), sayConversations);
+            assertTrue(granted(0));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> grant = (Map<String, Object>) inputs.get(0).getContext().get(SendOutGrant.CONTEXT_KEY).getValue();
+            assertEquals(CLERK, grant.get("agentId"));
+        }
+
         @Test
         @DisplayName("an ordinary target never carries the grant")
         void ordinaryTarget() throws Exception {

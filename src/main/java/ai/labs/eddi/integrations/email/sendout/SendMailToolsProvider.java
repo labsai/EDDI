@@ -47,7 +47,13 @@ public class SendMailToolsProvider implements ToolSourceProvider {
 
     @Override
     public ToolContribution contribute(ToolAssemblyContext ctx) {
-        if (ctx == null || ctx.memory() == null || SendOutGrant.of(ctx.memory()) == null) {
+        if (ctx == null || ctx.memory() == null) {
+            return ToolContribution.empty();
+        }
+        SendOutGrant.Grant grant = SendOutGrant.of(ctx.memory());
+        // The grant names the send-out target's agent: no other agent's turn gets the
+        // tool, even if the grant reached its step.
+        if (grant == null || ctx.memory().getAgentId() == null || !ctx.memory().getAgentId().equals(grant.agentId())) {
             return ToolContribution.empty();
         }
         SendMailTool tool = new SendMailTool(service, ctx.memory());

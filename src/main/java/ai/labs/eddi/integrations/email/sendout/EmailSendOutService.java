@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.sendout;
 
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
@@ -13,7 +15,9 @@ import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.OutboundMail;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
 import ai.labs.eddi.engine.security.SendOutGrant;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
+import ai.labs.eddi.integrations.email.EmailSenderRoleResolver;
 import ai.labs.eddi.integrations.email.SenderPatterns;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
@@ -43,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -70,7 +75,16 @@ public class EmailSendOutService {
     public static final String THREAD_KEY = "sendout";
 
     static final int MAX_SUBJECT_CHARS = 200;
-    static final int MAX_BODY_CHARS = 50_000;
+    /**
+     * The longest body, in UTF-8 bytes: the approver's preview shows at most this
+     * much, and a person must never approve text they cannot see.
+     */
+    static final int MAX_BODY_BYTES = PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES;
+    /** The ledger note of a send refused because the day's cap was reached. */
+    static final String DAILY_CAP = "sendout:daily_cap";
+
+    /** Bidirectional format characters: shown escaped, never sent, in a subject. */
+    private static final Pattern BIDI = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F]");
 
     /** What a call needs. */
     public enum Need {
@@ -93,10 +107,11 @@ public class EmailSendOutService {
      * @param hash
      *            SHA-256 over (recipient, subject, body) — what an approval binds
      */
-    public record Decision(Need need, String refusal, String recipient, String subject, String body, String hash, boolean internal) {
+    public record Decision(Need need, String refusal, String recipient, String subject, String body, String hash, boolean internal,
+            boolean copyRequester) {
 
         static Decision refused(String why) {
-            return new Decision(Need.REFUSED, why, null, null, null, null, false);
+            return new Decision(Need.REFUSED, why, null, null, null, null, false, false);
         }
     }
 
@@ -131,11 +146,15 @@ public class EmailSendOutService {
 
     /**
      * Runs every check on {@code arguments} (the tool call's JSON) under
-     * {@code grant}. Never throws.
+     * {@code grant}, for the agent {@code agentId} whose turn calls the tool. Never
+     * throws.
      */
-    public Decision check(SendOutGrant.Grant grant, String arguments) {
+    public Decision check(SendOutGrant.Grant grant, String agentId, String arguments) {
         if (grant == null) {
             return Decision.refused("sendMail is not available in this conversation.");
+        }
+        if (agentId == null || !agentId.equals(grant.agentId())) {
+            return Decision.refused("sendMail is not available to this agent; nothing was sent.");
         }
         Optional<EmailIntegrationDirectory.EmailIntegration> found;
         try {
@@ -149,6 +168,18 @@ public class EmailSendOutService {
         EmailSendOut.Effective settings = EmailSendOut.of(found.get().configuration().getEmailControl());
         if (!settings.enabled()) {
             return Decision.refused("Send-out is switched off for this email integration; nothing was sent.");
+        }
+        // Again now, not only when the mail arrived: the agent must still be a send-out
+        // target of the integration, and the requester's role must still allow it.
+        ChannelIntegrationConfiguration configuration = found.get().configuration();
+        boolean sendOutAgent = configuration.getTargets() != null && configuration.getTargets().stream()
+                .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && t.sendsOut() && agentId.equals(t.getTargetId()));
+        if (!sendOutAgent) {
+            return Decision.refused("This agent is no longer a send-out target of the email integration; nothing was sent.");
+        }
+        if (!EmailSenderRoleResolver.resolve(configuration.getEmailControl(), grant.requester(), true,
+                found.get().settings().maxTurnsPerSenderPerDay()).sendOut()) {
+            return Decision.refused("The requester's role no longer allows send-out; nothing was sent.");
         }
         Request request;
         try {
@@ -182,7 +213,7 @@ public class EmailSendOutService {
                 need = knownRecipient(grant.integrationId(), request.recipient()) ? Need.DIRECT : Need.APPROVAL;
             }
         }
-        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal);
+        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal, settings.copyRequester());
     }
 
     private boolean knownRecipient(String integrationId, String recipient) {
@@ -252,10 +283,17 @@ public class EmailSendOutService {
             return result("REFUSED", "The mail could not be built: " + e.getMessage());
         }
         LedgerEntry row = new LedgerEntry(UUID.randomUUID().toString(), grant.integrationId(), Kind.SENDOUT, Direction.OUT, mail.messageId(), null,
-                "sendout:" + agentId + ":" + conversationId, key, decision.recipient(), State.PENDING, 1, now.plus(Duration.ofMinutes(5)),
+                "sendout:" + agentId, key, decision.recipient(), State.PENDING, 1, now.plus(Duration.ofMinutes(5)),
                 UUID.randomUUID().toString(), null, null, now, now, now.plus(retention), THREAD_KEY).withRequester(grant.requester());
         if (!ledger.insertIfAbsent(row)) {
             return result("NOT_SENT", "This mail is already being sent.");
+        }
+        // The daily cap, reserved: the row is written first and counted with every
+        // other pending or sent row of the day, so of two sends racing for the last
+        // slot at most one goes out (both may be refused; never both sent).
+        if (ledger.countByThreadSince(grant.integrationId(), THREAD_KEY, Kind.SENDOUT, startOfUtcDay(now)) > sendOut.maxPerDay()) {
+            ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, DAILY_CAP, clock.instant());
+            return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
         }
         try {
             String provider = transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
@@ -307,8 +345,10 @@ public class EmailSendOutService {
             throw new IllegalArgumentException("Give exactly one recipient address; nothing was sent.");
         }
         // One bare address: no display name, no list, no quoted local part.
-        if (recipient.chars().anyMatch(c -> c == '<' || c == '>' || c == ',' || c == ';' || c == '"' || c == '(' || c == ')'
-                || Character.isWhitespace(c))) {
+        // '%' and '!' are old source-routing forms ("a%b@relay", "host!user@relay"): a
+        // relay could deliver them to an address the list never named.
+        if (recipient.chars().anyMatch(c -> c == '<' || c == '>' || c == ',' || c == ';' || c == '"' || c == '(' || c == ')' || c == '%'
+                || c == '!' || Character.isWhitespace(c))) {
             throw new IllegalArgumentException("The recipient must be one plain address such as name@example.com - no name, no list; "
                     + "nothing was sent.");
         }
@@ -323,15 +363,28 @@ public class EmailSendOutService {
             throw new IllegalArgumentException("Give a subject; nothing was sent.");
         }
         // One line: a CR or LF in a subject would be a header injection.
-        subject = subject.replaceAll("[\\p{Cntrl}\\u2028\\u2029]+", " ").strip();
+        // And no bidirectional overrides, which make an approver read another subject.
+        subject = BIDI.matcher(subject.replaceAll("[\\p{Cntrl}\\u2028\\u2029]+", " ")).replaceAll("").strip();
         if (subject.isEmpty() || subject.length() > MAX_SUBJECT_CHARS) {
             throw new IllegalArgumentException("The subject must be 1-" + MAX_SUBJECT_CHARS + " characters; nothing was sent.");
         }
         String body = text(node, "body");
-        if (body == null || body.length() > MAX_BODY_CHARS) {
-            throw new IllegalArgumentException("The body must be 1-" + MAX_BODY_CHARS + " characters; nothing was sent.");
+        if (body == null || body.getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES) {
+            throw new IllegalArgumentException("The body must be 1-" + MAX_BODY_BYTES + " bytes (what an approver can see in full); nothing "
+                    + "was sent. Shorten it.");
         }
         return new Request(normalised, subject, body);
+    }
+
+    /**
+     * {@code text} as the approver is shown it: every bidirectional format
+     * character written out ({@code <U+202E>}), so what is read is what is sent.
+     */
+    static String escapeForApprover(String text) {
+        if (text == null) {
+            return null;
+        }
+        return BIDI.matcher(text).replaceAll(match -> String.format("<U+%04X>", (int) match.group().charAt(0)));
     }
 
     static String hash(Request request) {

@@ -96,16 +96,29 @@ class McpEmailSendOutToolsTest {
     }
 
     @Test
-    @DisplayName("{} switches send-out off; a stale version is a CONFLICT; without a version nothing is sent")
+    @DisplayName("an omitted sendOut changes nothing; a stale version is a CONFLICT; without a version nothing is sent")
     void offConflictAndRequired() throws Exception {
         when(store.updateEmailSendOut(eq(ID), any())).thenReturn(Response.status(409).entity("current").build());
 
-        assertTrue(tools.updateEmailSendOut(ID, 3, "{}", null, null).contains("CONFLICT"));
+        assertTrue(tools.updateEmailSendOut(ID, 3, null, null, null).contains("CONFLICT"));
         var request = ArgumentCaptor.forClass(EmailSendOut.UpdateRequest.class);
         verify(store).updateEmailSendOut(eq(ID), request.capture());
         assertNull(request.getValue().sendOut());
+        assertNull(request.getValue().internalDomains(), "omitted domains are kept");
 
         assertTrue(tools.updateEmailSendOut(ID, null, "{}", null, null).contains("expectedVersion"));
         verify(store, never()).updateEmailSendOut(eq("other"), any());
+    }
+
+    @Test
+    @DisplayName("internalDomains [] clears the domains")
+    void emptyDomainsClear() throws Exception {
+        when(store.updateEmailSendOut(eq(ID), any())).thenReturn(Response.ok("ok").build());
+
+        tools.updateEmailSendOut(ID, 3, null, "[]", null);
+
+        var request = ArgumentCaptor.forClass(EmailSendOut.UpdateRequest.class);
+        verify(store).updateEmailSendOut(eq(ID), request.capture());
+        assertEquals(List.of(), request.getValue().internalDomains());
     }
 }

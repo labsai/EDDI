@@ -65,6 +65,19 @@ class ConversationHitlServiceSendOutTimeoutTest {
     }
 
     @Test
+    @DisplayName("a sendMail pause recorded under another gate's reason is still a send-out: rejected after the expiry")
+    void detectedByToolName() {
+        gate("none");
+        sendOutPause(HitlTimeoutPolicy.AUTO_APPROVE);
+        memory.getHitlPendingToolCalls().getCalls().get(0).setGateReason("requireApproval: sendMail");
+
+        ConversationHitlService.applyEmailGateTimeout(memory, "PT72H");
+
+        assertEquals(HitlTimeoutPolicy.AUTO_REJECT, memory.getHitlTimeoutPolicy());
+        assertEquals("PT72H", memory.getHitlApprovalTimeout());
+    }
+
+    @Test
     @DisplayName("with no recorded gate at all the expired send is rejected too")
     void expiryWithoutGate() {
         memory = new ConversationMemory("conv2", "agent1", 1, "email:int1:staff@company.com");

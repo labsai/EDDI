@@ -876,8 +876,8 @@ public class EmailInboundProcessor {
             // sendMail (email plan v3 §10), for this turn only: a send-out target, a
             // sender whose role allows it, send-out enabled, an authenticated sender —
             // and never a send-out recipient's answer.
-            if (grantsSendOut(ctx, target, role, authenticated, answer)) {
-                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id()));
+            if (grantsSendOut(ctx, target, role, authenticated, answer, existingConversation == null ? null : owner)) {
+                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id(), target.getTargetId()));
             }
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true, addressed));
             InputData inputData = new InputData(input, context);
@@ -1195,7 +1195,7 @@ public class EmailInboundProcessor {
 
     /**
      * The agent a {@code SENDOUT} row was sent by: its source is
-     * {@code sendout:<agentId>:<conversationId>}.
+     * {@code sendout:<agentId>} (no conversation id: the row names none).
      */
     static String sendOutAgentOf(LedgerEntry root) {
         String source = root.sourceRef();
@@ -1204,17 +1204,27 @@ public class EmailInboundProcessor {
         }
         String rest = source.substring("sendout:".length());
         int colon = rest.indexOf(':');
-        return colon <= 0 ? null : rest.substring(0, colon);
+        String agentId = colon < 0 ? rest : rest.substring(0, colon);
+        return agentId.isBlank() ? null : agentId;
     }
 
     /**
      * Whether this mail turn gets {@code sendMail}: the target is a send-out target
      * of an integration with send-out enabled, the sender is authenticated and
      * their role allows send-out — and the mail is not a send-out recipient's
-     * answer.
+     * answer. A mail that continues a conversation runs with that conversation's
+     * agent (its owner), whatever the route said: it gets the grant only when that
+     * owner is the send-out target's own agent.
+     *
+     * @param owner
+     *            the owner of the conversation the mail continues, or {@code null}
+     *            for a new conversation of {@code target}
      */
     static boolean grantsSendOut(IntegrationContext ctx, ChannelTarget target, EmailSenderRoleResolver.Resolved role, boolean authenticated,
-                                 SendOutAnswer answer) {
+                                 SendOutAnswer answer, Owner owner) {
+        if (owner != null && (owner.agentId() == null || !owner.agentId().equals(target.getTargetId()))) {
+            return false;
+        }
         return answer == null && authenticated && role.sendOut() && target.getType() == ChannelTarget.TargetType.AGENT && target.sendsOut()
                 && EmailSendOut.of(ctx.integration().getEmailControl()).enabled();
     }

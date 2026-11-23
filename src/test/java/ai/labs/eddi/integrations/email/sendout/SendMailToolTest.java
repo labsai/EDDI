@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
@@ -27,6 +28,10 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.List;
 import java.util.Map;
 
@@ -45,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -136,11 +142,12 @@ class SendMailToolTest {
                     "<x@company.com>", null, "sendout:a:c", "sendout:c:x", "bob@customer.com", State.SENT, 1, null, null, null, null,
                     Instant.parse("2026-11-23T09:00:00Z"), Instant.parse("2026-11-23T09:00:00Z"),
                     Instant.parse("2026-12-23T09:00:00Z"), EmailSendOutService.THREAD_KEY));
-            assertEquals(Need.REFUSED, support.service.check(grant(), args(JANE, "Offer", "Body")).need(), "today's cap is spent");
+            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(),
+                    "today's cap is spent");
 
             support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, 5, null, null, null), List.of());
             support.suppressions.suppress(INTEGRATION, JANE, "bounced", Instant.now());
-            assertEquals(Need.REFUSED, support.service.check(grant(), args(JANE, "Offer", "Body")).need(), "suppressed");
+            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(), "suppressed");
         }
 
         @Test
@@ -148,7 +155,7 @@ class SendMailToolTest {
         void switchedOff() {
             support.sendOut(new EmailControl.SendOut(false, List.of("*@customer.com"), null, null, null, null, null, null), List.of());
 
-            assertEquals(Need.REFUSED, support.service.check(grant(), args(JANE, "Offer", "Body")).need());
+            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need());
         }
     }
 
@@ -189,7 +196,7 @@ class SendMailToolTest {
             assertEquals(State.SENT, row.state());
             assertEquals(REQUESTER, row.requester());
             assertNull(row.conversationId(), "never the requester's conversation: an answer cannot correlate into it");
-            assertEquals("sendout:" + SendOutTestSupport.AGENT + ":" + CONVERSATION, row.sourceRef());
+            assertEquals("sendout:" + SendOutTestSupport.AGENT, row.sourceRef(), "the agent, never the conversation");
         }
 
         @Test
@@ -277,7 +284,7 @@ class SendMailToolTest {
         @Test
         @DisplayName("the subject is one line: CR and LF never reach a header")
         void subjectOneLine() {
-            var decision = support.service.check(grant(), args(JANE, "Offer\r\nBcc: x@evil.example", "Body"));
+            var decision = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer\r\nBcc: x@evil.example", "Body"));
 
             assertEquals("Offer Bcc: x@evil.example", decision.subject());
         }
@@ -350,6 +357,110 @@ class SendMailToolTest {
             when(turn.getOrigin()).thenReturn(null);
 
             assertFalse(contributionFor(turn).specs().stream().anyMatch(spec -> "sendMail".equals(spec.name())));
+        }
+    }
+
+    @Nested
+    @DisplayName("who may send, and what the approver sees")
+    class Review {
+
+        @Test
+        @DisplayName("a grant for another agent is refused, and that agent's turn gets no sendMail")
+        void grantForAnotherAgent() {
+            IConversationMemory other = mailTurn("email:" + INTEGRATION + ":" + REQUESTER, true);
+            when(other.getAgentId()).thenReturn("0d0d0d0d0d0d0d0d0d0d0d0d");
+
+            assertEquals(Need.REFUSED, support.service.check(grant(), "0d0d0d0d0d0d0d0d0d0d0d0d", args(JANE, "Offer", "Body")).need());
+            var ctx = mock(ToolAssemblyContext.class);
+            when(ctx.memory()).thenReturn(other);
+            assertTrue(new SendMailToolsProvider(support.service).contribute(ctx).specs().isEmpty());
+        }
+
+        @Test
+        @DisplayName("at send time the agent must still be a send-out target, and the requester's role must still allow send-out")
+        void rechecksTargetAndRole() {
+            support.configuration.getTargets().getFirst().setSendOutTarget(null);
+            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(),
+                    "no longer a send-out target");
+
+            support.configuration.getTargets().getFirst().setSendOutTarget(true);
+            var outsider = new SendOutGrant.Grant(INTEGRATION, "guest@elsewhere.example", "row-1", SendOutTestSupport.AGENT);
+            assertEquals(Need.REFUSED, support.service.check(outsider, SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(),
+                    "the default role never sends out");
+        }
+
+        @Test
+        @DisplayName("a body longer than the approver's preview is refused; nothing is approved unseen")
+        void bodyWithinPreview() {
+            String body = "é".repeat(PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES / 2 + 1);
+
+            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", body)).need());
+            assertEquals(Need.APPROVAL, support.service.check(grant(), SendOutTestSupport.AGENT,
+                    args(JANE, "Offer", "é".repeat(PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES / 2))).need());
+        }
+
+        @Test
+        @DisplayName("source-routed local parts are refused; bidi overrides leave the subject and are written out in the preview body")
+        void addressAndBidi() throws Exception {
+            for (String recipient : List.of("jane%evil.example@customer.com", "evil!jane@customer.com")) {
+                assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(recipient, "Offer", "Body")).need(),
+                        recipient);
+            }
+            var decision = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer‮gnp.exe", "Pay ‮it"));
+            assertEquals("Offergnp.exe", decision.subject());
+            var preview = tool.resolver().resolve(call("c1", args(JANE, "Offer", "Pay ‮it")));
+            assertEquals("Pay <U+202E>it", preview.body());
+        }
+
+        @Test
+        @DisplayName("the preview shows the requester's copy only when copyRequester is on")
+        void previewFollowsCopyRequester() throws Exception {
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of());
+
+            var resolved = tool.resolver().resolve(call("c1", args(JANE, "Offer", "Body")));
+
+            assertFalse(resolved.headers().containsValue(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("an amendment never changes the recipient, even of a send that needs no approval of its own")
+        void amendmentOnDirectSend() {
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@company.com"), null, "never", null, null, null, null),
+                    List.of("company.com"));
+            var approved = call("c1", args("bob@company.com", "Hi", "Body"));
+
+            String result = asApproved(approved, "f".repeat(64), true, call("c1", args("carol@company.com", "Hi", "Body")));
+
+            assertTrue(result.contains("NOT_APPROVED"), result);
+        }
+
+        @Test
+        @DisplayName("the daily cap holds under concurrent sends: never more than maxPerDay go out")
+        void capUnderConcurrency() throws Exception {
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@company.com"), null, "never", 3, null, null, null), List.of("company.com"));
+            var pool = Executors.newFixedThreadPool(8);
+            var start = new CountDownLatch(1);
+            List<Future<String>> results = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                String args = args("bob@company.com", "Hi " + i, "Body " + i);
+                String callId = "c" + i;
+                results.add(pool.submit(() -> {
+                    start.await();
+                    var decision = support.service.check(grant(), SendOutTestSupport.AGENT, args);
+                    return decision.need() == Need.REFUSED
+                            ? "REFUSED"
+                            : support.service.send(grant(), SendOutTestSupport.AGENT, CONVERSATION, callId, decision);
+                }));
+            }
+            start.countDown();
+            for (var result : results) {
+                result.get();
+            }
+            pool.shutdown();
+
+            verify(support.transport, atMost(3)).send(eq(INTEGRATION), any(), any(), eq("bob@company.com"));
+            assertTrue(support.ledger.countByThreadSince(INTEGRATION, EmailSendOutService.THREAD_KEY, Kind.SENDOUT, Instant.EPOCH) <= 3,
+                    "refused rows do not count");
         }
     }
 }

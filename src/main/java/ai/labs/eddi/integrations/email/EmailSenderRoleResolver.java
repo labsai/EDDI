@@ -148,9 +148,9 @@ public final class EmailSenderRoleResolver {
     private static Resolved narrowed(String role, RolePolicy policy, Set<String> toolCeiling, int integrationCap) {
         Set<String> targets = policy == null ? null : targets(policy.targets());
         int cap = cap(integrationCap, policy == null ? null : policy.maxTurnsPerSenderPerDay());
-        // Never send-out for an unauthenticated mail, whatever is stored (email plan
-        // v3 §9.1: "never outgoing mail").
-        boolean sendOut = policy != null && Boolean.TRUE.equals(policy.sendOut()) && !EmailSenderRoles.ROLE_ANONYMOUS.equals(role);
+        // Never send-out for an unauthenticated mail, nor for the default role,
+        // whatever is stored (email plan v3 §9.1).
+        boolean sendOut = policy != null && Boolean.TRUE.equals(policy.sendOut()) && !EmailSenderRoles.RESERVED_ROLES.contains(role);
         return new Resolved(role, targets, toolCeiling, cap, null, approvalPolicy(policy), sendOut);
     }
 

@@ -130,6 +130,31 @@ class EmailSendOutTest {
     }
 
     @Test
+    @DisplayName("roles: the default role can never be given sendOut")
+    void defaultRoleNoSendOut() {
+        var control = new EmailControl(List.of(new SenderRole("staff", List.of("*@company.com"))),
+                Map.of("staff", new RolePolicy(null, null, null, null, null), "default", new RolePolicy(null, null, null, true, null)));
+
+        var refused = assertThrows(IllegalArgumentException.class, () -> EmailSenderRoles.validate(control, TARGETS, 0));
+        assertTrue(refused.getMessage().contains("default role"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("a merge patch keeps every field it leaves out; an explicit [] clears the recipients")
+    void mergePatch() {
+        var stored = new SendOut(true, List.of("jane@c.com"), "every", "never", 5, false, false, "P3D");
+
+        assertEquals(stored, EmailSendOut.merge(stored, null));
+        assertEquals(stored, EmailSendOut.merge(stored, new SendOut(null, null, null, null, null, null, null, null)), "{} changes nothing");
+        var merged = EmailSendOut.merge(stored, new SendOut(null, List.of("*@d.com"), null, null, null, null, null, null));
+        assertEquals(List.of("*@d.com"), merged.outboundRecipients());
+        assertEquals("never", merged.approveInternal(), "not back to the default 'new'");
+        assertEquals(5, merged.maxPerDay(), "not back to 20");
+        assertEquals(false, merged.allowReplies(), "not back to true");
+        assertEquals(List.of(), EmailSendOut.merge(stored, new SendOut(null, List.of(), null, null, null, null, null, null)).outboundRecipients());
+    }
+
+    @Test
     @DisplayName("roles: an approvalPolicy is accepted, normalised, and refused where it would reach a group")
     void roleApprovalPolicy() {
         var staff = new EmailControl(List.of(new SenderRole("staff", List.of("*@company.com"))),
