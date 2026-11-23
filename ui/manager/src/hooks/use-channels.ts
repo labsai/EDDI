@@ -18,7 +18,10 @@ import {
   decideHeldEmail,
   type HeldEmailDecision,
   type HeldEmailQueue,
+  getEmailSendOut,
+  updateEmailSendOut,
   type ChannelIntegrationConfiguration,
+  type EmailSendOutChange,
   type EmailSenderChange,
   type EmailRolesChange,
 } from "@/lib/api/channels";
@@ -183,6 +186,27 @@ export function useEmailRoles(id: string, enabled = true) {
     queryKey: [...CHANNELS_KEY, id, "email-roles"],
     queryFn: () => getEmailRoles(id),
     enabled: !!id && enabled,
+  });
+}
+
+// ─── Email send-out ──────────────────────────────────────────────
+
+export function useEmailSendOut(id: string, enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, id, "email-send-out"],
+    queryFn: () => getEmailSendOut(id),
+    enabled: !!id && enabled,
+  });
+}
+
+/** A targeted send-out change: a new version of the integration, as for the roles. */
+export function useUpdateEmailSendOut() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, change }: { id: string; change: EmailSendOutChange }) => updateEmailSendOut(id, change),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: CHANNELS_KEY });
+    },
   });
 }
 

@@ -1988,6 +1988,16 @@ your tool schemas do not cover it, not as a routine first step:
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
   Reply review (emailControl.replyReview): docs "email-integration".
+  Send-out to third parties (emailControl.sendOut, emailControl.internalDomains;
+  an AGENT target with sendOutTarget true gets the sendMail tool for senders whose
+  role has sendOut true): read GET /channelstore/channels/{id}/email-send-out
+  ({version, sendOut, internalDomains}). sendMail mails only addresses on
+  sendOut.outboundRecipients; every send outside internalDomains waits for a
+  person to approve the exact recipient, subject and body; sendOut.maxPerDay
+  (default 20) caps the sends. A recipient's answer runs in its own tool-less
+  conversation held for approval. You cannot change these settings: an admin
+  does in the Manager or over MCP (update_email_send_out). Docs
+  "email-integration".
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

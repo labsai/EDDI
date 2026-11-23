@@ -6295,7 +6295,9 @@
       "readOnlyHint": "Motifs d'approbation d'outils qu'un e-mail peut utiliser sans l'approbation de la porte e-mail, comme http.get:* ou lookup_order. {{productName}} ne sait pas ce qui modifie quelque chose : ne listez que des outils qui ne modifient rien. Les approbations d'outils propres à l'agent s'appliquent toujours.",
       "rejectedReplyLabel": "Réponse en cas de refus",
       "rejectedReplyPlaceholder": "Votre demande n'a pas été approuvée.",
-      "rejectedReplyHint": "Envoyée en mode conversation uniquement ; le mode déclencheur ne répond jamais."
+      "rejectedReplyHint": "Envoyée en mode conversation uniquement ; le mode déclencheur ne répond jamais.",
+      "sendOutTarget": "Cible d'envoi (cet agent reçoit sendMail)",
+      "sendOutTargetHint": "Pour les expéditeurs dont le rôle autorise l'envoi, envoi activé : l'agent peut écrire à un destinataire autorisé, chaque envoi externe approuvé par une personne."
     },
     "mailboxLinked": "Cette boîte est associée à la connexion.",
     "mailboxNotLinked": "Cette boîte n’est pas encore associée à la connexion et ne peut donc pas être lue. Associez-la sous Connexions → Autorisations de boîtes aux lettres.",
@@ -6407,6 +6409,34 @@
     "discard": "Annuler",
     "unauthenticated": "courriel non authentifié",
     "otherSenders": "autres expéditeurs authentifiés"
+  },
+  "emailSendOut": {
+    "loading": "Chargement des paramètres d'envoi…",
+    "saved": "Paramètres d'envoi enregistrés comme version {{version}}.",
+    "nothingChanged": "Rien n'a changé.",
+    "conflict": "Quelqu'un a modifié cette intégration entre-temps. Les paramètres ont été rechargés ; vérifiez-les et appliquez-les à nouveau.",
+    "title": "Envoi à des tiers",
+    "summaryOn": "Activé : une cible d'envoi peut écrire à {{patterns}} modèles d'adresse autorisés ; chaque envoi hors des domaines internes attend l'approbation d'une personne.",
+    "summaryOff": "Désactivé : aucun agent de cette intégration ne peut écrire à quelqu'un d'autre que l'expéditeur.",
+    "enabled": "Autoriser l'envoi",
+    "recipients": "Destinataires sortants (un par ligne)",
+    "recipientsHint": "L'agent ne peut jamais écrire à une adresse hors de cette liste ; préférez des adresses exactes à *@domaine. Le demandeur est mis en copie par le moteur, jamais par l'agent.",
+    "internalDomains": "Domaines internes (un par ligne)",
+    "approveInternal": "Approuver les envois internes",
+    "approve": {
+      "every": "Chaque envoi",
+      "new": "Le premier envoi à une adresse",
+      "never": "Jamais"
+    },
+    "maxPerDay": "Envois par jour",
+    "replyWindow": "Réponses acceptées pendant",
+    "externalAlways": "Un envoi à une adresse hors des domaines internes est toujours approuvé par une personne, lié à son destinataire, son objet et son corps.",
+    "copyRequester": "Mettre le demandeur en copie (Cc)",
+    "allowReplies": "Accepter la réponse du destinataire (dans sa propre conversation, sans outils, retenue pour approbation)",
+    "saveFirst": "Enregistrez ou annulez d'abord vos autres modifications ; les paramètres d'envoi s'appliquent à part.",
+    "reason": "Pourquoi (pour le journal d'audit)",
+    "apply": "Appliquer les modifications d'envoi",
+    "discard": "Annuler"
   },
   "feedback": {
     "title": "Avis",

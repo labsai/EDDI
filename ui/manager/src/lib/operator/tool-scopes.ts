@@ -202,6 +202,9 @@ export const READ_ENDPOINTS: readonly string[] = [
   // untrusted mail text, nor the decision POST: deciding held mail is a person's
   // decision, made on the Approvals page.
   "GET /channelstore/channels/{id}/email-held",
+  // The send-out settings (email plan v3 §10), read only for the same reason: their
+  // PUT can widen outboundRecipients, who an agent may mail.
+  "GET /channelstore/channels/{id}/email-send-out",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",

@@ -40,6 +40,7 @@ import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
 import { EmailSenderRolesEditor } from "@/components/channels/email-sender-roles";
 import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
+import { EmailSendOutEditor } from "@/components/channels/email-send-out";
 import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
@@ -290,6 +291,26 @@ function EmailApprovalFields({
         </select>
         <p className="text-xs text-muted-foreground" data-testid={`target-approval-hint-${index}`}>
           {t(`emailChannel.approval.hint.${policy}`, "")}
+        </p>
+      </div>
+
+      <div className="space-y-1">
+        <label className="flex items-center gap-2 text-xs font-medium">
+          <input
+            type="checkbox"
+            data-testid={`target-send-out-${index}`}
+            checked={target.sendOutTarget === true}
+            onChange={(e) => {
+              const next = { ...target };
+              if (e.target.checked) next.sendOutTarget = true;
+              else delete next.sendOutTarget;
+              onUpdate(next);
+            }}
+          />
+          {t("emailChannel.approval.sendOutTarget", "Send-out target (this agent gets sendMail)")}
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {t("emailChannel.approval.sendOutTargetHint", "For senders whose role allows send-out, when send-out is on: the agent may mail an allowed outbound recipient, each external send approved by a person.")}
         </p>
       </div>
 
@@ -900,6 +921,17 @@ export function ChannelDetailPage() {
                     onChanged={(newVersion) => {
                       if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
                       setPendingSender({ id, version: newVersion });
+                      setSearchParams({ version: String(newVersion) }, { replace: true });
+                    }}
+                  />
+                  {/* So are the send-out settings. */}
+                  <EmailSendOutEditor
+                    key={`${id}-send-out`}
+                    integrationId={id}
+                    canEdit={access.canEdit}
+                    disabled={isDirty}
+                    onChanged={(newVersion) => {
+                      setPendingSenderVersion(newVersion);
                       setSearchParams({ version: String(newVersion) }, { replace: true });
                     }}
                   />

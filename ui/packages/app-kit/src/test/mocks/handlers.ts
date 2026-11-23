@@ -5987,7 +5987,34 @@ export const backupSyncHandlers = [
     return HttpResponse.json({ version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies });
   }),
 
-  http.put("*/channelstore/channels/:id/email-roles", async ({ request, params }) => {
+  // The send-out settings of an email integration (email plan v3 §10): read, and
+  // a replace that writes the next version.
+  http.get("*/channelstore/channels/:id/email-send-out", () =>
+    HttpResponse.json({
+      version: 1,
+      sendOut: { enabled: true, outboundRecipients: ["jane@customer-a.com"], approveInternal: "new" },
+      internalDomains: ["contoso.com"],
+    }),
+  ),
+
+  http.put("*/channelstore/channels/:id/email-send-out", async ({ request }) => {
+    const change = (await request.json()) as {
+      expectedVersion: number;
+      sendOut: Record<string, unknown> | null;
+      internalDomains: string[] | null;
+    };
+    return HttpResponse.json({
+      previousVersion: change.expectedVersion,
+      version: change.expectedVersion + 1,
+      changed: true,
+      sendOut: change.sendOut,
+      internalDomains: change.internalDomains ?? [],
+      changes: ["sendOut.enabled"],
+      warnings: [],
+    });
+  }),
+
+  http.put("*/channelstore/channels/:id/email-roles", async ({ request }) => {
     const change = (await request.json()) as {
       expectedVersion: number;
       senderRoles: { role: string; senders: string[] }[];
