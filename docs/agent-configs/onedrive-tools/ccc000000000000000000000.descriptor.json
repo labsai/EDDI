@@ -1,0 +1,6 @@
+{
+  "resource" : "eddi://ai.labs.agent/agentstore/agents/ccc000000000000000000000?version=1",
+  "name" : "OneDrive Assistant (recipe)",
+  "description" : "Recipe: OneDrive as read-only LLM tools on each user's own Microsoft account, through a PER_USER OAuth connection. Searches files, lists recent ones and shows a file's details. Cannot read file contents or write. See docs/onedrive-tools.md.",
+  "deleted" : false
+}

@@ -160,6 +160,7 @@ Planned.
 - **A user's OneDrive:** a `PER_USER` connection with delegated `Files.Read` and `offline_access` (add
   `Files.ReadWrite` only for agent tools that write), or delegated `Files.SelectedOperations.Selected` to limit tools
   to files explicitly granted.
+- A worked, read-only recipe for the OneDrive case is [OneDrive tools](onedrive-tools.md).
 - SharePoint deprioritises undecorated traffic; EDDI sends a decorated `User-Agent`.
 
 **Negative test:** read a site that was not granted; expect 403.

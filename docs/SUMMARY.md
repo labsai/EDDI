@@ -77,6 +77,7 @@
 - [A2A Protocol](a2a-protocol.md)
 - [Connections](connections.md)
   - [Google Workspace — Gmail & Drive Tools](google-workspace.md)
+  - [OneDrive — Files as Conversation Tools](onedrive-tools.md)
 - [Slack Integration](slack-integration.md)
 - [Webhook Triggers (CloudEvents)](webhook-triggers.md)
 - [Email Integration](email-integration.md)
