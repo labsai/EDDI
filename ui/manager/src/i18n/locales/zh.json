@@ -4096,7 +4096,8 @@
     "argsViewFields": "字段",
     "argsViewJson": "JSON",
     "argsViewRaw": "原始",
-    "amendRedactedMarker": "修改后的参数仍包含 <REDACTED>。请替换为真实值，或不修改直接批准：修改内容会按原样发送。"
+    "amendRedactedMarker": "修改后的参数仍包含 <REDACTED>。请替换为真实值，或不修改直接批准：修改内容会按原样发送。",
+    "sendOutTruncated": "邮件正文比预览显示的更长；不能在未看到全文的情况下批准。"
   },
   "hitlReview": {
     "approveEdited": "修改后批准",
@@ -6374,6 +6375,7 @@
       "never": "从不"
     },
     "maxPerDay": "每日发送数",
+    "maxPerDayInvalid": "1 到 500 的整数；留空则保留当前上限。",
     "replyWindow": "接受回复的期限",
     "externalAlways": "发往内部域之外地址的邮件始终由人工批准，并与收件人、主题和正文绑定。",
     "copyRequester": "抄送请求者 (Cc)",

@@ -4132,7 +4132,8 @@
     "argsViewFields": "Champs",
     "argsViewJson": "JSON",
     "argsViewRaw": "Brut",
-    "amendRedactedMarker": "Les arguments modifiés contiennent encore <REDACTED>. Remplacez-le par la vraie valeur, ou approuvez sans modification : une modification est envoyée telle quelle."
+    "amendRedactedMarker": "Les arguments modifiés contiennent encore <REDACTED>. Remplacez-le par la vraie valeur, ou approuvez sans modification : une modification est envoyée telle quelle.",
+    "sendOutTruncated": "Le texte du message est plus long que l'aperçu ; il ne peut pas être approuvé sans être vu."
   },
   "hitlReview": {
     "approveEdited": "Approuver avec modifications",
@@ -6429,6 +6430,7 @@
       "never": "Jamais"
     },
     "maxPerDay": "Envois par jour",
+    "maxPerDayInvalid": "Un nombre entier de 1 à 500, ou vide pour garder la limite actuelle.",
     "replyWindow": "Réponses acceptées pendant",
     "externalAlways": "Un envoi à une adresse hors des domaines internes est toujours approuvé par une personne, lié à son destinataire, son objet et son corps.",
     "copyRequester": "Mettre le demandeur en copie (Cc)",

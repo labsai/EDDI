@@ -4096,7 +4096,8 @@
     "argsViewFields": "Felder",
     "argsViewJson": "JSON",
     "argsViewRaw": "Roh",
-    "amendRedactedMarker": "Die geänderten Argumente enthalten noch <REDACTED>. Ersetzen Sie es durch den echten Wert oder genehmigen Sie ohne Änderung: eine Änderung wird genau so gesendet, wie sie dasteht."
+    "amendRedactedMarker": "Die geänderten Argumente enthalten noch <REDACTED>. Ersetzen Sie es durch den echten Wert oder genehmigen Sie ohne Änderung: eine Änderung wird genau so gesendet, wie sie dasteht.",
+    "sendOutTruncated": "Der Text der Mail ist länger, als die Vorschau zeigt; er kann nicht ungesehen freigegeben werden."
   },
   "hitlReview": {
     "approveEdited": "Mit Änderungen genehmigen",
@@ -6374,6 +6375,7 @@
       "never": "Nie"
     },
     "maxPerDay": "Sendungen pro Tag",
+    "maxPerDayInvalid": "Eine ganze Zahl von 1 bis 500, oder leer, um die aktuelle Grenze zu behalten.",
     "replyWindow": "Antworten angenommen für",
     "externalAlways": "Eine Sendung an eine Adresse außerhalb der internen Domains gibt immer eine Person frei, gebunden an Empfänger, Betreff und Text.",
     "copyRequester": "Auftraggeber in Kopie (Cc)",

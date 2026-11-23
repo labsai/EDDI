@@ -7,7 +7,7 @@ import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { useEmailSendOut, useUpdateEmailSendOut } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
-import { draftOf, settingsOf, splitEntries, type SendOutDraft as Draft } from "@/lib/email-send-out";
+import { draftOf, invalidMaxPerDay, settingsOf, splitEntries, type SendOutDraft as Draft } from "@/lib/email-send-out";
 
 /**
  * Send-out to third parties of a saved email integration (email plan v3 §10):
@@ -53,6 +53,7 @@ export function EmailSendOutEditor({
   const recipients = data.sendOut?.outboundRecipients ?? [];
   const on = (data.sendOut?.enabled ?? false) && recipients.length > 0;
   const update = (patch: Partial<Draft>) => setDraft({ ...current, ...patch });
+  const maxInvalid = invalidMaxPerDay(current.maxPerDay);
 
   const apply = async () => {
     try {
@@ -167,8 +168,14 @@ export function EmailSendOutEditor({
                 value={current.maxPerDay}
                 disabled={disabled}
                 placeholder="20"
+                aria-invalid={maxInvalid}
                 onChange={(e) => update({ maxPerDay: e.target.value })}
               />
+              {maxInvalid && (
+                <p className="text-[10px] text-destructive" role="alert" data-testid="email-send-out-max-invalid">
+                  {t("emailSendOut.maxPerDayInvalid", "A whole number from 1 to 500, or empty to keep the current cap.")}
+                </p>
+              )}
             </div>
             <div className="space-y-1">
               <label htmlFor={`${uid}-window`} className="text-xs font-medium">{t("emailSendOut.replyWindow", "Answers accepted for")}</label>
@@ -212,7 +219,7 @@ export function EmailSendOutEditor({
                 onChange={(e) => setReason(e.target.value)}
               />
               <div className="flex gap-2">
-                <Button type="button" size="sm" data-testid="email-send-out-apply" disabled={disabled || mutation.isPending} onClick={() => void apply()}>
+                <Button type="button" size="sm" data-testid="email-send-out-apply" disabled={disabled || mutation.isPending || maxInvalid} onClick={() => void apply()}>
                   {t("emailSendOut.apply", "Apply send-out changes")}
                 </Button>
                 <Button type="button" size="sm" variant="ghost" onClick={() => { setDraft(null); setReason(""); }}>

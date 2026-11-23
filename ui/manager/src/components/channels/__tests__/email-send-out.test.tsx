@@ -63,6 +63,17 @@ describe("EmailSendOutEditor", () => {
     expect(screen.queryByTestId("email-send-out-recipients")).not.toBeInTheDocument();
   });
 
+  it("refuses a daily cap that is not a whole number from 1 to 500 instead of dropping it", async () => {
+    render();
+    await waitFor(() => expect(screen.getByTestId("email-send-out-max")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("email-send-out-max"), { target: { value: "0" } });
+    expect(screen.getByTestId("email-send-out-max-invalid")).toBeInTheDocument();
+    expect(screen.getByTestId("email-send-out-apply")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("email-send-out-max"), { target: { value: "25" } });
+    expect(screen.queryByTestId("email-send-out-max-invalid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("email-send-out-apply")).not.toBeDisabled();
+  });
+
   it("splits entries on lines and commas, dropping blanks", () => {
     expect(splitEntries(" a@b.com,\n\n*@c.de , ")).toEqual(["a@b.com", "*@c.de"]);
   });

@@ -4132,7 +4132,8 @@
     "argsViewFields": "Campos",
     "argsViewJson": "JSON",
     "argsViewRaw": "Sin formato",
-    "amendRedactedMarker": "Los argumentos modificados aún contienen <REDACTED>. Sustitúyalo por el valor real o apruebe sin modificar: una modificación se envía tal como está escrita."
+    "amendRedactedMarker": "Los argumentos modificados aún contienen <REDACTED>. Sustitúyalo por el valor real o apruebe sin modificar: una modificación se envía tal como está escrita.",
+    "sendOutTruncated": "El texto del correo es más largo de lo que muestra la vista previa; no se puede aprobar sin verlo."
   },
   "hitlReview": {
     "approveEdited": "Aprobar con cambios",
@@ -6429,6 +6430,7 @@
       "never": "Nunca"
     },
     "maxPerDay": "Envíos por día",
+    "maxPerDayInvalid": "Un número entero de 1 a 500, o vacío para conservar el límite actual.",
     "replyWindow": "Respuestas aceptadas durante",
     "externalAlways": "Un envío a una dirección fuera de los dominios internos siempre lo aprueba una persona, vinculado a su destinatario, asunto y cuerpo.",
     "copyRequester": "Copiar al solicitante (CC)",

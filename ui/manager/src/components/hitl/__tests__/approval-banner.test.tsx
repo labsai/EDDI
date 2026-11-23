@@ -445,6 +445,31 @@ describe("ApprovalBanner", () => {
     });
   });
 
+  describe("a send-out whose preview was cut", () => {
+    const sendMail = (bodyTruncated: boolean) =>
+      toolPause({
+        calls: [
+          {
+            callId: "s1", toolName: "sendMail", source: "email", arguments: "{}", argsTruncated: false, gateReason: "email-sendout:approval",
+            requestPinned: true,
+            requestPreview: { method: "SENDMAIL", uri: "mailto:jane@customer.com", queryParams: {}, headers: {}, body: "…", bodyTruncated },
+          },
+        ],
+      });
+
+    it("cannot be approved: part of the mail was never seen", () => {
+      renderWithProviders(<ApprovalBanner surface="regular" pauseDetails={sendMail(true)} onDecide={vi.fn()} />);
+      expect(screen.getByTestId("approve-button")).toBeDisabled();
+      expect(screen.getByTestId("approval-blocked")).toHaveTextContent("cannot be approved unseen");
+      expect(screen.getByTestId("reject-button")).not.toBeDisabled();
+    });
+
+    it("is approvable when the whole mail is shown", () => {
+      renderWithProviders(<ApprovalBanner surface="regular" pauseDetails={sendMail(false)} onDecide={vi.fn()} />);
+      expect(screen.queryByTestId("approval-blocked")).not.toBeInTheDocument();
+    });
+  });
+
   describe("blockedCalls — a refusal, not a warning", () => {
     const blocked = [{ callId: "c1", reason: "This modifies the operator's own agent." }];
 

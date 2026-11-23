@@ -4096,7 +4096,8 @@
     "argsViewFields": "フィールド",
     "argsViewJson": "JSON",
     "argsViewRaw": "そのまま",
-    "amendRedactedMarker": "修正した引数にまだ <REDACTED> が含まれています。実際の値に置き換えるか、修正せずに承認してください。修正内容は書かれたとおりに送信されます。"
+    "amendRedactedMarker": "修正した引数にまだ <REDACTED> が含まれています。実際の値に置き換えるか、修正せずに承認してください。修正内容は書かれたとおりに送信されます。",
+    "sendOutTruncated": "メール本文がプレビューより長いため、見ていない部分を承認することはできません。"
   },
   "hitlReview": {
     "approveEdited": "編集して承認",
@@ -6374,6 +6375,7 @@
       "never": "不要"
     },
     "maxPerDay": "1 日あたりの送信数",
+    "maxPerDayInvalid": "1 から 500 までの整数。空欄なら現在の上限のままです。",
     "replyWindow": "返信の受付期間",
     "externalAlways": "社内ドメイン以外のアドレスへの送信は、宛先・件名・本文に結び付けて、必ず人が承認します。",
     "copyRequester": "依頼者を CC に入れる",

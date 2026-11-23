@@ -32,6 +32,15 @@ export function draftOf(sendOut: EmailSendOutSettings | null, domains: string[])
   };
 }
 
+/** Whether a typed daily cap is unusable: not blank, and not a whole number from 1 to 500. */
+export function invalidMaxPerDay(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === "") return false;
+  if (!/^\d+$/.test(trimmed)) return true;
+  const value = Number.parseInt(trimmed, 10);
+  return value < 1 || value > 500;
+}
+
 /** The settings a draft saves: absent fields keep the backend's defaults. */
 export function settingsOf(draft: SendOutDraft): EmailSendOutSettings {
   const settings: EmailSendOutSettings = {

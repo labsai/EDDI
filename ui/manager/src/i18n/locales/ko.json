@@ -4096,7 +4096,8 @@
     "argsViewFields": "필드",
     "argsViewJson": "JSON",
     "argsViewRaw": "원본",
-    "amendRedactedMarker": "수정한 인수에 아직 <REDACTED>가 있습니다. 실제 값으로 바꾸거나 수정 없이 승인하세요. 수정 내용은 작성한 그대로 전송됩니다."
+    "amendRedactedMarker": "수정한 인수에 아직 <REDACTED>가 있습니다. 실제 값으로 바꾸거나 수정 없이 승인하세요. 수정 내용은 작성한 그대로 전송됩니다.",
+    "sendOutTruncated": "메일 본문이 미리보기보다 깁니다. 보지 않은 내용은 승인할 수 없습니다."
   },
   "hitlReview": {
     "approveEdited": "수정 후 승인",
@@ -6374,6 +6375,7 @@
       "never": "안 함"
     },
     "maxPerDay": "하루 발송 수",
+    "maxPerDayInvalid": "1에서 500 사이의 정수, 또는 현재 한도를 유지하려면 비워 두세요.",
     "replyWindow": "답장 수락 기간",
     "externalAlways": "내부 도메인 밖의 주소로 보내는 메일은 수신자, 제목, 본문에 묶여 항상 사람이 승인합니다.",
     "copyRequester": "요청자 참조(Cc)",

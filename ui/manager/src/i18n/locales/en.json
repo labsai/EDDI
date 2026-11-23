@@ -4137,7 +4137,8 @@
     "argsViewFields": "Fields",
     "argsViewJson": "JSON",
     "argsViewRaw": "Raw",
-    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written."
+    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written.",
+    "sendOutTruncated": "The mail's text is longer than the preview shows; it cannot be approved unseen."
   },
   "hitlReview": {
     "approveEdited": "Approve with edits",
@@ -6374,6 +6375,7 @@
       "never": "Never"
     },
     "maxPerDay": "Sends per day",
+    "maxPerDayInvalid": "A whole number from 1 to 500, or empty to keep the current cap.",
     "replyWindow": "Answers accepted for",
     "externalAlways": "A send to an address outside the internal domains is always approved by a person, bound to its recipient, subject and body.",
     "copyRequester": "Copy the requester (Cc)",
