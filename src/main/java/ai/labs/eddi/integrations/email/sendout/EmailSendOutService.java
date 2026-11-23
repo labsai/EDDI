@@ -231,7 +231,9 @@ public class EmailSendOutService {
         }
         EmailChannelSettings settings = found.get().settings();
         EmailSendOut.Effective sendOut = EmailSendOut.of(found.get().configuration().getEmailControl());
-        String key = "sendout:" + conversationId + ":" + callId;
+        // At most once per (conversation, call, mail): providers repeat call ids, so
+        // the id alone would answer a different approved mail with "already sent".
+        String key = "sendout:" + digest(conversationId + "\n" + callId + "\n" + decision.hash());
         Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
         if (earlier.isPresent()) {
             return earlier.get().state() == State.SENT
@@ -341,6 +343,14 @@ public class EmailSendOutService {
             digest.update((byte) 0);
             digest.update(request.body().getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    static String digest(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }

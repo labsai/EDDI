@@ -16,8 +16,8 @@ target. `sendOut: true` is accepted, never for `anonymous` (refused at save, ign
 
 **Settings (§10.2).** `emailControl.sendOut` (`enabled`, `outboundRecipients` ≤ 500, `approveExternal` fixed at
 `every`, `approveInternal` `every|new|never`, `maxPerDay`, `copyRequester`, `allowReplies`, `replyWindow`) and
-`emailControl.internalDomains` (validation copied verbatim from the reply-review branch, so the later merge is
-identical on both sides), plus target `sendOutTarget`. `EmailSendOut` validates them; a roles edit keeps them and a
+`emailControl.internalDomains` (validation copied from the reply-review branch; that branch's `EmailControl` has
+another shape, so merging it later will conflict here), plus target `sendOutTarget`. `EmailSendOut` validates them; a roles edit keeps them and a
 send-out edit keeps the roles (`EmailControl#withRolesOf`). Send-out needs conversation mode in this version (its SMTP
 settings are conversation keys until C2).
 
@@ -30,7 +30,9 @@ overlay, gate reason `email-sendout:approval`), pinned with a SHA-256 over recip
 sends only as the approved call (`ApprovedCallScope#approvedCall`, set by `ToolLoopResumer`) whose pin matches, and an
 amended call only with the approved recipient. An expired send-out pause is `AUTO_REJECT` after
 `eddi.email.approval-gate.expiry`, also under `approvalPolicy: none`. The mail is a `SENDOUT` ledger row with a new
-`requester` column (both stores, `ADD COLUMN IF NOT EXISTS`), no conversation id, and the requester in `Cc`.
+`requester` column (both stores, `ADD COLUMN IF NOT EXISTS`), no conversation id, and the requester in `Cc`. A send is
+at most once per (conversation, call id, mail hash) — providers repeat call ids — and `sendMail` results are never
+cached (source `email` joins `ToolCacheService.SIDE_EFFECTING_SOURCES`). A role with `tools` must name `sendMail`.
 
 **The answer (§10.4).** A mail whose `In-Reply-To`/`References` names a sent `SENDOUT` row, from exactly its recipient,
 authenticated, within `replyWindow`, skips only the allowlist and runs as `email-sendout:<integrationId>:<sha256>`
@@ -48,7 +50,28 @@ authenticated, within `replyWindow`, skips only the allowlist and runs as `email
 - Not signed (C2 not merged); conversation mode required.
 - One `SENDOUT` row per send; no `sendoutRowId` column, since no later answer mail exists to chain.
 
+### Commits
+
+`c5161af37f` merge of the approval gate; `eeb936ec09` backend; `90c44662fc` Manager and operator (revision 88); a
+follow-up with the review fixes (idempotency key, result cache, loop and store tests).
+
+### Tests
+
+Unit tests for the settings, the tool, the processor (grant, answer routing), the timeout, REST, MCP, the taint
+guard; the loop (`AgentOrchestratorEmailGateTest`: pauses under gate `none` without `toolApprovals`, refuses an
+unlisted recipient without a pause); the stores (`MongoEmailMessageLedgerIT`, `PostgresEmailMessageLedgerIT`, the
+`emailControl` container round trips, `EmailApprovalGatePersistenceTest` for the paused send-out's grant and pin).
+Mutation-checked one at a time: unlisted recipient, hash binding, role without `sendOut`, answer as requester / in
+the requester's conversation / with memory / with `sendMail` / with tools, tainted edit, expiry auto-approving, loop
+without the gate, at-most-once keyed by call id. Dropping the `answer == null` guard on the continuation lookup
+survives: `continuedConversation` never follows a `SENDOUT` row (it has no conversation), so that guard is a second
+layer behind the row's missing conversation id, which is itself mutation-checked. The Manager's
+`no-eddi-brand-literal` vitest is red from strings merged in from C1 and C4, not from this change.
+
 ### Not done
 
-`contactSource`, the "Mail clerk" starter config, digest counts, the GDPR cascade over `email-sendout:`
-conversations, a live run against the test mailbox.
+`contactSource`, the "Mail clerk" starter config, digest counts, metrics, an audit entry per send, bounce handling
+and a retry sweep for `SENDOUT` rows (only `REPLY` rows are swept and bounce-matched; a crashed `PENDING` send stays
+until retention), the GDPR cascade over `email-sendout:` conversations, a live run against the test mailbox, a
+resume of an approved send through `ToolLoopResumer` end to end (the executor's binding is tested directly).
+`update_email_send_out` without `internalDomains` clears them. The OpenAPI snapshot was edited by hand.

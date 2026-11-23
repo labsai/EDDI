@@ -18,9 +18,12 @@ import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.integrations.email.sendout.SendMailToolsProvider;
+import ai.labs.eddi.integrations.email.sendout.SendOutTestSupport;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
@@ -309,5 +312,58 @@ class AgentOrchestratorEmailGateTest {
         assertDoesNotThrow(() -> orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("hi")), twoToolTask(), memory, cfg,
                 0));
         verify(calculatorTool, never()).calculate(anyString());
+    }
+
+    /**
+     * A mail turn holding the send-out grant, on a target whose gate is
+     * {@code none}, of an agent with no {@code toolApprovals}.
+     */
+    private SendOutTestSupport sendOutTurn() {
+        var support = new SendOutTestSupport();
+        orchestrator.sendMailToolsProvider = new SendMailToolsProvider(support.service);
+        when(memory.getOrigin()).thenReturn(TurnOrigin.EMAIL);
+        when(memory.getUserId()).thenReturn("email:" + SendOutTestSupport.INTEGRATION + ":" + SendOutTestSupport.REQUESTER);
+        when(memory.getAgentId()).thenReturn("agent-clerk");
+        IData<Object> gate = new Data<>("context:" + EmailApprovalGate.CONTEXT_KEY,
+                EmailApprovalGate.contextValue("none", List.of(), false, null, null));
+        when(currentStep.getData("context:" + EmailApprovalGate.CONTEXT_KEY)).thenReturn(gate);
+        IData<Object> grant = new Data<>("context:" + SendOutGrant.CONTEXT_KEY,
+                SendOutGrant.contextValue(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "row-1"));
+        when(currentStep.getData("context:" + SendOutGrant.CONTEXT_KEY)).thenReturn(grant);
+        return support;
+    }
+
+    private static ToolExecutionRequest sendMail(String recipient) {
+        return ToolExecutionRequest.builder().id("s1").name("sendMail")
+                .arguments(SendOutTestSupport.args(recipient, "Offer", "Here it is.")).build();
+    }
+
+    @Test
+    @DisplayName("send-out: an external sendMail pauses under its own gate, pinned, with no toolApprovals and gate none; nothing is sent")
+    void sendMailPausesOnItsOwn() throws Exception {
+        var support = sendOutTurn();
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(sendMail(SendOutTestSupport.JANE)));
+
+        var pause = assertThrows(ToolApprovalRequiredException.class, () -> orchestrator.executeIfToolsEnabled(chatModel, "sys",
+                List.of(UserMessage.from("send Jane the offer")), twoToolTask(), memory, null, 0));
+
+        var call = pause.getBatch().getCalls().get(0);
+        assertEquals("sendMail", call.getToolName());
+        assertEquals(SendOutGrant.GATE_REASON, call.getGateReason());
+        assertEquals(64, call.getRequestFingerprint().length(), "the approval is pinned to recipient, subject and body");
+        verify(support.transport, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("send-out: an unlisted recipient is refused in the loop without a pause, and nothing is sent")
+    void unlistedRecipientNoPause() throws Exception {
+        var support = sendOutTurn();
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(sendMail("mallory@evil.example")), text("I could not send it."));
+
+        assertDoesNotThrow(() -> orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("send it")), twoToolTask(),
+                memory, null, 0));
+        verify(support.transport, never()).send(anyString(), any(), any(), anyString());
     }
 }

@@ -261,6 +261,20 @@ class SendMailToolTest {
         }
 
         @Test
+        @DisplayName("a repeated call id with a different approved mail is still sent: at most once per call and mail")
+        void repeatedCallIdDifferentMail() throws Exception {
+            var first = call("call_1", args(JANE, "Offer", "Here it is."));
+            asApproved(first, fingerprintOf(first), false, first);
+            var second = call("call_1", args(JANE, "Invoice", "The invoice."));
+
+            String result = asApproved(second, fingerprintOf(second), false, second);
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertFalse(result.contains("already"), result);
+            verify(support.transport, times(2)).send(eq(INTEGRATION), any(), any(), eq(JANE));
+        }
+
+        @Test
         @DisplayName("the subject is one line: CR and LF never reach a header")
         void subjectOneLine() {
             var decision = support.service.check(grant(), args(JANE, "Offer\r\nBcc: x@evil.example", "Body"));

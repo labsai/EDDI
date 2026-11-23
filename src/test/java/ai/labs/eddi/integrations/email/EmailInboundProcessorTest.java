@@ -1661,7 +1661,15 @@ class EmailInboundProcessorTest {
         }
 
         void sent(Instant at) {
-            ledger.put(new LedgerEntry("row-so", INTEGRATION, Kind.SENDOUT, Direction.OUT, SENT_ID, null, "sendout:" + CLERK + ":"
+            sent(at, null);
+        }
+
+        /**
+         * The sent mail's row; {@code conversationId} non-null only to prove it is
+         * never followed.
+         */
+        void sent(Instant at, String conversationId) {
+            ledger.put(new LedgerEntry("row-so", INTEGRATION, Kind.SENDOUT, Direction.OUT, SENT_ID, conversationId, "sendout:" + CLERK + ":"
                     + REQUESTER_CONVERSATION, "sendout:" + REQUESTER_CONVERSATION + ":c1", JANE, State.SENT, 1, null, null, "250 OK", null, at, at,
                     at.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
         }
@@ -1723,6 +1731,21 @@ class EmailInboundProcessorTest {
             @SuppressWarnings("unchecked")
             Map<String, Object> gate = (Map<String, Object>) inputs.get(0).getContext().get(EmailApprovalGate.CONTEXT_KEY).getValue();
             assertEquals("everyTurn", gate.get("policy"), "every answer waits for a person before the agent runs");
+        }
+
+        @Test
+        @DisplayName("in conversation mode, even a sent row naming the requester's conversation is never continued by the answer")
+        void answerNeverContinuesRequester() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            sent(now.minus(Duration.ofDays(1)), REQUESTER_CONVERSATION);
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+
+            processor.process(withSendOut(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com", "correlateThreads", "true"), true),
+                    answer.polled(1), now);
+
+            verify(conversations).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+            assertFalse(sayConversations.contains(REQUESTER_CONVERSATION), "never the requester's conversation");
         }
 
         @Test

@@ -78,6 +78,13 @@ class EmailReplyRecipientsTest {
     }
 
     @Test
+    @DisplayName("a send-out recipient's answer is never mailed back in this version")
+    void sendOutAnswerNotMailed() {
+        assertEquals("sendout_answer_not_mailed",
+                decide(settings(), inbound(State.DONE), mail(), EmailUserIdentity.sendOut(INTEGRATION, "<so-1@contoso.com>")).refusal());
+    }
+
+    @Test
     @DisplayName("never when the step's mail is not authenticated, even under an authenticated identity")
     void unauthenticatedSender() {
         for (String verdict : List.of("fail", "none", "pass-unaligned", "")) {

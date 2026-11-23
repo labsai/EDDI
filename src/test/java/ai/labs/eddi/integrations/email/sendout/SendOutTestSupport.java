@@ -37,22 +37,22 @@ import static org.mockito.Mockito.when;
  * A send-out integration, its stores, a transport double and a mail turn
  * holding the grant.
  */
-class SendOutTestSupport {
+public class SendOutTestSupport {
 
-    static final String INTEGRATION = "0a0a0a0a0a0a0a0a0a0a0a0a";
+    public static final String INTEGRATION = "0a0a0a0a0a0a0a0a0a0a0a0a";
     static final String AGENT = "0b0b0b0b0b0b0b0b0b0b0b0b";
     static final String CONVERSATION = "0c0c0c0c0c0c0c0c0c0c0c0c";
-    static final String REQUESTER = "staff@company.com";
-    static final String JANE = "jane@customer.com";
+    public static final String REQUESTER = "staff@company.com";
+    public static final String JANE = "jane@customer.com";
 
-    final InMemoryEmailMessageLedger ledger = new InMemoryEmailMessageLedger();
+    public final InMemoryEmailMessageLedger ledger = new InMemoryEmailMessageLedger();
     final InMemoryEmailSuppressionStore suppressions = new InMemoryEmailSuppressionStore();
-    final MailTransport transport = mock(MailTransport.class);
+    public final MailTransport transport = mock(MailTransport.class);
     final EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
     final ChannelIntegrationConfiguration configuration = new ChannelIntegrationConfiguration();
-    final EmailSendOutService service;
+    public final EmailSendOutService service;
 
-    SendOutTestSupport() {
+    public SendOutTestSupport() {
         this(Clock.fixed(Instant.parse("2026-11-23T10:00:00Z"), ZoneOffset.UTC));
     }
 
@@ -95,7 +95,7 @@ class SendOutTestSupport {
         return new SendOutGrant.Grant(INTEGRATION, REQUESTER, "row-1");
     }
 
-    static String args(String recipient, String subject, String body) {
+    public static String args(String recipient, String subject, String body) {
         try {
             Map<String, String> map = new HashMap<>();
             map.put("recipient", recipient);
