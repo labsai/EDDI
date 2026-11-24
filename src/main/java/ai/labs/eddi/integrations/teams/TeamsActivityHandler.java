@@ -223,6 +223,16 @@ public class TeamsActivityHandler {
         }
 
         /**
+         * The conversation id of this message's reply chain
+         * ({@code <channel>;messageid=<root>}), or the conversation id itself outside a
+         * chain. Answers, the conversation intent and the stored reference all use it,
+         * so they agree whichever field carried the root.
+         */
+        String chainConversationId() {
+            return replyChainId != null ? baseConversationId() + ";messageid=" + replyChainId : conversationId;
+        }
+
+        /**
          * A channel or group chat, where people talk to each other and not to the bot.
          */
         boolean multiParty() {
@@ -323,7 +333,13 @@ public class TeamsActivityHandler {
             metrics.activity(TeamsMetrics.BOT_REMOVED);
             return;
         }
-        rememberConversation(verifiedAppId, tenantId, activity);
+        // Under RSC every channel message arrives; most are not for the bot. Their
+        // reference is stored only once the bot answers (handleMessage).
+        boolean unaddressed = "message".equals(activity.type()) && activity.multiParty()
+                && !mentionsBot(activity.raw(), activity.recipientId());
+        if (!unaddressed) {
+            rememberConversation(verifiedAppId, tenantId, activity);
+        }
         metrics.activity(TeamsMetrics.HANDLED);
 
         switch (activity.type() == null ? "" : activity.type()) {
@@ -400,6 +416,9 @@ public class TeamsActivityHandler {
                 : Optional.empty();
         if (followUp.isPresent()) {
             if (!text.isBlank()) {
+                if (!addressed) {
+                    rememberConversation(appId, tenantId, activity);
+                }
                 metrics.activity(TeamsMetrics.FOLLOW_UP);
                 converse(integration, activity, appId, userId, followUp.get().agentId(),
                         TeamsGroupDiscussions.followUpInput(followUp.get().context(), text));
@@ -409,7 +428,7 @@ public class TeamsActivityHandler {
         if (!addressed) {
             // Delivered only because the app holds the RSC permission to read every
             // message: nobody asked the bot anything.
-            handleUnaddressed(integration, activity, appId, userId, text, channelBound);
+            handleUnaddressed(integration, activity, appId, tenantId, userId, text, channelBound);
             return;
         }
         if (text.isBlank()) {
@@ -456,7 +475,11 @@ public class TeamsActivityHandler {
             metrics.activity(TeamsMetrics.TENANT_REFUSED);
             return;
         }
-        router.lockThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity), resolved.target());
+        // A GROUP target binds only where its discussion can run: a refused one would
+        // otherwise answer every later mention with the refusal.
+        if (resolved.target().getType() != ChannelTarget.TargetType.GROUP || "channel".equals(activity.conversationType())) {
+            router.lockThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity), resolved.target());
+        }
 
         ChannelTarget target = resolved.target();
         switch (target.getType()) {
@@ -490,8 +513,8 @@ public class TeamsActivityHandler {
      * </ol>
      * Anything else is ignored without a word.
      */
-    private void handleUnaddressed(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, String text,
-                                   boolean channelBound)
+    private void handleUnaddressed(ChannelIntegrationConfiguration integration, Activity activity, String appId, String tenantId,
+                                   String userId, String text, boolean channelBound)
             throws Exception {
         if (text.isBlank() || !channelBound) {
             metrics.activity(TeamsMetrics.UNADDRESSED_IGNORED);
@@ -501,6 +524,7 @@ public class TeamsActivityHandler {
                 ? null
                 : router.resolveThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity));
         if (locked != null && sameIntegration(locked.integration(), integration) && locked.target().getType() == ChannelTarget.TargetType.AGENT) {
+            rememberConversation(appId, tenantId, activity);
             converse(integration, activity, appId, userId, locked.target().getTargetId(), text);
             return;
         }
@@ -527,6 +551,7 @@ public class TeamsActivityHandler {
             return;
         }
         metrics.activity(TeamsMetrics.OBSERVED);
+        rememberConversation(appId, tenantId, activity);
         observe(integration, activity, appId, userId, match.get().target(), text);
     }
 
@@ -540,7 +565,7 @@ public class TeamsActivityHandler {
     private void observe(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, ChannelTarget target,
                          String text) {
         String agentId = target.getTargetId();
-        String intent = "channel:teams:" + appId + ":" + activity.conversationId() + ":" + agentId;
+        String intent = "channel:teams:" + appId + ":" + activity.chainConversationId() + ":" + agentId;
         String conversationId = null;
         OptionalDouble costBefore = OptionalDouble.empty();
         try {
@@ -557,7 +582,9 @@ public class TeamsActivityHandler {
                 costBefore = OptionalDouble.of(0.0);
                 answered = deliverQuietly(integration, activity, appId, agentId, conversationId, sendAndWait(conversationId, text));
             }
-            if (answered) {
+            // Only a reply chain is bound: a group chat has none, and binding the chat
+            // would send every later mention there to the observer.
+            if (answered && activity.replyChainId() != null) {
                 router.lockThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity), target);
             }
         } catch (Exception e) {
@@ -663,7 +690,7 @@ public class TeamsActivityHandler {
     private void converse(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, String agentId,
                           String message)
             throws Exception {
-        String intent = "channel:teams:" + appId + ":" + activity.conversationId() + ":" + agentId;
+        String intent = "channel:teams:" + appId + ":" + activity.chainConversationId() + ":" + agentId;
         // One budget for the whole activity: a conversation that turns out to have
         // ended is replaced within it, not given a fresh one, so an answer can never
         // arrive later than eddi.teams.request-timeout-seconds after the start.
@@ -793,7 +820,7 @@ public class TeamsActivityHandler {
     }
 
     private void reply(ChannelIntegrationConfiguration integration, Activity activity, String text) {
-        connector.sendText(integration, activity.serviceUrl(), activity.conversationId(), activity.id(), text);
+        connector.sendText(integration, activity.serviceUrl(), activity.chainConversationId(), activity.id(), text);
     }
 
     /**
@@ -863,7 +890,7 @@ public class TeamsActivityHandler {
                 ? TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId())
                 : null;
         try {
-            references.upsert(new TeamsConversationReference(appId, activity.conversationId(), activity.conversationType(),
+            references.upsert(new TeamsConversationReference(appId, activity.chainConversationId(), activity.conversationType(),
                     activity.serviceUrl(), tenantId, activity.recipientId(), userId, Instant.now()));
         } catch (RuntimeException e) {
             LOGGER.warnf("[TEAMS] Could not store the conversation reference: %s", e.getMessage());

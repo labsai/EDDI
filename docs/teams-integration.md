@@ -117,7 +117,9 @@ When a target of the integration is an observer (`observeMode`), the manifest al
 permissions `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), names the app in
 `webApplicationInfo`, and carries version `1.1.0` instead of `1.0.0`. Teams installs a higher version as an upgrade,
 and a team or chat owner has to consent to the new permissions. So turning observe on later means downloading the
-package again and upgrading the app in every team and chat it is installed in.
+package again and upgrading the app in every team and chat it is installed in. Turning it off again gives a `1.0.0`
+package, which Teams will not install over `1.1.0`: the installed app keeps the permissions (and EDDI ignores the
+unaddressed messages they deliver) until it is removed and installed again.
 
 ## How a message is handled
 
@@ -198,8 +200,8 @@ the channel.
 
 ## Observe mode
 
-An observer is a target with `observeMode: true` (and an optional `observeConfig`) that answers channel messages
-nobody addressed to the bot. It needs an integration bound to the conversation (`conversationId`) and the RSC
+An observer is a target with `observeMode: true` (and an optional `observeConfig`) that answers messages in a channel
+or group chat that nobody addressed to the bot. It needs an integration bound to the conversation (`conversationId`) and the RSC
 permissions in the app package (see [Install the app in Teams](#3-install-the-app-in-teams)). Only `AGENT` targets of
 the integration itself observe.
 
@@ -211,8 +213,10 @@ copy of every formatted message, so attachment types say nothing about files and
 observer with no keywords watches every message, within its caps.
 
 An observer answers in the reply chain of the message, and only with the answer: a turn that fails, times out or
-returns nothing posts nothing. Once it has answered, the chain is bound to it, so replies there continue with the
-observer. Its tool spend is charged to its daily cost cap.
+returns nothing posts nothing. Its tool spend is charged to its daily cost cap. In a channel, once it has answered,
+the reply chain is bound to it, so replies there continue with that agent as an ordinary conversation: outside the
+observer's caps, and with the usual error and timeout notices (Slack behaves the same). A group chat has no reply
+chains, so an observer's answer there binds nothing.
 
 ## Approvals in Teams
 

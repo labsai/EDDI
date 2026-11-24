@@ -61,6 +61,25 @@ locked chain, root parsing and mention detection), the manifest's RSC and versio
 Operator prompt tests: 191 green. Mutation check: 23 mutants, all killed, and the control passed. One survivor found a
 bug, now fixed: an observer whose turn produced no text would have posted the `_No response from agent._` placeholder.
 
+### Fixes from the local review
+
+- An observer's answer in a **group chat** no longer binds the chat. With no reply chain, the lock key covered the
+  whole chat, and every later mention there went to the observer.
+- A **refused** group discussion (group or personal chat) no longer binds the conversation. Before, every later mention
+  got the refusal until the lock expired.
+- Under RSC, the conversation reference is written only when the bot answers, not for every channel message.
+- Answers, the conversation intent and the stored reference all use one chain id, `<channel>;messageid=<root>`,
+  wherever the root came from. A payload naming the chain only in `channelData.replyChain` would otherwise have shared
+  one conversation across all chains.
+- The manifest asks for RSC only when an `AGENT` target observes, as the handler does.
+- Docs: observers in group chats; a chain bound to an observer continues outside its caps (as in Slack); turning
+  observe off does not remove the permissions from an installed app.
+- Thread-lock keys changed from `app|<full conversation id>` to `app|<channel>|<root>`, so channel locks written before
+  T2 are no longer found. They expire on their own (24 h); T1 has not been released.
+- Left as they are: an `@mention` in the user's own chain starts the discussion again, as in Slack. If the pause notice
+  or card fails after an observer's answer was posted, the chain stays unbound. The follow-up's integration-name check
+  has no test of its own: in one channel and app, only one integration owns the chain.
+
 ### Next
 
 - Group approval cards in Teams (resume with a Teams listener).

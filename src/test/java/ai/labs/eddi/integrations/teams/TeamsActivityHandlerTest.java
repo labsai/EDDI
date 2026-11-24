@@ -703,6 +703,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, message(CHANNEL, "groupChat", TENANT, "<at>Bot</at> ship it?"));
         verify(groupService, never()).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq(CHANNEL), eq("act-1"), eq(TeamsGroupDiscussions.NOT_IN_A_CHANNEL));
+        assertTrue(lockMap.isEmpty(), "a refused discussion binds nothing, so the next mention is routed afresh");
     }
 
     /**
@@ -758,6 +759,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "lunch?", "r1"));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(references, never()).upsert(any());
         verify(observeGate, never()).select(any(), any(), any(), any(), any());
     }
 
@@ -780,6 +782,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, activity);
         verify(threads).open(eq("agent-watch"), anyString(), anyString());
         verify(connector).sendText(any(), eq(SERVICE_URL), eq(CHANNEL + ";messageid=r1"), eq("act-1"), eq("agent says hi"));
+        verify(references).upsert(any());
         assertEquals(watcher, lockMap.get("teams:" + CHANNEL + ":" + TeamsActivityHandler.threadKey(APP, TeamsActivityHandler.parse(activity))));
     }
 
@@ -873,5 +876,29 @@ class TeamsActivityHandlerTest {
     void mentionIsReadFromEntities() throws Exception {
         assertTrue(TeamsActivityHandler.mentionsBot(message(CHANNEL, "channel", TENANT, "x"), "28:" + APP));
         assertFalse(TeamsActivityHandler.mentionsBot(message(CHANNEL, "channel", TENANT, "<at>Bot</at>"), "28:someone-else"));
+    }
+
+    @Test
+    @DisplayName("an observer in a group chat answers but binds nothing: a chat has no reply chain, and binding it would capture every mention")
+    void observerInGroupChat() throws Exception {
+        String chat = "19:chat@thread.v2";
+        var config = integration("chat", APP, chat, "agent-general");
+        ChannelTarget watcher = target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true);
+        config.setTargets(List.of(config.getTargets().get(0), watcher));
+        when(observeGate.select(any(), any(), any(), any(), any())).thenReturn(Optional.of(observed(watcher)));
+        handler.handle(APP, unaddressed(chat, "groupChat", "invoice", null));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq(chat), eq("act-1"), eq("agent says hi"));
+        assertTrue(lockMap.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a chain named only in channelData is answered, and its conversation keyed, under <channel>;messageid=<root>")
+    void chainFromChannelDataOnly() throws Exception {
+        integration("general", APP, CHANNEL, "agent-general");
+        ObjectNode activity = (ObjectNode) message(CHANNEL, "channel", TENANT, "<at>Bot</at> hi");
+        activity.set("channelData", MAPPER.valueToTree(Map.of("tenant", Map.of("id", TENANT), "replyChain", Map.of("id", "r9"))));
+        handler.handle(APP, activity);
+        verify(threads).open(eq("agent-general"), anyString(), eq("channel:teams:" + APP + ":" + CHANNEL + ";messageid=r9:agent-general"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq(CHANNEL + ";messageid=r9"), eq("act-1"), eq("agent says hi"));
     }
 }

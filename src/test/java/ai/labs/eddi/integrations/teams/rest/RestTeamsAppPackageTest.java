@@ -79,6 +79,16 @@ class RestTeamsAppPackageTest {
     }
 
     @Test
+    void aGroupObserverAsksForNothing() {
+        var integration = new ChannelIntegrationConfiguration();
+        var observer = new ChannelTarget();
+        observer.setType(ChannelTarget.TargetType.GROUP);
+        observer.setObserveMode(true);
+        integration.setTargets(List.of(observer));
+        assertFalse(RestTeamsAppPackage.observes(integration), "only AGENT targets observe in Teams");
+    }
+
+    @Test
     void packageHoldsManifestAndIcons() throws Exception {
         var response = endpoint("teams", APP.toUpperCase()).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5", null);
         byte[] zip = (byte[]) response.getEntity();

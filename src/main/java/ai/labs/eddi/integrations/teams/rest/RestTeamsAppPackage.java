@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.teams.rest;
 
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.teams.TeamsChannelType;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -169,9 +170,13 @@ public class RestTeamsAppPackage {
         return manifest;
     }
 
-    /** Whether any target of the integration is an observer. */
+    /**
+     * Whether an AGENT target of the integration observes: only those do (see the
+     * handler).
+     */
     static boolean observes(ChannelIntegrationConfiguration integration) {
-        return integration.getTargets() != null && integration.getTargets().stream().anyMatch(t -> t.isObserveMode());
+        return integration.getTargets() != null
+                && integration.getTargets().stream().anyMatch(t -> t.isObserveMode() && t.getType() == ChannelTarget.TargetType.AGENT);
     }
 
     private byte[] build(Map<String, Object> manifest, Color accent) throws IOException {
