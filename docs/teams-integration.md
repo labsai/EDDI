@@ -113,6 +113,12 @@ The app's version is `1.0.0`. Teams refuses an update of an installed app whose 
 changed package (a new name, say) with a higher `packageVersion`, e.g. `&packageVersion=1.0.1`: three numbers of at
 most three digits each, without leading zeros.
 
+When a target of the integration is an observer (`observeMode`), the manifest also asks for the resource-specific
+permissions `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), names the app in
+`webApplicationInfo`, and carries version `1.1.0` instead of `1.0.0`. Teams installs a higher version as an upgrade,
+and a team or chat owner has to consent to the new permissions. So turning observe on later means downloading the
+package again and upgrading the app in every team and chat it is installed in.
+
 ## How a message is handled
 
 1. **Authentication.** Every request carries a Bot Connector JWT, and it is validated as the Bot Connector
@@ -161,8 +167,52 @@ most three digits each, without leading zeros.
    it may go.
 
 A paused conversation (HITL) posts a notice in its own thread and an approval card into the approval conversation
-(see [Approvals in Teams](#approvals-in-teams)). Group-discussion targets are not supported in Teams yet. Being added
-to a conversation posts a short welcome.
+(see [Approvals in Teams](#approvals-in-teams)). Being added to a conversation posts a short welcome.
+
+In a channel or group chat the bot answers only messages that @mention it (the `mention` entities decide, not the
+text), with three exceptions: a reply in a group-discussion member's reply chain (see below), a reply in a reply chain
+the bot already answered in (the conversation goes on with that agent, as in Slack), and an observer's answer. Teams
+delivers messages without a mention only to an app holding the RSC permissions above; anything else unaddressed is
+ignored without a word. A personal chat needs no mention.
+
+## Group discussions
+
+A `GROUP` target runs the group's discussion in a **team channel**. Every member's first contribution is a new post in
+the channel with its name and a one-line preview, and the full answer is the first reply in that post's reply chain.
+Peer feedback goes into the chain of the member it addresses, a revision into the member's own chain, and the
+synthesis is a post of its own. The start notice, tasks, decisions, artifacts, cancellations and errors are replies in
+the chain of the message that started the discussion. Every message is paced to the channel's limits: Teams counts 7
+messages a second per conversation, and a channel is one conversation however many reply chains it has, so a fast
+discussion waits rather than being refused. A message that still cannot be posted is logged and skipped.
+
+Group chats and personal chats have no reply chains, so a discussion is refused there with a message.
+
+**Follow-ups.** A reply in a member's reply chain, with or without a mention, goes to that member, with the
+discussion's question, what it said and the feedback it received (each cut to 500 characters), and is answered in the
+chain. The member posts are remembered for 24 hours on the node that ran the discussion; a reply that reaches another
+node, or arrives after a restart, is routed as an ordinary message.
+
+**Approvals.** A discussion that pauses for approval posts a notice in the user's chain. Teams shows no card for a
+group pause yet: a reviewer decides in EDDI (Manager, REST or MCP), and the rest of the discussion is shown there, not in
+the channel.
+
+## Observe mode
+
+An observer is a target with `observeMode: true` (and an optional `observeConfig`) that answers channel messages
+nobody addressed to the bot. It needs an integration bound to the conversation (`conversationId`) and the RSC
+permissions in the app package (see [Install the app in Teams](#3-install-the-app-in-teams)). Only `AGENT` targets of
+the integration itself observe.
+
+Each unaddressed message passes the observer gate shared with Slack: a trigger keyword (case-insensitive), then the
+cooldown, the daily response cap and the daily cost cap, all per observer and per conversation, and per node (see
+[Observe Mode in the Slack guide](slack-integration.md#observe-mode-passive-watching), which documents the gate and the
+`observeConfig` fields). Only keywords trigger in Teams: Teams attaches a `text/html`
+copy of every formatted message, so attachment types say nothing about files and `triggerMimeTypes` is not used. An
+observer with no keywords watches every message, within its caps.
+
+An observer answers in the reply chain of the message, and only with the answer: a turn that fails, times out or
+returns nothing posts nothing. Once it has answered, the chain is bound to it, so replies there continue with the
+observer. Its tool spend is charged to its daily cost cap.
 
 ## Approvals in Teams
 

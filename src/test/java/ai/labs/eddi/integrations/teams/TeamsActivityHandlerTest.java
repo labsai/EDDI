@@ -12,6 +12,10 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
+import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupStartEvent;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.SpeakerCompleteEvent;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -23,8 +27,10 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
+import ai.labs.eddi.integrations.channels.ObserveGate;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
+import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -53,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -93,6 +100,10 @@ class TeamsActivityHandlerTest {
     private ITeamsConversationReferenceStore references;
     private TeamsActivityHandler handler;
     private TeamsHitlSupport hitl;
+    private IGroupConversationService groupService;
+    private ObserveGate observeGate;
+    private ToolCostTracker costs;
+    private Map<String, ChannelTarget> lockMap;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -103,7 +114,7 @@ class TeamsActivityHandlerTest {
         when(agentAdmin.readAllDeploymentStatuses(any())).thenReturn(List.of());
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         ICache<String, ChannelTarget> locks = mock(ICache.class);
-        Map<String, ChannelTarget> lockMap = new ConcurrentHashMap<>();
+        lockMap = new ConcurrentHashMap<>();
         when(locks.get(any())).thenAnswer(inv -> lockMap.get(inv.getArgument(0)));
         when(locks.put(any(), any())).thenAnswer(inv -> lockMap.put(inv.getArgument(0), inv.getArgument(1)));
         when(cacheFactory.<String, ChannelTarget>getCache(anyString(), any(Duration.class))).thenReturn(locks);
@@ -126,8 +137,12 @@ class TeamsActivityHandlerTest {
         connector = mock(TeamsConnectorClient.class);
         references = mock(ITeamsConversationReferenceStore.class);
         hitl = mock(TeamsHitlSupport.class);
+        groupService = mock(IGroupConversationService.class);
+        observeGate = mock(ObserveGate.class);
+        costs = mock(ToolCostTracker.class);
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                hitl, TeamsMetrics.none(), 5, 200);
+                hitl, new TeamsGroupDiscussions(groupService, connector, TeamsMetrics.none()), observeGate, costs,
+                TeamsMetrics.none(), 5, 200);
     }
 
     private ChannelIntegrationConfiguration integration(String name, String appId, String conversationId, String agentId) throws Exception {
@@ -535,7 +550,7 @@ class TeamsActivityHandlerTest {
     void threadKeyCarriesTheApp() throws Exception {
         var activity = TeamsActivityHandler.parse(message(CHANNEL + ";messageid=1", "channel", TENANT, "hi"));
         assertNotEquals(TeamsActivityHandler.threadKey(APP, activity), TeamsActivityHandler.threadKey(OTHER_APP, activity));
-        assertTrue(TeamsActivityHandler.threadKey(APP, activity).endsWith(CHANNEL + ";messageid=1"));
+        assertEquals(APP + "|" + CHANNEL + "|1", TeamsActivityHandler.threadKey(APP, activity));
     }
 
     @Test
@@ -635,5 +650,228 @@ class TeamsActivityHandlerTest {
         widened.put("allowedTenantIds", FOREIGN_TENANT);
         config.setPlatformConfig(widened);
         assertTrue(handler.stillAccepts(config, config, APP, FOREIGN_TENANT));
+    }
+
+    // ─── T2: group discussions, follow-ups, unaddressed messages and observers ───
+
+    /**
+     * A channel or group-chat message that does not mention the bot (delivered
+     * under RSC).
+     */
+    private static JsonNode unaddressed(String conversationId, String conversationType, String text, String replyChainId) throws Exception {
+        ObjectNode node = (ObjectNode) message(conversationId, conversationType, TENANT, text);
+        node.remove("entities");
+        if (replyChainId != null) {
+            node.set("channelData", MAPPER.valueToTree(Map.of("tenant", Map.of("id", TENANT), "replyChain", Map.of("id", replyChainId))));
+        }
+        return node;
+    }
+
+    private static ChannelTarget target(String name, String targetId, ChannelTarget.TargetType type, boolean observe) {
+        var target = new ChannelTarget();
+        target.setName(name);
+        target.setTargetId(targetId);
+        target.setType(type);
+        target.setObserveMode(observe);
+        return target;
+    }
+
+    private ChannelIntegrationConfiguration groupChannel() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        config.setDefaultTargetName("panel");
+        config.setTargets(List.of(target("panel", "group-1", ChannelTarget.TargetType.GROUP, false)));
+        return config;
+    }
+
+    private static ObserveGate.Match observed(ChannelTarget target) {
+        return new ObserveGate.Match(target, new ObserveGate.Verdict(true, ObserveGate.Reason.MATCHED));
+    }
+
+    @Test
+    @DisplayName("a group target in a channel starts the discussion in the user's reply chain")
+    void groupInChannel() throws Exception {
+        groupChannel();
+        handler.handle(APP, message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> ship it?"));
+        verify(groupService).startAndDiscussAsync(eq("group-1"), eq("ship it?"), eq("teams:" + TENANT + ":" + USER), any());
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a group target in a group chat is refused with a message: there are no reply chains")
+    void groupInGroupChat() throws Exception {
+        groupChannel();
+        handler.handle(APP, message(CHANNEL, "groupChat", TENANT, "<at>Bot</at> ship it?"));
+        verify(groupService, never()).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq(CHANNEL), eq("act-1"), eq(TeamsGroupDiscussions.NOT_IN_A_CHANNEL));
+    }
+
+    /**
+     * Starts a discussion and lets member agent-a post its first contribution, as
+     * post "post-a".
+     */
+    private void discussionWithMemberA() throws Exception {
+        groupChannel();
+        when(connector.sendText(any(), eq(SERVICE_URL), eq(CHANNEL), eq(null), anyString())).thenReturn("post-a");
+        handler.handle(APP, message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> ship it?"));
+        ArgumentCaptor<GroupDiscussionEventListener> listener = ArgumentCaptor.forClass(GroupDiscussionEventListener.class);
+        verify(groupService).startAndDiscussAsync(anyString(), anyString(), anyString(), listener.capture());
+        listener.getValue().onGroupStart(new GroupStartEvent("gc-1", "group-1", "ship it?", "ROUND_TABLE", 1, List.of("agent-a")));
+        listener.getValue().onSpeakerComplete(new SpeakerCompleteEvent("agent-a", "Alice", "Yes, ship.", 0, "p", null, null, null));
+    }
+
+    @Test
+    @DisplayName("a reply in a member's chain goes to that member with the discussion context, even without a mention")
+    void followUpWithoutMention() throws Exception {
+        discussionWithMemberA();
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=post-a", "channel", "why?", "post-a"));
+        verify(threads).open(eq("agent-a"), anyString(), anyString());
+        verify(conversationService).say(anyString(), any(), any(), any(), input.capture(), anyBoolean(), any());
+        assertTrue(input.getValue().getInput().contains("Your contribution: \"Yes, ship.\""));
+        assertTrue(input.getValue().getInput().endsWith("User follow-up question: why?"));
+    }
+
+    @Test
+    @DisplayName("an @mention in a member's chain is a follow-up too, not a new discussion")
+    void followUpWithMention() throws Exception {
+        discussionWithMemberA();
+        ObjectNode reply = (ObjectNode) message(CHANNEL + ";messageid=post-a", "channel", TENANT, "<at>Bot</at> why?");
+        reply.set("channelData", MAPPER.valueToTree(Map.of("tenant", Map.of("id", TENANT), "replyChain", Map.of("id", "post-a"))));
+        handler.handle(APP, reply);
+        verify(threads).open(eq("agent-a"), anyString(), anyString());
+        verify(groupService).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("another app's reply in the same chain is not a follow-up")
+    void followUpOfAnotherApp() throws Exception {
+        discussionWithMemberA();
+        integration("other", OTHER_APP, CHANNEL, "agent-other");
+        handler.handle(OTHER_APP, unaddressed(CHANNEL + ";messageid=post-a", "channel", "why?", "post-a"));
+        verify(threads, never()).open(eq("agent-a"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an unaddressed channel message without an observer is ignored without a word")
+    void unaddressedIgnored() throws Exception {
+        integration("general", APP, CHANNEL, "agent-general");
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "lunch?", "r1"));
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(observeGate, never()).select(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a personal chat needs no mention")
+    void personalChatWithoutMention() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        handler.handle(APP, unaddressed("a:personal-1", "personal", "hello", null));
+        verify(threads).open(eq("agent-dm"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an observer the gate lets through answers in the message's chain, keyword-only, and binds the chain afterwards")
+    void observerAnswers() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        ChannelTarget watcher = target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true);
+        config.setTargets(List.of(config.getTargets().get(0), watcher));
+        when(observeGate.select(eq("teams"), eq(CHANNEL), any(), eq("invoice overdue"), eq(List.of()))).thenReturn(Optional.of(observed(watcher)));
+        JsonNode activity = unaddressed(CHANNEL + ";messageid=r1", "channel", "invoice overdue", "r1");
+        handler.handle(APP, activity);
+        verify(threads).open(eq("agent-watch"), anyString(), anyString());
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq(CHANNEL + ";messageid=r1"), eq("act-1"), eq("agent says hi"));
+        assertEquals(watcher, lockMap.get("teams:" + CHANNEL + ":" + TeamsActivityHandler.threadKey(APP, TeamsActivityHandler.parse(activity))));
+    }
+
+    @Test
+    @DisplayName("only this integration's agent observers are candidates")
+    void observerCandidates() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        config.setTargets(List.of(config.getTargets().get(0), target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true),
+                target("panel", "group-1", ChannelTarget.TargetType.GROUP, true)));
+        ArgumentCaptor<List<ChannelTarget>> candidates = ArgumentCaptor.forClass(List.class);
+        when(observeGate.select(any(), any(), candidates.capture(), any(), any())).thenReturn(Optional.empty());
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "hi", "r1"));
+        assertEquals(List.of("watcher"), candidates.getValue().stream().map(ChannelTarget::getName).toList());
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an observer whose turn fails stays silent and binds nothing")
+    void observerFailsQuietly() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        ChannelTarget watcher = target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true);
+        config.setTargets(List.of(config.getTargets().get(0), watcher));
+        when(observeGate.select(any(), any(), any(), any(), any())).thenReturn(Optional.of(observed(watcher)));
+        doThrow(new RuntimeException("boom")).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "invoice", "r1"));
+        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        assertTrue(lockMap.isEmpty());
+    }
+
+    @Test
+    @DisplayName("an observer whose turn returns nothing posts nothing and does not bind the chain")
+    void observerWithNothingToSay() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        ChannelTarget watcher = target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true);
+        config.setTargets(List.of(config.getTargets().get(0), watcher));
+        when(observeGate.select(any(), any(), any(), any(), any())).thenReturn(Optional.of(observed(watcher)));
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "invoice", "r1"));
+        verify(threads).open(eq("agent-watch"), anyString(), anyString());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        assertTrue(lockMap.isEmpty());
+    }
+
+    @Test
+    @DisplayName("an observer's tool spend is charged to its daily budget")
+    void observerCostCharged() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        ChannelTarget watcher = target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true);
+        config.setTargets(List.of(config.getTargets().get(0), watcher));
+        when(observeGate.select(any(), any(), any(), any(), any())).thenReturn(Optional.of(observed(watcher)));
+        var before = new ToolCostTracker.ConversationCostMetrics("conv-1");
+        var after = mock(ToolCostTracker.ConversationCostMetrics.class);
+        when(after.getTotalCost()).thenReturn(0.25);
+        when(costs.getConversationCosts("conv-1")).thenReturn(before, after);
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "invoice", "r1"));
+        verify(observeGate).addCost("teams", CHANNEL, watcher, 0.25);
+    }
+
+    @Test
+    @DisplayName("an unaddressed reply in a chain the bot answered in goes on with that agent")
+    void lockedChainContinues() throws Exception {
+        integration("general", APP, CHANNEL, "agent-general");
+        ObjectNode first = (ObjectNode) message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> hi");
+        first.set("channelData", MAPPER.valueToTree(Map.of("tenant", Map.of("id", TENANT), "replyChain", Map.of("id", "r1"))));
+        handler.handle(APP, first);
+        handler.handle(APP, unaddressed(CHANNEL + ";messageid=r1", "channel", "and then?", "r1"));
+        verify(threads, times(2)).open(eq("agent-general"), anyString(), anyString());
+        verify(observeGate, never()).select(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an unaddressed message in a conversation the integration is not bound to is ignored")
+    void unaddressedUnbound() throws Exception {
+        var config = integration("dm", APP, null, "agent-dm");
+        config.setTargets(List.of(config.getTargets().get(0), target("watcher", "agent-watch", ChannelTarget.TargetType.AGENT, true)));
+        handler.handle(APP, unaddressed("19:other@thread.v2", "groupChat", "invoice", null));
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+        verify(observeGate, never()).select(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void replyChainFromConversationIdWhenChannelDataLacksIt() throws Exception {
+        assertEquals("1700", TeamsActivityHandler.parse(message(CHANNEL + ";messageid=1700", "channel", TENANT, "x")).replyChainId());
+        assertNull(TeamsActivityHandler.parse(message("a:personal", "personal", TENANT, "x")).replyChainId());
+    }
+
+    @Test
+    void mentionIsReadFromEntities() throws Exception {
+        assertTrue(TeamsActivityHandler.mentionsBot(message(CHANNEL, "channel", TENANT, "x"), "28:" + APP));
+        assertFalse(TeamsActivityHandler.mentionsBot(message(CHANNEL, "channel", TENANT, "<at>Bot</at>"), "28:someone-else"));
     }
 }

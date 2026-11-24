@@ -48,9 +48,10 @@ import java.util.function.LongSupplier;
  * {@code baseUrlAllowlist} decides where it may go, and nothing is cached
  * here.</li>
  * <li><b>Pacing.</b> Teams allows a bot 7 messages a second, 8 in 2 seconds, 60
- * in 30 seconds and 1800 an hour in one conversation. A send waits for a slot
- * when the wait is at most {@link #MAX_PACING_WAIT}; beyond that (the hourly
- * cap) it is refused.</li>
+ * in 30 seconds and 1800 an hour in one conversation, and a channel is one
+ * conversation with all its reply chains. A send waits for a slot when the wait
+ * is at most {@link #MAX_PACING_WAIT}; beyond that (the hourly cap) it is
+ * refused.</li>
  * <li><b>Retries.</b> 429, 412, 502 and 504 are retried with exponential
  * backoff and jitter (2 s to 20 s, at most three retries), honouring a
  * {@code Retry-After} up to 20 s.</li>
@@ -221,11 +222,18 @@ public class TeamsConnectorClient {
         return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    /**
+     * The app and the conversation without a reply chain's {@code ;messageid=}:
+     * Teams counts the limits per conversation, and a channel is one conversation
+     * however many reply chains it has.
+     */
     static String paceKey(ChannelIntegrationConfiguration integration, String conversationId) {
+        int semicolon = conversationId.indexOf(';');
+        String base = semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
         String appId = integration == null || integration.getPlatformConfig() == null
                 ? ""
                 : String.valueOf(integration.getPlatformConfig().get(TeamsChannelType.KEY_APP_ID));
-        return appId + "|" + conversationId;
+        return appId + "|" + base;
     }
 
     /** Waits until every window has room for one more send, then records it. */

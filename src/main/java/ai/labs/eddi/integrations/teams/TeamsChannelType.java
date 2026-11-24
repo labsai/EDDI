@@ -102,7 +102,7 @@ public class TeamsChannelType implements ChannelTypeDescriptor {
 
     @Override
     public boolean supportsObserveMode() {
-        return false;
+        return true;
     }
 
     @Override

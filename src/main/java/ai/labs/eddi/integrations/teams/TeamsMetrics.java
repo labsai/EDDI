@@ -26,7 +26,9 @@ import java.util.Locale;
  * {@code dedup_unavailable} (refused with 503 because the cluster-wide
  * de-duplication could not be checked), and for approvals
  * {@code approval_card_posted}, {@code decision_accepted},
- * {@code decision_refused}).</li>
+ * {@code decision_refused}, and for channels {@code group_started},
+ * {@code group_refused}, {@code follow_up}, {@code observed},
+ * {@code unaddressed_ignored}).</li>
  * </ul>
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
@@ -54,6 +56,11 @@ public class TeamsMetrics {
     public static final String APPROVAL_CARD_POSTED = "approval_card_posted";
     public static final String DECISION_ACCEPTED = "decision_accepted";
     public static final String DECISION_REFUSED = "decision_refused";
+    public static final String GROUP_STARTED = "group_started";
+    public static final String GROUP_REFUSED = "group_refused";
+    public static final String FOLLOW_UP = "follow_up";
+    public static final String OBSERVED = "observed";
+    public static final String UNADDRESSED_IGNORED = "unaddressed_ignored";
 
     private final MeterRegistry meterRegistry;
 

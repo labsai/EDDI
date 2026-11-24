@@ -69,6 +69,8 @@ public class RestTeamsAppPackage {
      */
     static final String DEFAULT_PACKAGE_VERSION = "1.0.0";
     private static final Pattern PACKAGE_VERSION = Pattern.compile("^(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})$");
+    static final String RSC_CHANNEL_MESSAGES = "ChannelMessage.Read.Group";
+    static final String RSC_CHAT_MESSAGES = "ChatMessage.Read.Chat";
 
     private final IRestChannelIntegrationStore channels;
     private final ObjectMapper objectMapper;
@@ -139,6 +141,7 @@ public class RestTeamsAppPackage {
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("$schema", MANIFEST_SCHEMA);
         manifest.put("manifestVersion", MANIFEST_VERSION);
+        boolean observes = observes(integration);
         manifest.put("version", packageVersion);
         manifest.put("id", appId);
         manifest.put("developer", Map.of("name", truncate(developerName, 32), "websiteUrl", websiteUrl, "privacyUrl", privacyUrl,
@@ -155,7 +158,20 @@ public class RestTeamsAppPackage {
         manifest.put("bots", List.of(bot));
         manifest.put("permissions", List.of("identity", "messageTeamMembers"));
         manifest.put("validDomains", List.of());
+        if (observes) {
+            // Observers answer messages that do not mention the bot, which Teams
+            // delivers only to an app holding these resource-specific permissions.
+            manifest.put("webApplicationInfo", Map.of("id", appId, "resource", "https://RscBasedStoreApp"));
+            manifest.put("authorization", Map.of("permissions", Map.of("resourceSpecific", List.of(
+                    Map.of("name", RSC_CHANNEL_MESSAGES, "type", "Application"),
+                    Map.of("name", RSC_CHAT_MESSAGES, "type", "Application")))));
+        }
         return manifest;
+    }
+
+    /** Whether any target of the integration is an observer. */
+    static boolean observes(ChannelIntegrationConfiguration integration) {
+        return integration.getTargets() != null && integration.getTargets().stream().anyMatch(t -> t.isObserveMode());
     }
 
     private byte[] build(Map<String, Object> manifest, Color accent) throws IOException {

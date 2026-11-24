@@ -1949,8 +1949,11 @@ your tool schemas do not cover it, not as a routine first step:
   nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
   that the connection is not the app's own; outcome identity_unverified means
   Entra was unreachable. Approval cards: hitlApprovalConversationId and
-  hitlApproverAadObjectIds (no list, no working buttons). Fields, setup, app
-  package: docs "teams-integration".
+  hitlApproverAadObjectIds (no list, no working buttons). In channels it answers only @mentions,
+  its own reply chains, group follow-ups (24h, per node) and observers; GROUP
+  targets run only in team channels; observeMode needs the RSC permissions the
+  app package adds, so re-download it with a higher packageVersion. Fields,
+  setup, app package: docs "teams-integration".
 - Email channel (channelType "email"): the platform polls an IMAP mailbox and
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the

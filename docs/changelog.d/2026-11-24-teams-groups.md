@@ -1,0 +1,67 @@
+## ✨ feat(teams): group discussions, follow-ups and observe mode in Teams (T2) (2026-11-24)
+
+**Repo:** EDDI · **Branch:** `feat/teams-groups` (stacked on `feat/teams-hitl`)
+
+Tier T2 of the Discord / Teams / Microsoft 365 plan (§8.3): group discussions in channel reply chains, follow-ups to a
+member in its chain, and observe mode through RSC.
+
+### What changed and why
+
+- **Group discussions** ([`TeamsGroupDiscussionListener`](../../src/main/java/ai/labs/eddi/integrations/teams/TeamsGroupDiscussionListener.java),
+  [`TeamsGroupDiscussions`](../../src/main/java/ai/labs/eddi/integrations/teams/TeamsGroupDiscussions.java)). A `GROUP`
+  target now runs in a team channel. Each member's first contribution is a new channel post (name and a one-line
+  preview), with the full answer as its first reply. Feedback goes into the addressed member's chain, revisions into
+  the member's own, and the synthesis is a post of its own. Notices are replies in the user's chain. Group chats and
+  personal chats are refused with a message, because neither has reply chains. A failed send is logged and skipped, and
+  a member whose header could not be posted has its answer put in the user's chain. Names, the question and reasons
+  are escaped with `TeamsMarkdown`; member answers are posted as written.
+- **Posting**: a top-level post is `POST /v3/conversations/{channelId}/activities`, and a chain reply is Reply to Activity
+  on the base id with the root id, the path T1 already used. The newer `replyChains` endpoint is a preview and is not
+  used.
+- **Pacing per channel.** `TeamsConnectorClient.paceKey` drops a `;messageid=` part. Teams counts its limits per
+  conversation, and its rate-limit page counts a channel as one conversation, so all of a channel's chains share 7/s.
+- **Follow-ups.** A reply in a member's chain, mentioned or not, goes to that member with the discussion context
+  (question, contribution, feedback, each cut to 500 characters), checked before thread locks or fresh routing. Without
+  that order, an @mention there would start the discussion again. Member posts are kept for 24 h in a plain Caffeine
+  cache on the node that ran the discussion (as in Slack), keyed by app, channel and root id, and they record the
+  integration.
+- **Unaddressed messages.** In channels and group chats the bot answers only messages whose `mention` entities name it.
+  Exceptions: follow-ups, an unaddressed reply in a chain already bound to an `AGENT` target, and observers. Before T2,
+  an app holding RSC would have answered every channel message. The reply-chain root is read from
+  `channelData.replyChain.id`, falling back to the `;messageid=` part of the conversation id. Thread-lock keys are now
+  `app|conversation|root`.
+- **Observe mode.** `TeamsChannelType.supportsObserveMode()` is now true. Observers are the owning integration's own
+  `AGENT` targets with `observeMode`, never `router.observeCandidates` (which would mix in another app's observers),
+  and only when the integration is bound to the conversation. They go through the shared `ObserveGate`, with keyword
+  triggers only: Teams attaches a `text/html` copy of every formatted message, so MIME triggers would fire on plain
+  chat. An observer's turn is quiet (no error, timeout or help text). Its chain is bound only after it answered, and its
+  tool spend is charged only when it was read before and after the turn.
+- **App package.** With an observer, the manifest gains `webApplicationInfo` and the RSC permissions
+  `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), with version `1.1.0` instead of
+  `1.0.0`, so the upgrade (with owner consent) can be installed.
+- **Metrics:** `eddi_teams_activities_total` adds `group_started`, `group_refused`, `follow_up`, `observed` and
+  `unaddressed_ignored`.
+- Docs: [Teams integration](../teams-integration.md) (group discussions, observe mode, the mention rule, the RSC
+  package), [metrics](../metrics.md). Operator prompt updated, revision 84.
+
+### Decisions
+
+- **A group pause posts a notice only.** Teams does not show a card for it yet. It is decided in the Manager, REST or
+  MCP, and the resumed leg is not streamed to Teams: `resumeDiscussion` gets no listener. Slack's approval-button
+  resume behaves the same. Group approval cards in Teams are a follow-up.
+- **Unaddressed replies in a bound chain continue**, as in Slack, so a reply under an observer's answer reaches the
+  observer. Only `AGENT` locks continue: a `GROUP` lock would otherwise restart the discussion on every reply.
+
+### Tests
+
+With the repo-wide guards and the Slack, HITL, router, observe-gate and channel-store tests: 1335 green, across 85 classes. New tests: the listener (9),
+`TeamsGroupDiscussions` (3), the handler (17, covering group start and refusal, follow-ups with and without a mention,
+another app's chain, unaddressed and unbound messages, observer answer, candidates, quiet failure, an empty turn, cost charge, the
+locked chain, root parsing and mention detection), the manifest's RSC and version, and the shared channel pace key.
+Operator prompt tests: 191 green. Mutation check: 23 mutants, all killed, and the control passed. One survivor found a
+bug, now fixed: an observer whose turn produced no text would have posted the `_No response from agent._` placeholder.
+
+### Next
+
+- Group approval cards in Teams (resume with a Teams listener).
+- Private (targeted) replies; streaming informative updates (§8.4).

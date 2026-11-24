@@ -68,7 +68,7 @@ class TeamsChannelTypeTest {
         assertTrue(registry().find("teams").isPresent());
         assertTrue(type.connectionBacked());
         assertEquals(Set.of(AuthType.OAUTH2_CLIENT_CREDENTIALS), type.acceptedConnectionAuthTypes());
-        assertFalse(type.supportsObserveMode());
+        assertTrue(type.supportsObserveMode());
     }
 
     @Test

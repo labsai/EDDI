@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.teams.rest;
 
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.vertx.http.runtime.security.HttpSecurityUtils;
@@ -59,6 +60,25 @@ class RestTeamsAppPackageTest {
     }
 
     @Test
+    void anObserverAddsTheRscPermissionsAndBumpsTheVersion() {
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setName("helpdesk");
+        var observer = new ChannelTarget();
+        observer.setName("watcher");
+        observer.setObserveMode(true);
+        integration.setTargets(List.of(new ChannelTarget(), observer));
+        Map<String, Object> manifest = endpoint("teams", APP).manifest(integration, APP, "EDDI", "https://eddi.technology",
+                "https://eddi.technology", "https://eddi.technology", "#4F46E5");
+        JsonNode json = mapper.valueToTree(manifest);
+        assertEquals("1.1.0", json.get("version").asText());
+        JsonNode rsc = json.get("authorization").get("permissions").get("resourceSpecific");
+        assertEquals("ChannelMessage.Read.Group", rsc.get(0).get("name").asText());
+        assertEquals("Application", rsc.get(0).get("type").asText());
+        assertEquals("ChatMessage.Read.Chat", rsc.get(1).get("name").asText());
+        assertEquals(APP, json.get("webApplicationInfo").get("id").asText());
+    }
+
+    @Test
     void packageHoldsManifestAndIcons() throws Exception {
         var response = endpoint("teams", APP.toUpperCase()).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5", null);
         byte[] zip = (byte[]) response.getEntity();
@@ -74,6 +94,8 @@ class RestTeamsAppPackageTest {
         assertEquals(APP, manifest.get("id").asText());
         assertEquals(APP, manifest.get("bots").get(0).get("botId").asText());
         assertEquals("https://eddi.technology", manifest.get("developer").get("privacyUrl").asText());
+        assertEquals("1.0.0", manifest.get("version").asText());
+        assertFalse(manifest.has("authorization"), "no RSC permission without an observer");
         assertNotNull(entries.get("color.png"));
         assertNotNull(entries.get("outline.png"));
     }
