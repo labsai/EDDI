@@ -300,7 +300,11 @@ public class TeamsGroupDiscussionListener implements GroupDiscussionEventListene
      */
     private String post(String rootId, String text) {
         try {
-            return connector.sendText(integration, serviceUrl, channelId, rootId, text);
+            // A chain reply goes to <channel>;messageid=<root>, the form every other Teams
+            // answer uses; the pacing key strips the suffix, so the channel shares one
+            // budget.
+            String conversation = rootId == null ? channelId : channelId + ";messageid=" + rootId;
+            return connector.sendText(integration, serviceUrl, conversation, rootId, text);
         } catch (RuntimeException e) {
             LOGGER.warnf("[TEAMS] Group discussion %s: a message could not be posted: %s", groupConversationId, e.getMessage());
             return null;

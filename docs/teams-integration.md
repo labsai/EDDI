@@ -113,7 +113,8 @@ The app's version is `1.0.0`. Teams refuses an update of an installed app whose 
 changed package (a new name, say) with a higher `packageVersion`, e.g. `&packageVersion=1.0.1`: three numbers of at
 most three digits each, without leading zeros.
 
-When a target of the integration is an observer (`observeMode`), the manifest also asks for the resource-specific
+When an `AGENT` target of an integration bound to a conversation (`conversationId`) is an observer (`observeMode`),
+the manifest also asks for the resource-specific
 permissions `ChannelMessage.Read.Group` and `ChatMessage.Read.Chat` (type `Application`), names the app in
 `webApplicationInfo`, and carries version `1.1.0` instead of `1.0.0`. Teams installs a higher version as an upgrade,
 and a team or chat owner has to consent to the new permissions. So turning observe on later means downloading the

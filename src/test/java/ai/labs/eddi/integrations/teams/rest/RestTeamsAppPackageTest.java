@@ -67,6 +67,7 @@ class RestTeamsAppPackageTest {
         observer.setName("watcher");
         observer.setObserveMode(true);
         integration.setTargets(List.of(new ChannelTarget(), observer));
+        integration.setPlatformConfig(Map.of("conversationId", "19:general@thread.tacv2"));
         Map<String, Object> manifest = endpoint("teams", APP).manifest(integration, APP, "EDDI", "https://eddi.technology",
                 "https://eddi.technology", "https://eddi.technology", "#4F46E5");
         JsonNode json = mapper.valueToTree(manifest);
@@ -85,7 +86,20 @@ class RestTeamsAppPackageTest {
         observer.setType(ChannelTarget.TargetType.GROUP);
         observer.setObserveMode(true);
         integration.setTargets(List.of(observer));
+        integration.setPlatformConfig(Map.of("conversationId", "19:general@thread.tacv2"));
         assertFalse(RestTeamsAppPackage.observes(integration), "only AGENT targets observe in Teams");
+    }
+
+    @Test
+    void anObserverWithoutABoundConversationAsksForNothing() {
+        var integration = new ChannelIntegrationConfiguration();
+        var observer = new ChannelTarget();
+        observer.setObserveMode(true);
+        integration.setTargets(List.of(observer));
+        integration.setPlatformConfig(Map.of("appId", APP));
+        assertFalse(RestTeamsAppPackage.observes(integration), "it never answers, so the permission would be for nothing");
+        integration.setPlatformConfig(Map.of("appId", APP, "conversationId", "19:general@thread.tacv2"));
+        assertTrue(RestTeamsAppPackage.observes(integration));
     }
 
     @Test

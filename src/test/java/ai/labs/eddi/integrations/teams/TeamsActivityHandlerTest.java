@@ -68,6 +68,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -712,7 +713,7 @@ class TeamsActivityHandlerTest {
      */
     private void discussionWithMemberA() throws Exception {
         groupChannel();
-        when(connector.sendText(any(), eq(SERVICE_URL), eq(CHANNEL), eq(null), anyString())).thenReturn("post-a");
+        when(connector.sendText(any(), eq(SERVICE_URL), eq(CHANNEL), isNull(), anyString())).thenReturn("post-a");
         handler.handle(APP, message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> ship it?"));
         ArgumentCaptor<GroupDiscussionEventListener> listener = ArgumentCaptor.forClass(GroupDiscussionEventListener.class);
         verify(groupService).startAndDiscussAsync(anyString(), anyString(), anyString(), listener.capture());

@@ -171,11 +171,15 @@ public class RestTeamsAppPackage {
     }
 
     /**
-     * Whether an AGENT target of the integration observes: only those do (see the
-     * handler).
+     * Whether an AGENT target of an integration bound to a conversation observes:
+     * only those answer unaddressed messages (see the handler).
      */
     static boolean observes(ChannelIntegrationConfiguration integration) {
-        return integration.getTargets() != null
+        // An observer answers only in the conversation its integration is bound to.
+        String conversation = integration.getPlatformConfig() == null
+                ? null
+                : integration.getPlatformConfig().get(TeamsChannelType.KEY_CONVERSATION_ID);
+        return conversation != null && !conversation.isBlank() && integration.getTargets() != null
                 && integration.getTargets().stream().anyMatch(t -> t.isObserveMode() && t.getType() == ChannelTarget.TargetType.AGENT);
     }
 

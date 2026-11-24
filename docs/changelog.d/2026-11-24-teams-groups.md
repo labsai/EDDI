@@ -15,9 +15,11 @@ member in its chain, and observe mode through RSC.
   personal chats are refused with a message, because neither has reply chains. A failed send is logged and skipped, and
   a member whose header could not be posted has its answer put in the user's chain. Names, the question and reasons
   are escaped with `TeamsMarkdown`; member answers are posted as written.
-- **Posting**: a top-level post is `POST /v3/conversations/{channelId}/activities`, and a chain reply is Reply to Activity
-  on the base id with the root id, the path T1 already used. The newer `replyChains` endpoint is a preview and is not
-  used.
+- **Posting**: a top-level post is `POST /v3/conversations/{channelId}/activities`, and its id is the chain's root. A
+  chain reply goes to `<channel>;messageid=<root>` with the root as `replyToId`, the form T1's answers and the HITL
+  resume observer use. The newer `replyChains` endpoint is a preview and is not used. Not yet verified against a live
+  tenant: that this form threads a proactive reply, and that the id a top-level send returns equals the inbound
+  `channelData.replyChain.id`.
 - **Pacing per channel.** `TeamsConnectorClient.paceKey` drops a `;messageid=` part. Teams counts its limits per
   conversation, and its rate-limit page counts a channel as one conversation, so all of a channel's chains share 7/s.
 - **Follow-ups.** A reply in a member's chain, mentioned or not, goes to that member with the discussion context
@@ -54,12 +56,14 @@ member in its chain, and observe mode through RSC.
 
 ### Tests
 
-With the repo-wide guards and the Slack, HITL, router, observe-gate and channel-store tests: 1335 green, across 85 classes. New tests: the listener (9),
-`TeamsGroupDiscussions` (3), the handler (17, covering group start and refusal, follow-ups with and without a mention,
-another app's chain, unaddressed and unbound messages, observer answer, candidates, quiet failure, an empty turn, cost charge, the
-locked chain, root parsing and mention detection), the manifest's RSC and version, and the shared channel pace key.
-Operator prompt tests: 191 green. Mutation check: 23 mutants, all killed, and the control passed. One survivor found a
-bug, now fixed: an observer whose turn produced no text would have posted the `_No response from agent._` placeholder.
+With the repo-wide guards and the Slack, HITL, router, observe-gate and channel-store tests: 1352 green,
+across 85 classes. New tests: the listener (9), `TeamsGroupDiscussions` (3), the handler (19: group start and refusal,
+follow-ups with and without a mention, another app's chain, unaddressed and unbound messages, the observer's answer,
+candidates, quiet failure, an empty turn, the cost charge, the locked chain, an observer in a group chat, a chain named
+only in `channelData`, root parsing and mention detection), and the manifest (RSC and version, group and unbound
+observers). The shared channel pace key has a test too. Operator prompt tests: 191 green. Mutation check: 31 mutants, all
+killed, and the control passed. One survivor found a bug, now fixed: an observer whose turn produced no text would have
+posted the `_No response from agent._` placeholder.
 
 ### Fixes from the local review
 

@@ -53,8 +53,10 @@ class TeamsGroupDiscussionListenerTest {
     @BeforeEach
     void setUp() {
         connector = mock(TeamsConnectorClient.class);
-        when(connector.sendText(any(), eq(SERVICE_URL), eq(CHANNEL), any(), anyString())).thenAnswer(inv -> {
+        when(connector.sendText(any(), eq(SERVICE_URL), anyString(), any(), anyString())).thenAnswer(inv -> {
             String root = inv.getArgument(3);
+            // A new post goes to the channel, a chain reply to <channel>;messageid=<root>.
+            assertEquals(root == null ? CHANNEL : CHANNEL + ";messageid=" + root, inv.getArgument(2));
             sent.add(new Sent(root, inv.getArgument(4)));
             return root == null ? "post-" + nextPost.incrementAndGet() : "reply";
         });
