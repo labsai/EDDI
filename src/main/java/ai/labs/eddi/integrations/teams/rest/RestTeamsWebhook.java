@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
+import ai.labs.eddi.integrations.teams.TeamsHitlSupport;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -32,6 +33,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -72,13 +74,19 @@ public class RestTeamsWebhook {
     private final int maxBodyBytes;
     private final TeamsMetrics metrics;
     private final AtomicLong lastRefusalWarnMs = new AtomicLong(Long.MIN_VALUE);
+    private final TeamsHitlSupport hitl;
+
+    /** Name of the invoke an Adaptive Card Action.Execute sends. */
+    static final String INVOKE_CARD_ACTION = "adaptiveCard/action";
 
     @Inject
-    public RestTeamsWebhook(TeamsTokenVerifier verifier, TeamsActivityHandler handler, ObjectMapper objectMapper, ICacheFactory cacheFactory,
-            TeamsMetrics metrics, @ConfigProperty(name = "eddi.teams.max-body-bytes", defaultValue = "262144") int maxBodyBytes) {
+    public RestTeamsWebhook(TeamsTokenVerifier verifier, TeamsActivityHandler handler, TeamsHitlSupport hitl, ObjectMapper objectMapper,
+            ICacheFactory cacheFactory, TeamsMetrics metrics,
+            @ConfigProperty(name = "eddi.teams.max-body-bytes", defaultValue = "262144") int maxBodyBytes) {
         this.metrics = metrics != null ? metrics : TeamsMetrics.none();
         this.verifier = verifier;
         this.handler = handler;
+        this.hitl = hitl;
         this.objectMapper = objectMapper;
         this.dedup = cacheFactory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, DEDUP_WINDOW);
         this.maxBodyBytes = maxBodyBytes;
@@ -143,6 +151,24 @@ public class RestTeamsWebhook {
         }
         if (activity == null || !activity.isObject()) {
             return Response.status(400).build();
+        }
+        if ("invoke".equals(text(activity, "type"))) {
+            // A card action is answered synchronously with the card that replaces it.
+            // Not de-duplicated: the decision itself is idempotent (a card resolves only
+            // the pause it was posted for), and a retry must get a card back.
+            if (!INVOKE_CARD_ACTION.equals(text(activity, "name"))) {
+                return Response.ok().build();
+            }
+            Map<String, Object> body;
+            try {
+                body = hitl.handleInvoke(verification.appId(), activity);
+            } catch (RuntimeException e) {
+                // Teams expects the {statusCode,type,value} body even on failure; a 500
+                // shows the approver a generic error and loses the card's state.
+                LOGGER.warnf("Teams card action failed: %s", e.getMessage());
+                body = TeamsHitlSupport.messageResponse(TeamsHitlSupport.RETRY);
+            }
+            return Response.ok(body, MediaType.APPLICATION_JSON).build();
         }
         String activityId = text(activity, "id");
         String conversationId = text(activity.path("conversation"), "id");

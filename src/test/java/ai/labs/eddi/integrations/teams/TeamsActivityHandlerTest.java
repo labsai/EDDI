@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -22,6 +23,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -29,6 +31,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -58,6 +61,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -87,6 +91,7 @@ class TeamsActivityHandlerTest {
     private TeamsConnectorClient connector;
     private ITeamsConversationReferenceStore references;
     private TeamsActivityHandler handler;
+    private TeamsHitlSupport hitl;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -119,8 +124,9 @@ class TeamsActivityHandlerTest {
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         connector = mock(TeamsConnectorClient.class);
         references = mock(ITeamsConversationReferenceStore.class);
+        hitl = mock(TeamsHitlSupport.class);
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                TeamsMetrics.none(), 5, 200);
+                hitl, TeamsMetrics.none(), 5, 200);
     }
 
     private ChannelIntegrationConfiguration integration(String name, String appId, String conversationId, String agentId) throws Exception {
@@ -529,6 +535,70 @@ class TeamsActivityHandlerTest {
         var activity = TeamsActivityHandler.parse(message(CHANNEL + ";messageid=1", "channel", TENANT, "hi"));
         assertNotEquals(TeamsActivityHandler.threadKey(APP, activity), TeamsActivityHandler.threadKey(OTHER_APP, activity));
         assertTrue(TeamsActivityHandler.threadKey(APP, activity).endsWith(CHANNEL + ";messageid=1"));
+    }
+
+    @Test
+    @DisplayName("a turn that pauses posts the pause notice with its reason and hands the pause to the approval card")
+    void pauseNotifiesApprovers() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        var bookmark = new ConversationMemorySnapshot();
+        bookmark.setHitlPauseReason("needs *sign-off*");
+        when(hitl.loadBookmark("conv-1")).thenReturn(bookmark);
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "delete it"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"),
+                eq(ChatHitlNotices.PAUSE_NOTICE + "\n\n> needs \\*sign-off\\*"));
+        verify(hitl).notifyApprovers(any(), eq(APP), eq("conv-1"), eq("agent-dm"), eq(bookmark));
+    }
+
+    @Test
+    @DisplayName("a message to an already paused conversation says so and makes sure the pause has its card")
+    void alreadyPaused() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService)
+                .say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        var bookmark = new ConversationMemorySnapshot();
+        when(hitl.loadBookmark("conv-1")).thenReturn(bookmark);
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello?"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(ChatHitlNotices.STILL_AWAITING_NOTICE));
+        verify(hitl).notifyApprovers(any(), eq(APP), eq("conv-1"), eq("agent-dm"), eq(bookmark));
+    }
+
+    @Test
+    @DisplayName("the approval conversation of a channel-bound integration is remembered, without being answered")
+    void approvalConversationIsRemembered() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        var pc = config.getPlatformConfig();
+        pc.put("hitlApprovalConversationId", "19:approvers@thread.tacv2");
+        config.setPlatformConfig(pc);
+        Map<String, Object> added = new HashMap<>();
+        added.put("type", "conversationUpdate");
+        added.put("serviceUrl", SERVICE_URL);
+        added.put("recipient", Map.of("id", "28:" + APP));
+        added.put("conversation", Map.of("id", "19:approvers@thread.tacv2", "conversationType", "channel"));
+        added.put("channelData", Map.of("tenant", Map.of("id", TENANT)));
+        added.put("membersAdded", List.of(Map.of("id", "28:" + APP)));
+        handler.handle(APP, MAPPER.valueToTree(added));
+        var stored = ArgumentCaptor.forClass(ITeamsConversationReferenceStore.TeamsConversationReference.class);
+        verify(references).upsert(stored.capture());
+        assertEquals("19:approvers@thread.tacv2", stored.getValue().conversationId());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an approval conversation in a foreign tenant is not remembered")
+    void approvalConversationForeignTenant() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        var pc = config.getPlatformConfig();
+        pc.put("hitlApprovalConversationId", "19:approvers@thread.tacv2");
+        config.setPlatformConfig(pc);
+        handler.handle(APP, message("19:approvers@thread.tacv2;messageid=1", "channel", FOREIGN_TENANT, "hi"));
+        verify(references, never()).upsert(any());
     }
 
     @Test

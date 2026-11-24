@@ -24,7 +24,9 @@ import java.util.Locale;
  * the connection), {@code targeted_ignored}, {@code bot_removed}, {@code busy}
  * (refused with 503 because every processing slot was taken),
  * {@code dedup_unavailable} (refused with 503 because the cluster-wide
- * de-duplication could not be checked)).</li>
+ * de-duplication could not be checked), and for approvals
+ * {@code approval_card_posted}, {@code decision_accepted},
+ * {@code decision_refused}).</li>
  * </ul>
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
@@ -49,6 +51,9 @@ public class TeamsMetrics {
      * could not be checked cluster-wide.
      */
     public static final String DEDUP_UNAVAILABLE = "dedup_unavailable";
+    public static final String APPROVAL_CARD_POSTED = "approval_card_posted";
+    public static final String DECISION_ACCEPTED = "decision_accepted";
+    public static final String DECISION_REFUSED = "decision_refused";
 
     private final MeterRegistry meterRegistry;
 

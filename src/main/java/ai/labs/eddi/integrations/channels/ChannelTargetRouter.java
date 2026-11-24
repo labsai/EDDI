@@ -597,17 +597,27 @@ public class ChannelTargetRouter {
      * no integration names before doing any work for it.
      */
     public boolean declaresApplication(String channelType, String applicationId) {
+        return !integrationsOfApplication(channelType, applicationId).isEmpty();
+    }
+
+    /**
+     * Every integration of {@code channelType}, channel-bound or not, that declares
+     * {@code applicationId}, lowest routing key first. For a connection-backed type
+     * these hold no secrets; for any other type treat the result as sensitive.
+     */
+    public List<ChannelIntegrationConfiguration> integrationsOfApplication(String channelType, String applicationId) {
         refreshIfNeeded();
         if (applicationId == null || applicationId.isBlank()) {
-            return false;
+            return List.of();
         }
         String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
         Optional<ChannelTypeDescriptor> descriptor = channelTypes.find(normalizedType);
         if (descriptor.isEmpty()) {
-            return false;
+            return List.of();
         }
         return integrationsOf(normalizedType).stream()
-                .anyMatch(cfg -> descriptor.get().applicationId(cfg.getPlatformConfig()).filter(applicationId::equals).isPresent());
+                .filter(cfg -> descriptor.get().applicationId(cfg.getPlatformConfig()).filter(applicationId::equals).isPresent())
+                .toList();
     }
 
     /** The distinct indexed integrations of a type, lowest routing key first. */

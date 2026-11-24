@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
+import ai.labs.eddi.integrations.teams.TeamsHitlSupport;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier.Outcome;
@@ -47,6 +48,7 @@ class RestTeamsWebhookTest {
     private TeamsActivityHandler handler;
     private ICacheFactory cacheFactory;
     private ICache<String, Boolean> cache;
+    private TeamsHitlSupport hitl;
     private RestTeamsWebhook webhook;
 
     @BeforeEach
@@ -59,7 +61,8 @@ class RestTeamsWebhookTest {
         when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> seen.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
         when(cache.remove(any(), any())).thenAnswer(inv -> seen.remove(inv.getArgument(0), inv.getArgument(1)));
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.TEAMS_ACTIVITY_DEDUP), any(Duration.class))).thenReturn(cache);
-        webhook = new RestTeamsWebhook(verifier, handler, new ObjectMapper(), cacheFactory, TeamsMetrics.none(), 1024);
+        hitl = mock(TeamsHitlSupport.class);
+        webhook = new RestTeamsWebhook(verifier, handler, hitl, new ObjectMapper(), cacheFactory, TeamsMetrics.none(), 1024);
     }
 
     @Test
@@ -141,5 +144,40 @@ class RestTeamsWebhookTest {
         doThrow(new ClusterUnavailableException("NATS down")).when(cache).remove(any(), any());
 
         assertEquals(503, webhook.messages("Bearer x", BODY).getStatus());
+    }
+
+    @Test
+    @DisplayName("a card action is answered synchronously with the body the approval support returns, and never deduplicated")
+    void cardActionInvoke() {
+        byte[] invoke = ("{\"type\":\"invoke\",\"name\":\"adaptiveCard/action\",\"id\":\"i1\",\"channelId\":\"msteams\","
+                + "\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\",\"conversation\":{\"id\":\"19:a@thread.tacv2\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        when(hitl.handleInvoke(eq(APP), any())).thenReturn(Map.of("statusCode", 200, "type", "application/vnd.microsoft.activity.message"));
+        var first = webhook.messages("Bearer x", invoke);
+        var second = webhook.messages("Bearer x", invoke);
+        assertEquals(200, first.getStatus());
+        assertEquals(Map.of("statusCode", 200, "type", "application/vnd.microsoft.activity.message"), first.getEntity());
+        assertEquals(200, second.getStatus());
+        verify(hitl, times(2)).handleInvoke(eq(APP), any());
+        verify(handler, never()).handleAsync(any(), any());
+    }
+
+    @Test
+    @DisplayName("an unverified card action never reaches the approval support")
+    void unverifiedInvoke() {
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.SIGNATURE, null));
+        webhook.messages("Bearer x", "{\"type\":\"invoke\",\"name\":\"adaptiveCard/action\"}".getBytes(StandardCharsets.UTF_8));
+        verify(hitl, never()).handleInvoke(any(), any());
+    }
+
+    @Test
+    @DisplayName("a failing card action still answers with the body Teams expects, never a 500")
+    void failingInvoke() {
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        when(hitl.handleInvoke(eq(APP), any())).thenThrow(new IllegalStateException("cache refresh failed"));
+        var response = webhook.messages("Bearer x", "{\"type\":\"invoke\",\"name\":\"adaptiveCard/action\"}".getBytes(StandardCharsets.UTF_8));
+        assertEquals(200, response.getStatus());
+        assertEquals(TeamsHitlSupport.messageResponse(TeamsHitlSupport.RETRY), response.getEntity());
     }
 }

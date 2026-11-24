@@ -32,3 +32,60 @@ adopts it next.
 `ChatHitlNoticesTest` is the contract: every text, every `planApprovalCard` branch (no target, recorded with and
 without approvers, already posted, record failure, unknown pause, unbindable) and every `checkCard` verdict in order.
 The 529 Slack, Teams, email and OpenAI-bridge tests that read the moved constants pass unchanged.
+
+## ✨ feat(teams): approvals in Teams as Adaptive Cards (T3) (2026-11-24)
+
+**Repo:** EDDI · **Branch:** `feat/teams-hitl`
+
+Plan phase T3 of the Discord / Teams / Microsoft 365 plan: human-in-the-loop approvals for conversations served by a
+Teams integration, built on `ChatHitlNotices`.
+
+### What changed and why
+
+- **`TeamsHitlSupport`.** When a conversation pauses, the pause notice (with its reason, escaped by
+  `TeamsMarkdown`) goes into the conversation's thread and an approval card goes into the integration's
+  `hitlApprovalConversationId`, planned by `ChatHitlNotices.planApprovalCard` and recorded under
+  `teams|<integration name>` in the shared approval-record store before it is posted. The bot posts only where it has
+  a conversation reference (it was added there); otherwise it logs a WARN and drops the record. A failed delivery
+  drops the record too, so the next message posts it again. A message to an already paused conversation (including a
+  pause of its first turn) answers with `STILL_AWAITING_NOTICE` and makes sure the pause has its card.
+- **Deciding.** `RestTeamsWebhook` answers an `invoke` `adaptiveCard/action` synchronously with the body
+  `TeamsHitlSupport.handleInvoke` returns (the replacing card, or a message that leaves the card as it is). A decision
+  needs, in order: the named integration declares the verified app id and its approval conversation is the one the
+  click came from; an accepted tenant and the app's own connection; the clicking user's Entra object id in
+  `hitlApproverAadObjectIds` (no list, no decisions); then `ChatHitlNotices.checkCard`. The decision is attributed to
+  `teams:<tenantId>:<objectId>`, an optional reason becomes its note, and an optional replacement answer (offered only
+  where `HitlDecisionValidator` says the answer is editable; the draft is never put on the card) is validated with
+  `validateHitlDecision` before the pause is consumed.
+- **`TeamsHitlCards`** builds the cards (schema 1.5, `Action.Execute` inside an `ActionSet`). A card shows the
+  conversation and agent ids, the reason, the timeout policy and, for a tool pause, tool names only.
+- **`TeamsHitlResumeObserver`** posts `ChatHitlNotices.decisionSummary` and, after an approval, the continuation into
+  the Teams thread. It parses `channel:teams:<appId>:<conversationId>:<agentId>` and posts only for conversations owned
+  by a `teams:` user.
+- `HitlChannel.TEAMS` (decider prefix `teams:`); the MCP oversight tool's channel list names it. New
+  `eddi_teams_activities_total` outcomes `approval_card_posted`, `decision_accepted` and `decision_refused`.
+- Docs: "Approvals in Teams" on the Teams page. Platform Operator prompt: Teams approvals and the `TEAMS` channel;
+  revision bumped.
+
+### Design decisions
+
+- **The record store is shared, not copied.** Teams uses `ISlackApprovalRecordStore` under a `teams|` key, and the
+  same retention setting. Renaming the store for all adapters is left for when Discord adopts it.
+- **No private targeted cards yet** (plan §8.2 option). The card goes to the approval conversation, where only listed
+  approvers' clicks are accepted.
+- **No answer draft on the card.** Unlike Slack's private modal, a card is visible to the whole approval conversation.
+
+### Fixes from the local review
+
+- **The approval conversation is remembered even when the integration is bound to another conversation.** A
+  reference was stored only for conversations an integration answers in, so a channel-bound integration never learned
+  its `hitlApprovalConversationId` and never posted a card. `TeamsActivityHandler` now stores the approval
+  conversation's reference (under its own id, after the tenant and identity checks; removed when the bot is) for any
+  integration of the app that names it, and does not answer in it unless an integration serves it.
+  `ChannelTargetRouter.integrationsOfApplication` lists an app's integrations.
+- A failure inside `handleInvoke` answers with the retry message instead of an HTTP 500.
+- `TeamsMarkdown` escapes inline markers and line-start block markers only, so a client that ignores CommonMark
+  escapes does not show backslashes before every full stop.
+- The record-failure log carries the cause; the reason input says it may reach the user.
+- Tests for a card of another integration, unreadable records, a changed plan, an already resolved pause, a failing
+  invoke and the approval conversation of a channel-bound integration.

@@ -70,7 +70,7 @@ app token for it. The certificate path is client credentials with `private_key_j
 | `connection` | yes | The connection from step 1, by name. |
 | `allowedTenantIds` | no | Further tenants whose users may talk to the bot, comma-separated GUIDs. Empty means `tenantId` only — never "every tenant". |
 | `conversationId` | no | A channel or group chat (`19:…@thread…`, without `;messageid=`) this integration answers in. Without it, the integration serves the bot's personal chats and every conversation no other integration claims. |
-| `hitlApprovalConversationId`, `hitlApproverAadObjectIds` | no | Reserved for approval cards; validated, not used yet. |
+| `hitlApprovalConversationId`, `hitlApproverAadObjectIds` | no | Where approval cards go and who may decide on them; see [Approvals in Teams](#approvals-in-teams). |
 
 Any other key is refused, a pasted secret as much as a `${vault:…}` reference.
 
@@ -160,9 +160,49 @@ most three digits each, without leading zeros.
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
    it may go.
 
-A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
-decides in the Manager, over REST or MCP. Group-discussion targets are not supported in Teams yet. Being added to a
-conversation posts a short welcome.
+A paused conversation (HITL) posts a notice in its own thread and an approval card into the approval conversation
+(see [Approvals in Teams](#approvals-in-teams)). Group-discussion targets are not supported in Teams yet. Being added
+to a conversation posts a short welcome.
+
+## Approvals in Teams
+
+When a conversation served by a Teams integration pauses for [human approval](hitl.md), EDDI posts the pause notice in
+the conversation and an **Adaptive Card** (schema 1.5) into the integration's `hitlApprovalConversationId`: a channel
+or group chat where the approvers are. The card shows the conversation and agent ids, the pause reason, what happens
+on timeout and, for a tool pause, the names of the tools to be called — never the user's message or a tool's
+arguments.
+
+| Key | Meaning |
+| --- | --- |
+| `hitlApprovalConversationId` | The `19:…` channel or group chat that receives approval cards. Without it, no card is posted and reviewers decide in the Manager, over REST or MCP. |
+| `hitlApproverAadObjectIds` | The Entra object ids (GUIDs, comma-separated) of the people who may decide on a card. Without the list the card has no buttons (fail closed). |
+
+1. **Install the app in the approval conversation first.** The bot can post only where it has seen a conversation:
+   adding it to the channel or chat is enough, whether or not an integration also answers messages there (the bot
+   does not answer in an approval conversation that no integration serves). Until then the log says the approval
+   conversation has never been seen, and no card is posted.
+2. **Approve** or **Reject** on the card. A reason is optional and is recorded as the decision's note; depending on
+   the agent it can reach the user (under `hitlConfig.onRejection: SKIP` the note is shown to them, under `REVISE` it
+   is the feedback the model revises against). For an answer-review pause whose agent allows answer edits, the card
+   also offers a replacement answer; the engine validates it before the pause is consumed and the card says why when
+   it refuses one. The draft itself is never put on the card.
+3. The card is replaced with the outcome ("Approved by …"), and the conversation's thread gets the decision and, after
+   an approval, the agent's continuation. If the continuation pauses again, its card is posted when the user next
+   writes in the thread (as in Slack).
+
+A decision is accepted only when every check passes:
+
+- the card belongs to an integration of the bot the request was signed for, and was clicked in that integration's
+  approval conversation;
+- the activity's tenant is accepted and the connection still holds the app's identity (as for every message);
+- the clicking user's Entra object id is in `hitlApproverAadObjectIds`;
+- the card is the one recorded for this conversation, and the conversation is still in the pause the card was posted
+  for. An older card shows "already resolved" and approves nothing.
+
+Each card is recorded before it is posted, keyed by the pause, so a pause gets exactly one card; a card that could
+not be delivered is forgotten, so the user's next message in the thread posts it again. Decisions are attributed to
+`teams:<tenantId>:<objectId>` and appear in the approval audit with the channel `TEAMS`. Cards are recorded in the
+same store as Slack's (`eddi.slack.hitl.approval-record-retention`, 30 days by default).
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
 sent later. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
