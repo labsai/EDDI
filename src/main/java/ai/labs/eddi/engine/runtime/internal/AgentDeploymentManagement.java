@@ -474,7 +474,10 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             if (!clustered() || clusterEvents == null) {
                 return;
             }
-            // both hand off to checkDeployments, which binds as a job
+            // These run on NATS threads, unbound until the event carries its org (plan
+            // §8.9). A resync and a deploy event hand off to checkDeployments and
+            // deployTransient, which bind as jobs. The undeploy branch and the staleness
+            // check of onRemoteDeploymentChange still run inline, unbound.
             clusterEvents.subscribe(ClusterEvent.DEPLOYMENT_CHANGED, this::onRemoteDeploymentChange);
             clusterEvents.onResync(() -> runtime.getExecutorService().submit(this::checkDeployments));
         });

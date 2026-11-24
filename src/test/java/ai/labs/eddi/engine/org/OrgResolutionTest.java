@@ -274,15 +274,19 @@ class OrgResolutionTest {
     }
 
     @Test
-    void insidePlatformScopeTheRequestOrgIsResolvedAndBound() throws Exception {
+    void insidePlatformScopeOrgPlaneCodeRefusesUnlessThePlatformCodeBoundTheItem() throws Exception {
         OrgContext.configure(OrgMode.MULTI, null);
         OrgResolution resolution = mock(OrgResolution.class);
         when(resolution.resolve()).thenReturn(ACME);
+        OrgRequest request = new OrgRequest(resolution);
 
-        Object result = OrgScope.platform("test", () -> new OrgRequest(resolution).callBound(OrgContext::require));
+        assertThrows(OrgBindingException.class, () -> OrgScope.platform("test", () -> request.callBound(OrgContext::require)));
+        assertThrows(OrgBindingException.class, () -> OrgScope.runPlatform("test", () -> request.runBound(() -> {
+        })));
+        Object perItem = OrgScope.platform("test", () -> OrgContext.callAs(ACME, () -> request.callBound(OrgContext::require)));
 
-        assertEquals(ACME, result);
-        verify(resolution, times(1)).resolve();
+        assertEquals(ACME, perItem, "a per-item binding inside the scope is kept");
+        verify(resolution, never()).resolve();
     }
 
     @Test

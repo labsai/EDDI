@@ -53,7 +53,8 @@ class OrgEntryPointBindingTest {
     private static final Pattern SCHEDULED = Pattern.compile("(?m)^\\s+@(io\\.quarkus\\.scheduler\\.)?Scheduled\\b");
     /** A {@code StartupEvent} observer's parameter list, up to its body's brace. */
     private static final Pattern STARTUP_OBSERVER = Pattern
-            .compile("@Observes\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(\\w+\\.)*StartupEvent\\s+\\w+\\)\\s*\\{");
+            .compile("@Observes(\\([^)]*\\))?\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(final\\s+)?(\\w+\\.)*StartupEvent\\s+\\w+\\)"
+                    + "(\\s*throws[^{]*)?\\s*\\{");
     /**
      * The brace that opens a method body ends its line; one in "${config}" does
      * not.
@@ -189,8 +190,10 @@ class OrgEntryPointBindingTest {
                 }
             }
         }
-        assertTrue(scheduled >= 20, "the scan found only " + scheduled + " @Scheduled methods; the pattern is probably broken");
-        assertTrue(startup >= 25, "the scan found only " + startup + " StartupEvent observers; the pattern is probably broken");
+        // the counts as of package 5b: a pattern that stops seeing some of them fails
+        // here
+        assertTrue(scheduled >= 23, "the scan found only " + scheduled + " @Scheduled methods; the pattern is probably broken");
+        assertTrue(startup >= 27, "the scan found only " + startup + " StartupEvent observers; the pattern is probably broken");
         assertTrue(unbound.isEmpty(), "Start each @Scheduled method and StartupEvent observer with OrgJobs.run(\"job:…\" or "
                 + "\"startup:…\", …): a background thread has no request to bind an org from (plan §7.4): " + unbound);
     }

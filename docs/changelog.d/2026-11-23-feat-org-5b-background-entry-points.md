@@ -8,8 +8,8 @@ Plan §7.4 and Phase 1 task 3. Background entry points run on threads that no re
 Before this change, everything they read used the unbound single-mode fallback.
 
 - **`OrgJobs.run(reason, work)`** is the single way into a background entry point.
-  - **Single mode** binds the default org, which owns every record. So org data read here is
-    read bound, not through the fallback.
+  - **Single mode** binds the default org, which owns every record. So org data read on the
+    entry point's own thread is read bound, not through the fallback.
   - **Multi mode** enters `OrgScope.platform(reason)`. There, `OrgContext.require()` throws until
     the entry point binds each item's org, so a job that has not been converted fails closed.
     Multi mode is refused at startup in this release.
@@ -38,10 +38,32 @@ Before this change, everything they read used the unbound single-mode fallback.
 - **`@PlatformPlane` is type-only now**, and `OrgBoundInterceptor` no longer skips a
   `@PlatformPlane` method. That dead code went with the three jobs.
 
+- **Inside `OrgScope.platform`, org-plane code refuses** (`OrgBindingException`) unless the
+  platform code bound the item's org first with `OrgContext.runAs`. Until now `OrgRequest`
+  resolved the request's org there. For a job that meant whatever the resolver made of a thread
+  with no request, so a multi-mode job calling an `@OrgBound` bean would have run under that org
+  instead of failing closed. Single mode never enters the platform scope, so nothing changes
+  there.
+
 **Not in this package:**
 - the after-return work (`AsyncResponse`, streaming, SSE, LLM callbacks);
-- the NATS consumers, which need task 6's `Eddi-Org` header;
-- the 71 raw hand-offs `OrgHandOffGuardTest` pins.
+- the NATS consumers, which need task 6's `Eddi-Org` header. In `AgentDeploymentManagement` the
+  undeploy branch and the staleness check of a remote deployment event still run inline on the
+  NATS thread, unbound;
+- the 71 raw hand-offs `OrgHandOffGuardTest` pins. Among them are some wrapped entry points that
+  do their real work on a thread they start themselves, and the binding does not reach it:
+  - `HitlCrashRecoveryObserver`'s startup recovery;
+  - `OperatorRevisionCheck`;
+  - `UnrestrictedSecretsCheck`;
+  - `AuditKeyring`'s derivation thread.
+
+  The same goes for periodic work scheduled in code rather than with `@Scheduled`: the cluster
+  HITL recovery sweep, the audit-ledger and log-store flushes, and the cluster watcher and
+  activity polling;
+- `ShutdownEvent` and `@ObservesAsync` observers, which are neither bound nor guarded yet;
+- `PostgresStartupSchemaLock` holding one connection across two bindings (acquire and release).
+  That matters only once the PostgreSQL layer checks that a connection never spans a change of
+  binding.
 
 `@PostConstruct` methods of `@Startup` beans are not guarded either. The ones that exist
 register modules, validate configuration or open a store, and read no records. The stamping
