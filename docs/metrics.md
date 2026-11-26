@@ -730,7 +730,11 @@ eddi_attachment_forwarded_total             # Attachments converted to LLM conte
 eddi_attachment_reinlined_total             # Extracted text stitched back into history
 eddi_attachment_errors_total                # Drops, cap-skips and capability gates
 eddi_attachments_quota_rejected_total       # Uploads refused by a quota; tag: scope (conversation, user)
+eddi_attachment_shared_total                # Files shared from one conversation to another; tag: path (delegation, nested_group, …)
+eddi_attachment_share_refused_total         # Share requests refused; tag: reason (not_found, depth, shares_per_turn, …)
 ```
+
+The share meters are recorded by `AttachmentShareService`; the full tag lists are in [attachments-guide.md → Sharing between agents](attachments-guide.md#sharing-between-agents--the-rule).
 
 ### Outbound HTTP Metrics
 
@@ -1199,6 +1203,22 @@ eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: out
 eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient)
 eddi_connection_token_refresh_claim_count_total # Refresh lease protocol; tag: outcome (claimed, awaited, lease_released, lease_expired)
 ```
+
+### Organization Context Metrics
+
+These count how EDDI binds the organization (org) each piece of work runs for. Organizations are
+being built in phases: this release runs single mode only (`eddi.org.mode`, see
+[configuration-reference.md](configuration-reference.md#groups-tenancy--variables)).
+
+```text
+eddi_org_context_fallback_total             # Org lookups that found no binding and used the default org (single mode); tag: site (class#method). Expected to stay 0
+eddi_org_platform_scope_total               # Entries into OrgScope.platform, the audited way to cross orgs; tag: reason
+```
+
+A non-zero `eddi_org_context_fallback_total` is harmless in single mode, but the `site` it names
+has to be fixed before multi mode can be enabled. To keep the series bounded, only the first 200
+call sites and the first 100 reasons get a tag of their own. Later ones are counted under
+`(overflow)`.
 
 ### Deployed Agents
 
