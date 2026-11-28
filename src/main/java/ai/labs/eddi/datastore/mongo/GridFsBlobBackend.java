@@ -178,10 +178,10 @@ public class GridFsBlobBackend implements BlobBackend {
             stream.close();
             return InputStream.nullInputStream();
         }
+        long remaining = offset;
         try {
             // GridFS's skip jumps to the chunk holding the offset rather than reading up to
             // it.
-            long remaining = offset;
             while (remaining > 0) {
                 long skipped = stream.skip(remaining);
                 if (skipped <= 0) {
@@ -192,6 +192,10 @@ public class GridFsBlobBackend implements BlobBackend {
         } catch (IOException | RuntimeException e) {
             stream.close();
             throw asIOException(e);
+        }
+        FinalBatch finalBatch = finalBatch(opened.chunkSize(), opened.length(), offset, length);
+        if (finalBatch != null) {
+            stream = new FinalBatchInputStream(stream, opened.download(), finalBatch, offset - remaining);
         }
         return BlobStreams.limit(stream, length);
     }
@@ -250,7 +254,7 @@ public class GridFsBlobBackend implements BlobBackend {
                 });
     }
 
-    private record Opened(InputStream stream, long length) {
+    private record Opened(InputStream stream, long length, int chunkSize, GridFSDownloadStream download) {
     }
 
     private Opened open(String key) throws IOException {
@@ -269,7 +273,7 @@ public class GridFsBlobBackend implements BlobBackend {
             // Unbounded, the server fills a batch up to 16 MB, decoded into documents on
             // the heap.
             download.batchSize(readBatchSize(file.getChunkSize(), file.getLength(), offset, length));
-            return new Opened(new MongoErrorTranslatingInputStream(download), download.getGridFSFile().getLength());
+            return new Opened(new MongoErrorTranslatingInputStream(download), file.getLength(), file.getChunkSize(), download);
         } catch (MongoGridFSException e) {
             // Thrown on open only when there is no files document for the id.
             throw new NoSuchFileException("No blob with this key");
@@ -282,7 +286,8 @@ public class GridFsBlobBackend implements BlobBackend {
      * Chunks per read batch: about {@link #READ_BATCH_BYTES} of them, and for a
      * range no more than the chunks it covers — the download cursor has no upper
      * bound on the chunk index, so a larger batch reads chunks the range never
-     * uses.
+     * uses. A range covering more than one full batch also gets its last batch cut
+     * to what is left ({@link #finalBatch}).
      */
     static int readBatchSize(int chunkSize, long objectLength, long offset, long length) {
         int whole = Math.max(1, READ_BATCH_BYTES / Math.max(1, chunkSize));
@@ -295,6 +300,121 @@ public class GridFsBlobBackend implements BlobBackend {
         }
         long covered = (end - 1) / chunkSize - offset / chunkSize + 1;
         return (int) Math.max(1, Math.min(whole, covered));
+    }
+
+    /**
+     * The last batch of a range read that covers more chunks than one batch holds,
+     * when that last batch is short.
+     *
+     * @param startByte
+     *            where in the object the last batch's first chunk starts
+     * @param chunks
+     *            how many chunks are left for it
+     */
+    record FinalBatch(long startByte, int chunks) {
+    }
+
+    /**
+     * Batches of a range read hold {@link #readBatchSize} chunks each, counted from
+     * the chunk holding {@code offset}. When the range covers more chunks than one
+     * batch and the last batch is short, the cursor would still ask for a full one,
+     * and with no upper bound on the chunk index it would fetch chunks past the
+     * range. Returns where that last batch starts and how many chunks it needs, or
+     * {@code null} when every batch is full, a single batch covers the range, or
+     * the range runs to the end of the object (there is nothing past it).
+     */
+    static FinalBatch finalBatch(int chunkSize, long objectLength, long offset, long length) {
+        if (length <= 0 || chunkSize < 1 || offset >= objectLength || length >= objectLength - offset) {
+            return null;
+        }
+        int whole = readBatchSize(chunkSize, objectLength, 0, -1);
+        long first = offset / chunkSize;
+        long last = (offset + length - 1) / chunkSize;
+        long covered = last - first + 1;
+        long tail = covered % whole;
+        if (covered <= whole || tail == 0) {
+            return null;
+        }
+        return new FinalBatch((last - tail + 1) * chunkSize, (int) tail);
+    }
+
+    /**
+     * Cuts the download's batch size to {@link FinalBatch#chunks()} when the read
+     * reaches the last batch. The download reads one chunk at a time and fetches a
+     * chunk only once the previous one is used up, so at that point the cursor's
+     * batch has just run out: setting the batch size there discards it, and the
+     * next fetch asks the server for exactly the chunks left.
+     */
+    static final class FinalBatchInputStream extends FilterInputStream {
+
+        private final GridFSDownloadStream download;
+        private final FinalBatch finalBatch;
+        private long position;
+        private boolean resized;
+
+        /**
+         * @param position
+         *            where in the object {@code in} reads next
+         */
+        FinalBatchInputStream(InputStream in, GridFSDownloadStream download, FinalBatch finalBatch, long position) {
+            super(in);
+            this.download = download;
+            this.finalBatch = finalBatch;
+            this.position = position;
+        }
+
+        @Override
+        public int read() throws IOException {
+            resizeAtFinalBatch();
+            int b = in.read();
+            if (b >= 0) {
+                position++;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            resizeAtFinalBatch();
+            int n = in.read(b, off, resized ? len : (int) Math.min(len, finalBatch.startByte() - position));
+            if (n > 0) {
+                position += n;
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            long skipped = in.skip(n);
+            position += Math.max(0, skipped);
+            return skipped;
+        }
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public synchronized void mark(int readlimit) {
+            // not supported: a reset would move the position this stream counts
+        }
+
+        @Override
+        public synchronized void reset() throws IOException {
+            throw new IOException("mark/reset not supported");
+        }
+
+        private void resizeAtFinalBatch() throws IOException {
+            if (!resized && position >= finalBatch.startByte()) {
+                try {
+                    download.batchSize(finalBatch.chunks());
+                } catch (MongoException e) {
+                    throw asIOException(e);
+                }
+                resized = true;
+            }
+        }
     }
 
     private boolean exists(String key) {

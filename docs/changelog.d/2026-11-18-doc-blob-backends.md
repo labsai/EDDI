@@ -92,3 +92,12 @@ backend. Nothing changes for users or existing data.
   running (and on Windows held the output file, so its delete failed instead).
 - The changelog no longer promises that a failed put leaves nothing (cleanup can fail too), and the
   GDPR note no longer says the stored bytes identify nobody.
+
+### Review follow-ups (CodeRabbit, 2026-11-28 review)
+
+- **A long GridFS range read no longer fetches chunks past its end.** The download cursor asks for
+  `n >= index` with no upper bound, so a range covering more chunks than one batch (16 at the default
+  255 KiB) had its last batch filled with chunks after the range: 17 chunks fetched 32. The range's
+  last batch is now cut to the chunks left (`finalBatch`, `FinalBatchInputStream` sets the download's
+  batch size when the read reaches it); whole-object reads and a range running to the object's end
+  are unchanged. Unit test against a fake download that fetches the way the driver does.
