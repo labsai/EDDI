@@ -189,6 +189,21 @@ class SlackThreadParticipationTest {
     }
 
     @Test
+    @DisplayName("a raw-id mapping without a conversation does not count: it is never adopted, so the reply is ignored")
+    void legacyMappingWithoutConversation_doesNotCount() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        when(userConversationStore.readUserConversation(intent, "U0ALICE"))
+                .thenReturn(new UserConversation(intent, "U0ALICE", Deployment.Environment.production, AGENT, null));
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(userConversationStore, timeout(2000)).readUserConversation(intent, "U0ALICE");
+        verify(router, after(500).never()).lockThreadTarget(any(), any(), any(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        assertEquals(1.0, meters.counter("eddi.slack.thread.replies.ignored").count());
+    }
+
+    @Test
     @DisplayName("a thread with a lock reads the lock once per reply: routing reuses the participation check's read")
     void threadWithLock_readsTheLockOnce() throws Exception {
         when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(locked());

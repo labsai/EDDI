@@ -249,6 +249,8 @@ class SlackWithFakeSlackApiTest {
         /** Every turn say() was given, in order, with the conversation it was for. */
         private final List<IConversationService.ConversationResponseHandler> turns = new CopyOnWriteArrayList<>();
         private final List<String> turnConversations = new CopyOnWriteArrayList<>();
+        /** When say() was given each turn ({@link System#nanoTime()}). */
+        private final List<Long> turnStartedNanos = new CopyOnWriteArrayList<>();
 
         private void build(SlackConfig config) {
             handler = new SlackEventHandler(router, observeGate, toolCostTracker, client(config),
@@ -267,6 +269,7 @@ class SlackWithFakeSlackApiTest {
         /** say() holds the turn: the test completes it later. */
         private void holdsTheTurn() throws Exception {
             doAnswer(inv -> {
+                turnStartedNanos.add(System.nanoTime());
                 turnConversations.add(inv.getArgument(0));
                 turns.add(inv.getArgument(6));
                 pendingTurn.set(inv.getArgument(6));
@@ -491,11 +494,16 @@ class SlackWithFakeSlackApiTest {
             waitFor(() -> !postedTexts().isEmpty()); // deferred: the notice is out
             turns.getFirst().onSkipped(stateOnly(ConversationState.ENDED));
             waitFor(() -> turns.size() == 2);
-            // Past the window, but inside a fresh 3 s request timeout.
-            Thread.sleep(1_800);
+            // The re-sent turn never completes in time: its wait must give up once
+            // the window is spent, well inside a fresh 3 s request timeout. Measured
+            // from when say() got the turn, so a stalled test thread can only make
+            // the figure larger — it can fail this test, never pass it.
+            waitFor(() -> late("expired") == 1.0);
+            long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - turnStartedNanos.get(1));
+            assertTrue(waitedMillis < 2_500, "the re-sent turn waited a fresh request timeout: " + waitedMillis + " ms");
+
             turns.get(1).onComplete(answer("an answer after the window"));
             Thread.sleep(300);
-
             assertFalse(postedTexts().contains("an answer after the window"), postedTexts().toString());
             assertEquals(1.0, late("expired"));
             assertEquals(0.0, late("posted"));
@@ -519,6 +527,7 @@ class SlackWithFakeSlackApiTest {
             assertEquals(0.0, late("posted"));
             Thread.sleep(300);
             assertEquals(2, slack.calls("chat.postMessage").size(), "the notice and the one refused answer — nothing replayed");
+            assertEquals("the late answer", postedTexts().get(1), "the request Slack refused is the answer, not a failure notice");
         }
 
         // --- a late pause ---
@@ -705,6 +714,26 @@ class SlackWithFakeSlackApiTest {
             assertEquals("looks like the flaky test", postedTexts().getFirst());
             verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.42, 1e-9));
             verify(router, timeout(3000)).lockThreadTarget("slack", CHANNEL, "500.1", observer);
+        }
+
+        @Test
+        @DisplayName("an observer whose only post Slack refuses (ok:false) takes no thread lock; its spend is still charged")
+        void observerRefusedBySlackTakesNoLock() throws Exception {
+            build(config(5, 1, 10));
+            doAnswer(inv -> {
+                spent.set(0.42);
+                ((IConversationService.ConversationResponseHandler) inv.getArgument(6)).onComplete(answer("looks like the flaky test"));
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            observes();
+            slack.nextError("channel_not_found");
+
+            unaddressedMessage("the build is red again");
+
+            // Charged in the same finally the lock decision precedes.
+            verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.42, 1e-9));
+            assertEquals(List.of("looks like the flaky test"), postedTexts(), "the one refused answer");
+            verify(router, never()).lockThreadTarget(any(), any(), any(), any());
         }
 
         @Test

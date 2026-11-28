@@ -184,3 +184,16 @@ and a reply that opened with another person's mention was dropped.
 - Not changed, answered on the PR: registering a group discussion's agent messages for follow-ups while
   the discussion still runs, and telling an observer's silent (timed-out) turn apart from one that spoke
   when its mapping is found after the lock has gone.
+
+### Review follow-ups (CodeRabbit, 2026-11-28, second round)
+
+- **A refused observer post locks nothing**: `sendInThread` carries whether Slack accepted the outcome
+  next to the conversation id. An observer whose only post Slack refused (`ok:false`) still has its spend
+  charged, but writes no thread lock, so a later unmentioned reply is not routed to it on the strength of
+  a post nobody saw.
+- **A raw-id mapping counts only with a conversation**: the participation check's legacy (raw Slack id)
+  clause now requires a `conversationId`, matching the adoption in `openThreadConversation`; a row without
+  one (the Postgres store can persist it) no longer locks the thread.
+- Tests: the re-sent turn's deadline test bounds the wait it measures from when `say()` got the turn, so a
+  stalled test thread can fail it but never pass it; the refused late answer test checks that the refused
+  request is the answer itself.
