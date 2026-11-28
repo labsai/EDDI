@@ -772,6 +772,30 @@ class SenderAuthenticatorTest {
         }
 
         @Test
+        @DisplayName("a refused aligned pass beside a pass that only a failed DMARC lookup kept unaligned is temporary")
+        void refusalBesideADmarcTempfailIsTemporary() {
+            long now = DkimVerifierTest.NOW.getEpochSecond();
+            FakeDns dns = keys().txt("sel._domainkey.mail.example.com", rsa2048().record()).timeout("_dmarc.mail.example.com");
+            // Inner: d=mail.example.com, strictly aligned but refused (its t= is 30 days
+            // old). Outer: d=example.com, verifies, but aligns only under relaxed
+            // alignment, which the failed lookup did not allow.
+            byte[] raw = sign(sign(from("alice@mail.example.com", "hi"),
+                    new Options().domain("mail.example.com").extraTags("t=" + (now - 30 * 86_400))), new Options());
+
+            MailAuthentication auth = authenticate(dns, raw);
+
+            assertEquals(Verdict.FAIL, auth.verdict(), auth.reason());
+            assertTrue(auth.temporary(), "a retry that reads the DMARC record could align d=example.com: " + auth.reason());
+
+            // Without the relaxed-alignable pass, no DNS answer changes the refusal.
+            byte[] alone = sign(from("alice@mail.example.com", "hi"),
+                    new Options().domain("mail.example.com").extraTags("t=" + (now - 30 * 86_400)));
+            MailAuthentication refused = authenticate(dns, alone);
+            assertEquals(Verdict.FAIL, refused.verdict(), refused.reason());
+            assertFalse(refused.temporary(), refused.reason());
+        }
+
+        @Test
         @DisplayName("alignable signatures are verified first; once one passes, the others are not looked up")
         void alignedFirst() {
             FakeDns dns = keys().timeout("sel._domainkey.attacker.example");

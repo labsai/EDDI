@@ -92,6 +92,8 @@ class ReservedPrincipalsTest {
             // features each adding their own "sha256:" broke class init.
             Map.entry("sha256:", "content hash prefix: brand image hash and ETag (BrandAssetValidator.hash); "
                     + "synthetic Message-ID / hash prefix (MimeMessageParser, email ledger)"),
+            Map.entry("dkim-signature:", "email ledger key of a DKIM signature's replay marker (EmailInboundProcessor.signatureKey), "
+                    + "a digest, never a principal"),
             Map.entry("retro:", "RETRO memory entry key"),
             Map.entry("rag-ingestion:", "schedule name"),
             Map.entry("audit-key-id:", "audit key id record"),

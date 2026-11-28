@@ -318,8 +318,13 @@ public class SenderAuthenticator {
         if (refusal != null) {
             // An aligned signature whose key lookup failed temporarily could still pass on
             // a retry: the mail waits for it (bounded by the caller's deferral cap) rather
-            // than being refused for good on the strength of the other signature.
-            return fail(refusal, anyTemporary, results);
+            // than being refused for good on the strength of the other signature. The same
+            // holds for a verifying signature that only failed to align because the DMARC
+            // lookup failed and strict alignment was assumed: a retry that reads the record
+            // could align it. A refusal no DNS answer can change stays permanent.
+            boolean alignsOnRetry = policy.temporaryFailure() && passing.stream()
+                    .anyMatch(p -> alignable.test(p.domain()) && !dmarc.aligned(p.domain(), fromDomain, policy.mode()));
+            return fail(refusal, anyTemporary || alignsOnRetry, results);
         }
         return new MailAuthentication(Verdict.PASS_UNALIGNED, passing.get(0).domain(),
                 policy.temporaryFailure()

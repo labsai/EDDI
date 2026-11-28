@@ -149,7 +149,10 @@ docs: [`security.md`](../security.md#mail-sender-authentication--dkim-and-dmarc)
   are unchanged.
 - **A refused aligned pass beside an aligned signature whose key lookup failed temporarily is
   temporary**, so the mail waits for the retry (bounded by `MAX_TEMPORARY_DEFERRAL`) instead of being
-  refused for good.
+  refused for good. The same holds (2026-11-28 review) when the DMARC lookup failed temporarily and a
+  verifying signature that relaxed alignment would accept was left unaligned by the strict fallback; a
+  refusal with no such signature stays permanent. `ReservedPrincipalsTest` now classifies the
+  `dkim-signature:` ledger prefix as not a principal.
 - **MIME**: the delimiter pre-count stops at the closing delimiter (Jakarta Mail ignores the epilogue),
   so boundary-looking lines after it no longer refuse a one-part message; an HTML alternative cut at the
   HTML limit is reported `HTML_TRUNCATED` and not as `ALTERNATIVES_DIVERGE`.
