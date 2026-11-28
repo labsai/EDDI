@@ -165,4 +165,7 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   `additionalProperties` is `false` still never admits it); a `$ref` whose target is the boolean schema
   `true` keeps its sibling keywords instead of admitting every value; and enum intersection compares
   values under JSON Schema equality (`1` and `1.0` are one value, also inside array and object values),
-  so a numerically equal pair is no longer refused as disjoint.
+  so a numerically equal pair is no longer refused as disjoint. `additionalProperties: {"not": {}}` (the
+  OpenAPI 3.0 spelling of `false`) is read as `false` by the argument converter, both for a required
+  undeclared key and for the contract's own `additionalProperties`; it used to convert to an untyped
+  schema that accepted any value.

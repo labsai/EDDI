@@ -767,10 +767,19 @@ final class OpenApiRefBundler {
         if (value.isNumber()) {
             // stripTrailingZeros gives each value one unscaled/scale pair, and toString
             // stays in scientific notation, so a huge exponent stays a short key.
+            // The number is built before anything is appended, so a failure leaves no
+            // stray tag in the key.
+            BigDecimal canonical;
             try {
-                key.append('n').append(new BigDecimal(value.asText()).stripTrailingZeros());
-            } catch (NumberFormatException notFinite) {
-                // NaN or an infinity: no JSON text produces one, but it is a value of its own.
+                canonical = new BigDecimal(value.asText()).stripTrailingZeros();
+            } catch (NumberFormatException | ArithmeticException unrepresentable) {
+                // NaN or an infinity (no JSON text produces one), or a scale that
+                // stripTrailingZeros cannot represent: the literal text is its key.
+                canonical = null;
+            }
+            if (canonical != null) {
+                key.append('n').append(canonical);
+            } else {
                 key.append('x').append(value.asText());
             }
         } else if (value.isTextual()) {

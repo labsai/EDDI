@@ -184,7 +184,10 @@ final class OpenApiArgumentSchemas {
                     if (name == null || converted.containsKey(name) || properties.containsKey(name)) {
                         continue;
                     }
-                    if (additional instanceof Schema<?> additionalSchema && additionalSchema.getBooleanSchemaValue() == null) {
+                    if (additional instanceof Schema<?> additionalSchema && additionalSchema.getBooleanSchemaValue() == null
+                            && !isFalseSchema(additionalSchema)) {
+                        // ({"not": {}} is the 3.0 way to say false: converted, it would be an
+                        // untyped schema that accepts any value.)
                         converted.put(name, convert(additionalSchema, openAPI, resolving, depth + 1));
                     } else if (additional == null || Boolean.TRUE.equals(additional)
                             || additional instanceof Schema<?> booleanSchema && Boolean.TRUE.equals(booleanSchema.getBooleanSchemaValue())) {
@@ -210,7 +213,8 @@ final class OpenApiArgumentSchemas {
             // OpenAPI 3.1 parses "additionalProperties: false" into a boolean schema, not a
             // Boolean: read as an ordinary schema it became "true", and the argument
             // contract accepted the undeclared properties the spec forbids.
-            out.put("additionalProperties", !Boolean.FALSE.equals(additionalSchema.getBooleanSchemaValue()));
+            // {"not": {}}, the 3.0 spelling of false, closes it the same way.
+            out.put("additionalProperties", !isFalseSchema(additionalSchema));
         }
     }
 
@@ -363,7 +367,7 @@ final class OpenApiArgumentSchemas {
         if (part.getRequired() != null) {
             Object additional = part.getAdditionalProperties();
             boolean closed = Boolean.FALSE.equals(additional)
-                    || additional instanceof Schema<?> booleanSchema && Boolean.FALSE.equals(booleanSchema.getBooleanSchemaValue());
+                    || additional instanceof Schema<?> additionalSchema && isFalseSchema(additionalSchema);
             for (String name : part.getRequired()) {
                 if (name == null || closed || properties.containsKey(name)) {
                     continue;

@@ -306,6 +306,57 @@ class OpenApiArgumentSchemasTest {
     }
 
     @Test
+    void anAdditionalPropertiesOfNotEmptyKeepsARequiredUndeclaredKeyUnsendable() {
+        // {"not": {}} is how OpenAPI 3.0 says false. Converted as an ordinary schema it
+        // is untyped, so the forbidden key would become an argument accepting anything.
+        OpenAPI composed = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"allOf":[
+                   {"type":"object","properties":{"legacy":{"not":{}}}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"not":{}}}]}}}}
+                """, null);
+        Map<String, Object> merged = OpenApiArgumentSchemas.bodySchema(composed.getComponents().getSchemas().get("S"), composed);
+        assertFalse(((Map<?, ?>) merged.get("properties")).containsKey("tenant"), "allOf: " + merged);
+        assertNull(merged.get("required"), "allOf: " + merged);
+
+        // The same for a single object.
+        OpenAPI single = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"type":"object","required":["tenant"],
+                   "properties":{"legacy":{"not":{}}},"additionalProperties":{"not":{}}}}}}
+                """, null);
+        Map<String, Object> object = OpenApiArgumentSchemas.bodySchema(single.getComponents().getSchemas().get("S"), single);
+        assertFalse(((Map<?, ?>) object.get("properties")).containsKey("tenant"), "object: " + object);
+        assertNull(object.get("required"), "object: " + object);
+        assertEquals(Boolean.FALSE, object.get("additionalProperties"), "object: " + object);
+
+        // Without a forbidden property, {"not": {}} still closes the contract.
+        OpenAPI closedOnly = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"type":"object","properties":{"a":{"type":"string"}},
+                   "additionalProperties":{"not":{}}}}}}
+                """, null);
+        assertEquals(Boolean.FALSE,
+                OpenApiArgumentSchemas.bodySchema(closedOnly.getComponents().getSchemas().get("S"), closedOnly).get("additionalProperties"));
+    }
+
+    @Test
+    void aRequiredUndeclaredNameAnotherAllOfPartDeclaresReadOnlyStaysOut() {
+        OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"allOf":[
+                   {"type":"object","properties":{"legacy":false}},
+                   {"type":"object","properties":{"tenant":{"type":"string","readOnly":true}}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"type":"string"}}]}}}}
+                """, null);
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+        assertFalse(((Map<?, ?>) converted.get("properties")).containsKey("tenant"), "a readOnly property is not sent: " + converted);
+        assertNull(converted.get("required"), converted.toString());
+    }
+
+    @Test
     void aPropertyOnePartOfAnAllOfForbidsStaysForbidden() {
         Schema<?> closing = new ObjectSchema().addProperty("name", new StringSchema()).addProperty("legacy", new Schema<>().not(new Schema<>()));
         Schema<?> open = new ObjectSchema().addProperty("legacy", new StringSchema()).addProperty("name", new StringSchema());
