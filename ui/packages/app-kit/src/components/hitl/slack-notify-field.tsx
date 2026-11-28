@@ -119,7 +119,7 @@ export function SlackNotifyField({
         <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground" data-testid="hitl-notify-slack-off-hint">
           {t(
             "hitl.slackNotifyOffHint",
-            "With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, no card is posted.",
+            "With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, only a pause that a Slack message started gets a card, from the integration it came through.",
           )}
         </p>
       )}
@@ -145,7 +145,7 @@ export function SlackNotifyField({
             {error ??
               t(
                 "hitl.slackNotifyHint",
-                "The named Slack channel integration posts the same approval card a Slack-started pause gets — also for scheduled runs, team cadences, webhooks, REST and MCP. Its own settings decide the channel (hitlApprovalChannel), who may press the buttons (hitlApproverUserIds) and whether the approval context is shown. The card is updated when the request is decided anywhere else. With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, no card is posted.",
+                "The named Slack channel integration posts the same approval card a Slack-started pause gets — also for scheduled runs, team cadences, webhooks, REST and MCP. Its own settings decide the channel (hitlApprovalChannel), who may press the buttons (hitlApproverUserIds) and whether the approval context is shown. The card is updated when the request is decided anywhere else. With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, only a pause that a Slack message started gets a card, from the integration it came through.",
               )}
           </p>
         </div>

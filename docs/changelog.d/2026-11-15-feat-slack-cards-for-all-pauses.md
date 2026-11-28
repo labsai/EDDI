@@ -45,8 +45,10 @@ announces its pauses, and every committed pause gets the same card.
   mirrored in `slackIntegrationProblem`, and `mergeNotify` so that switching email off no longer drops `notify` as a
   whole (it would have wiped the Slack card) and vice versa. The field's 9 keys × 11 locales live in
   `@eddi/app-kit`'s locale files, beside the component, so Workforce's `i18n:check` resolves them too. Clearing the field is "use the
-  deployment default" (there is no per-agent opt-out), and the wording in all locales says so; collapsing the section
-  keeps an unsavable name blocking the save.
+  deployment default" (there is no per-agent opt-out), and the wording in all locales says so. With neither set, the
+  hint does not say "no card": a pause a Slack message started still gets its card from the integration it came
+  through (`SlackEventHandler`), so only the others go unannounced. Collapsing the section keeps an unsavable name
+  blocking the save.
 - **Platform Operator.** The prompt explains when a pause gets a Slack card and which settings decide it; revision
   82 → 83 after merging main (main was at 82; the revision is a counter, not the PR's own step).
 
