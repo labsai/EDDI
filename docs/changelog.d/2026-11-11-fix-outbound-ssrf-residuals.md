@@ -160,3 +160,9 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   part's `true` reopened it and a part declaring the same name made it sendable. Only forbidden names
   are removed: a part closed by an explicit `additionalProperties: false` does not strip the other
   parts' properties.
+- **2026-11-28 review**: a closed `allOf` merge keeps a required key that no part declares and only
+  the requiring part's `additionalProperties` admits, declared under that schema (a part whose
+  `additionalProperties` is `false` still never admits it); a `$ref` whose target is the boolean schema
+  `true` keeps its sibling keywords instead of admitting every value; and enum intersection compares
+  values under JSON Schema equality (`1` and `1.0` are one value, also inside array and object values),
+  so a numerically equal pair is no longer refused as disjoint.

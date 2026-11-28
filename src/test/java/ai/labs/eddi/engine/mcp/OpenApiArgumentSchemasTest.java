@@ -269,6 +269,43 @@ class OpenApiArgumentSchemasTest {
     }
 
     @Test
+    void aForbiddenPropertyInOneAllOfPartDoesNotMakeAnotherPartsRequiredAdditionalKeyUnsendable() {
+        String template = """
+                {"openapi":"%s","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"allOf":[
+                   {"type":"object","properties":{"legacy":%s}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"type":"string"}}]}}}}
+                """;
+        for (String[] variant : new String[][]{{"3.0.3", "{\"not\":{}}"}, {"3.1.0", "false"}}) {
+            OpenAPI openAPI = McpApiToolBuilder.parseSpec(template.formatted(variant[0], variant[1]), null);
+
+            Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+            Map<?, ?> properties = (Map<?, ?>) converted.get("properties");
+            assertFalse(properties.containsKey("legacy"), variant[0] + ": " + converted);
+            assertEquals(Map.of("type", "string"), properties.get("tenant"),
+                    variant[0] + ": declared under the additionalProperties schema of the part that requires it: " + converted);
+            assertEquals(List.of("tenant"), converted.get("required"), variant[0] + ": " + converted);
+            assertEquals(Boolean.FALSE, converted.get("additionalProperties"), variant[0] + ": " + converted);
+        }
+    }
+
+    @Test
+    void aClosedAllOfPartsRequiredUndeclaredKeyStaysUnsendable() {
+        // The requiring part itself forbids every undeclared key: no value could ever
+        // carry "tenant", so it is not invented.
+        Schema<?> closing = new ObjectSchema().addProperty("legacy", new Schema<>().not(new Schema<>()));
+        Schema<?> closed = new ObjectSchema();
+        closed.setRequired(List.of("tenant"));
+        closed.setAdditionalProperties(false);
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(new Schema<>().allOf(List.of(closing, closed)), null);
+
+        assertFalse(((Map<?, ?>) converted.get("properties")).containsKey("tenant"), converted.toString());
+        assertNull(converted.get("required"), converted.toString());
+    }
+
+    @Test
     void aPropertyOnePartOfAnAllOfForbidsStaysForbidden() {
         Schema<?> closing = new ObjectSchema().addProperty("name", new StringSchema()).addProperty("legacy", new Schema<>().not(new Schema<>()));
         Schema<?> open = new ObjectSchema().addProperty("legacy", new StringSchema()).addProperty("name", new StringSchema());

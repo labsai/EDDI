@@ -25,6 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -513,6 +514,12 @@ final class OpenApiRefBundler {
             foreignBaseDepth = outerForeignBaseDepth;
             chain.pop();
         }
+        if (expanded.isBoolean() && expanded.asBoolean() && holder.size() > 1) {
+            // A target of true is {}: the siblings still apply. Returned as it is, true
+            // would admit every value the siblings restrict. (false admits nothing, and
+            // stays false whatever the siblings say.)
+            expanded = NODES.objectNode();
+        }
         if (expanded.isObject() && holder.size() > 1) {
             // OpenAPI 3.1 lets a reference carry a summary or description beside it.
             expanded = copySiblings(holder, (ObjectNode) expanded, doc, chain);
@@ -721,12 +728,14 @@ final class OpenApiRefBundler {
         }
         if ("enum".equals(name) && target.isArray() && holder.isArray()) {
             // Indexed, so two large disjoint enums cost n + m, not n x m comparisons;
-            // the holder's order is kept.
-            Set<JsonNode> allowed = new HashSet<>();
-            target.forEach(allowed::add);
+            // the holder's order is kept. Membership is JSON Schema equality, not
+            // Jackson's: 1 and 1.0 are the same value (Jackson tells an IntNode from a
+            // DoubleNode), at any depth of an array or object value.
+            Set<String> allowed = new HashSet<>();
+            target.forEach(value -> allowed.add(instanceKey(value)));
             ArrayNode both = NODES.arrayNode();
             for (JsonNode value : holder) {
-                if (allowed.contains(value)) {
+                if (allowed.contains(instanceKey(value))) {
                     both.add(value);
                 }
             }
@@ -740,6 +749,53 @@ final class OpenApiRefBundler {
             return both;
         }
         return holder;
+    }
+
+    /**
+     * A key two JSON values share exactly when JSON Schema calls them equal: a
+     * number by its mathematical value ({@code 1}, {@code 1.0} and {@code 1e0} are
+     * one key), an object regardless of the order of its members, and each kind
+     * tagged so that no string, number or literal collides with another.
+     */
+    static String instanceKey(JsonNode value) {
+        StringBuilder key = new StringBuilder();
+        appendInstanceKey(value, key);
+        return key.toString();
+    }
+
+    private static void appendInstanceKey(JsonNode value, StringBuilder key) {
+        if (value.isNumber()) {
+            // stripTrailingZeros gives each value one unscaled/scale pair, and toString
+            // stays in scientific notation, so a huge exponent stays a short key.
+            try {
+                key.append('n').append(new BigDecimal(value.asText()).stripTrailingZeros());
+            } catch (NumberFormatException notFinite) {
+                // NaN or an infinity: no JSON text produces one, but it is a value of its own.
+                key.append('x').append(value.asText());
+            }
+        } else if (value.isTextual()) {
+            key.append('s').append(NODES.textNode(value.asText()));
+        } else if (value.isArray()) {
+            key.append('[');
+            for (JsonNode element : value) {
+                appendInstanceKey(element, key);
+                key.append(',');
+            }
+            key.append(']');
+        } else if (value.isObject()) {
+            Set<String> names = new TreeSet<>();
+            value.fieldNames().forEachRemaining(names::add);
+            key.append('{');
+            for (String name : names) {
+                key.append(NODES.textNode(name)).append(':');
+                appendInstanceKey(value.get(name), key);
+                key.append(',');
+            }
+            key.append('}');
+        } else {
+            // true, false, null
+            key.append(value);
+        }
     }
 
     /**

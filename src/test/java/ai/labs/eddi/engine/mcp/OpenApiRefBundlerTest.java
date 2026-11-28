@@ -777,6 +777,54 @@ class OpenApiRefBundlerTest {
     }
 
     @Test
+    @DisplayName("a $ref to a schema of true keeps its siblings: true is {}, not a pass for every value")
+    void aTrueTargetKeepsItsSiblings() throws Exception {
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of("https://example.com/any.json", "true"));
+        String spec = """
+                {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"type":"object","properties":{
+                   "p":{"$ref":"https://example.com/any.json","type":"string","maxLength":3}}}}}}
+                """;
+
+        JsonNode p = JSON.readTree(OpenApiRefBundler.bundle(spec, null, fetcher)).at("/components/schemas/S/properties/p");
+        assertEquals("string", p.path("type").asText(), p.toString());
+        assertEquals(3, p.path("maxLength").asInt(), p.toString());
+
+        OpenAPI openAPI = McpApiToolBuilder.parseSpec(spec, fetcher);
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+        Map<?, ?> argument = (Map<?, ?>) ((Map<?, ?>) converted.get("properties")).get("p");
+        assertEquals("string", argument.get("type"), converted.toString());
+        assertEquals(3, argument.get("maxLength"), converted.toString());
+    }
+
+    @Test
+    @DisplayName("enum values are intersected under JSON Schema equality: 1 and 1.0 are one value, at any depth")
+    void enumIntersectionUsesJsonSchemaEquality() throws Exception {
+        String defs = """
+                {"N":{"type":"number","enum":[1,2.5]},
+                 "O":{"enum":[{"a":1,"b":[2,"x"]},1]},
+                 "D":{"type":"number","enum":[1]}}
+                """;
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of("https://example.com/defs.json", defs));
+        String spec = """
+                {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{
+                   "N":{"$ref":"https://example.com/defs.json#/N","enum":[1.0,25e-1,3]},
+                   "O":{"$ref":"https://example.com/defs.json#/O","enum":[{"b":[2.00,"x"],"a":1e0},"1"]}}}}
+                """;
+
+        JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(spec, null, fetcher));
+        assertEquals(2, bundled.at("/components/schemas/N/enum").size(), bundled.toString());
+        assertEquals(1, bundled.at("/components/schemas/O/enum").size(), "\"1\" is a string, not the number 1: " + bundled);
+
+        // Genuinely disjoint numbers are still refused.
+        String disjoint = spec.replace("\"N\":{\"$ref\":\"https://example.com/defs.json#/N\",\"enum\":[1.0,25e-1,3]}",
+                "\"N\":{\"$ref\":\"https://example.com/defs.json#/D\",\"enum\":[1.5,2]}");
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> OpenApiRefBundler.bundle(disjoint, null, fetcher));
+        assertTrue(e.getMessage().contains("no value can satisfy both"), e.getMessage());
+    }
+
+    @Test
     @DisplayName("the aggregate cap counts the bytes downloaded, not UTF-16 characters")
     void aggregateCapCountsBytes() {
         long eachBytes = OpenApiSpecFetcher.MAX_SPEC_BYTES / 2 + 1;

@@ -293,6 +293,23 @@ final class OpenApiArgumentSchemas {
         if (!forbidden.isEmpty()) {
             properties.keySet().removeAll(forbidden);
             required.removeIf(forbidden::contains);
+            // Closing the merge would make a required key that no part declares - one
+            // only a part's additionalProperties allows - impossible to send. Declare each
+            // such key explicitly, under the schema that governs it, as putObjectShape
+            // does for a single object.
+            Map<String, Map<String, Object>> undeclared = new LinkedHashMap<>();
+            Set<String> declared = new HashSet<>();
+            undeclaredRequired(schema, openAPI, resolving, depth, new UndeclaredWalk(new HashSet<>(), declared, undeclared), 0);
+            undeclared.forEach((name, governing) -> {
+                // A name some part declares is that part's to govern: left out (readOnly,
+                // say), it stays out.
+                if (!forbidden.contains(name) && !declared.contains(name) && !properties.containsKey(name)) {
+                    properties.put(name, governing);
+                    if (!required.contains(name)) {
+                        required.add(name);
+                    }
+                }
+            });
             additional = false;
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -306,6 +323,62 @@ final class OpenApiArgumentSchemas {
             out.put("additionalProperties", additional);
         }
         return out;
+    }
+
+    /**
+     * What {@link #undeclaredRequired} collects: the component names already
+     * visited (each is walked once), every property name a part declares, and each
+     * required name its own part does not declare, with the converted
+     * {@code additionalProperties} schema that governs it there.
+     */
+    private record UndeclaredWalk(Set<String> visited, Set<String> declared, Map<String, Map<String, Object>> governed) {
+    }
+
+    /**
+     * The required names of {@code part} - itself, through component references and
+     * nested {@code allOf}, a bounded number of hops deep - that its own
+     * {@code properties} do not declare. A part whose {@code additionalProperties}
+     * is false never allows such a name, so it is not collected; a schema-valued
+     * one governs it; none or true leaves it untyped.
+     */
+    private static void undeclaredRequired(Schema<?> part, OpenAPI openAPI, Set<String> resolving, int depth, UndeclaredWalk walk,
+                                           int hops) {
+        if (part == null || hops > MAX_DEPTH) {
+            return;
+        }
+        String ref = part.get$ref();
+        if (ref != null) {
+            if (ref.startsWith(SCHEMA_REF_PREFIX) && openAPI != null && openAPI.getComponents() != null
+                    && openAPI.getComponents().getSchemas() != null) {
+                String name = ref.substring(SCHEMA_REF_PREFIX.length());
+                if (walk.visited().add(name)) {
+                    undeclaredRequired(openAPI.getComponents().getSchemas().get(name), openAPI, resolving, depth, walk, hops + 1);
+                }
+            }
+            return;
+        }
+        @SuppressWarnings("rawtypes")
+        Map<String, Schema> properties = part.getProperties() == null ? Map.of() : part.getProperties();
+        walk.declared().addAll(properties.keySet());
+        if (part.getRequired() != null) {
+            Object additional = part.getAdditionalProperties();
+            boolean closed = Boolean.FALSE.equals(additional)
+                    || additional instanceof Schema<?> booleanSchema && Boolean.FALSE.equals(booleanSchema.getBooleanSchemaValue());
+            for (String name : part.getRequired()) {
+                if (name == null || closed || properties.containsKey(name)) {
+                    continue;
+                }
+                walk.governed().computeIfAbsent(name,
+                        key -> additional instanceof Schema<?> additionalSchema && additionalSchema.getBooleanSchemaValue() == null
+                                ? convert(additionalSchema, openAPI, resolving, depth + 1)
+                                : new LinkedHashMap<>());
+            }
+        }
+        if (part.getAllOf() != null) {
+            for (Schema<?> nested : part.getAllOf()) {
+                undeclaredRequired(nested, openAPI, resolving, depth, walk, hops + 1);
+            }
+        }
     }
 
     /**
