@@ -100,4 +100,5 @@ backend. Nothing changes for users or existing data.
   255 KiB) had its last batch filled with chunks after the range: 17 chunks fetched 32. The range's
   last batch is now cut to the chunks left (`finalBatch`, `FinalBatchInputStream` sets the download's
   batch size when the read reaches it); whole-object reads and a range running to the object's end
-  are unchanged. Unit test against a fake download that fetches the way the driver does.
+  are unchanged. Unit test against a fake download that fetches the way the driver does; in
+  `GridFsBlobBackendIT`, the server profiler counts the chunk documents a five-chunk range gets back (5).

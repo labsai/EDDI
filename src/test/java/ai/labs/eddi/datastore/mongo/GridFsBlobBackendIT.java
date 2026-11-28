@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -149,6 +150,44 @@ class GridFsBlobBackendIT extends MongoTestBase implements BlobBackendContract {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    /**
+     * The chunk cursor reads {@code n >= index} with no upper bound. A range over
+     * more chunks than one read batch (four of 1 MiB) must still get back only the
+     * chunks it covers: the server's profiler counts what it returned.
+     */
+    @Test
+    void aRangeOverSeveralBatchesFetchesOnlyItsChunks() throws Exception {
+        int chunk = 1024 * 1024;
+        byte[] object = new byte[8 * chunk];
+        for (int i = 0; i < object.length; i++) {
+            object[i] = (byte) (i * 31 + (i >>> 20));
+        }
+        String key = BlobKeys.random();
+        BlobBackend large = backendWithChunkBytes(chunk);
+        large.put(key, new ByteArrayInputStream(object), object.length, object.length);
+        // From inside chunk 1 to inside chunk 5: five chunks, in batches of four and
+        // one.
+        long offset = chunk + 5L;
+        long length = 4L * chunk + 10;
+
+        String chunksNamespace = getDatabase().getName() + "." + GridFsBlobBackend.BUCKET_NAME + ".chunks";
+        getDatabase().getCollection("system.profile").drop();
+        getDatabase().runCommand(new Document("profile", 2));
+        byte[] read;
+        try (InputStream in = large.getRange(key, offset, length)) {
+            read = in.readAllBytes();
+        } finally {
+            getDatabase().runCommand(new Document("profile", 0));
+        }
+
+        assertArrayEquals(Arrays.copyOfRange(object, (int) offset, (int) (offset + length)), read);
+        long returned = 0;
+        for (Document op : getDatabase().getCollection("system.profile").find(new Document("ns", chunksNamespace))) {
+            returned += op.get("nreturned", Number.class) == null ? 0 : op.get("nreturned", Number.class).longValue();
+        }
+        assertEquals(5, returned, "chunk documents the server returned");
     }
 
     @Test
