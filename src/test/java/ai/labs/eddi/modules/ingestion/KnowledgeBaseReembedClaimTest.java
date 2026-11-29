@@ -244,6 +244,30 @@ class KnowledgeBaseReembedClaimTest {
     }
 
     @Test
+    @DisplayName("a re-embed refused after its claim was taken over does not put back the record over the new holder's mark")
+    void takenOverHolderDoesNotRestoreTheRecord() {
+        RagConfiguration knowledgeBase = withoutSources();
+        String key = VectorSpaceGuard.reembedClaimKey(ID);
+        VectorSpaceGuard otherNode = new VectorSpaceGuard(stateStore, variables);
+        AtomicReference<String> newHolder = new AtomicReference<>();
+        when(storeFactory.removeKnowledgeBaseVectors(ID, knowledgeBase)).thenAnswer(call -> {
+            String mine = claim().orElseThrow().runId();
+            stateStore.finishRun(new IngestionRun(mine, key, IngestionRun.Status.FAILED, null, Instant.now(), 0, 0, 0, 0, 0, 0, 0.0,
+                    "reaped"));
+            newHolder.set(otherNode.claimReembed(ID).orElseThrow());
+            otherNode.markRebuilding(ID, knowledgeBase);
+            // Refused before a vector was removed: the path that puts the record back.
+            throw new UnsupportedOperationException("this store cannot delete by metadata");
+        });
+
+        assertThrows(UnsupportedOperationException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertEquals(newHolder.get(), claim().orElseThrow().runId());
+        assertTrue(new VectorSpaceGuard(stateStore, variables).status(ID, knowledgeBase).rebuilding(),
+                "the new holder's rebuild mark is still there");
+    }
+
+    @Test
     @DisplayName("the maintenance flag stays up until the last of two overlapping re-embeds on a node has finished")
     void maintenanceFlagSurvivesAnOverlappingFinish() {
         RagConfiguration knowledgeBase = withoutSources();

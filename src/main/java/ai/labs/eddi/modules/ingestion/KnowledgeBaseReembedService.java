@@ -222,8 +222,8 @@ public class KnowledgeBaseReembedService {
         Optional<String> knowledgeBaseClaim = vectorSpaceGuard.claimReembed(ragConfigId);
         if (knowledgeBaseClaim.isEmpty()) {
             throw new ReembedRefusedException(CODE_REEMBED_IN_PROGRESS, "This knowledge base is being re-embedded already (on this "
-                    + "or another instance). Nothing was changed. Wait for that re-embed to finish: GET /ragstore/rags/" + ragConfigId
-                    + "/vector-space answers rebuilding: false once it has. A re-embed whose instance died stops blocking this after "
+                    + "or another instance). Nothing was changed. Retry later, once that re-embed has answered. A re-embed whose instance "
+                    + "died stops blocking this after "
                     + VectorSpaceGuard.REEMBED_CLAIM_LEASE.toMinutes() + " minutes.", List.of());
         }
         try {

@@ -252,7 +252,7 @@ class KnowledgeBaseReembedServiceTest {
     }
 
     @Test
-    @DisplayName("another knowledge base with the same chunk tag in the same store (6.5.0 name layout) refuses the operation, naming it")
+    @DisplayName("another knowledge base with the same chunk tag in the same store (6.5.0 name layout) refuses the operation, naming it in knowledgeBases only")
     void sameNameSameTableRefuses() {
         knowledgeBase.setStoreNamespace(null);
         when(storageGuard.sharersOf(eq(ID), any(), any())).thenReturn(List.of(new KnowledgeBaseStorageGuard.Sharer("kb2", "docs"),
@@ -263,6 +263,9 @@ class KnowledgeBaseReembedServiceTest {
         assertEquals(KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, refused.code());
         assertEquals(List.of("kb2"), refused.knowledgeBases());
         assertTrue(refused.getMessage().contains("separate tables"), refused.getMessage());
+        // The message reaches the client as it is; the REST layer filters only
+        // knowledgeBases by what the caller may view.
+        assertFalse(refused.getMessage().contains("kb2"), refused.getMessage());
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
     }

@@ -216,7 +216,9 @@ answers of `reembed` carry a `code`.
 - **Docs.** `docs/rag.md` states the window a direct `POST /ingest` still has against a re-embed on another node, and a recovery for a
   store that cannot delete by metadata (move the knowledge base to a new collection).
 
-Left open from this round, as separate changes: a pgvector tagged delete and the
+Left open from this round, as separate changes: a direct ingest is fenced against a concurrent re-embed only by reads, not a
+lease, so a re-embed that takes its claim after the ingest's last read and starts removing before its write lands is not seen
+(narrowed in the merge-gate round below); a pgvector tagged delete and the
 layout check are not done under one lock; the layout check matches column names and the `embedding` type, not every column type
 and key; an Atlas location key includes the connection string's credentials; legacy pgvector knowledge bases on one default table
 are guarded per chunk tag although legacy retrieval does not filter by it; a re-embed re-resolves `${vars:…}` at each step; a cache
@@ -245,6 +247,9 @@ this branch.
   do not read it: they hold their source's claim, and the runs a re-embed starts at its end start while it still holds its own.
   The window that is left: a re-embed that takes its claim after the ingest's last read and begins removing before the ingest's
   single `addAll` lands. That needs a lease shared by every writer and held exclusively by a re-embed; `docs/rag.md` says so.
+- **What the lease costs, and what it leaves.** A knowledge base whose re-embed died with its node cannot be re-embedded again for
+  up to 30 minutes; before, the retry could start at once. Without a heartbeat, a re-embed that outlives its lease can still lose
+  the claim between its holder check and the record write.
 - **Refusals name only knowledge bases the caller may view.** `RestRagIngestion.reembed` filters a `ReembedRefusedException`'s
   `knowledgeBases` through `ResourceAccessGuard.hasAccess(id, VIEW)`. This covers `SHARED_CHUNKS` and the non-pgvector
   `SHARED_TABLE_SIZE`. The `SHARED_CHUNKS` message no longer lists ids.
