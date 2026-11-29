@@ -98,6 +98,30 @@ describe("a kept key never names a NEW message (M2)", () => {
     }
   });
 
+  it("an undo answer that lands after a resume does not take the new generation's pending key", async () => {
+    for (const lands of ["accepted", "lost"] as const) {
+      let answer!: () => void;
+      const { transport, keys } = setup(unknownThenOk(), {
+        undo: vi.fn(
+          () =>
+            new Promise<undefined>((resolve, reject) => {
+              answer = () => (lands === "accepted" ? resolve(undefined) : reject(new TypeError("Failed to fetch")));
+            }),
+        ),
+      });
+      const c = await opened(transport);
+      const undo = c.undo(); // in flight
+      transport.read.mockResolvedValue({ conversationState: "READY", conversationSteps: [], conversationOutputs: [] });
+      await c.resume("c1"); // the generation moves on
+      await c.send("yes"); // outcome unknown: its key is kept for the retry
+      answer();
+      await undo;
+      await c.send("yes");
+      expect(keys.length, lands).toBe(2);
+      expect(keys[1], lands).toBe(keys[0]);
+    }
+  });
+
   it("an undo or redo whose answer was lost may have rewritten the history: the same words get a new key", async () => {
     for (const move of ["undo", "redo"] as const) {
       const { transport, keys } = setup(unknownThenOk(), {

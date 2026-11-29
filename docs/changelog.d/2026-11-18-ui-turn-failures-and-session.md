@@ -132,7 +132,9 @@ Code review wave 2, section Q (shared client code of the Manager, Workforce and 
   and attachments to A.
 - **Controller, third round (2026-11-29).** Undo and redo keep the pending submission key when the server refuses
   the rewrite with a 409 (the unsettled turn still runs): nothing changed, and dropping the key there let the resend
-  after it run the turn a second time. A success, or a failure whose answer was lost, still forgets the key.
+  after it run the turn a second time. A success, or a failure whose answer was lost, still forgets the key, but only
+  while the generation the undo started in is current: a late answer after a resume must not take the new
+  generation's pending key.
 
 ### Not done
 

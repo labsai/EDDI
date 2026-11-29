@@ -1857,7 +1857,9 @@ export class AgentConversation {
       // Both answer 200 with an EMPTY body; re-read the snapshot to rebuild.
       await (move === "undo" ? this.transport.undo(conversationId) : this.transport.redo(conversationId));
       // Undo and redo rewrite the history: the same words next are a new message.
-      this.forgetSubmission();
+      // Not once the generation moved on (a resume, a new conversation): the pending
+      // submission is that generation's by then, and its retry needs its key.
+      if (this.isCurrent(gen)) this.forgetSubmission();
       const snapshot = await this.transport.read(conversationId);
       // A New Conversation meanwhile must not get the old history.
       if (!this.isCurrent(gen)) return;
@@ -1872,7 +1874,7 @@ export class AgentConversation {
       // A refused rewrite (409) changed nothing, and the unsettled turn's retry
       // needs its key. Any other failure may have rewritten the history (the
       // answer was lost), so the same words next are a new message.
-      if (!notNow) this.forgetSubmission();
+      if (!notNow && this.isCurrent(gen)) this.forgetSubmission();
       if (!this.isCurrent(gen)) return;
       const key =
         move === "undo"
