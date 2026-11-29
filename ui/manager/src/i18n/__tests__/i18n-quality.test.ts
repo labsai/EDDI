@@ -29,12 +29,15 @@ describeI18nQuality({
   // The version line is two placeholders ("{{productName}} {{version}}"), the
   // same in every language — not a translation left undone. "Google Drive" is
   // the product's own name in these languages (ja, ko, th and zh localise it).
+  // "session(s)" is also the French word, and the Agent Health strings around it
+  // already use it ("Sessions engagées").
   deliberatelyIdentical: Object.fromEntries(
     (["de", "es", "fr", "pt", "ar", "hi", "ja", "ko", "th", "zh"] as const).map((code) => [
       code,
       [
         ...(["de", "es", "pt"].includes(code) ? [] : ["nav.versionLabel"]),
         ...(["ja", "ko", "th", "zh"].includes(code) ? [] : ["ragEditor.sources.typeGoogleDrive"]),
+        ...(code === "fr" ? ["health.count.sessions_one", "health.count.sessions_other"] : []),
       ],
     ]),
   ),
