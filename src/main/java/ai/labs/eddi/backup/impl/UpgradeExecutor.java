@@ -1807,13 +1807,23 @@ public class UpgradeExecutor {
                     + (resp == null ? "" : " (HTTP " + resp.getStatus() + ")")
                     + ", so the workflows and extensions written by this run are not deployed");
             return null;
-        } catch (ForbiddenException e) {
-            // A refusal of the caller, answered as the 403 it is (see executeUpgrade).
-            throw e;
         } catch (Exception e) {
+            if (isRefusal(e)) {
+                // A refusal of the caller, answered as the 403 it is (see executeUpgrade).
+                throw (RuntimeException) e;
+            }
             LOGGER.errorf(e, "Failed to update agent config %s", LogSanitizer.sanitize(agentId));
             throw new RuntimeException("Agent config update failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Whether {@code e} refuses the caller: Quarkus' {@link ForbiddenException}, or
+     * a JAX-RS 403 such as the one the agent store's authoring policies throw.
+     */
+    private static boolean isRefusal(Exception e) {
+        return e instanceof ForbiddenException || (e instanceof WebApplicationException web && web.getResponse() != null
+                && web.getResponse().getStatus() == Response.Status.FORBIDDEN.getStatusCode());
     }
 
     /**
