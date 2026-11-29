@@ -12,6 +12,7 @@ import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.engine.tracing.TracePropagation;
+import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
@@ -67,6 +68,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,9 +111,8 @@ public class McpToolProviderManager {
     VaultHostAllowlist vaultHostAllowlist;
 
     /**
-     * Resolves a {@code ${connection:name}} apiKey per request. Injected as an
-     * {@code Instance} because this manager is also constructed directly by two
-     * back-compat constructors that have no container to resolve a bean from.
+     * Resolves a {@code ${connection:name}} apiKey per request. Null in the
+     * back-compat constructors, which have no container to resolve a bean from.
      */
     private final ConnectionResolver connectionResolver;
     private final long toolCacheTtlMillis;
@@ -181,6 +182,15 @@ public class McpToolProviderManager {
      * the TTL, so a stale one does not sit in memory until it is next asked for.
      */
     private final Map<String, CachedTools> toolCache;
+
+    /**
+     * How many times the client under a key was evicted — after a listing limit or
+     * by {@link #closeClient}. A discovery publishes its executors only if no
+     * eviction happened since it began: the client they are bound to may be closed
+     * by then. Read and bumped inside {@code toolCache.compute} for the key, so the
+     * check and the write are atomic with respect to the eviction.
+     */
+    private final Map<String, Long> clientEvictions = new ConcurrentHashMap<>();
 
     /** Cached discovery result for one server, with the time it was captured. */
     record CachedTools(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors, long timestamp) {
@@ -651,6 +661,25 @@ public class McpToolProviderManager {
      * @return combined tools from all reachable servers, plus per-server failures
      */
     public McpToolsResult discoverTools(List<McpServerConfig> mcpServers) {
+        return discover(mcpServers, false);
+    }
+
+    /**
+     * Discovery for a one-off probe
+     * ({@code POST /mcpcallsstore/mcpcalls/discover-tools}): the same validation
+     * and governance as {@link #discoverTools}, but on a client that is built for
+     * the call and closed after it, and without reading or writing the tool cache:
+     * a probe reports what the server answers now, not a list cached minutes ago.
+     * <p>
+     * The probe names whatever URL its caller chooses. Caching its client let a
+     * loop over {@code https://host/mcp?n=1..N} leave N clients, connections and
+     * tool lists behind; a probe now leaves nothing.
+     */
+    public McpToolsResult probeTools(List<McpServerConfig> mcpServers) {
+        return discover(mcpServers, true);
+    }
+
+    private McpToolsResult discover(List<McpServerConfig> mcpServers, boolean probe) {
         if (mcpServers == null || mcpServers.isEmpty()) {
             return new McpToolsResult(List.of(), Map.of());
         }
@@ -714,7 +743,7 @@ public class McpToolProviderManager {
             // F12: serve the tool list from the TTL cache when it is still fresh —
             // a live tools/list RPC per server per turn was pure overhead.
             CachedTools cached = toolCache.get(cacheKey(serverConfig));
-            if (cached != null && (System.currentTimeMillis() - cached.timestamp()) < toolCacheTtlMillis) {
+            if (!probe && cached != null && (System.currentTimeMillis() - cached.timestamp()) < toolCacheTtlMillis) {
                 // Serving the cached tools counts as using the server's client, so
                 // touch its entry: otherwise a client whose tools are offered every
                 // turn would look idle to expire-after-access between calls.
@@ -726,8 +755,10 @@ public class McpToolProviderManager {
             }
 
             try {
+                String toolCacheKey = cacheKey(serverConfig);
+                long evictionsBefore = clientEvictions.getOrDefault(toolCacheKey, 0L);
                 // Discover tools — McpToolProvider returns ToolProviderResult
-                ToolProviderResult result = fetchToolsFromServer(serverConfig);
+                ToolProviderResult result = probe ? probeToolsFromServer(serverConfig) : fetchToolsFromServer(serverConfig);
 
                 List<ToolSpecification> serverSpecs = new ArrayList<>();
                 Map<String, ToolExecutor> serverExecutors = new HashMap<>();
@@ -735,7 +766,22 @@ public class McpToolProviderManager {
                     // M7: one byte budget per server per discovery pass, so a server
                     // cannot fill the prompt with schemas tool by tool.
                     var schemaBudget = new ToolSchemaGovernor.ServerBudget(maxSchemaBytesPerServer);
+                    // No tool-count cap here: this list is cached per server and shared by
+                    // every agent naming it, each with its own toolsWhitelist. The cap is
+                    // applied per agent, after the whitelist (McpToolsProvider); what this
+                    // list may hold is bounded by eddi.mcp.list.max-items and the rules below.
                     for (var toolEntry : result.tools().entrySet()) {
+                        // The name is remote text that becomes a function name in every
+                        // LLM request: a provider rejects one outside its alphabet or
+                        // over 64 characters, and a multi-megabyte one makes every request
+                        // for the agent huge. Checked before anything logs it in full.
+                        String name = toolEntry.getKey() != null ? toolEntry.getKey().name() : null;
+                        if (!isValidToolName(name)) {
+                            LOGGER.warnf("MCP server '%s' advertises a tool whose name is not 1-%d characters of [A-Za-z0-9_.-] — "
+                                    + "dropping it: '%s'", sanitize(serverName), MAX_TOOL_NAME_LENGTH, abbreviatedName(name));
+                            countSchema("dropped_invalid_name");
+                            continue;
+                        }
                         // F16: the description is authored by the REMOTE server and lands
                         // verbatim in the model's tool definitions — cap and sanitize it
                         // before it becomes prompt content.
@@ -771,8 +817,14 @@ public class McpToolProviderManager {
                     LOGGER.infof("Discovered %d tools from MCP server '%s'", serverSpecs.size(), sanitize(serverName));
                 }
 
-                toolCache.put(cacheKey(serverConfig), new CachedTools(List.copyOf(serverSpecs), Map.copyOf(serverExecutors),
-                        System.currentTimeMillis()));
+                if (!probe) {
+                    var discovered = new CachedTools(List.copyOf(serverSpecs), Map.copyOf(serverExecutors), System.currentTimeMillis());
+                    // Not cached when the client the executors are bound to was evicted (and
+                    // closed) after a listing limit while this discovery ran: a cache hit
+                    // creates no client, so it would serve the closed one until the TTL.
+                    toolCache.compute(toolCacheKey,
+                            (key, previous) -> clientEvictions.getOrDefault(key, 0L) == evictionsBefore ? discovered : previous);
+                }
                 mergeServerTools(allSpecs, allExecutors, serverSpecs, serverExecutors, serverName);
 
                 // Success — clear failure history for this server
@@ -875,18 +927,36 @@ public class McpToolProviderManager {
         String key = cacheKey(serverConfig);
         McpClient client = leaseClient(serverConfig, key);
         try {
-            // Use McpToolProvider to discover tools from this server. Its executors are
+            // Discover tools from this server through McpToolProvider (listTools). Its
+            // executors are
             // bound to this client, and the cache may evict and close it long before
             // the tools returned here — and cached for the tool-cache TTL — are used,
             // so each one is replaced by an executor that re-resolves the client per
             // call. The attribute policy is set explicitly because the substitute
             // executors (see ClientResolvingToolExecutor) can only use this one.
-            McpToolProvider toolProvider = McpToolProvider.builder().mcpClients(List.of(client))
-                    .returnToolResultAttributes(RETURN_TOOL_RESULT_ATTRIBUTES).build();
-
-            return resolvingClientPerCall(toolProvider.provideTools(null), serverConfig, key, client);
+            return resolvingClientPerCall(listTools(client), serverConfig, key, client);
         } finally {
             releaseClient(key, client);
+        }
+    }
+
+    /**
+     * The probe twin of {@link #fetchToolsFromServer}: a client built for this one
+     * listing and closed after it, never cached. Same seam purpose.
+     */
+    ToolProviderResult probeToolsFromServer(McpServerConfig serverConfig) {
+        McpClient client = createClient(serverConfig, () -> {
+            // closed below in any case
+        });
+        try {
+            return listTools(client);
+        } finally {
+            try {
+                client.close();
+            } catch (Exception e) {
+                LOGGER.debugf("Error closing MCP probe client for '%s': %s", sanitize(UriRedactor.redactUri(serverConfig.getUrl())),
+                        sanitize(e.getMessage()));
+            }
         }
     }
 
@@ -1024,6 +1094,156 @@ public class McpToolProviderManager {
             });
             return returned;
         }
+    }
+
+    /**
+     * {@code tools/list} through langchain4j's provider.
+     * {@code failIfOneServerFails} is on because there is only ever one client
+     * here: left off, a failed listing (a refused response, a listing stopped at
+     * its page bound) was logged by the provider and returned as an empty result,
+     * which discovery then cached as "this server has no tools" and never reported.
+     */
+    private static ToolProviderResult listTools(McpClient client) {
+        McpToolProvider toolProvider = McpToolProvider.builder().mcpClients(List.of(client)).failIfOneServerFails(true)
+                .returnToolResultAttributes(RETURN_TOOL_RESULT_ATTRIBUTES).build();
+        return toolProvider.provideTools(null);
+    }
+
+    /** Most pages one MCP listing (tools, resources, templates) may request. */
+    @ConfigProperty(name = "eddi.mcp.list.max-pages", defaultValue = "20")
+    int maxListPages = 20;
+
+    /** Most entries one MCP listing may return across all of its pages. */
+    @ConfigProperty(name = "eddi.mcp.list.max-items", defaultValue = "2000")
+    int maxListItems = 2000;
+
+    /** Longest one MCP listing may take, from its first page, in milliseconds. */
+    @ConfigProperty(name = "eddi.mcp.list.deadline-ms", defaultValue = "30000")
+    long listDeadlineMillis = 30_000L;
+
+    /**
+     * Most tools one MCP server may contribute to an agent, counted after the
+     * agent's {@code toolsWhitelist}/{@code toolsBlacklist}; the rest are dropped
+     * with a warning. Read by {@code McpToolsProvider} through
+     * {@link #toolsPerServerCap()}.
+     */
+    @ConfigProperty(name = "eddi.mcp.tools.max-per-server", defaultValue = "128")
+    int maxToolsPerServer = DEFAULT_MAX_TOOLS_PER_SERVER;
+
+    /** Default for {@link #maxToolsPerServer}. */
+    public static final int DEFAULT_MAX_TOOLS_PER_SERVER = 128;
+
+    /**
+     * The per-agent, per-server tool cap ({@code eddi.mcp.tools.max-per-server}); a
+     * non-positive setting means the default.
+     */
+    public int toolsPerServerCap() {
+        return maxToolsPerServer > 0 ? maxToolsPerServer : DEFAULT_MAX_TOOLS_PER_SERVER;
+    }
+
+    /** Longest tool name accepted from a remote server (OpenAI's own limit). */
+    static final int MAX_TOOL_NAME_LENGTH = 64;
+
+    /**
+     * Builds one client. {@code onListingLimit} runs when a listing on it passes
+     * {@code eddi.mcp.list.*}.
+     */
+    private McpClient createClient(McpServerConfig config, Runnable onListingLimit) {
+        String url = config.getUrl();
+        LOGGER.infof("Creating MCP client for '%s' (%s transport)",
+                sanitize(config.getName() != null ? config.getName() : UriRedactor.redactUri(url)),
+                sanitize(config.getTransport()));
+
+        Duration timeout = Duration.ofMillis(effectiveTimeoutMs(config));
+
+        // Wrapped here rather than inside createTransport, which tests read back as
+        // the concrete StreamableHttp transport.
+        McpTransport transport = boundedTransport(config, timeout, onListingLimit);
+
+        // The trace context goes into params._meta (SEP-414) through the meta
+        // supplier, which DefaultMcpClient invokes on the calling thread —
+        // where the execute_tool span is current — just before handing the
+        // message to the transport. The transport then mirrors it into the
+        // HTTP headers from the message itself (see createTransport). The
+        // supplier reads the context per request, never at build time: this
+        // client is cached and shared across conversations.
+        //
+        // autoHealthCheck(false): langchain4j otherwise gives every client its own
+        // single-thread scheduler pinging the server every 30 s for as long as the
+        // client lives — one thread per URL ever named. A dead session is noticed on
+        // the next request instead, and the transport reconnects then.
+        try {
+            return buildClient(transport);
+        } catch (RuntimeException | Error e) {
+            // The builder connects (the initialize handshake) and can fail — a refused
+            // connection, a legacy initialize that times out — after the transport is
+            // open. The half-built client is not returned and will never be closed, so
+            // the transport is closed here; that also cancels its pending exchanges.
+            try {
+                transport.close();
+            } catch (Exception closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * The transport a client is built on: the configured one, with the listing
+     * bounds. Seam for tests.
+     */
+    McpTransport boundedTransport(McpServerConfig config, Duration timeout, Runnable onListingLimit) {
+        return new BoundedListingMcpTransport(createTransport(config, timeout), listingLimits(), onListingLimit);
+    }
+
+    /** Builds and connects a client on {@code transport}. Seam for tests. */
+    McpClient buildClient(McpTransport transport) {
+        return new DefaultMcpClient.Builder().transport(transport).clientName("eddi-mcp-client")
+                .metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
+    }
+
+    /**
+     * The {@code eddi.mcp.list.*} bounds, non-positive values replaced by the
+     * defaults.
+     */
+    BoundedListingMcpTransport.Limits listingLimits() {
+        return new BoundedListingMcpTransport.Limits(maxListPages > 0 ? maxListPages : 20, maxListItems > 0 ? maxListItems : 2000,
+                Duration.ofMillis(listDeadlineMillis > 0 ? listDeadlineMillis : 30_000L));
+    }
+
+    /**
+     * Drops {@code origin}, the client under {@code key}, once one of its listings
+     * passed a bound, so the next turn starts on a fresh client instead of one a
+     * hostile server has already driven to its limit. Retired like
+     * {@link #closeClient}: closed now, or when the last operation holding a lease
+     * on it releases it. Bound to the client that exceeded the limit: a callback
+     * that runs late, after a replacement was installed under the same key, closes
+     * only its own client and leaves the replacement and its cached tools alone.
+     */
+    private void evictAfterListingLimit(String key, McpClient origin) {
+        if (origin == null) {
+            return; // a limit during construction: the client was never cached
+        }
+        CompletableFuture<McpClient> cached = clientCache.getIfPresent(key);
+        if (cached != null && cached.isDone() && !cached.isCompletedExceptionally() && cached.join() == origin
+                && clientCache.asMap().remove(key, cached)) {
+            dropCachedTools(key);
+        }
+        // Retired rather than closed outright: an explicit removal does not reach
+        // onClientRemoved, and a discovery or tool call still holding a lease on the
+        // client closes it when that lease is released.
+        retireClient(key, origin);
+    }
+
+    /**
+     * Drops the tools cached under {@code key} and counts the eviction, so a
+     * discovery still running on the evicted client does not cache them again.
+     */
+    private void dropCachedTools(String key) {
+        toolCache.compute(key, (k, cached) -> {
+            clientEvictions.merge(k, 1L, Long::sum);
+            return null;
+        });
     }
 
     /* ___ MCP resource bridge ___________________________________________ */
@@ -1468,23 +1688,13 @@ public class McpToolProviderManager {
      * a seam, so a test can count builds or make one slow without a live server.
      */
     McpClient buildClient(McpServerConfig config) {
-        String url = config.getUrl();
-        LOGGER.infof("Creating MCP client for '%s' (%s transport)", sanitize(config.getName() != null ? config.getName() : url),
-                sanitize(config.getTransport()));
-
-        Duration timeout = Duration.ofMillis(effectiveTimeoutMs(config));
-
-        McpTransport transport = createTransport(config, timeout);
-
-        // The trace context goes into params._meta (SEP-414) through the meta
-        // supplier, which DefaultMcpClient invokes on the calling thread —
-        // where the execute_tool span is current — just before handing the
-        // message to the transport. The transport then mirrors it into the
-        // HTTP headers from the message itself (see createTransport). The
-        // supplier reads the context per request, never at build time: this
-        // client is cached and shared across conversations.
-        return new DefaultMcpClient.Builder().transport(transport).clientName("eddi-mcp-client")
-                .metaSupplier(traceMetaSupplier()).build();
+        // On the bounded transport (eddi.mcp.list.*): a listing that passes a bound
+        // evicts this client from the cache.
+        String key = cacheKey(config);
+        AtomicReference<McpClient> self = new AtomicReference<>();
+        McpClient client = createClient(config, () -> evictAfterListingLimit(key, self.get()));
+        self.set(client);
+        return client;
     }
 
     /**
@@ -1513,19 +1723,6 @@ public class McpToolProviderManager {
      */
     private final Set<String> deprecatedTransportWarned = ConcurrentHashMap.newKeySet();
 
-    /**
-     * Validate an MCP server URL before it is used for an outbound request.
-     * <p>
-     * Finding A10: the MCP client performed no URL validation at all, while
-     * {@code GET /mcpcallsstore/mcpcalls/discover-tools?url=...} echoes the
-     * response body back to the caller — a full SSRF read primitive. Mirrors
-     * {@link A2AToolProviderManager}: private/loopback/link-local/cloud-metadata
-     * targets are rejected when {@code eddi.security.ssrf-protection.enabled} is
-     * on, and a non-http(s) scheme or unparseable URL is always rejected.
-     *
-     * @throws IllegalArgumentException
-     *             if the URL is unusable or targets an internal address
-     */
     /**
      * Refuse a credential the deployment cannot resolve.
      * <p>
@@ -1596,6 +1793,21 @@ public class McpToolProviderManager {
         vaultHostAllowlist.requireAllowed(VaultHostAllowlist.referencesIn(List.of(apiKey)), config.getUrl(), "MCP server '" + serverName + "'");
     }
 
+    /**
+     * Validate an MCP server URL before it is used for an outbound request.
+     * <p>
+     * Finding A10: the MCP client performed no URL validation at all, while the
+     * {@code discover-tools} endpoint of the mcpcalls store
+     * ({@code /mcpcallsstore/mcpcalls/discover-tools}) echoes the response body
+     * back to the caller — a full SSRF read primitive. Mirrors
+     * {@link A2AToolProviderManager}: private/loopback/link-local/cloud-metadata
+     * targets are rejected when {@code eddi.security.ssrf-protection.enabled} is
+     * on, and a non-http(s) scheme, an unparseable URL or the cloud instance
+     * metadata service is rejected whatever the setting.
+     *
+     * @throws IllegalArgumentException
+     *             if the URL is unusable or targets an internal address
+     */
     void validateServerUrl(String url) {
         if (isNullOrEmpty(url)) {
             throw new IllegalArgumentException("MCP server URL must not be empty");
@@ -1697,10 +1909,14 @@ public class McpToolProviderManager {
             countSchema("dropped");
             return null;
         }
-        if (!budget.admit(result.bytes())) {
-            LOGGER.warnf("MCP tool '%s' from server '%s' dropped: the server's tool schemas already fill %d of the %d bytes allowed per "
-                    + "server (eddi.mcp.tool-schema.max-bytes-per-server) and this one adds %d", sanitize(spec.name()), sanitize(serverName),
-                    budget.used(), budget.maxBytes(), result.bytes());
+        // The name and the (already capped) description reach the prompt too, so they
+        // are charged with the schema: charging the schema alone let a server of
+        // 50,000 parameterless tools through the per-server budget for free.
+        int charge = result.bytes() + utf8Length(spec.name()) + utf8Length(spec.description());
+        if (!budget.admit(charge)) {
+            LOGGER.warnf("MCP tool '%s' from server '%s' dropped: the server's tool definitions already fill %d of the %d bytes allowed "
+                    + "per server (eddi.mcp.tool-schema.max-bytes-per-server) and this one adds %d", sanitize(spec.name()),
+                    sanitize(serverName), budget.used(), budget.maxBytes(), charge);
             countSchema("dropped_server_cap");
             return null;
         }
@@ -1720,9 +1936,43 @@ public class McpToolProviderManager {
         return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).build();
     }
 
+    private static int utf8Length(String text) {
+        return text == null ? 0 : text.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /**
+     * Whether a remote tool name is 1 to {@link #MAX_TOOL_NAME_LENGTH} characters
+     * of {@code [A-Za-z0-9_.-]}. A character walk rather than a regex: the name is
+     * remote text of any length, and the length is checked first.
+     */
+    static boolean isValidToolName(String name) {
+        if (name == null || name.isEmpty() || name.length() > MAX_TOOL_NAME_LENGTH) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+            if (!allowed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A rejected remote name, cut short and sanitized, for one log line. */
+    static String abbreviatedName(String name) {
+        if (name == null) {
+            return "null";
+        }
+        if (name.length() <= MAX_TOOL_NAME_LENGTH) {
+            return sanitize(name);
+        }
+        return sanitize(name.substring(0, MAX_TOOL_NAME_LENGTH)) + "… (" + name.length() + " chars)";
+    }
+
     /**
      * {@code eddi.mcp.tool-schema.governed}, tag {@code outcome}: redacted,
-     * truncated, dropped, dropped_server_cap.
+     * truncated, dropped, dropped_server_cap, dropped_invalid_name.
      */
     private void countSchema(String outcome) {
         if (meterRegistry == null) {
@@ -1976,7 +2226,7 @@ public class McpToolProviderManager {
         }
         if (callContext == null || callContext.invocationContext() == null) {
             LOGGER.debugf("MCP discovery request to '%s' carries no caller by design — sending it unauthenticated",
-                    sanitize(config.getUrl()));
+                    sanitize(UriRedactor.redactUri(config.getUrl())));
             return Map.of();
         }
         if (callerIdentityContext.current() == null) {
@@ -1985,7 +2235,7 @@ public class McpToolProviderManager {
             // nonsense and sending nothing is honest: the server refuses if it requires
             // authentication, which is a visible failure rather than the wrong
             // authority.
-            LOGGER.debugf("No caller bound for MCP tool call to '%s' — sending it unauthenticated", sanitize(config.getUrl()));
+            LOGGER.debugf("No caller bound for MCP tool call to '%s' — sending it unauthenticated", sanitize(UriRedactor.redactUri(config.getUrl())));
             return Map.of();
         }
         String resolved = callerIdentityResolver.resolveValue(configuredKey, URI.create(config.getUrl()));
@@ -2015,6 +2265,7 @@ public class McpToolProviderManager {
             if (client == null) {
                 continue;
             }
+            dropCachedTools(key);
             closeWhenBuilt(key, client);
             LOGGER.infof("Closed MCP client for '%s'", sanitize(url));
         }
