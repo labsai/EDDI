@@ -81,7 +81,7 @@ public class DataLayoutGuard {
 
     void onStart(@Observes
     @Priority(Integer.MIN_VALUE) StartupEvent event) {
-        check();
+        OrgLayout.publish(check().state());
     }
 
     /**

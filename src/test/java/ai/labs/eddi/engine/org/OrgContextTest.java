@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -92,6 +93,35 @@ class OrgContextTest {
             assertTrue(OrgContext.isInternalFrame(OrgContext.class.getName() + "$Org"));
             assertFalse(OrgContext.isInternalFrame(OrgContextTest.class.getName()));
             assertFalse(OrgContext.isInternalFrame(OrgQuotaKeys.class.getName() + "Test"));
+        }
+
+        @Test
+        void theStorageAndGeneratedProxiesAreSkippedSoTheStoresCallerIsNamed() {
+            // An unbound configuration write passes OrgCollections, the storage, the
+            // abstract store and the store's client proxy before it reaches the code
+            // that should have bound the org.
+            assertTrue(OrgContext.isInternalFrame(OrgCollections.class.getName()));
+            assertTrue(OrgContext.isInternalFrame(OrgSql.Predicate.class.getName()));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.mongo.MongoResourceStorage"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.AbstractResourceStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.configs.agents.mongo.AgentStore_ClientProxy"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.configs.agents.rest.RestAgentStore_Subclass"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.configs.agents.rest.RestAgentStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresResourceStorage$PgResource"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.ModifiableHistorizedResourceStoreX"));
+            // the direct stores that share the package are the code to fix, not storage
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresScheduleStore"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresFieldIndexSwaps"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.DescriptorStore"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastorex.Other"));
+        }
+
+        @Test
+        void everySkippedStorageClassStillExists() throws Exception {
+            // the skip list holds names, so a rename would silently stop skipping
+            for (String name : OrgContext.STORAGE_CLASSES) {
+                assertNotNull(Class.forName(name, false, OrgContextTest.class.getClassLoader()), name);
+            }
         }
 
         @Test

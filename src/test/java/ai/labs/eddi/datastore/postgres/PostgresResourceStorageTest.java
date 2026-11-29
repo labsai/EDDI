@@ -64,8 +64,23 @@ class PostgresResourceStorageTest {
         when(connection.createStatement()).thenReturn(statement);
         when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        answerOrgColumnPresent(connection);
 
         storage = new PostgresResourceStorage<>(dataSource, "test_collection", jsonSerialization, TestConfig.class);
+        // The schema checks at construction are not what the tests below count.
+        clearInvocations(connection);
+    }
+
+    /**
+     * Answers the org-column probe of {@code OrgSql.ensureOrgColumn} with
+     * "present", as on every database this release has started on once.
+     */
+    static void answerOrgColumnPresent(Connection conn) throws SQLException {
+        PreparedStatement probe = mock(PreparedStatement.class);
+        ResultSet present = mock(ResultSet.class);
+        when(present.next()).thenReturn(true);
+        when(probe.executeQuery()).thenReturn(present);
+        when(conn.prepareStatement(contains("pg_attribute"))).thenReturn(probe);
     }
 
     @Test
@@ -228,6 +243,7 @@ class PostgresResourceStorageTest {
         PreparedStatement lookup = mock(PreparedStatement.class);
         ResultSet found = mock(ResultSet.class);
         when(indexConnection.prepareStatement(contains("indisvalid"))).thenReturn(lookup);
+        answerOrgColumnPresent(indexConnection);
         when(lookup.executeQuery()).thenReturn(found);
         when(found.next()).thenReturn(true);
         when(found.getBoolean(1)).thenReturn(true);

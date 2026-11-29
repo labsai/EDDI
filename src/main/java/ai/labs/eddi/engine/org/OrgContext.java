@@ -94,7 +94,25 @@ public final class OrgContext {
     static final String OVERFLOW_TAG = "(overflow)";
     private static final Set<String> WARNED_SITES = ConcurrentHashMap.newKeySet();
     private static final Set<String> INTERNAL_CLASSES = Set.of(OrgContext.class.getName(), OrgScope.class.getName(),
-            OrgPropagation.class.getName(), OrgQuotaKeys.class.getName());
+            OrgPropagation.class.getName(), OrgQuotaKeys.class.getName(), OrgCollections.class.getName(), OrgSql.class.getName(),
+            OrgSql.Predicate.class.getName());
+    /**
+     * The generic resource storage under every configuration store, and the
+     * abstract stores that reach it. Their frames are never the code to fix: an
+     * unbound write through them is a missing binding in whoever called the store,
+     * so the site named is that caller. Without this, every unbound configuration
+     * write would report as one site inside the storage, and the WARN-once-per-site
+     * rule would hide all but the first.
+     * <p>
+     * Named one by one, not by package: the direct stores that share
+     * {@code ai.labs.eddi.datastore} are the code to fix when they run unbound, and
+     * a background thread started inside them must not be named after its executor.
+     * Names, not class literals, so the org package does not depend on the storage;
+     * {@code OrgContextTest} checks that each one still resolves.
+     */
+    static final Set<String> STORAGE_CLASSES = Set.of("ai.labs.eddi.datastore.IResourceStorage", "ai.labs.eddi.datastore.AbstractResourceStore",
+            "ai.labs.eddi.datastore.HistorizedResourceStore", "ai.labs.eddi.datastore.ModifiableHistorizedResourceStore",
+            "ai.labs.eddi.datastore.mongo.MongoResourceStorage", "ai.labs.eddi.datastore.postgres.PostgresResourceStorage");
 
     /**
      * Read from the configuration when the class loads, not only when
@@ -294,11 +312,27 @@ public final class OrgContext {
      * an injected helper through its proxy, and the proxy is not the code to fix.
      */
     static boolean isInternalFrame(String className) {
-        for (String internal : INTERNAL_CLASSES) {
+        if (isGeneratedProxy(className)) {
+            return true;
+        }
+        return isOneOf(className, INTERNAL_CLASSES) || isOneOf(className, STORAGE_CLASSES);
+    }
+
+    /** The class itself, its nested classes and its generated companions. */
+    private static boolean isOneOf(String className, Set<String> classes) {
+        for (String internal : classes) {
             if (className.equals(internal) || className.startsWith(internal + "_") || className.startsWith(internal + "$")) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * The client proxy and interceptor subclass ArC generates around a bean. The
+     * frame below one is the bean's own method, or the caller that reached it.
+     */
+    private static boolean isGeneratedProxy(String className) {
+        return className.endsWith("_ClientProxy") || className.endsWith("_Subclass");
     }
 }

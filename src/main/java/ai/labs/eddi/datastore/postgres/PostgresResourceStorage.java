@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.ISubstringSearchIndexing;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.org.OrgSql;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.jboss.logging.Logger;
@@ -123,14 +124,14 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             """;
 
     private static final String INSERT_HISTORY_SQL = """
-            INSERT INTO resources_history (id, collection_name, version, data, deleted)
-            VALUES (?::uuid, ?, ?, ?::jsonb, ?)
+            INSERT INTO resources_history (id, collection_name, version, data, deleted, org_id)
+            VALUES (?::uuid, ?, ?, ?::jsonb, ?, ?)
             ON CONFLICT (id, collection_name, version) DO NOTHING
             """;
 
     private static final String UPSERT_TOMBSTONE_SQL = """
-            INSERT INTO resources_history (id, collection_name, version, data, deleted)
-            VALUES (?::uuid, ?, ?, ?::jsonb, TRUE)
+            INSERT INTO resources_history (id, collection_name, version, data, deleted, org_id)
+            VALUES (?::uuid, ?, ?, ?::jsonb, TRUE, ?)
             ON CONFLICT (id, collection_name, version) DO UPDATE SET deleted = TRUE
             """;
 
@@ -189,11 +190,22 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         this.substringIndexes = indexes;
     }
 
+    /**
+     * From the marker on, an upsert that collides with another org's row updates
+     * nothing instead of overwriting it; before the marker, nothing (the statement
+     * is unchanged).
+     */
+    private static String sameOrgOnConflict(OrgSql.Predicate org, String table) {
+        return org.active() ? "WHERE " + table + "." + OrgSql.ORG_ID_COLUMN + " = EXCLUDED." + OrgSql.ORG_ID_COLUMN : "";
+    }
+
     private void initSchema(String... indexes) {
         List<PostgresFieldIndexSwaps.Swap> swaps = new ArrayList<>();
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute(CREATE_RESOURCES_TABLE);
             stmt.execute(CREATE_HISTORY_TABLE);
+            OrgSql.ensureOrgColumn(conn, "resources");
+            OrgSql.ensureOrgColumn(conn, "resources_history");
             for (String createIndex : CREATE_INDEXES) {
                 createIndexQuietly(stmt, createIndex);
             }
@@ -360,18 +372,25 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     @Override
     public void store(IResource<T> resource) {
         Resource pgResource = checkInternalResource(resource);
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
-                INSERT INTO resources (id, collection_name, version, data)
-                VALUES (?::uuid, ?, ?, ?::jsonb)
+                INSERT INTO resources (id, collection_name, version, data, org_id)
+                VALUES (?::uuid, ?, ?, ?::jsonb, ?)
                 ON CONFLICT (id, collection_name) DO UPDATE
                 SET version = EXCLUDED.version, data = EXCLUDED.data
-                """;
+                """ + sameOrgOnConflict(org, "resources");
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, pgResource.getId());
             ps.setString(2, collectionName);
             ps.setInt(3, pgResource.getVersion());
             ps.setString(4, pgResource.getJson());
-            ps.executeUpdate();
+            ps.setString(5, OrgSql.stampValue());
+            // Before the marker an upsert always writes its row. After it, 0 rows means
+            // the id is another org's: the conflict clause refused to overwrite it.
+            if (ps.executeUpdate() == 0 && org.active()) {
+                throw new IllegalStateException("[SECURITY] resource " + pgResource.getId() + " of " + collectionName
+                        + " belongs to another org; it was not overwritten");
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to store resource", e);
         }
@@ -386,13 +405,15 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
         // One UPDATE on the live row: jsonb_set rewrites only this key, the version
         // and every other field stay as they are.
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "UPDATE resources SET data = jsonb_set(data, ?::text[], to_jsonb(?::bigint)) "
-                + "WHERE id = ?::uuid AND collection_name = ?";
+                + "WHERE id = ?::uuid AND collection_name = ?" + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, "{" + fieldName + "}");
             ps.setLong(2, value);
             ps.setString(3, id);
             ps.setString(4, collectionName);
+            org.bind(ps, 5);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set field " + fieldName, e);
@@ -419,6 +440,8 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             }
             sql.append(')');
         }
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql.append(org.sql());
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int index = 1;
             ps.setString(index++, patch);
@@ -428,9 +451,10 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                 ps.setString(index++, guardField);
                 if (!allowed.isEmpty()) {
                     ps.setString(index++, guardField);
-                    ps.setArray(index, conn.createArrayOf("text", allowed.toArray()));
+                    ps.setArray(index++, conn.createArrayOf("text", allowed.toArray()));
                 }
             }
+            org.bind(ps, index);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set fields " + fields.keySet(), e);
@@ -462,13 +486,8 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     public void storeIfCurrentVersion(IResource<T> newResource, int expectedCurrentVersion)
             throws IResourceStore.ResourceModifiedException {
         Resource pgResource = checkInternalResource(newResource);
-        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(UPDATE_IF_CURRENT_VERSION_SQL)) {
-            ps.setInt(1, pgResource.getVersion());
-            ps.setString(2, pgResource.getJson());
-            ps.setString(3, pgResource.getId());
-            ps.setString(4, collectionName);
-            ps.setInt(5, expectedCurrentVersion);
-            int rows = ps.executeUpdate();
+        try (Connection conn = dataSource.getConnection()) {
+            int rows = updateIfCurrentVersion(conn, pgResource, expectedCurrentVersion, OrgSql.predicate());
             if (rows == 0) {
                 throw new IResourceStore.ResourceModifiedException(
                         String.format("Resource was modified concurrently (id=%s, expected version=%d)",
@@ -535,8 +554,9 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                                  List<String> predicateParams)
             throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         Resource pgResource = checkInternalResource(newResource);
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "UPDATE resources SET version = ?, data = ?::jsonb "
-                + "WHERE id = ?::uuid AND collection_name = ? AND " + fieldPredicate;
+                + "WHERE id = ?::uuid AND collection_name = ? AND " + fieldPredicate + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, pgResource.getVersion());
             ps.setString(2, pgResource.getJson());
@@ -545,13 +565,15 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             for (int i = 0; i < predicateParams.size(); i++) {
                 ps.setString(5 + i, predicateParams.get(i));
             }
+            org.bind(ps, 5 + predicateParams.size());
             if (ps.executeUpdate() == 0) {
                 // Distinguish "deleted" (404) from "field mismatch" (409) — parity
                 // with the Mongo backend.
-                String existsSql = "SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?";
+                String existsSql = "SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?" + org.sql();
                 try (PreparedStatement check = conn.prepareStatement(existsSql)) {
                     check.setString(1, pgResource.getId());
                     check.setString(2, collectionName);
+                    org.bind(check, 3);
                     try (ResultSet rs = check.executeQuery()) {
                         if (!rs.next()) {
                             throw new IResourceStore.ResourceNotFoundException(
@@ -580,12 +602,13 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     @Override
     public void createNew(IResource<T> resource) {
         Resource pgResource = checkInternalResource(resource);
-        String sql = "INSERT INTO resources (id, collection_name, version, data) " + "VALUES (?::uuid, ?, ?, ?::jsonb)";
+        String sql = "INSERT INTO resources (id, collection_name, version, data, org_id) " + "VALUES (?::uuid, ?, ?, ?::jsonb, ?)";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, pgResource.getId());
             ps.setString(2, collectionName);
             ps.setInt(3, pgResource.getVersion());
             ps.setString(4, pgResource.getJson());
+            ps.setString(5, OrgSql.stampValue());
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to create new resource", e);
@@ -597,11 +620,13 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (!PostgresIds.isStorableId(id)) {
             return null;
         }
-        String sql = "SELECT id, version, data FROM resources " + "WHERE id = ?::uuid AND collection_name = ? AND version = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT id, version, data FROM resources " + "WHERE id = ?::uuid AND collection_name = ? AND version = ?" + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, collectionName);
             ps.setInt(3, version);
+            org.bind(ps, 4);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return new Resource(rs.getString("id"), rs.getInt("version"), rs.getString("data"));
@@ -627,6 +652,8 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             sql.append(i == 0 ? "?::uuid" : ", ?::uuid");
         }
         sql.append(')');
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql.append(org.sql());
 
         Map<String, Resource> byId = new HashMap<>();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
@@ -634,6 +661,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             for (int i = 0; i < storable.size(); i++) {
                 ps.setString(i + 2, storable.get(i));
             }
+            org.bind(ps, storable.size() + 2);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     // Read each column exactly once per row — the id is needed both as the
@@ -662,10 +690,12 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (!PostgresIds.isStorableId(id)) {
             return;
         }
-        String sql = "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ?" + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, collectionName);
+            org.bind(ps, 3);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to remove resource", e);
@@ -687,7 +717,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             conn.setAutoCommit(false);
             try {
                 insertHistory(conn, pgHistory);
-                if (updateIfCurrentVersion(conn, pgResource, expectedCurrentVersion) == 0) {
+                if (updateIfCurrentVersion(conn, pgResource, expectedCurrentVersion, OrgSql.predicate()) == 0) {
                     conn.rollback();
                     throw new IResourceStore.ResourceModifiedException(
                             String.format("Resource was modified concurrently (id=%s, expected version=%d)",
@@ -725,19 +755,21 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             throws IResourceStore.ResourceModifiedException {
         HistoryResource pgHistory = checkInternalHistoryResource(history);
 
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
                 int removed;
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ? AND version = ?")) {
+                        "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ? AND version = ?" + org.sql())) {
                     ps.setString(1, id);
                     ps.setString(2, collectionName);
                     ps.setInt(3, expectedCurrentVersion);
+                    org.bind(ps, 4);
                     removed = ps.executeUpdate();
                 }
                 if (removed == 0) {
-                    if (currentRowExists(conn, id)) {
+                    if (currentRowExists(conn, id, org)) {
                         conn.rollback();
                         throw new IResourceStore.ResourceModifiedException(
                                 String.format("Resource was modified concurrently (id=%s, expected version=%d)", id, expectedCurrentVersion));
@@ -747,11 +779,12 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                     conn.commit();
                     return;
                 }
-                try (PreparedStatement ps = conn.prepareStatement(UPSERT_TOMBSTONE_SQL)) {
+                try (PreparedStatement ps = conn.prepareStatement(UPSERT_TOMBSTONE_SQL + sameOrgOnConflict(org, "resources_history"))) {
                     ps.setString(1, pgHistory.getId());
                     ps.setString(2, collectionName);
                     ps.setInt(3, pgHistory.getVersion());
                     ps.setString(4, pgHistory.getJson());
+                    ps.setString(5, OrgSql.stampValue());
                     ps.executeUpdate();
                 }
                 conn.commit();
@@ -764,10 +797,11 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
-    private boolean currentRowExists(Connection conn, String id) throws SQLException {
-        try (PreparedStatement check = conn.prepareStatement("SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?")) {
+    private boolean currentRowExists(Connection conn, String id, OrgSql.Predicate org) throws SQLException {
+        try (PreparedStatement check = conn.prepareStatement("SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?" + org.sql())) {
             check.setString(1, id);
             check.setString(2, collectionName);
+            org.bind(check, 3);
             try (ResultSet rs = check.executeQuery()) {
                 return rs.next();
             }
@@ -777,13 +811,16 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     @Override
     public boolean replaceHistory(IHistoryResource<T> history) {
         HistoryResource pgHistory = checkInternalHistoryResource(history);
-        String sql = "UPDATE resources_history SET data = ?::jsonb, deleted = ? WHERE id = ?::uuid AND collection_name = ? AND version = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "UPDATE resources_history SET data = ?::jsonb, deleted = ? WHERE id = ?::uuid AND collection_name = ? AND version = ?"
+                + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, pgHistory.getJson());
             ps.setBoolean(2, pgHistory.isDeleted());
             ps.setString(3, pgHistory.getId());
             ps.setString(4, collectionName);
             ps.setInt(5, pgHistory.getVersion());
+            org.bind(ps, 6);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to replace history", e);
@@ -797,17 +834,20 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             ps.setInt(3, pgHistory.getVersion());
             ps.setString(4, pgHistory.getJson());
             ps.setBoolean(5, pgHistory.isDeleted());
+            ps.setString(6, OrgSql.stampValue());
             ps.executeUpdate();
         }
     }
 
-    private int updateIfCurrentVersion(Connection conn, Resource pgResource, int expectedCurrentVersion) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(UPDATE_IF_CURRENT_VERSION_SQL)) {
+    private int updateIfCurrentVersion(Connection conn, Resource pgResource, int expectedCurrentVersion, OrgSql.Predicate org)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(UPDATE_IF_CURRENT_VERSION_SQL + org.sql())) {
             ps.setInt(1, pgResource.getVersion());
             ps.setString(2, pgResource.getJson());
             ps.setString(3, pgResource.getId());
             ps.setString(4, collectionName);
             ps.setInt(5, expectedCurrentVersion);
+            org.bind(ps, 6);
             return ps.executeUpdate();
         }
     }
@@ -817,17 +857,21 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (!PostgresIds.isStorableId(id)) {
             return;
         }
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM resources WHERE id = ?::uuid AND collection_name = ?")) {
+                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM resources WHERE id = ?::uuid AND collection_name = ?" + org.sql())) {
                     ps.setString(1, id);
                     ps.setString(2, collectionName);
+                    org.bind(ps, 3);
                     ps.executeUpdate();
                 }
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM resources_history WHERE id = ?::uuid AND collection_name = ?")) {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM resources_history WHERE id = ?::uuid AND collection_name = ?" + org.sql())) {
                     ps.setString(1, id);
                     ps.setString(2, collectionName);
+                    org.bind(ps, 3);
                     ps.executeUpdate();
                 }
                 conn.commit();
@@ -845,11 +889,14 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (!PostgresIds.isStorableId(id)) {
             return null;
         }
-        String sql = "SELECT id, version, data, deleted FROM resources_history " + "WHERE id = ?::uuid AND collection_name = ? AND version = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT id, version, data, deleted FROM resources_history " + "WHERE id = ?::uuid AND collection_name = ? AND version = ?"
+                + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, collectionName);
             ps.setInt(3, version);
+            org.bind(ps, 4);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return new HistoryResource(rs.getString("id"), rs.getInt("version"), rs.getString("data"), rs.getBoolean("deleted"));
@@ -866,11 +913,13 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (!PostgresIds.isStorableId(id)) {
             return null;
         }
-        String sql = "SELECT id, version, data, deleted FROM resources_history " + "WHERE id = ?::uuid AND collection_name = ? "
-                + "ORDER BY version DESC LIMIT 1";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT id, version, data, deleted FROM resources_history " + "WHERE id = ?::uuid AND collection_name = ?" + org.sql()
+                + " ORDER BY version DESC LIMIT 1";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, collectionName);
+            org.bind(ps, 3);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return new HistoryResource(rs.getString("id"), rs.getInt("version"), rs.getString("data"), rs.getBoolean("deleted"));
@@ -903,10 +952,12 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (!PostgresIds.isStorableId(id)) {
             return -1;
         }
-        String sql = "SELECT version FROM resources " + "WHERE id = ?::uuid AND collection_name = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT version FROM resources " + "WHERE id = ?::uuid AND collection_name = ?" + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, collectionName);
+            org.bind(ps, 3);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getInt("version");
@@ -943,10 +994,12 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
 
     @Override
     public List<IResourceStore.IResourceId> findResourceIdsContaining(String jsonPath, String value) {
-        String sql = "SELECT id, version FROM resources WHERE collection_name = ?" + JSONPATH_EXISTS;
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT id, version FROM resources WHERE collection_name = ?" + JSONPATH_EXISTS + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, collectionName);
             ps.setString(2, toContainmentJsonPath(jsonPath, value));
+            org.bind(ps, 3);
             return extractResourceIds(ps);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to find resources containing value", e);
@@ -955,10 +1008,12 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
 
     @Override
     public List<IResourceStore.IResourceId> findHistoryResourceIdsContaining(String jsonPath, String value) {
-        String sql = "SELECT id, version FROM resources_history WHERE collection_name = ?" + JSONPATH_EXISTS;
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT id, version FROM resources_history WHERE collection_name = ?" + JSONPATH_EXISTS + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, collectionName);
             ps.setString(2, toContainmentJsonPath(jsonPath, value));
+            org.bind(ps, 3);
             return extractResourceIds(ps);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to find history resources containing value", e);
@@ -1117,6 +1172,8 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             String connector = queryFilters.getConnectingType() == IResourceFilter.QueryFilters.ConnectingType.AND ? " AND " : " OR ";
             sql.append(" AND (").append(String.join(connector, clauses)).append(")");
         }
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql.append(org.sql());
 
         if (sortField != null) {
             // NULLS LAST: a document without the sort field goes to the end, as on
@@ -1148,6 +1205,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                     ps.setString(i + 1, param.toString());
                 }
             }
+            org.bind(ps, params.size() + 1);
             return extractResourceIds(ps);
         } catch (SQLException e) {
             throw new RuntimeException("Failed to find resources", e);
