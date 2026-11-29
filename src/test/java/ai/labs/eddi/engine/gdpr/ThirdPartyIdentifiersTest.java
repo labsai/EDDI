@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.PendingHumanInput;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -108,6 +109,24 @@ class ThirdPartyIdentifiersTest {
         assertEquals(OTHER_PERSON, masked.get(0).speakerAgentId());
         assertEquals(OTHER_PERSON, masked.get(0).speakerDisplayName(), "the person's name does not survive under the marker");
         assertSame(discussion.getTranscript().get(1), masked.get(1));
+    }
+
+    @Test
+    @DisplayName("a masked entry keeps how the turn ended: a failed or timed-out opinion is not exported as answered")
+    void maskedEntryKeepsItsOutcome() {
+        GroupConversation discussion = recorded();
+        discussion.recordHumanMember("x");
+        discussion.setTranscript(List.of(
+                TranscriptEntry.notAnswered("x", "Xena", 0, "phase", TranscriptEntryType.OPINION, TurnOutcome.FAILED, "failed", null),
+                TranscriptEntry.notAnswered("agent-1", "Analyst", 0, "phase", TranscriptEntryType.CRITIQUE, TurnOutcome.TIMED_OUT,
+                        "timed out", "x")));
+
+        List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+        assertEquals(OTHER_PERSON, masked.get(0).speakerAgentId());
+        assertEquals(TurnOutcome.FAILED, masked.get(0).outcome());
+        assertEquals(OTHER_PERSON, masked.get(1).targetAgentId());
+        assertEquals(TurnOutcome.TIMED_OUT, masked.get(1).outcome());
     }
 
     private static TranscriptEntry entry(String speaker, String name, TranscriptEntryType type, String target) {

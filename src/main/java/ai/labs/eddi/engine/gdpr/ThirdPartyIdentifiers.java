@@ -177,7 +177,9 @@ public final class ThirdPartyIdentifiers {
                             : entry.errorReason(),
                     targetMasked ? OTHER_PERSON : entry.targetAgentId(),
                     entry.signature(), entry.signatureNonce(), entry.signatureTimestampMs(), entry.signatureKeyVersion(),
-                    entry.signatureRound()));
+                    // The entry's own outcome: left out, it would be derived from the
+                    // type, and a FAILED or TIMED_OUT opinion would read as answered.
+                    entry.signatureRound(), entry.outcome()));
         }
         return masked;
     }
