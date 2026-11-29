@@ -27,6 +27,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.SQLException;
 import java.util.List;
@@ -272,8 +274,9 @@ class RestRagIngestionInspectionTest {
     void reembedRefusalsAreConflicts() {
         KnowledgeBaseReembedService service = mock(KnowledgeBaseReembedService.class);
         rest.reembedService = service;
+        when(accessGuard.hasAccess("kb2", AccessLevel.VIEW)).thenReturn(true);
         when(service.reembed(eq(KB_ID), any())).thenThrow(new KnowledgeBaseReembedService.ReembedRefusedException(
-                KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, "kb2 keeps the same chunks", List.of("kb2")));
+                KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, "another knowledge base keeps the same chunks", List.of("kb2")));
 
         Response response = rest.reembed(KB_ID, 1);
 
@@ -281,6 +284,44 @@ class RestRagIngestionInspectionTest {
         Map<?, ?> body = (Map<?, ?>) response.getEntity();
         assertEquals("SHARED_CHUNKS", body.get("code"));
         assertEquals(List.of("kb2"), body.get("knowledgeBases"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, KnowledgeBaseReembedService.CODE_SHARED_TABLE_SIZE})
+    @DisplayName("a re-embed refusal names only the other knowledge bases the caller may view")
+    void reembedRefusalNamesOnlyVisibleKnowledgeBases(String code) {
+        // Re-embedding takes EDIT on this knowledge base, which says nothing about the
+        // knowledge bases that share its store.
+        KnowledgeBaseReembedService service = mock(KnowledgeBaseReembedService.class);
+        rest.reembedService = service;
+        when(accessGuard.hasAccess("visible-kb", AccessLevel.VIEW)).thenReturn(true);
+        when(accessGuard.hasAccess("hidden-kb", AccessLevel.VIEW)).thenReturn(false);
+        when(service.reembed(eq(KB_ID), any()))
+                .thenThrow(new KnowledgeBaseReembedService.ReembedRefusedException(code, "refused", List.of("hidden-kb", "visible-kb")));
+
+        Response response = rest.reembed(KB_ID, 1);
+
+        assertEquals(409, response.getStatus());
+        Map<?, ?> body = (Map<?, ?>) response.getEntity();
+        assertEquals(code, body.get("code"));
+        assertEquals(List.of("visible-kb"), body.get("knowledgeBases"));
+        assertFalse(String.valueOf(body).contains("hidden-kb"), String.valueOf(body));
+    }
+
+    @Test
+    @DisplayName("a second re-embed while one is in flight is a 409 REEMBED_IN_PROGRESS")
+    void reembedInProgressIsAConflict() {
+        KnowledgeBaseReembedService service = mock(KnowledgeBaseReembedService.class);
+        rest.reembedService = service;
+        when(service.reembed(eq(KB_ID), any())).thenThrow(new KnowledgeBaseReembedService.ReembedRefusedException(
+                KnowledgeBaseReembedService.CODE_REEMBED_IN_PROGRESS, "being re-embedded already", List.of()));
+
+        Response response = rest.reembed(KB_ID, 1);
+
+        assertEquals(409, response.getStatus());
+        Map<?, ?> body = (Map<?, ?>) response.getEntity();
+        assertEquals("REEMBED_IN_PROGRESS", body.get("code"));
+        assertEquals(List.of(), body.get("knowledgeBases"));
     }
 
     @Test

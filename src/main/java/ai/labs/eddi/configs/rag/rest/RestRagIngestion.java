@@ -956,7 +956,10 @@ public class RestRagIngestion implements IRestRagIngestion {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("error", e.getMessage());
             refusal.put("code", e.code());
-            refusal.put("knowledgeBases", e.knowledgeBases());
+            // Only the knowledge bases the caller may see: the re-embed needs EDIT on this
+            // one, which says nothing about the others that share its store.
+            refusal.put("knowledgeBases", e.knowledgeBases().stream()
+                    .filter(id -> resourceAccessGuard.hasAccess(id, AccessLevel.VIEW)).toList());
             return Response.status(Response.Status.CONFLICT).entity(refusal).build();
         } catch (KnowledgeBaseStorageGuard.SharerScanIncompleteException e) {
             // Which knowledge base could not be read is in the log; the client is told that
