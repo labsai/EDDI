@@ -112,6 +112,17 @@ public class ResolvedCredentials {
      */
     public void record(Object holder, Collection<String> values) {
         record(values);
+        recordHeld(holder, values);
+    }
+
+    /**
+     * Remembers {@code values} as what {@code holder} holds, for {@link #heldBy},
+     * and <em>not</em> in the process-wide set: for a value too short to scrub from
+     * every agent's errors — a short member of a vaulted header map — that still
+     * withholds the failures of the client that holds it, once a caller pins it to
+     * them.
+     */
+    public void recordHeld(Object holder, Collection<String> values) {
         if (holder == null || values == null) {
             return;
         }

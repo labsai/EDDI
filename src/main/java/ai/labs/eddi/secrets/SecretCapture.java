@@ -34,10 +34,15 @@ import java.util.Set;
  * captured value differ from the one in the client.
  * <p>
  * A {@code customHeaders} or {@code customQueryParams} parameter whose whole
- * value is one reference to a JSON object also captures each top-level value of
- * {@link ResolvedCredentials#MIN_LENGTH} characters or more, as the builders'
- * string maps send it: the client transmits the header or query values one by
- * one, so a provider error echoes one of them, never the whole object.
+ * value is one reference to a JSON object also captures each top-level value,
+ * as the builders' string maps send it: the client transmits the header or
+ * query values one by one, so a provider error echoes one of them, never the
+ * whole object. A value of {@link ResolvedCredentials#MIN_LENGTH} characters or
+ * more goes into {@code captured}, recorded process-wide. A shorter one, from
+ * {@link ResolvedCredentials#MIN_SHORT_LENGTH} characters, goes into
+ * {@code heldOnly}: the caller records it against the client that holds it only
+ * ({@link ResolvedCredentials#recordHeld}), so it withholds that client's
+ * failures and nobody else's.
  */
 public final class SecretCapture {
 
@@ -59,6 +64,14 @@ public final class SecretCapture {
     }
 
     /**
+     * @param captured
+     *            receives the plaintexts to record process-wide and against the
+     *            client
+     * @param heldOnly
+     *            receives the short members of a vaulted header or query map, to
+     *            record against the client that holds them only — never
+     *            process-wide, where a value such as {@code "prod"} would withhold
+     *            every agent's errors
      * @param uncapturedKeys
      *            parameters whose references are resolved but not captured: an
      *            identity such as a database {@code user}, which is no secret on
@@ -69,10 +82,11 @@ public final class SecretCapture {
      *         {@link SecretResolver#requireResolved} to refuse
      */
     public static Map<String, String> resolve(SecretResolver secretResolver, Map<String, String> params, Collection<String> captured,
-                                              Set<String> uncapturedKeys) {
+                                              Collection<String> heldOnly, Set<String> uncapturedKeys) {
         Set<String> capturedReferences = new HashSet<>();
         Set<String> wholeValueReferences = new HashSet<>();
         List<String> capturedValues = new ArrayList<>();
+        List<String> heldOnlyValues = new ArrayList<>();
         for (Map.Entry<String, String> parameter : params.entrySet()) {
             if (!uncapturedKeys.contains(parameter.getKey()) && parameter.getValue() != null) {
                 Collection<String> references = VaultHostAllowlist.referencesIn(List.of(parameter.getValue()));
@@ -92,12 +106,20 @@ public final class SecretCapture {
                 if (capturedReferences.contains(reference)) {
                     capturedValues.add(plaintext);
                     if (wholeValueReferences.contains(reference)) {
-                        capturedValues.addAll(objectValues(plaintext));
+                        for (String member : objectValues(plaintext)) {
+                            int length = member.strip().length();
+                            if (length >= ResolvedCredentials.MIN_LENGTH) {
+                                capturedValues.add(member);
+                            } else if (length >= ResolvedCredentials.MIN_SHORT_LENGTH) {
+                                heldOnlyValues.add(member);
+                            }
+                        }
                     }
                 }
             }
         }
         captured.addAll(capturedValues);
+        heldOnly.addAll(heldOnlyValues);
         if (plaintextOf.isEmpty()) {
             return params;
         }
@@ -110,7 +132,8 @@ public final class SecretCapture {
 
     /**
      * The top-level values of {@code plaintext} when it is a JSON object, each as
-     * {@code String.valueOf} renders it; empty for anything else.
+     * {@code String.valueOf} renders it; empty for anything else. The caller sorts
+     * them by length.
      */
     private static List<String> objectValues(String plaintext) {
         if (!plaintext.strip().startsWith("{")) {
@@ -122,9 +145,7 @@ public final class SecretCapture {
             List<String> values = new ArrayList<>();
             if (parsed != null) {
                 for (Object value : parsed.values()) {
-                    // A short entry ("prod", "true") is no credential, and recorded it would
-                    // withhold every error that mentions it, for every agent.
-                    if (value != null && String.valueOf(value).strip().length() >= ResolvedCredentials.MIN_LENGTH) {
+                    if (value != null) {
                         values.add(String.valueOf(value));
                     }
                 }

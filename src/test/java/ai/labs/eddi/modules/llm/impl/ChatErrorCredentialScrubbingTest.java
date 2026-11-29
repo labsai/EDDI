@@ -159,6 +159,71 @@ class ChatErrorCredentialScrubbingTest {
     }
 
     @Test
+    @DisplayName("a vaulted header map's short entry withholds the failures of the model that holds it, and of no other model")
+    void vaultedMapShortValueIsHeldByItsClientOnly() throws Exception {
+        // Six characters: under MIN_LENGTH, so never recorded process-wide. Built at
+        // runtime, low-entropy.
+        String shortKey = "m4P" + "7s9";
+        var credentials = new ResolvedCredentials();
+        Map<String, Provider<ILanguageModelBuilder>> builders = new HashMap<>();
+        builders.put("openai", () -> new ILanguageModelBuilder() {
+            @Override
+            public ChatModel build(Map<String, String> parameters) {
+                return new ChatModel() {
+                    @Override
+                    public ChatResponse doChat(ChatRequest request) {
+                        throw new IllegalStateException("401: gateway key " + shortKey + " rejected");
+                    }
+                };
+            }
+
+            @Override
+            public Set<String> secretParameters() {
+                return Set.of("apiKey", "customHeaders");
+            }
+        });
+        SecretResolver secretResolver = mock(SecretResolver.class);
+        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> {
+            Map<String, String> resolved = new HashMap<>(inv.getArgument(0));
+            resolved.replaceAll((k, v) -> v.replace("${vault:headers}", "{\"X-Gateway-Key\":\"" + shortKey + "\"}"));
+            return resolved;
+        });
+        GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
+        when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+        var registry = new ChatModelRegistry(builders, globalVariableResolver, secretResolver, null, mock(VaultHostAllowlist.class));
+        registry.resolvedCredentials = credentials;
+
+        ChatModel holder = registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}"));
+        ChatModel other = registry.getOrCreate("openai", Map.of("apiKey", "another-literal"));
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> holder.chat(REQUEST));
+        var wrapped = new RuntimeException("task failed", failure);
+        assertEquals(ResolvedCredentials.WITHHELD, credentials.scrubFailure(wrapped, failure.getMessage()));
+        assertTrue(credentials.heldBy(holder).contains(shortKey), "recorded against the client that holds it");
+
+        // Not process-wide: the same text from another model, or with no failure,
+        // stays as it is.
+        RuntimeException otherFailure = assertThrows(RuntimeException.class, () -> other.chat(REQUEST));
+        assertEquals(otherFailure.getMessage(), credentials.scrubFailure(otherFailure, otherFailure.getMessage()));
+        assertEquals("401: gateway key " + shortKey + " rejected", credentials.scrub("401: gateway key " + shortKey + " rejected"));
+        assertFalse(credentials.heldBy(other).contains(shortKey));
+    }
+
+    @Test
+    @DisplayName("recordHeld remembers values against their holder only, never in the process-wide set")
+    void recordHeldIsNotProcessWide() {
+        var credentials = new ResolvedCredentials();
+        Object holder = new Object();
+        String shortValue = "k" + "9x2";
+        String longValue = "held" + "h".repeat(12);
+
+        credentials.recordHeld(holder, List.of(shortValue, longValue));
+
+        assertEquals(Set.of(shortValue, longValue), credentials.heldBy(holder));
+        assertEquals("echo " + shortValue + " " + longValue, credentials.scrub("echo " + shortValue + " " + longValue));
+    }
+
+    @Test
     @DisplayName("only customHeaders and customQueryParams have their entries captured one by one")
     void onlyMapParametersCaptureEachValue() throws Exception {
         // A vaulted JSON object in some other parameter: its fields are not sent one

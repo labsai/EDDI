@@ -270,11 +270,12 @@ public class ChatModelRegistry {
 
     /**
      * Resolves the vault references of {@code params} and puts the plaintext of
-     * each into {@code captured}, at the point of substitution — see
+     * each into {@code captured}, and the short members of a vaulted header or
+     * query map into {@code heldOnly}, at the point of substitution — see
      * {@link SecretCapture}, shared with the embedding-model and store factories.
      */
-    private Map<String, String> resolveCapturing(Map<String, String> params, List<String> captured) {
-        return SecretCapture.resolve(secretResolver, params, captured, Set.of());
+    private Map<String, String> resolveCapturing(Map<String, String> params, List<String> captured, List<String> heldOnly) {
+        return SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of());
     }
     /**
      * Remembers the plaintexts just handed to a client, so the task-error and
@@ -293,15 +294,21 @@ public class ChatModelRegistry {
      * the fallback summary and the lifecycle error output, each handed that
      * failure, remove them — also after this model was evicted or its reference
      * rotated, and without depending on when the model is collected.
+     * {@code heldOnly} — short members of a vaulted header or query map — is pinned
+     * and recorded against the model too, but never process-wide, so it withholds
+     * this model's failures and no other agent's.
      */
-    private void recordCredentials(Object model, List<String> captured) {
+    private void recordCredentials(Object model, List<String> captured, List<String> heldOnly) {
         if (resolvedCredentials != null) {
             resolvedCredentials.record(model, captured);
+            resolvedCredentials.recordHeld(model, heldOnly);
         }
+        List<String> held = new ArrayList<>(captured);
+        held.addAll(heldOnly);
         if (model instanceof ObservableChatModel observable) {
-            observable.pinFailuresTo(resolvedCredentials, captured);
+            observable.pinFailuresTo(resolvedCredentials, held);
         } else if (model instanceof ObservableStreamingChatModel observable) {
-            observable.pinFailuresTo(resolvedCredentials, captured);
+            observable.pinFailuresTo(resolvedCredentials, held);
         }
     }
 
@@ -414,14 +421,16 @@ public class ChatModelRegistry {
         requireReferencesInCredentialKeys(type, modelBuilder, resolvedParams);
         requireSecretsAllowedAt(type, modelBuilder, resolvedParams);
         List<String> captured = new ArrayList<>();
-        resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured), "LLM provider '" + type + "'");
+        List<String> heldOnly = new ArrayList<>();
+        resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured, heldOnly),
+                "LLM provider '" + type + "'");
         recordCredentials(captured);
         resolvedParams = adaptToModel(type, resolvedParams);
         modelBuilder.warnAboutUnrecognisedParameters(type, resolvedParams);
         var rawModel = modelBuilder.build(resolvedParams);
         var model = ObservableChatModel.wrap(rawModel, type, timeoutMs, logReq, logResp, telemetryListener,
                 telemetryProvider(type, resolvedParams));
-        recordCredentials(model, captured);
+        recordCredentials(model, captured, heldOnly);
         publishIfCurrent(modelCache, cacheKey, model, generationAtBuildStart);
 
         return model;
@@ -474,14 +483,16 @@ public class ChatModelRegistry {
             requireReferencesInCredentialKeys(type, modelBuilder, resolvedParams);
             requireSecretsAllowedAt(type, modelBuilder, resolvedParams);
             List<String> captured = new ArrayList<>();
-            resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured), "LLM provider '" + type + "'");
+            List<String> heldOnly = new ArrayList<>();
+            resolvedParams = SecretResolver.requireResolved(resolveCapturing(resolvedParams, captured, heldOnly),
+                    "LLM provider '" + type + "'");
             recordCredentials(captured);
             resolvedParams = adaptToModel(type, resolvedParams);
             modelBuilder.warnAboutUnrecognisedParameters(type, resolvedParams);
             var rawModel = modelBuilder.buildStreaming(resolvedParams);
             var model = ObservableStreamingChatModel.wrap(rawModel, type, logReq, logResp, telemetryListener,
                     telemetryProvider(type, resolvedParams));
-            recordCredentials(model, captured);
+            recordCredentials(model, captured, heldOnly);
             publishIfCurrent(streamingModelCache, cacheKey, model, generationAtBuildStart);
             return model;
         } catch (UnsupportedOperationException e) {

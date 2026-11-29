@@ -252,7 +252,8 @@ public class EmbeddingModelFactory {
         // Each secret captured as substituted (SecretCapture), so a failure echoing it
         // after a rotation is still scrubbed of exactly what this client holds.
         List<String> captured = new ArrayList<>();
-        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, Set.of()),
+        List<String> heldOnly = new ArrayList<>();
+        params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, params, captured, heldOnly, Set.of()),
                 "embedding model '" + provider + "'");
         Set<String> unrecognised = EmbeddingParameters.unrecognised(provider, params);
         if (!unrecognised.isEmpty()) {
@@ -283,11 +284,15 @@ public class EmbeddingModelFactory {
         // What the client holds, for a caller that holds it to pin to its failure
         // (ResolvedCredentials#heldBy): a failure after a rotation echoes this value.
         // Recorded against the object callers receive — a Gemini or Cohere model comes
-        // back wrapped — and against the provider model inside it.
+        // back wrapped — and against the provider model inside it. heldOnly (short
+        // members of a vaulted header map) is held by this client only, never recorded
+        // process-wide.
         if (resolvedCredentials != null) {
             resolvedCredentials.record(model, captured);
+            resolvedCredentials.recordHeld(model, heldOnly);
             if (returned != model) {
                 resolvedCredentials.record(returned, captured);
+                resolvedCredentials.recordHeld(returned, heldOnly);
             }
         }
         return returned;

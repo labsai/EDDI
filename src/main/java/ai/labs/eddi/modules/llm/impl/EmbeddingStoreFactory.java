@@ -701,19 +701,23 @@ public class EmbeddingStoreFactory {
                 KnowledgeBaseStorage.usesIdNamespace(config) ? KnowledgeBaseStorage.NAMESPACE_ID : KnowledgeBaseStorage.NAMESPACE_NAME);
 
         List<String> captured = new ArrayList<>();
+        List<String> heldOnly = new ArrayList<>();
         EmbeddingStore<TextSegment> store = switch (storeType) {
-            case "pgvector" -> buildPgVector(config, ragConfigId, captured);
-            case "mongodb-atlas" -> buildMongoDbAtlas(config, ragConfigId, captured);
-            case "elasticsearch" -> buildElasticsearch(config, ragConfigId, captured);
-            case "qdrant" -> buildQdrant(config, ragConfigId, captured);
-            case "chroma" -> buildChroma(config, ragConfigId, captured);
+            case "pgvector" -> buildPgVector(config, ragConfigId, captured, heldOnly);
+            case "mongodb-atlas" -> buildMongoDbAtlas(config, ragConfigId, captured, heldOnly);
+            case "elasticsearch" -> buildElasticsearch(config, ragConfigId, captured, heldOnly);
+            case "qdrant" -> buildQdrant(config, ragConfigId, captured, heldOnly);
+            case "chroma" -> buildChroma(config, ragConfigId, captured, heldOnly);
             default -> throw new IllegalArgumentException(
                     "Unsupported store type: " + storeType + ". Supported: in-memory, pgvector, mongodb-atlas, elasticsearch, qdrant, chroma");
         };
         // What the client holds, for a caller that holds it to pin to its failure
         // (ResolvedCredentials#heldBy): a failure after a rotation echoes this value.
+        // heldOnly (short members of a vaulted header map) is held by this client only,
+        // never recorded process-wide.
         if (resolvedCredentials != null) {
             resolvedCredentials.record(store, captured);
+            resolvedCredentials.recordHeld(store, heldOnly);
         }
         return store;
     }
@@ -745,8 +749,8 @@ public class EmbeddingStoreFactory {
      * Connections come from a pool shared per server and login
      * ({@link PgVectorConnectionPools}).
      */
-    private EmbeddingStore<TextSegment> buildPgVector(RagConfiguration config, String ragConfigId, List<String> captured) {
-        Map<String, String> params = resolveParams(config, captured);
+    private EmbeddingStore<TextSegment> buildPgVector(RagConfiguration config, String ragConfigId, List<String> captured, List<String> heldOnly) {
+        Map<String, String> params = resolveParams(config, captured, heldOnly);
 
         String host = requirePlainHost(params.getOrDefault("host", "localhost"), "pgvector");
         int port = parseIntParam(params, "port", 5432);
@@ -816,8 +820,8 @@ public class EmbeddingStoreFactory {
      * "vector_index")</li>
      * </ul>
      */
-    private EmbeddingStore<TextSegment> buildMongoDbAtlas(RagConfiguration config, String ragConfigId, List<String> captured) {
-        Map<String, String> params = resolveParams(config, captured);
+    private EmbeddingStore<TextSegment> buildMongoDbAtlas(RagConfiguration config, String ragConfigId, List<String> captured, List<String> heldOnly) {
+        Map<String, String> params = resolveParams(config, captured, heldOnly);
 
         String connectionString = requireParam(params, "connectionString", "mongodb-atlas");
         guardConnectionStringHosts(connectionString);
@@ -861,8 +865,9 @@ public class EmbeddingStoreFactory {
      */
     @SuppressWarnings("removal") // serverUrl/apiKey/userName/password deprecated in favor of
                                  // restClient(RestClient), but usable without direct ES REST client dependency
-    private EmbeddingStore<TextSegment> buildElasticsearch(RagConfiguration config, String ragConfigId, List<String> captured) {
-        Map<String, String> params = resolveParams(config, captured);
+    private EmbeddingStore<TextSegment> buildElasticsearch(RagConfiguration config, String ragConfigId, List<String> captured,
+                                                           List<String> heldOnly) {
+        Map<String, String> params = resolveParams(config, captured, heldOnly);
 
         String serverUrl = params.getOrDefault("serverUrl", "http://localhost:9200");
         targetPolicy.validateUrl(serverUrl);
@@ -901,8 +906,8 @@ public class EmbeddingStoreFactory {
      * <li>{@code useTls} — use TLS (default: "false")</li>
      * </ul>
      */
-    private EmbeddingStore<TextSegment> buildQdrant(RagConfiguration config, String ragConfigId, List<String> captured) {
-        Map<String, String> params = resolveParams(config, captured);
+    private EmbeddingStore<TextSegment> buildQdrant(RagConfiguration config, String ragConfigId, List<String> captured, List<String> heldOnly) {
+        Map<String, String> params = resolveParams(config, captured, heldOnly);
 
         String host = requirePlainHost(params.getOrDefault("host", "localhost"), "qdrant");
         int port = parseIntParam(params, "port", 6334);
@@ -940,8 +945,8 @@ public class EmbeddingStoreFactory {
      * (default: "V2")</li>
      * </ul>
      */
-    private EmbeddingStore<TextSegment> buildChroma(RagConfiguration config, String ragConfigId, List<String> captured) {
-        Map<String, String> params = resolveParams(config, captured);
+    private EmbeddingStore<TextSegment> buildChroma(RagConfiguration config, String ragConfigId, List<String> captured, List<String> heldOnly) {
+        Map<String, String> params = resolveParams(config, captured, heldOnly);
 
         String baseUrl = params.getOrDefault("baseUrl", "http://localhost:8000");
         targetPolicy.validateUrl(baseUrl);
@@ -974,7 +979,7 @@ public class EmbeddingStoreFactory {
     /**
      * Resolves global variable and vault references in store parameters.
      */
-    private Map<String, String> resolveParams(RagConfiguration config, List<String> captured) {
+    private Map<String, String> resolveParams(RagConfiguration config, List<String> captured, List<String> heldOnly) {
         Map<String, String> rawParams = config.getStoreParameters() != null ? config.getStoreParameters() : Map.of();
         Map<String, String> resolved = globalVariableResolver.resolveAll(rawParams);
         ConnectionParameterGuard.rejectConnectionReferences(resolved);
@@ -988,7 +993,8 @@ public class EmbeddingStoreFactory {
         // Each secret captured as substituted (SecretCapture). Who authenticates is
         // not a secret: captured, a short user name would withhold every failure that
         // mentions it.
-        Map<String, String> params = SecretResolver.requireResolved(SecretCapture.resolve(secretResolver, resolved, captured, IDENTITY_PARAMETERS),
+        Map<String, String> params = SecretResolver.requireResolved(
+                SecretCapture.resolve(secretResolver, resolved, captured, heldOnly, IDENTITY_PARAMETERS),
                 usedFor);
         if (vaultHostAllowlist != null && !references.isEmpty()) {
             // After resolution, not before: a MongoDB connection string is commonly the

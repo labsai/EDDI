@@ -114,7 +114,10 @@ so the fallback stays usable.
   reference once and captures the secret it stood for, so `prefix-${vault:key}` captures the secret itself.
   A `customHeaders` or `customQueryParams` parameter whose whole value is one reference to a JSON object
   also captures each of the object's values of 8 characters or more, which the client sends one by one;
-  other parameters and shorter values are not split, since captured values are scrubbed process-wide.
+  other parameters are not split, since captured values are scrubbed process-wide. A member of 4 to 7
+  characters (a short gateway key such as `{"X-Gateway-Key":"m4P7s9"}`) is recorded against the client that
+  holds it only (`ResolvedCredentials.recordHeld`) and pinned to that client's failures, so it withholds
+  that client's provider text, like a short plain credential does, and no other agent's errors.
   Gemini's chat clients are given the default endpoint the host check vets instead of relying on
   langchain4j's identical default, and the embedding builders read the same default constants as their
   host check.
