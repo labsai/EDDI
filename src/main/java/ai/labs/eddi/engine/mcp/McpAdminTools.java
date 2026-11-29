@@ -227,6 +227,13 @@ public class McpAdminTools {
             int ver = version != null ? version : 1;
             boolean endAll = endConversations != null ? endConversations : false;
             Response response = agentAdmin.undeployAgent(env, agentId, ver, endAll, false);
+            // A refusal REST answered (a version that does not exist, say) goes back as
+            // an error payload with its code, so the caller is not told "undeployed" and
+            // the audit ledger records the refusal's status rather than 200.
+            int status = response != null ? response.getStatus() : 0;
+            if (status < 200 || status >= 300) {
+                return responseJson(jsonSerialization, response);
+            }
             return resultJson("undeployed", Map.of("agentId", agentId, "version", ver, "environment", env.name(), "endedConversations", endAll,
                     "status", response.getStatus()));
         } catch (Exception e) {

@@ -25,7 +25,7 @@ client-settable switch was added; one mechanism for all stores is being settled 
   `topP`, `topK`, `maxTokens`, `maxOutputTokens`, `maxCompletionTokens`, `maxNewTokens`, `seed`, `stopSequences`,
   `frequencyPenalty`, `presencePenalty`, `responseFormat`, `jsonMode`, `timeout`, `logRequests`, `logResponses`,
   `logRequestsAndResponses`, the model name (`model`, `modelName`, `modelId`) and the task's own `systemMessage`, `prompt`,
-  `addToOutput`, `convertToObject`, `logSizeLimit`, `includeFirstAgentMessage`. Everything else — every credential and
+  `addToOutput`, `convertToObject`, `responseSchema`, `logSizeLimit`, `includeFirstAgentMessage`. Everything else — every credential and
   endpoint, `customHeaders`, every account/region/project/deployment/organisation key (Azure `deploymentName` and
   `apiVersion`, Vertex `project`/`location`, Bedrock `guardrailId`, Gemini `cachedContentName`, …), end-user ids (`user`,
   `safetyIdentifier`) and vendor-specific options (`thinkingBudget`, `reasoningEffort`, `customParameters`,
@@ -156,3 +156,33 @@ Checked the fix round against the review item by item and corrected what was lef
 **Left open:** the API-agent re-sync stays strict (above); `SpendControlChangeService`'s own `spendcontrol` entries still
 cover successes only (the admin-action entry now covers refusals); `OpenApiSpecFetcher` wraps an I/O exception's text in
 the caller-facing `create_api_agent` refusal (an admin-only tool; the URL is the caller's own).
+
+### Review round on 70fdc0830b
+
+- **`undeploy_agent` refusals.** A non-2xx answer from REST (a version that does not exist, a 403, a 409) is now an
+  error payload with its code, so the caller is no longer told `undeployed` and the admin-action entry carries the
+  refusal's status instead of 200.
+- **Cascade best answer.** An earlier usable answer scored 0.0 (judge unavailable, which now escalates instead of
+  falling back to the heuristic) beats an unusable last step, and displaces an earlier unusable reply of the same rank.
+  Usability is tracked beside the best candidate; it was inferred from `confidence > 0.0`.
+- **Catalog floor on cache prices.** With `eddi.llm.pricing.catalog-floor=true`, a configured cache price is floored at
+  what the catalog bills cached tokens at: its cache price, or its input price when it sets none. The long-context
+  tier is floored the same way. A configured cache price of 0 had stayed 0 against a catalog with no cache price.
+- **`responseSchema` crosses providers.** A cascade step of another provider type inherits the task's `responseSchema`
+  (it is on `MAY_CROSS` with `convertToObject`), so its step-level schema check, re-ask and native enforcement run.
+- **Schedule fire errors.** `fireErrorForCaller` also reduces a bare `Exception:`/`Error:`/`Throwable:` and an
+  anonymous class's empty name to the type. A thrown failure whose class name has none of those suffixes still keeps
+  its text (deferred: closing it needs the fire log to mark thrown failures, not a name pattern).
+- **openai-compatible deploy check.** A cascade step under a task type that still holds a template (`${vars:provider}`)
+  is checked as a step of the task's own provider, with the task's endpoint underneath. Compared raw, it had been refused
+  for a `baseUrl` it inherits at run time. Its flags are still judged at deploy; a step that resolves to another
+  provider without its own `baseUrl` fails when its model is built.
+
+**Files:** [`McpAdminTools.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpAdminTools.java),
+[`CascadingModelExecutor.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/CascadingModelExecutor.java),
+[`BucketPrices.java`](../../src/main/java/ai/labs/eddi/modules/llm/pricing/BucketPrices.java),
+[`ModelPriceResolver.java`](../../src/main/java/ai/labs/eddi/modules/llm/pricing/ModelPriceResolver.java),
+[`CascadeCredentialPolicy.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/CascadeCredentialPolicy.java),
+[`McpToolUtils.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpToolUtils.java),
+[`OpenAiCompatibleConfigValidator.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/OpenAiCompatibleConfigValidator.java),
+[`model-pricing.md`](../model-pricing.md), [`model-cascade.md`](../model-cascade.md)

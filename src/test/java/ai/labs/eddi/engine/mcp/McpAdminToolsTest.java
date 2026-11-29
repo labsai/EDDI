@@ -167,6 +167,21 @@ class McpAdminToolsTest {
         verify(agentAdmin).undeployAgent(Environment.production, AGENT_ID, 1, true, false);
     }
 
+    @ParameterizedTest
+    @CsvSource({"400,BAD_REQUEST", "403,FORBIDDEN", "409,CONFLICT"})
+    void undeployAgent_refusalIsAnErrorPayloadTheLedgerRecordsWithItsStatus(int status, String code) {
+        when(agentAdmin.undeployAgent(Environment.production, AGENT_ID, 7, false, false))
+                .thenReturn(Response.status(status).entity("refused for this test").build());
+
+        String result = tools.undeployAgent(AGENT_ID, 7, "production", false);
+
+        assertTrue(McpErrorResultInterceptor.isErrorPayload(result), result);
+        assertTrue(result.contains("\"errorCode\":\"" + code + "\""), result);
+        assertTrue(result.contains("refused for this test"), result);
+        assertFalse(result.contains("undeployed"), result);
+        assertEquals(status, McpAuditInterceptor.statusOf(result));
+    }
+
     // --- getDeploymentStatus ---
 
     @Test

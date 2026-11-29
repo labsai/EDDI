@@ -68,6 +68,17 @@ public record BucketPrices(Double input, Double output, Double cacheRead, Double
                 higher(cacheWrite, floor.cacheWrite));
     }
 
+    /**
+     * These prices with each unset cache price replaced by the input price: what
+     * {@link #cost} actually charges for the cache buckets. A floor must be taken
+     * from these — the raw prices leave an unset catalog cache price null, and a
+     * configured cache price of 0 then stays 0 under a catalog that bills cached
+     * input at the full input price.
+     */
+    public BucketPrices withEffectiveCachePrices() {
+        return new BucketPrices(input, output, cacheRead != null ? cacheRead : input, cacheWrite != null ? cacheWrite : input);
+    }
+
     private static Double higher(Double own, Double floor) {
         if (own == null || floor == null) {
             return own;

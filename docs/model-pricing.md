@@ -37,7 +37,8 @@ That stays allowed, but it is made visible and can be forbidden:
   catalog a floor: a configured price for a model the catalog knows is raised to the
   catalog's (a higher configured price stays; a model the catalog does not know
   keeps what the config says). The base, cache and long-context prices are all
-  floored; a local or self-hosted provider (`ollama`, `jlama`, `openai-compatible`)
+  floored, a cache price against what the catalog bills cached tokens at (its
+  input price when the catalog sets no cache price); a local or self-hosted provider (`ollama`, `jlama`, `openai-compatible`)
   is never floored, so a free model stays free. Default `false`, today's behaviour.
 - A **partial** zero (`inputPricePer1M: 0, outputPricePer1M: 10`) hides half of the
   spend and is warned about and counted like a full one.

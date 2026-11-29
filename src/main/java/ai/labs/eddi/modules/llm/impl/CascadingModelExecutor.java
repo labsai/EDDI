@@ -451,6 +451,10 @@ class CascadingModelExecutor {
         List<Map<String, Object>> trace = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         CascadeResult bestSoFar = null;
+        // Whether bestSoFar passed its step's retry policy. Tracked apart from its
+        // confidence: a usable answer whose judge was unavailable ranks at 0.0, the
+        // same as an unusable reply, and must still win over one.
+        boolean bestSoFarUsable = false;
 
         Long maxTotalDurationMs = cascade.getMaxTotalDurationMs();
         Double maxCostPerRun = cascade.getMaxCostPerRun();
@@ -768,9 +772,11 @@ class CascadingModelExecutor {
                 }
                 settleTicket(ticket, stepTimedOut, unusable, stepResult.response, convertToObject, mergedParams, task);
 
-                if (!stepTimedOut && (bestSoFar == null || rankedConfidence > bestSoFar.confidence())) {
+                boolean stepUsable = unusable == null;
+                if (!stepTimedOut && (bestSoFar == null || rankedConfidence > bestSoFar.confidence() || (stepUsable && !bestSoFarUsable))) {
                     bestSoFar = new CascadeResult(stepResult.response, rankedConfidence, i, modelType, modelName, stepResult.tokenUsage, 0.0,
                             0.0, trace, stepResult.agentResult, stepResult.streamedLive, stepResult.responseMetadata);
+                    bestSoFarUsable = stepUsable;
                 }
 
                 if (unusable != null && !stepTimedOut) {
@@ -790,7 +796,7 @@ class CascadingModelExecutor {
                         continue;
                     }
                     // Last step unusable: an earlier step's usable answer beats it.
-                    if (bestSoFar != null && bestSoFar.stepUsed() != i && bestSoFar.confidence() > 0.0) {
+                    if (bestSoFar != null && bestSoFar.stepUsed() != i && bestSoFarUsable) {
                         stepTrace.put("status", "superseded_by_best");
                         trace.add(stepTrace);
                         for (Map<String, Object> entry : trace) {

@@ -45,12 +45,23 @@ final class OpenAiCompatibleConfigValidator {
             if (cascade == null) {
                 continue;
             }
+            // A task type still holding a template is only known at run time, where the
+            // cascade resolves it before deciding whether a step inherits the task's
+            // endpoint. Compared raw here, ${vars:provider} = openai-compatible would
+            // count as another provider and its step be refused for a baseUrl it does
+            // inherit. So such a step is checked as if it were of the task's provider:
+            // its flags are still judged, and a step that turns out to be of another
+            // provider without its own baseUrl fails when its model is built.
+            boolean taskTypeKnown = !isTemplate(task.getType());
             if (cascade.getSteps() != null) {
                 int index = 0;
                 for (CascadeStep step : cascade.getSteps()) {
                     if (step != null && OpenAiCompatibleEndpoint.isType(step.getType())) {
                         collect("LLM task '" + taskId + "' cascade step " + index,
-                                CascadingModelExecutor.mergeParams(task.getParameters(), step.getParameters(), task.getType(), step.getType()),
+                                taskTypeKnown
+                                        ? CascadingModelExecutor.mergeParams(task.getParameters(), step.getParameters(), task.getType(),
+                                                step.getType())
+                                        : CascadingModelExecutor.mergeParams(task.getParameters(), step.getParameters()),
                                 problems);
                     }
                     index++;
@@ -64,6 +75,10 @@ final class OpenAiCompatibleConfigValidator {
         if (!problems.isEmpty()) {
             throw new WorkflowConfigurationException(String.join("; ", problems));
         }
+    }
+
+    private static boolean isTemplate(String type) {
+        return type != null && type.indexOf('{') >= 0;
     }
 
     private static void collect(String where, Map<String, String> parameters, List<String> problems) {

@@ -135,4 +135,35 @@ class OpenAiCompatibleConfigValidatorTest {
         String judgeMessage = failure(new LlmConfiguration(List.of(task)));
         assertTrue(judgeMessage.contains("cascade judge") && judgeMessage.contains("'baseUrl'"), judgeMessage);
     }
+
+    @Test
+    @DisplayName("a task type still holding a template: its openai-compatible step is checked as one of the task's provider, not refused for the baseUrl it inherits")
+    void templatedTaskTypeDefersTheSteps() {
+        // ${vars:provider} may resolve to openai-compatible, and then the step inherits
+        // the task's baseUrl; compared raw it would look like another provider.
+        var step = new CascadeStep();
+        step.setType("openai-compatible");
+        step.setParameters(Map.of("modelName", "step-model"));
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setSteps(List.of(step));
+        var task = task("${vars:provider}", new HashMap<>(Map.of("baseUrl", "http://vllm:8000/v1", "modelName", "task-model")));
+        task.setModelCascade(cascade);
+
+        assertDoesNotThrow(() -> OpenAiCompatibleConfigValidator.validate(new LlmConfiguration(List.of(task))));
+
+        // the step's own literal flags are still judged at deploy
+        step.setParameters(Map.of("modelName", "step-model", "vision", "maybe"));
+        String flagMessage = failure(new LlmConfiguration(List.of(task)));
+        assertTrue(flagMessage.contains("cascade step 0") && flagMessage.contains("'vision'"), flagMessage);
+        step.setParameters(Map.of("modelName", "step-model"));
+
+        // the judge has no task parameters underneath, so it is still checked
+        var judge = new JudgeModelConfig();
+        judge.setType("openai-compatible");
+        judge.setParameters(Map.of("modelName", "judge"));
+        cascade.setJudgeModel(judge);
+        String judgeMessage = failure(new LlmConfiguration(List.of(task)));
+        assertTrue(judgeMessage.contains("cascade judge") && judgeMessage.contains("'baseUrl'"), judgeMessage);
+    }
 }

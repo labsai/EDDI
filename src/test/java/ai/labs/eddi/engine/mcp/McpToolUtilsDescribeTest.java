@@ -103,6 +103,15 @@ class McpToolUtilsDescribeTest {
     void fireErrorKeepsTheTypeNotTheText() {
         assertEquals("MongoTimeoutException (details in the server log)",
                 McpToolUtils.fireErrorForCaller("MongoTimeoutException: Timed out connecting to db-7.internal:27017"));
+        // a bare java.lang.Exception / Error / Throwable, and an anonymous class (empty
+        // simple name), are thrown failures too
+        assertEquals("Exception (details in the server log)",
+                McpToolUtils.fireErrorForCaller("Exception: Timed out connecting to db-7.internal:27017"));
+        assertEquals("Error (details in the server log)", McpToolUtils.fireErrorForCaller("Error: /var/lib/eddi/x"));
+        assertEquals("Throwable (details in the server log)", McpToolUtils.fireErrorForCaller("Throwable: /var/lib/eddi/x"));
+        assertEquals("Exception (details in the server log)", McpToolUtils.fireErrorForCaller(": db-7.internal:27017 refused"));
+        assertEquals("Interrupted: the fire exceeded eddi.schedule.fire-timeout (PT5M) and was cancelled",
+                McpToolUtils.fireErrorForCaller("Interrupted: the fire exceeded eddi.schedule.fire-timeout (PT5M) and was cancelled"));
         assertEquals("Conversation ended in state ERROR", McpToolUtils.fireErrorForCaller("Conversation ended in state ERROR"));
         assertEquals("Turn skipped without consuming the input — conversation was in state ENDED",
                 McpToolUtils.fireErrorForCaller("Turn skipped without consuming the input — conversation was in state ENDED"));

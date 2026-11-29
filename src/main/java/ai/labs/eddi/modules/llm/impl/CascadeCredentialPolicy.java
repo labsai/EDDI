@@ -47,7 +47,10 @@ public final class CascadeCredentialPolicy {
             // credential
             "model", "modelname", "modelid",
             // the task's own settings, which travel in the same map
-            "systemmessage", "prompt", "addtooutput", "converttoobject", "logsizelimit", "includefirstagentmessage");
+            "systemmessage", "prompt", "addtooutput", "converttoobject", "logsizelimit", "includefirstagentmessage",
+            // the reply's JSON schema: a step of another provider is held to the same
+            // shape (its own schema check, re-ask and native enforcement)
+            "responseschema");
 
     /** The keys that are a credential in their own right (not an endpoint). */
     private static final Set<String> SECRET_KEYS = Set.of("apikey", "accesstoken", "authtoken", "nonazureapikey");

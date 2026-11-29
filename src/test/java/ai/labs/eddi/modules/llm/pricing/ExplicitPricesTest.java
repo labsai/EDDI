@@ -5,11 +5,13 @@
 package ai.labs.eddi.modules.llm.pricing;
 
 import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
+import ai.labs.eddi.engine.pricing.model.LongContextTier;
 import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.model.ModelPricing;
 import dev.langchain4j.model.output.TokenUsage;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -157,6 +159,46 @@ class ExplicitPricesTest {
         ExplicitPrices.setCatalogFloor(true);
         var spend = ModelPriceResolver.price(PriceOverride.of(0.0, 0.0), usage("ollama", "llama3", local), local);
         assertEquals(0.0, spend.usd(), 1e-12);
+    }
+
+    @Test
+    @DisplayName("the floor holds a configured cache price of 0 to what the catalog bills cached input at: its input price when it sets no cache price")
+    void catalogFloorRaisesAZeroCachePriceToTheCatalogsEffectiveOne() {
+        ExplicitPrices.setCatalogFloor(true);
+        var zeroCache = new PriceOverride(2.5, 10.0, new ModelPricing(0.0, 0.0, null));
+
+        PricedSpend cachedRead = ModelPriceResolver.price(zeroCache,
+                Map.of("inputTokens", 1_000_000L, "outputTokens", 0L, MeteredTokenUsage.CACHE_READ_TOKENS, 1_000_000L,
+                        MeteredTokenUsage.PRICING_MODEL, "openai/gpt-4o"),
+                CATALOG);
+        PricedSpend cachedWrite = ModelPriceResolver.price(zeroCache,
+                Map.of("inputTokens", 1_000_000L, "outputTokens", 0L, MeteredTokenUsage.CACHE_WRITE_TOKENS, 1_000_000L,
+                        MeteredTokenUsage.PRICING_MODEL, "openai/gpt-4o"),
+                CATALOG);
+
+        // the catalog alone would charge 1M cached tokens at gpt-4o's input price
+        assertEquals(2.5, cachedRead.usd(), 1e-9);
+        assertEquals(2.5, cachedWrite.usd(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("the long-context floor holds an inherited cache price of 0 to the catalog tier's effective cache price")
+    void catalogFloorRaisesAnInheritedZeroCachePriceInTheLongContextTier() {
+        var tiered = PriceCatalogSnapshot.of(new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null,
+                List.of(new ModelPriceEntry("openai", "gpt-4o*", 2.5, 10.0, null, null, new LongContextTier(200_000L, 5.0, 20.0, null, null), null,
+                        null, null))),
+                UnpricedPolicy.ALLOW);
+        ExplicitPrices.setCatalogFloor(true);
+
+        PricedSpend spend = ModelPriceResolver.price(new PriceOverride(2.5, 10.0, new ModelPricing(0.0, null, null)),
+                Map.of("inputTokens", 1_000_000L, "outputTokens", 0L, MeteredTokenUsage.CACHE_READ_TOKENS, 1_000_000L,
+                        MeteredTokenUsage.LC_INPUT_TOKENS, 1_000_000L, MeteredTokenUsage.LC_CACHE_READ_TOKENS, 1_000_000L,
+                        MeteredTokenUsage.PRICING_MODEL, "openai/gpt-4o"),
+                tiered);
+
+        // every cached token is in the tier; the catalog tier has no cache price, so
+        // it bills them at the tier's input price
+        assertEquals(5.0, spend.usd(), 1e-9);
     }
 
     @Test

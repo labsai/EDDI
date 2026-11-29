@@ -590,9 +590,15 @@ final class McpToolUtils {
             return null;
         }
         int colon = errorMessage.indexOf(": ");
+        if (colon == 0) {
+            // An anonymous exception class has an empty simple name.
+            return "Exception (details in the server log)";
+        }
         if (colon > 0) {
             String head = errorMessage.substring(0, colon);
-            if (head.matches("[A-Z][A-Za-z0-9_$]*(Exception|Error|Throwable)")) {
+            // The prefix is optional: a bare "Exception: …" (new Exception(...)) is a
+            // thrown failure like any other.
+            if (head.matches("(?:[A-Z][A-Za-z0-9_$]*)?(?:Exception|Error|Throwable)")) {
                 return head + " (details in the server log)";
             }
         }

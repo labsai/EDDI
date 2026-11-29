@@ -566,6 +566,18 @@ class CascadingModelExecutorTest {
         }
 
         @Test
+        @DisplayName("a step of another provider is held to the task's responseSchema and convertToObject")
+        void crossProviderInheritsTheReplyShape() {
+            var base = Map.of("responseSchema", "{\"type\":\"object\"}", "convertToObject", "true", "apiKey", "sk-openai");
+
+            var merged = CascadingModelExecutor.mergeParams(base, Map.of(), "openai", "anthropic");
+
+            assertEquals("{\"type\":\"object\"}", merged.get("responseSchema"));
+            assertEquals("true", merged.get("convertToObject"));
+            assertNull(merged.get("apiKey"));
+        }
+
+        @Test
         @DisplayName("the step's own credentials survive a provider change")
         void crossProviderKeepsStepCredentials() {
             var result = CascadingModelExecutor.mergeParams(Map.of("apiKey", "sk-openai"), Map.of("apiKey", "sk-anthropic"), "openai", "anthropic");
