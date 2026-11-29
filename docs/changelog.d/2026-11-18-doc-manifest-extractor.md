@@ -27,7 +27,7 @@ The first step towards handing a chapter of a PDF to a model instead of the whol
 
 ### Review follow-up (same branch, 2026-11-28)
 
-- `UnitBudgetFitter` refuses a section that ends past its range before the cursor moves (an end of `Integer.MAX_VALUE` wrapped it round to a later start) and a section tree nested deeper than `MAX_SECTION_DEPTH` (64), before any recursive walk; the tiny-merge step does not push pages into a text-free boundary part from either side; a cut section's parts are titled after the count cap, by the number of parts left.
+- `UnitBudgetFitter` refuses a section that ends past its range before the cursor moves (an end of `Integer.MAX_VALUE` wrapped it round to a later start) and a section tree nested deeper than `MAX_SECTION_DEPTH` (64), before any recursive walk; the tiny-merge step does not push pages into a text-free boundary part from either side, nor absorb a tiny section that holds a text-free part anywhere inside it (absorbing discards its parts, so that part would lose its own unit); a cut section's parts are titled after the count cap, by the number of parts left.
 - `PdfStructureExtractor` measures the first `maxParts` pages in one page-tree pass (`BoundedTextStripper.measurePages`), with `\n` line separators so the estimate does not depend on the host; a page cut at its glyph allowance closes the marked-content sequences it left open, so an `/ActualText` replacement no longer leaks into the next page (in `PdfTextExtractor` too); the read checks the deadline once more before it returns; the `/Dests` name tree charges every `/Kids` entry, name pair and legacy key as it is examined, walking `/Kids` by a cursor instead of queuing a wide node whole.
 
 ```decision-log

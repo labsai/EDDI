@@ -275,11 +275,12 @@ public final class UnitBudgetFitter {
                     continue;
                 }
                 if (carried != null) {
-                    if (firstPartsHaveText(node)) {
+                    if (firstPartsHaveText(node) && allPartsHaveText(carried)) {
                         node.absorbFromBefore(carried);
                     } else {
-                        // The part that would take the pages has no text: it is kept as it
-                        // is, and so is the tiny unit.
+                        // The part that would take the pages has no text, or the tiny unit
+                        // holds a part with no text that absorbing it would fold away: both
+                        // are kept as they are.
                         kept.add(carried);
                     }
                     carried = null;
@@ -291,7 +292,7 @@ public final class UnitBudgetFitter {
                 }
             }
             if (carried != null) {
-                if (kept.isEmpty() || !lastPartsHaveText(kept.getLast())) {
+                if (kept.isEmpty() || !lastPartsHaveText(kept.getLast()) || !allPartsHaveText(carried)) {
                     kept.add(carried);
                 } else {
                     kept.getLast().absorbFromAfter(carried);
@@ -327,6 +328,23 @@ public final class UnitBudgetFitter {
         private boolean lastPartsHaveText(Node node) {
             for (Node n = node; n != null; n = n.isLeaf() ? null : n.children.getLast()) {
                 if (tokens(n) == 0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Whether every leaf under the node has text. A carried unit is absorbed whole,
+         * its parts discarded, so a text-free part inside it would lose the unit of its
+         * own that the tiny-merge rule keeps for text-free sections.
+         */
+        private boolean allPartsHaveText(Node node) {
+            if (node.isLeaf()) {
+                return tokens(node) > 0;
+            }
+            for (Node child : node.children) {
+                if (!allPartsHaveText(child)) {
                     return false;
                 }
             }

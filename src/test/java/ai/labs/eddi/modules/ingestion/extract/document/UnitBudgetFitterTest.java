@@ -63,6 +63,23 @@ class UnitBudgetFitterTest {
         }
 
         @Test
+        @DisplayName("does not absorb a tiny chapter that holds a part with no text, from before or after")
+        void keepsATinyChapterWithATextFreePartApart() {
+            // The tiny chapter starts with a scanned part and is followed by text.
+            var forward = List.of(
+                    new Section("Ch", 1, 2, List.of(Section.of("Scan", 1, 1), Section.of("Text", 2, 2))),
+                    Section.of("Body", 3, 3));
+            Result result = UnitBudgetFitter.fit(forward, new int[]{0, 10, 500}, config(10_000, 100, 60));
+            assertEquals("u1:1-2 u1.1:1-1 u1.2:2-2 u2:3-3", shape(result));
+
+            // The tiny chapter is last, ends with a scanned part, and follows text.
+            var backward = List.of(Section.of("Body", 1, 1),
+                    new Section("Ch", 2, 3, List.of(Section.of("Text", 2, 2), Section.of("Scan", 3, 3))));
+            Result back = UnitBudgetFitter.fit(backward, new int[]{500, 10, 0}, config(10_000, 100, 60));
+            assertEquals("u1:1-1 u2:2-3 u2.1:2-2 u2.2:3-3", shape(back));
+        }
+
+        @Test
         @DisplayName("still merges into a part that has text")
         void mergesIntoAPartWithText() {
             var sections = List.of(Section.of("Note", 1, 1),
