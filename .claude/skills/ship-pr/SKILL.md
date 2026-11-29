@@ -500,12 +500,17 @@ to date, so two PRs that are each green can break `main` together — one rename
 other adds a caller of the old name. If `main` changed a file this PR touches or depends on
 since its last CI run (a renamed or removed symbol counts), fetch it first
 (`git fetch origin main` — a stale local `origin/main` merges an older base than the SHA step 2
-checked), merge `origin/main` into the branch and wait for CI again. To land several, first build `main` plus all of them together
-and run `./mvnw test-compile` on that combination (and the UI checks if `ui/` is involved).
+checked), merge `origin/main` into the branch, push the merge commit (it needs approval like
+any push; a local merge starts no CI) and wait for the CI run on that new head. To land
+several, first build `main` plus all of them together and run `./mvnw test-compile` on that
+combination (and the UI checks if `ui/` is involved).
 
 **4. Merge one.** When `main` has a merge queue, only through it:
 `gh pr merge <n> --squash --auto` adds the PR to the queue. Without one, `gh pr merge <n>
---squash`, after steps 1–3. Never `--admin`. Clean any AI
+--squash`, after steps 1–3 — and immediately before it, re-read
+`gh api repos/labsai/EDDI/commits/main --jq .sha`: if `main` moved since step 2, go back to
+step 2. That narrows the window rather than closing it; only a queue binds the merge to the
+tested base. Never `--admin`. Clean any AI
 attribution out of the squash message.
 
 **5. Watch `main`'s `CI/CD` run for the merge commit** before starting on the next PR. If it

@@ -67,12 +67,15 @@ Drift fixed in the other agent-instruction files:
 
 - `AGENTS.md` §1: `pom.xml` is the source for Java, Quarkus, the Node the UI build downloads
   and every Maven dependency; the UIs' npm dependencies live in the workspace manifests under
-  `ui/` and `ui/package-lock.json`.
+  `ui/` and `ui/package-lock.json`. §2 rule 7 names the same npm sources, so it no longer
+  says a library absent from `pom.xml` is unused.
 - `AGENTS.md` §2 rule 4: the green-`main` prerequisite applies to every merge *other than*
   the one PR that fixes or reverts the breakage, so the documented recovery can proceed.
 - `ship-pr`: the `Changelog Discipline` note describes what the check detects instead of
   calling hand edits to `docs/changelog.md` fine; step 3 of the merge sequence fetches
-  `origin/main` before merging it into the branch.
+  `origin/main` before merging it into the branch, and pushes the merge commit (with
+  approval) before waiting for CI, since a local merge starts no run; step 4 re-reads the
+  `main` SHA right before `gh pr merge` and returns to step 2 if it moved.
 
 ### What's next
 
