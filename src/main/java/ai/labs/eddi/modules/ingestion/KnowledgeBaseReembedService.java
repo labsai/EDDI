@@ -39,6 +39,14 @@ import java.util.Optional;
  * knowledge base refillable, never empty with an ingestion state that says
  * "unchanged":
  * <ol>
+ * <li>take the knowledge base's re-embed claim
+ * ({@link VectorSpaceGuard#claimReembed}): exclusive on every node, held until
+ * the re-embed returns, and expiring so a node that dies cannot block the
+ * knowledge base for good. A second re-embed while one holds it is refused
+ * ({@link #CODE_REEMBED_IN_PROGRESS}), not queued. It is what excludes two
+ * re-embeds of a knowledge base that has no sources, and what keeps the first
+ * of two re-embeds from resetting the record while the second is still removing
+ * vectors;</li>
  * <li>refuse what cannot be done safely (another knowledge base keeps the same
  * chunks; the new settings cannot embed; the store would refuse vectors of the
  * new size — measured with one embedding call and, for a collection store, one
@@ -87,6 +95,8 @@ public class KnowledgeBaseReembedService {
     public static final String CODE_STORE_CANNOT_RESIZE = "STORE_CANNOT_CHANGE_SIZE";
     public static final String CODE_STORE_PROBE_FAILED = "STORE_PROBE_FAILED";
     public static final String CODE_TABLE_BUSY = "TABLE_BUSY";
+    /** Another re-embed of this knowledge base holds its claim, on any node. */
+    public static final String CODE_REEMBED_IN_PROGRESS = "REEMBED_IN_PROGRESS";
 
     private final IngestionPipeline pipeline;
     private final RagSourceIngestionService sources;
@@ -206,6 +216,33 @@ public class KnowledgeBaseReembedService {
         // Before anything is claimed or removed: an unresolved variable refuses the
         // whole operation.
         vectorSpaceGuard.configured(knowledgeBase);
+        // For the whole re-embed, before anything is read or touched. The source claims
+        // below cannot exclude a second re-embed of a knowledge base without sources,
+        // and the node-local maintenance flag cannot exclude one on another node.
+        Optional<String> knowledgeBaseClaim = vectorSpaceGuard.claimReembed(ragConfigId);
+        if (knowledgeBaseClaim.isEmpty()) {
+            throw new ReembedRefusedException(CODE_REEMBED_IN_PROGRESS, "This knowledge base is being re-embedded already (on this "
+                    + "or another instance). Nothing was changed. Wait for that re-embed to finish: GET /ragstore/rags/" + ragConfigId
+                    + "/vector-space answers rebuilding: false once it has. A re-embed whose instance died stops blocking this after "
+                    + VectorSpaceGuard.REEMBED_CLAIM_LEASE.toMinutes() + " minutes.", List.of());
+        }
+        try {
+            return reembedClaimed(ragConfigId, knowledgeBase, knowledgeBaseClaim.get());
+        } finally {
+            releaseKnowledgeBaseClaim(ragConfigId, knowledgeBaseClaim.get());
+        }
+    }
+
+    private void releaseKnowledgeBaseClaim(String ragConfigId, String claim) {
+        try {
+            vectorSpaceGuard.releaseReembed(ragConfigId, claim);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not release the re-embed claim of knowledge base %s; it expires after %d minutes",
+                    LogSanitizer.sanitize(ragConfigId), VectorSpaceGuard.REEMBED_CLAIM_LEASE.toMinutes());
+        }
+    }
+
+    private Result reembedClaimed(String ragConfigId, RagConfiguration knowledgeBase, String knowledgeBaseClaim) {
         List<KnowledgeBaseStorageGuard.Sharer> sharers = storageGuard == null
                 ? List.of()
                 : storageGuard.sharersOf(ragConfigId, knowledgeBase, vectorSpaceGuard::locationOf);
@@ -280,12 +317,19 @@ public class KnowledgeBaseReembedService {
             }
             boolean emptied = removal == RemovalOutcome.STORE_DROPPED || removal == RemovalOutcome.TABLE_DROPPED
                     || removal == RemovalOutcome.NO_TABLE;
+            // Only while the claim is still this re-embed's: one that outlived its lease
+            // may have been taken over, and resetting the record here would clear the
+            // mark of the re-embed that is removing vectors now. Left marked instead,
+            // for that one to reset.
+            if (!vectorSpaceGuard.holdsReembed(ragConfigId, knowledgeBaseClaim)) {
+                throw new IllegalStateException("the re-embed claim expired and another re-embed took the knowledge base over");
+            }
             // Replaces the mark with the configured space.
             vectorSpaceGuard.reset(ragConfigId, knowledgeBase, emptied || sharers.isEmpty());
         } catch (RuntimeException e) {
             boolean untouched = nothingRemoved(removing, e);
             if (marked && untouched) {
-                restoreRecord(ragConfigId, knowledgeBase, recordBefore);
+                restoreRecord(ragConfigId, knowledgeBase, recordBefore, knowledgeBaseClaim);
             }
             release(ragConfigId, claimed, claims);
             if (!untouched) {
@@ -351,8 +395,15 @@ public class KnowledgeBaseReembedService {
         return !removing || e instanceof UnsupportedOperationException || e instanceof IllegalArgumentException;
     }
 
-    private void restoreRecord(String ragConfigId, RagConfiguration knowledgeBase, String recordBefore) {
+    private void restoreRecord(String ragConfigId, RagConfiguration knowledgeBase, String recordBefore, String knowledgeBaseClaim) {
         try {
+            // A re-embed that took this one's expired claim over has marked the record
+            // itself; putting back what this one saw would clear that mark.
+            if (!vectorSpaceGuard.holdsReembed(ragConfigId, knowledgeBaseClaim)) {
+                LOGGER.warnf("The re-embed claim of knowledge base %s expired and was taken over; its rebuild mark is left to the "
+                        + "re-embed that holds it", LogSanitizer.sanitize(ragConfigId));
+                return;
+            }
             vectorSpaceGuard.unmarkRebuilding(ragConfigId, knowledgeBase, recordBefore);
         } catch (RuntimeException e) {
             // Safe as it is: the mark refuses the knowledge base until it is re-embedded.
@@ -389,9 +440,11 @@ public class KnowledgeBaseReembedService {
         List<String> same = sharers.stream().filter(sharer -> chunkKbId.equals(sharer.chunkKbId())).map(KnowledgeBaseStorageGuard.Sharer::id)
                 .toList();
         if (!same.isEmpty()) {
-            throw new ReembedRefusedException(CODE_SHARED_CHUNKS, "Knowledge base(s) " + String.join(", ", same) + " keep their chunks "
+            // The ids go in knowledgeBases only, where the REST layer keeps those the
+            // caller may see; the message is read as it is.
+            throw new ReembedRefusedException(CODE_SHARED_CHUNKS, "At least one other knowledge base keeps its chunks "
                     + "under the same tag in the same store (6.5.0 layout: same name, same table), so removing this one's vectors would "
-                    + "remove theirs, and their ingestion state would still say \"unchanged\". Nothing was changed. Give the knowledge "
+                    + "remove its chunks too, and its ingestion state would still say \"unchanged\". Nothing was changed. Give the knowledge "
                     + "bases separate tables (storeParameters.table / collectionName) and re-embed each.", same);
         }
     }

@@ -511,6 +511,22 @@ class RagIngestionServiceTest {
     }
 
     @Test
+    void aReembedThatStartsWhileTheDocumentIsEmbedded_stopsTheWrite() {
+        // The first check passes; a re-embed on another node takes its claim while
+        // the provider is answering, and the check right before the write sees it.
+        wireRealStore(embeddingStore);
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        doNothing().doThrow(new VectorSpaceMismatchException("being re-embedded")).when(guard).requireNoReembedInFlight(anyString(), any());
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertEquals("failed: being re-embedded", awaitFinished(id));
+        verify(guard, times(2)).requireNoReembedInFlight(eq(KB), any());
+        verify(embeddingStore, never()).addAll(anyList(), anyList());
+    }
+
+    @Test
     void theFirstEmbeddingIsCheckedAgainstTheStoreBeforeAnythingIsWritten() {
         wireRealStore(embeddingStore);
         VectorSpaceGuard guard = mock(VectorSpaceGuard.class);

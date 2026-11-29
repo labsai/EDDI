@@ -247,6 +247,7 @@ public class RagIngestionService {
             // the old ones.
             if (vectorSpaceGuard != null) {
                 vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
+                vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
             }
             // 3. Embed + Store
             // DOCUMENT: these vectors are being stored. An asymmetric model embeds a
@@ -316,6 +317,12 @@ public class RagIngestionService {
                 // while this document was being embedded — on any node, so the record is
                 // read from the store, not from this node's cache.
                 vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
+                // And the re-embed claim, which a re-embed takes before it probes the
+                // model, scans the other knowledge bases and marks the record: a re-embed
+                // that has started but not marked yet is seen here too. What is left is a
+                // re-embed that takes its claim after this read and has removed vectors
+                // before the write below lands (see docs/rag.md, "In a cluster").
+                vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
             }
             if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
                 vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), true);

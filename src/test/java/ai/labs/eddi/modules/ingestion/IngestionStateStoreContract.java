@@ -537,6 +537,26 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a claim past its deadline is taken over, and its holder's late release leaves the new claim held")
+    default void expiredClaimIsTakenOverAndItsLateReleaseIsFenced() {
+        // What a knowledge base's re-embed claim relies on (VectorSpaceGuard
+        // claimReembed / releaseReembed): exclusive while its lease runs, taken over
+        // once it has passed, and a holder that wakes up after the takeover cannot
+        // release the claim of the re-embed that took over.
+        String key = "vector-space:reembed:kb-1";
+        String stalled = store().startRun(key, Instant.now().minusSeconds(1)).orElseThrow();
+        assertTrue(store().startRun(key, Instant.now().plusSeconds(1800)).isEmpty(), "exclusive until reaped");
+
+        assertEquals(1, store().reapStaleRuns(key, Instant.now().minusSeconds(1800)));
+        String takenOver = store().startRun(key, Instant.now().plusSeconds(1800)).orElseThrow();
+        closeRun(stalled, key, IngestionRun.Status.MAINTENANCE);
+
+        assertEquals(takenOver, store().activeRun(key).orElseThrow().runId());
+        assertTrue(store().startRun(key, Instant.now().plusSeconds(1800)).isEmpty());
+        assertTrue(store().activeRun(SOURCE).isEmpty(), "a source's slot is not the knowledge base's");
+    }
+
+    @Test
     @DisplayName("a healthy run is not reaped")
     default void healthyRunSurvivesReaping() {
         openRun(SOURCE);

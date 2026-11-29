@@ -419,13 +419,22 @@ under **In a cluster** below.
 configured space and whether they match. `POST /ragstore/rags/{id}/reembed?version=N` (EDIT) then:
 
 0. refuses, with `409` and nothing changed, what cannot be done safely:
+   - another re-embed of this knowledge base is in flight, on this or another node (`REEMBED_IN_PROGRESS`).
+     Every re-embed first takes the knowledge base's **re-embed claim** in the shared state store and holds it
+     until it answers; a second one is refused, not queued. The claim expires after 30 minutes, so a node
+     that dies holding it blocks re-embedding for at most that long. It is what excludes two re-embeds of a
+     knowledge base without sources (which has no source to claim), and what stops the first of two
+     re-embeds from clearing the "rebuilding" mark while the second is still removing vectors. A re-embed
+     still working when its claim has expired and been taken over does not reset the record: it answers
+     `503` `REEMBED_INCOMPLETE` and leaves the mark to the re-embed that holds the claim;
    - the version asked for is not the latest (`NOT_LATEST_VERSION`, because agents use the latest and the
      record would describe the wrong model);
    - an embedding setting or a store parameter names a variable that cannot be resolved now
      (`EMBEDDING_SETTINGS_UNRESOLVED`, retryable);
    - another knowledge base keeps its chunks under the same tag in the same store (`SHARED_CHUNKS`, the
      6.5.0 name layout: same name, same table — deleting by the tag would take its chunks too; give them
-     separate tables and re-embed each);
+     separate tables and re-embed each). The message names no knowledge base; `knowledgeBases` lists those
+     the caller may view;
    - the **embedding probe** fails (`EMBEDDING_PROBE_FAILED`): one embedding call is made with the new
      settings before anything is touched. It proves the credentials and the model work — a re-embed that
      cannot embed must not delete — and measures the size the new vectors will have, which every check
@@ -491,13 +500,14 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | Status and `code` | When | What is left |
 | --- | --- | --- |
 | `202` | Vectors removed, runs started. Body below | Record = the configured space; runs filling it |
+| `409` `REEMBED_IN_PROGRESS` | Another re-embed of this knowledge base holds its claim, on any node (expires after 30 minutes) | Unchanged |
 | `409` `NOT_LATEST_VERSION` | `version` is not the latest. `latestVersion` says which is | Unchanged |
 | `409` `EMBEDDING_SETTINGS_UNRESOLVED` | An embedding setting or a store parameter names a variable that cannot be resolved now; retry | Unchanged |
-| `409` `SHARED_CHUNKS` | Another knowledge base keeps its chunks under the same tag in the same store (6.5.0 name layout). `knowledgeBases` lists them | Unchanged |
+| `409` `SHARED_CHUNKS` | Another knowledge base keeps its chunks under the same tag in the same store (6.5.0 name layout). `knowledgeBases` lists those the caller may view | Unchanged |
 | `409` `EMBEDDING_PROBE_FAILED` | The embedding call with the new settings failed. The error says why (credentials, model, rate limit) | Unchanged |
 | `409` `NOT_A_PGVECTOR_TABLE` | `storeParameters.table` names a table that is not an EDDI pgvector table | Unchanged |
 | `409` `DIMENSION_SETTING_MISMATCH` | pgvector: `storeParameters.dimension` is not the size the new model returns | Unchanged |
-| `409` `SHARED_TABLE_SIZE` | The vector size would change in a table or collection other knowledge bases keep vectors in. `knowledgeBases` lists them where known | Unchanged (when found under the lock, the content hashes are already forgotten) |
+| `409` `SHARED_TABLE_SIZE` | The vector size would change in a table or collection other knowledge bases keep vectors in. `knowledgeBases` lists those the caller may view, where known | Unchanged (when found under the lock, the content hashes are already forgotten) |
 | `409` `STORE_CANNOT_CHANGE_SIZE` | A collection with a recorded size of another size, used by this knowledge base alone; the error says what to do | Unchanged |
 | `409` `STORE_PROBE_FAILED` | The collection rejected a search with a vector of the new size, does not exist, or could not be reached | Unchanged |
 | `409` `TABLE_BUSY` | pgvector, size change: the table stayed in use past the lock timeout | Vectors and record unchanged; content hashes forgotten |
@@ -505,7 +515,7 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
 | `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
 | `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |
-| `503` `REEMBED_INCOMPLETE` | The removal failed part-way | Some vectors may be gone; **marked "rebuilding"** (refused everywhere) and content hashes forgotten. Re-embed again |
+| `503` `REEMBED_INCOMPLETE` | The removal failed part-way, or the re-embed outlived its claim and another took it over | Some vectors may be gone; **marked "rebuilding"** (refused everywhere) and content hashes forgotten. Re-embed again |
 
 The `202` body: `{"status": "started", "kbId", "sources": [{"sourceId", "runId" or null, "note" or null}],
 "notReEmbedded": [text], "tableRecreated": true | false | null (not pgvector), "warnings": []}` — `warnings` is
@@ -525,19 +535,26 @@ record for up to 30 seconds for **searches** — so for that long after a model 
 node a search there may still be answered under the old record (and, during a re-embed, from a store being
 emptied and refilled), or refused under it. **Writes never use the cache**: a source run reads the record
 from the database once when it starts, and `POST /ingest` reads it before the store is built and again just
-before the vectors are written. A source run holds its source's claim, which a re-embed on any node must take
-first. A direct `POST /ingest` holds no claim: a re-embed that another node starts between that second read
-and the write is not seen, and the write can land in the store being rebuilt, under the old model. Do not
-ingest directly into a knowledge base while it is being re-embedded. The
+before the vectors are written, and at both points also reads the knowledge base's re-embed claim: while a
+re-embed holds it, on any node, the ingest is refused (`VECTOR_SPACE_MISMATCH`, "being re-embedded"). The claim
+is taken before the re-embed probes the model, scans the other knowledge bases and marks the record, so a
+re-embed that has started but not marked yet is seen too. A source run holds its source's claim, which a
+re-embed on any node must take first. A direct `POST /ingest` holds no claim of its own, so one window is
+left: a re-embed that takes its claim **after** the ingest's last read and has begun removing vectors
+**before** the ingest's write lands. Both of the re-embed's steps then fall inside a single vector-store
+write. Such a write may be removed with the old vectors, which a re-embed does to every direct ingest anyway
+(`notReEmbedded` says so). Or, if the configuration changed while the ingest was embedding, its vectors may
+land in the rebuilt store under the old model. Closing that window needs a lease that every writer shares
+and a re-embed holds exclusively. Do not ingest directly into a knowledge base while it is being re-embedded. The
 column size read from a pgvector table is remembered for up to a minute (or until the store is rebuilt or
 its table dropped); a stale value there is fail-safe, because PostgreSQL itself refuses a vector of the wrong
-size. Sources are claimed in the shared state store, so concurrent runs and a concurrent second re-embed (on
-any node) are refused with `409` and change nothing.
+size. Sources and the knowledge base itself are claimed in the shared state store, so concurrent runs and a
+concurrent second re-embed (on any node, with or without sources) are refused with `409` and change nothing.
 
 **Cost per call.** Steady state, the check adds no query to a search or a document: per knowledge base and
 node, two state-store reads every 30 seconds (the model and the size record), and for pgvector three catalogue
-queries a minute (table, layout, column size). A write adds one state-store read per source run, and two per
-`POST /ingest` call. A search of a pgvector knowledge base whose table does not exist yet costs one catalogue
+queries a minute (table, layout, column size). A write adds one state-store read per source run, and four per
+`POST /ingest` call (the record and the re-embed claim, each read twice). A search of a pgvector knowledge base whose table does not exist yet costs one catalogue
 query (the table is not created by a read). A re-embed reads every knowledge base's current configuration once
 (to find the ones sharing its store) and, for pgvector, scans the table once for other knowledge bases' rows.
 

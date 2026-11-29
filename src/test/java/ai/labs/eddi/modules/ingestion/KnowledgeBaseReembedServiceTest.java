@@ -94,6 +94,9 @@ class KnowledgeBaseReembedServiceTest {
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[NEW_SIZE])));
         when(storageGuard.sharersOf(anyString(), any(), any())).thenReturn(List.of());
         when(pipeline.claimForMaintenance(eq(ID), any())).thenReturn(Optional.of("claim"));
+        // The knowledge base's own claim, which every re-embed takes first and holds.
+        when(guard.claimReembed(ID)).thenReturn(Optional.of("kb-claim"));
+        when(guard.holdsReembed(ID, "kb-claim")).thenReturn(true);
         when(sources.runAsync(eq(ID), any(), any(), any(), any())).thenReturn(Optional.of("run-1"));
         when(storeFactory.removeKnowledgeBaseVectors(anyString(), any())).thenReturn(RemovalOutcome.CHUNKS_DELETED);
         probedStore = mock(EmbeddingStore.class);

@@ -216,10 +216,42 @@ answers of `reembed` carry a `code`.
 - **Docs.** `docs/rag.md` states the window a direct `POST /ingest` still has against a re-embed on another node, and a recovery for a
   store that cannot delete by metadata (move the knowledge base to a new collection).
 
-Left open from this round, as separate changes: a direct ingest is not fenced against a concurrent re-embed on another node (it holds
-no lease); concurrent re-embeds of a knowledge base with no sources are not excluded across nodes; a pgvector tagged delete and the
+Left open from this round, as separate changes: a pgvector tagged delete and the
 layout check are not done under one lock; the layout check matches column names and the `embedding` type, not every column type
 and key; an Atlas location key includes the connection string's credentials; legacy pgvector knowledge bases on one default table
 are guarded per chunk tag although legacy retrieval does not filter by it; a re-embed re-resolves `${vars:…}` at each step; a cache
 publication can briefly replace a newer rebuild mark on the same node. The inbound-mail dashboard panel's grouping is not part of
 this branch.
+
+**Merge-gate round (2026-11-29):**
+
+- **One re-embed per knowledge base, on every node.** `KnowledgeBaseReembedService.reembed` claimed only per source, so two re-embeds
+  of a knowledge base with no sources could overlap, and the first one's reset could clear the second one's "rebuilding" mark while
+  it was still removing vectors. Every re-embed now takes the knowledge base's own claim first and holds it until it answers
+  (`VectorSpaceGuard.claimReembed` / `releaseReembed`, in a `finally`). It is the state store's run slot under the key
+  `vector-space:reembed:<id>`, the mechanism the source claims and file deletes use, so the unique index on a key's `RUNNING` row
+  makes it exclusive on MongoDB and PostgreSQL alike. No store method was added. A second re-embed is refused with `409`
+  `REEMBED_IN_PROGRESS`, not queued. The claim carries a 30-minute deadline (`REEMBED_CLAIM_LEASE`) and is reaped once that has
+  passed, so a node that died holding it blocks re-embedding for at most that long. There is no heartbeat, so a re-embed that
+  outlives its lease can be taken over. Before it resets or restores the record it checks that the claim is still its own. If not,
+  it leaves the mark to the new holder and answers `503` `REEMBED_INCOMPLETE`, and its late release is fenced on its claim id, so
+  the new holder keeps its claim. Each re-embed leaves one closed `MAINTENANCE` row under that key, as a file delete does.
+- **The node-local maintenance flag is counted.** `beginMaintenance` / `endMaintenance` keep a count per knowledge base, so the
+  first of two overlapping re-embeds on a node no longer clears the flag the other relies on.
+- **A direct ingest reads the claim.** `RagIngestionService` calls `VectorSpaceGuard.requireNoReembedInFlight` next to both of its
+  fresh record reads, the second right before `addAll`. While a re-embed holds the claim on any node the ingest is refused
+  (`VECTOR_SPACE_MISMATCH`), and so is an ingest whose claim read fails. A claim older than its lease is ignored. Because the claim
+  is taken before the probe, the sharer scan and the mark, a re-embed that has started but not yet marked is seen too. Source runs
+  do not read it: they hold their source's claim, and the runs a re-embed starts at its end start while it still holds its own.
+  The window that is left: a re-embed that takes its claim after the ingest's last read and begins removing before the ingest's
+  single `addAll` lands. That needs a lease shared by every writer and held exclusively by a re-embed; `docs/rag.md` says so.
+- **Refusals name only knowledge bases the caller may view.** `RestRagIngestion.reembed` filters a `ReembedRefusedException`'s
+  `knowledgeBases` through `ResourceAccessGuard.hasAccess(id, VIEW)`. This covers `SHARED_CHUNKS` and the non-pgvector
+  `SHARED_TABLE_SIZE`. The `SHARED_CHUNKS` message no longer lists ids.
+- **Platform Operator.** No change: `POST …/reembed` stays off the allow-list, and the new code is a refusal of that call.
+- **Tests.** `KnowledgeBaseReembedClaimTest` runs against the in-memory state store and real guards, one per node. It covers a
+  concurrent re-embed refused from another node, the claim released after success, after a part-way failure, after a refusal and
+  after a busy source, an expired claim taken over and a live one not, a taken-over holder leaving the new holder's claim and mark
+  alone, the counted maintenance flag, and the direct-ingest claim read. `IngestionStateStoreContract` gains the takeover property,
+  which MongoDB and PostgreSQL run through Testcontainers. `RestRagIngestionInspectionTest` covers the VIEW filter for both codes,
+  and `RagIngestionServiceTest` covers the write stopped by a claim taken while the document is embedded.

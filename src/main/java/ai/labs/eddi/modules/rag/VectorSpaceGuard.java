@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -22,8 +23,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -105,8 +108,33 @@ public class VectorSpaceGuard {
     /** Locations whose adoption was logged already — once per process is enough. */
     private final Set<String> adoptionLogged = ConcurrentHashMap.newKeySet();
 
-    /** Knowledge bases being re-embedded by this instance. */
-    private final Set<String> underMaintenance = ConcurrentHashMap.newKeySet();
+    /**
+     * Knowledge bases being re-embedded by this instance, with how many re-embeds
+     * of each are in flight here. A count, not a set: two re-embeds of one
+     * knowledge base can overlap on a node — the second after the first one's claim
+     * expired ({@link #REEMBED_CLAIM_LEASE}) — and the first one to finish must not
+     * clear the flag the other still relies on.
+     */
+    private final Map<String, Integer> underMaintenance = new ConcurrentHashMap<>();
+
+    /**
+     * The key of a knowledge base's re-embed claim in the state store's run table.
+     * Outside the {@code ragConfigId:sourceId} namespace of the source claims, like
+     * the other keys of this class, so no source id can collide with it.
+     */
+    static final String REEMBED_CLAIM_PREFIX = "vector-space:reembed:";
+
+    /**
+     * How long a re-embed claim is honoured without being released. There is no
+     * heartbeat: a node that dies holding the claim blocks re-embedding of that
+     * knowledge base for this long, and a re-embed still working after it can be
+     * taken over. Generous on purpose: it covers the embedding probe, the scan of
+     * the other knowledge bases and the removal of every vector — a tagged delete
+     * in a large table or collection can take minutes — and a takeover of a live
+     * re-embed is the worse failure of the two. The same 30 minutes a document
+     * replacement waits for its lease.
+     */
+    public static final Duration REEMBED_CLAIM_LEASE = Duration.ofMinutes(30);
 
     @Inject
     public VectorSpaceGuard(IIngestionStateStore stateStore, GlobalVariableResolver variables) {
@@ -336,7 +364,7 @@ public class VectorSpaceGuard {
         if (identity == null) {
             return;
         }
-        if (underMaintenance.contains(ragConfigId)) {
+        if (underMaintenance.containsKey(ragConfigId)) {
             refused("maintenance");
             throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
         }
@@ -545,13 +573,106 @@ public class VectorSpaceGuard {
                 + "it again (POST /ragstore/rags/" + ragConfigId + "/reembed).";
     }
 
-    /** Marks a knowledge base as being re-embedded by this instance. */
+    /**
+     * Marks a knowledge base as being re-embedded by this instance. Counted: every
+     * call needs its own {@link #endMaintenance}, and the flag stays until the last
+     * one.
+     */
     public void beginMaintenance(String ragConfigId) {
-        underMaintenance.add(ragConfigId);
+        underMaintenance.merge(ragConfigId, 1, Integer::sum);
     }
 
     public void endMaintenance(String ragConfigId) {
-        underMaintenance.remove(ragConfigId);
+        underMaintenance.computeIfPresent(ragConfigId, (id, count) -> count > 1 ? count - 1 : null);
+    }
+
+    /**
+     * Takes the knowledge base's re-embed claim: exclusive, cluster-wide, and
+     * expiring after {@link #REEMBED_CLAIM_LEASE}. Built on the run slot the
+     * sources use ({@link IIngestionStateStore#startRun}), under a key of its own:
+     * the state store's unique index on a key's {@code RUNNING} row is what makes
+     * it exclusive on every node, and a claim left by a node that died is reaped
+     * here, once its lease has passed, before the new one is taken.
+     *
+     * <p>
+     * Every re-embed takes it, including one of a knowledge base without sources,
+     * which has no source claim to exclude another re-embed with.
+     *
+     * @return the claim, for {@link #releaseReembed} and {@link #holdsReembed};
+     *         empty when another re-embed holds it
+     */
+    public Optional<String> claimReembed(String ragConfigId) {
+        String key = reembedClaimKey(ragConfigId);
+        Instant now = Instant.now();
+        // The cut-off only judges a claim without a deadline; every one taken here
+        // carries one.
+        stateStore.reapStaleRuns(key, now.minus(REEMBED_CLAIM_LEASE));
+        return stateStore.startRun(key, now.plus(REEMBED_CLAIM_LEASE));
+    }
+
+    /**
+     * Releases a claim from {@link #claimReembed}. Fenced on the claim: once it has
+     * expired and another re-embed took the knowledge base over, this releases
+     * nothing (the state store logs that the claim was already closed).
+     */
+    public void releaseReembed(String ragConfigId, String claim) {
+        stateStore.finishRun(new IngestionRun(claim, reembedClaimKey(ragConfigId), IngestionRun.Status.MAINTENANCE, null,
+                Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null));
+    }
+
+    /**
+     * Whether {@code claim} is still the knowledge base's re-embed claim: false
+     * once it expired and was reaped, or another re-embed holds the knowledge base.
+     * A re-embed checks it before it writes the record, so one whose claim was
+     * taken over does not clear the rebuild mark of the one that took it.
+     */
+    public boolean holdsReembed(String ragConfigId, String claim) {
+        return stateStore.activeRun(reembedClaimKey(ragConfigId)).map(run -> claim.equals(run.runId())).orElse(false);
+    }
+
+    /**
+     * Refuses a direct write while a re-embed of the knowledge base is in flight on
+     * any node: while it holds its claim, from before it marks the record until
+     * after it has reset it. Read from the state store, never cached, like the
+     * record before a write; and like it, a write is refused when the claim cannot
+     * be read. A claim older than its lease is not counted: its node died, and the
+     * rebuild mark it may have left refuses the write anyway.
+     *
+     * <p>
+     * A source run does not call this: it holds its source's claim, which a
+     * re-embed must take first, and the runs a re-embed starts at its end are
+     * started while it still holds its own claim.
+     *
+     * @throws VectorSpaceMismatchException
+     *             while a re-embed holds the claim
+     * @throws OperatorFailureException
+     *             when the claim cannot be read
+     */
+    public void requireNoReembedInFlight(String ragConfigId, RagConfiguration config) {
+        if (identityOf(variables, ragConfigId, config) == null) {
+            return;
+        }
+        if (underMaintenance.containsKey(ragConfigId)) {
+            refused("maintenance");
+            throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+        }
+        Optional<IngestionRun> claim;
+        try {
+            claim = stateStore.activeRun(reembedClaimKey(ragConfigId));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the re-embed claim of knowledge base %s", LogSanitizer.sanitize(ragConfigId));
+            throw unreadable();
+        }
+        Instant expired = Instant.now().minus(REEMBED_CLAIM_LEASE);
+        if (claim.isPresent() && (claim.get().startedAt() == null || claim.get().startedAt().isAfter(expired))) {
+            refused("maintenance");
+            throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
+        }
+    }
+
+    /** The state-store key of a knowledge base's re-embed claim. */
+    public static String reembedClaimKey(String ragConfigId) {
+        return REEMBED_CLAIM_PREFIX + ragConfigId;
     }
 
     /**
