@@ -6,10 +6,12 @@ package ai.labs.eddi.modules.apicalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
+import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.qute.Engine;
+import io.quarkus.qute.NamespaceResolver;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -321,6 +323,94 @@ class ToolArgumentBodyEscaperTest {
         // an author reference next to the argument is still allowed
         assertEquals("{\"q\":\"benign\",\"c\":\"${vars:x}\"}",
                 assertDoesNotThrow(() -> guard.renderBody(Map.of("name", "benign", "ctx", "${vars:x}"), RENDER)));
+    }
+
+    @Test
+    void anArgumentBraceIsWrittenAsAJsonEscapeInStringsAndBareSlots() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs69G3JD: no ${ns:…} resolver run after rendering
+        // may find an opener an argument wrote; the receiver reads the same text.
+        String escaped = ToolArgumentBodyEscaper.escapeContent("a\"${vars:x}");
+        assertFalse(escaped.contains("{"), escaped);
+        assertEquals("a\"${vars:x}", JSON.readTree("\"" + escaped + "\"").asText());
+        String bare = ToolArgumentBodyEscaper.bareJson("n", "{\"k\":\"${vars:x}\",\"${vault:y}\":1}", null);
+        assertFalse(bare.contains("${"), bare);
+        assertTrue(bare.startsWith("{\""), "structural braces stay braces: " + bare);
+        assertEquals(JSON.readTree("{\"k\":\"${vars:x}\",\"${vault:y}\":1}"), JSON.readTree(bare));
+        String typed = ToolArgumentBodyEscaper.bareJson("n", "${vars:x}", JsonNodeFactory.instance.textNode("${vars:x}"));
+        assertFalse(typed.contains("${"), typed);
+        assertEquals("${vars:x}", JSON.readTree(typed).asText());
+    }
+
+    @Test
+    void anArgumentReadRawByJsonMayNotHoldAReference() throws Exception {
+        // json: prints the raw argument, so its brace is not escaped there; with the
+        // branch below misaligned the reference counts matched and the argument's
+        // ${vault:limit} would have been resolved into 'q'.
+        Engine engine = Engine.builder().addDefaults().addNamespaceResolver(new ConfigReferenceNamespaceResolvers.Vault())
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable())
+                .addNamespaceResolver(NamespaceResolver.builder("json")
+                        .resolve(ctx -> ctx.evaluate(ctx.getParams().getFirst())
+                                .thenApply(v -> "deserialize".equals(ctx.getName()) ? fromJson(v) : toJson(v)))
+                        .build())
+                .build();
+        ToolArgumentBodyEscaper.Renderer render = (template, data) -> engine.parse(template).data(data).render();
+
+        // serialize: the whole opener inside the value is refused
+        var serialized = guard("{\"a\":\"{#if mode == 'x:'}0{#else}${vault:limit}{/if}\",\"q\":{json:serialize(name)}}", Set.of("mode", "name"));
+        var refused = assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> serialized.renderBody(Map.of("mode", "x:", "name", "${vault:limit}"), render));
+        assertTrue(refused.getMessage().contains("argument 'name'") && !refused.getMessage().contains("limit"), refused.getMessage());
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> serialized.validate(Map.of("mode", "x:", "name", "${vault:limit}")));
+        // ...but no '$' outside the serialised JSON can join a '{name:' inside it
+        assertEquals("{\"a\":\"0\",\"q\":\"a {color: red} $c\"}",
+                serialized.renderBody(Map.of("mode", "x:", "name", "a {color: red} $c"), render));
+
+        // deserialize prints the decoded text: a JSON string spelling the brace as an
+        // escape decodes to '{vars:greeting}', which the template's '$' completes
+        var deserialized = guard("{\"q\":\"{#if mode == 'x:'}${json:deserialize(b)}{#else}${vars:greeting}{/if}\"}", Set.of("mode", "b"));
+        String encoded = "\"\\u007bvars:greeting}\"";
+        assertFalse(encoded.contains("{"), "the fixture spells the brace as a JSON escape: " + encoded);
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> deserialized.renderBody(Map.of("mode", "x:", "b", encoded), render));
+        var nested = guard("{\"q\":\"{#if mode == 'x:'}${json:deserialize(b.k)}{#else}${vars:greeting}{/if}\"}", Set.of("mode", "b"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> nested.renderBody(Map.of("mode", "x:", "b", Map.of("k", encoded)), render), "a string inside a structured argument");
+        // only what could complete a reference is refused
+        assertFalse(ToolArgumentBodyEscaper.holdsRawReference("\"plain {text} $5\""));
+        assertFalse(ToolArgumentBodyEscaper.holdsRawReference("{\"style\":\"a {color: red}\"}"), "a structured value that serialises safely");
+        assertTrue(ToolArgumentBodyEscaper.holdsRawReference("{\"k\":" + encoded + "}"), "decoded, the inner text holds '{vars:'");
+    }
+
+    @Test
+    void aRawReadValueIsDecodedFourTimesAndJudgedLeafByLeaf() throws Exception {
+        String encoded = "plain";
+        for (int i = 0; i < 4; i++) {
+            encoded = JSON.writeValueAsString(encoded);
+        }
+        assertFalse(ToolArgumentBodyEscaper.holdsRawReference(encoded), "four encodings are decoded and judged");
+        assertTrue(ToolArgumentBodyEscaper.holdsRawReference(JSON.writeValueAsString(encoded)), "a fifth is refused unjudged");
+        assertTrue(ToolArgumentBodyEscaper.holdsRawReference("{\"vars:x\":1}"), "a map printed whole starts with its first key");
+        assertFalse(ToolArgumentBodyEscaper.holdsRawReference("{\"a\":1,\"vars:x\":1}"));
+        // a deep, wide decoded value costs its size once, not once per level
+        String deep = "[".repeat(900) + ("\"a$\"," + "{\"b\":\"c\"},".repeat(2_000)) + "1" + "]".repeat(900);
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> assertFalse(ToolArgumentBodyEscaper.holdsRawReference(deep)));
+    }
+
+    private static String toJson(Object value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Object fromJson(Object value) {
+        try {
+            return JSON.readValue(String.valueOf(value), Object.class);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

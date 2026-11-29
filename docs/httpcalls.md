@@ -295,9 +295,13 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   sent. The refusal never quotes the value.
 - **No `${...}` reference from an argument**: `${vars:…}`, `${vault:…}` and the
   other references are resolved *after* the body is rendered, and a variable's
-  value is not escaped when it expands. A reference that is in the body only
-  because an argument wrote it (whole, or assembled from several arguments) is
-  refused; references the template or author data write are resolved as usual.
+  value is not escaped when it expands. So every `{` an argument puts into the
+  body is sent as the JSON escape `\u007b`: the API receives the same text, but
+  `${vars:greeting}` from an argument stays that literal text and is never
+  expanded. An argument read by `{json:…}`, which prints it unescaped, is
+  refused when it could form a reference there: a `${name:` inside it for
+  `json:serialize`, and for `json:deserialize`, which prints the decoded text,
+  also decoded text that starts with the `{name:` part. References the template or author data write are resolved as usual.
 - **Headers**: a rendered header value that contains a control character (such
   as a line break) is refused, whichever way the template read the value. It is
   judged after `${vars:…}` expansion, so a variable an argument names cannot

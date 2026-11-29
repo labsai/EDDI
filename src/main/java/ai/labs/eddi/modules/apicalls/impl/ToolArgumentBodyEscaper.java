@@ -8,11 +8,15 @@ import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.SerializableString;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.core.io.CharacterEscapes;
 import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -62,7 +66,9 @@ import java.util.regex.Pattern;
  * — {@code {name}}, {@code {data:name}}, {@code {#let v=name}}, {@code {#each
  * tags}{it}}, {@code {#for t in tags}}, {@code {#with meta}}, a nested
  * property, a {@code forEach} item, the {@code toString()} of a map — inside a
- * JSON string literal it can only be the content of that literal.</li>
+ * JSON string literal it can only be the content of that literal. Its opening
+ * braces are written as JSON escapes too, so no {@code ${ns:…}} reference
+ * resolved after rendering can start in an argument.</li>
  * <li><b>A bare position receives only what this class serialised.</b> A plain
  * {@code {arg}} outside a string is rewritten to the argument's canonical JSON
  * (its validated JSON value on a typed call). Anything else outside a string
@@ -84,8 +90,9 @@ import java.util.regex.Pattern;
  * before.
  * <p>
  * {@code {json:...}} expressions read the raw argument (they are the author's
- * own escaping); a whole-body {@code {requestBody}} is the model's own document
- * and left to the provider's body guard.
+ * own escaping), and an argument they read that could form a reference there is
+ * refused; a whole-body {@code {requestBody}} is the model's own document and
+ * left to the provider's body guard.
  */
 public final class ToolArgumentBodyEscaper {
 
@@ -143,6 +150,26 @@ public final class ToolArgumentBodyEscaper {
      * a colon.
      */
     private static final Pattern REFERENCE_OPENER = Pattern.compile("\\$\\{[A-Za-z][A-Za-z0-9_-]*:");
+    /**
+     * The part of a reference that text {@code json:deserialize} prints may not
+     * start with: a brace, a name and a colon, which a dollar in front completes.
+     */
+    private static final Pattern REFERENCE_NAME = Pattern.compile("\\{[A-Za-z][A-Za-z0-9_-]*:");
+    /** A map key that, printed after the map's own brace, completes a name part. */
+    private static final Pattern REFERENCE_KEY = Pattern.compile("[A-Za-z][A-Za-z0-9_-]*:");
+    /**
+     * Reads text as {@code json:deserialize} does: leniently, trailing text
+     * ignored.
+     */
+    private static final ObjectReader DECODE = new ObjectMapper().readerFor(Object.class);
+    /** How many JSON encodings deep a raw-read string is decoded and judged. */
+    private static final int MAX_DECODE_DEPTH = 4;
+    /**
+     * How an opening brace of an argument is written inside a JSON string: the same
+     * character for the receiver, but no {@code ${…}} resolver run after rendering
+     * sees an opener in it.
+     */
+    private static final String BRACE_ESCAPE = "\\u007b";
     private static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
 
     /** Parses the rendered body for the structural check: strict, lossless. */
@@ -159,6 +186,36 @@ public final class ToolArgumentBodyEscaper {
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .enable(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN)
             .build();
+
+    /**
+     * Writes a bare slot's canonical JSON: as {@link #PLAIN_JSON}, with every
+     * opening brace inside a string or key written as the JSON escape of a brace.
+     */
+    private static final ObjectWriter BARE_JSON = PLAIN_JSON.writer().with(new BraceEscapes());
+
+    /**
+     * The standard JSON escapes plus the opening brace, which apply in strings
+     * only.
+     */
+    private static final class BraceEscapes extends CharacterEscapes {
+        private static final long serialVersionUID = 1L;
+        private final int[] ascii;
+
+        BraceEscapes() {
+            ascii = CharacterEscapes.standardAsciiEscapesForJSON();
+            ascii['{'] = CharacterEscapes.ESCAPE_STANDARD;
+        }
+
+        @Override
+        public int[] getEscapeCodesForAscii() {
+            return ascii;
+        }
+
+        @Override
+        public SerializableString getEscapeSequence(int ch) {
+            return null;
+        }
+    }
 
     private ToolArgumentBodyEscaper() {
     }
@@ -327,9 +384,10 @@ public final class ToolArgumentBodyEscaper {
 
         /**
          * Refuses up front what is certain to be refused: a bare {@code {arg}} whose
-         * value cannot be written as JSON. Run where the template data is prepared, so
-         * a refusal reaches the model (and the approval gate) before anything is
-         * resolved or mocked.
+         * value cannot be written as JSON, and an argument read raw by {@code json:}
+         * that holds part of a reference. Run where the template data is prepared, so a
+         * refusal reaches the model (and the approval gate) before anything is resolved
+         * or mocked.
          */
         public void validate(Map<String, Object> data) {
             if (body == null) {
@@ -338,6 +396,25 @@ public final class ToolArgumentBodyEscaper {
             for (String name : analysis().bare()) {
                 Object live = data.get(name);
                 bareJson(name, live, typedFor(name, live));
+            }
+            requireNoRawReference(data);
+        }
+
+        /**
+         * {@code json:} prints the raw argument, so it is the one route on which an
+         * argument can still write the opening brace of a reference (everywhere else
+         * that brace goes out as a JSON escape). What could form one is refused
+         * outright ({@link #holdsRawReference}): the reference comparison below cannot
+         * be relied on for it, because the two renders may take different branches.
+         */
+        private void requireNoRawReference(Map<String, Object> data) {
+            for (String name : analysis().raw()) {
+                Object value = data.get(name);
+                if (holdsRawReference(value)) {
+                    throw refused("reference", "The request was NOT sent: argument '" + name + "' contains a ${...} reference "
+                            + "(or its '{name:' part), which is only resolved where the tool's configuration writes it. Send "
+                            + "the value without it.");
+                }
             }
         }
 
@@ -357,6 +434,7 @@ public final class ToolArgumentBodyEscaper {
             if (!analysis.mentions()) {
                 return renderer.render(body, data);
             }
+            requireNoRawReference(data);
             Map<String, Object> escaped = new LinkedHashMap<>(data);
             Map<String, Object> inert = new LinkedHashMap<>(data);
             Inert stand = new Inert(inertKeys);
@@ -405,7 +483,11 @@ public final class ToolArgumentBodyEscaper {
                 // ${vars:…}, ${vault:…} and the other references are resolved AFTER this
                 // check. One an argument wrote would be expanded into the body here — a
                 // variable's value is not escaped, so it could break the JSON this check
-                // just accepted.
+                // just accepted. The escaped data already writes every argument brace as
+                // a JSON escape and json: reads are refused above, so this is the
+                // backstop for what is left: an argument '$' in front of a '{name:' the
+                // author wrote. It compares counts, so it holds only where both renders
+                // take the same branches.
                 throw refused("reference", "The request was NOT sent: an argument value contains a ${...} reference, which is only "
                         + "resolved where the tool's configuration writes it. Send the value without '${'.");
             }
@@ -876,8 +958,18 @@ public final class ToolArgumentBodyEscaper {
         return escapeContent(String.valueOf(value));
     }
 
+    /**
+     * {@code s} as the content of a JSON string literal: quotes, backslashes and
+     * control characters escaped, and every opening brace written as its JSON
+     * escape. The receiver decodes the same text, but a {@code ${ns:…}} resolver
+     * that runs on the rendered body later never finds an opener an argument wrote,
+     * whichever branch the template took (a {@code $} the template writes in front
+     * of the argument included). A JSON escape never contains a brace itself, so
+     * the replacement cannot touch one.
+     */
     static String escapeContent(String s) {
-        return new String(JsonStringEncoder.getInstance().quoteAsString(s));
+        String quoted = new String(JsonStringEncoder.getInstance().quoteAsString(s));
+        return quoted.indexOf('{') < 0 ? quoted : quoted.replace("{", BRACE_ESCAPE);
     }
 
     private static String canonicalText(Object value) {
@@ -885,6 +977,100 @@ public final class ToolArgumentBodyEscaper {
             return PLAIN_JSON.writeValueAsString(value);
         } catch (Exception e) {
             return String.valueOf(value);
+        }
+    }
+
+    /**
+     * Whether an argument read raw by {@code json:} could write a reference into
+     * the body. {@code json:serialize} prints its JSON, which starts with a quote,
+     * a bracket, a brace and a quote, or a scalar, so no {@code $} outside it can
+     * join it: only a whole opener (dollar, brace, name, colon) inside counts.
+     * {@code json:deserialize} prints the decoded value, whole or by a property
+     * path into it, so every string the argument holds that is JSON is decoded (up
+     * to {@link #MAX_DECODE_DEPTH} encodings; deeper is refused), and no text it
+     * prints may hold an opener or start with the brace, name and colon a {@code $}
+     * in front of it would complete.
+     */
+    static boolean holdsRawReference(Object value) {
+        return value != null && (REFERENCE_OPENER.matcher(canonicalText(value)).find() || decodedHoldsReference(value, 0));
+    }
+
+    /** Whether a string {@code value} holds, decoded, prints a reference. */
+    private static boolean decodedHoldsReference(Object value, int depth) {
+        if (value instanceof String s) {
+            Object decoded = decodeOrNull(s);
+            if (decoded == null || decoded instanceof Number || decoded instanceof Boolean) {
+                return false;
+            }
+            // this is decoding number depth + 1: past the limit, refused unjudged
+            return depth >= MAX_DECODE_DEPTH || printsReference(decoded, depth + 1);
+        }
+        if (value instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (decodedHoldsReference(String.valueOf(entry.getKey()), depth) || decodedHoldsReference(entry.getValue(), depth)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (value instanceof Iterable<?> items) {
+            for (Object item : items) {
+                if (decodedHoldsReference(item, depth)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a decoded value, or any key or value a template can reach in it,
+     * prints text that could form a reference. Judged leaf by leaf, never on a
+     * container's whole text (which would cost its size at every level): in the
+     * text of a Java map or list a brace is preceded by {@code [}, {@code =},
+     * {@code ", "} or nothing, never by a {@code $}, so an opener cannot span two
+     * leaves, and the only reference part a container's own text starts with is a
+     * map's brace followed by its first key.
+     */
+    private static boolean printsReference(Object decoded, int depth) {
+        if (decoded instanceof String s) {
+            return couldFormReference(s) || decodedHoldsReference(s, depth);
+        }
+        if (decoded instanceof Map<?, ?> map) {
+            Iterator<?> keys = map.keySet().iterator();
+            if (keys.hasNext() && REFERENCE_KEY.matcher(String.valueOf(keys.next())).lookingAt()) {
+                return true;
+            }
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (printsReference(String.valueOf(entry.getKey()), depth) || printsReference(entry.getValue(), depth)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (decoded instanceof Iterable<?> items) {
+            for (Object item : items) {
+                if (printsReference(item, depth)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Printed as it is: an opener anywhere in it, or the brace, name and colon at
+     * its start, after which a {@code $} printed in front completes one.
+     */
+    private static boolean couldFormReference(String text) {
+        return REFERENCE_OPENER.matcher(text).find() || REFERENCE_NAME.matcher(text).lookingAt();
+    }
+
+    private static Object decodeOrNull(String s) {
+        try {
+            return DECODE.readValue(s);
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -1188,7 +1374,9 @@ public final class ToolArgumentBodyEscaper {
      * <li>an untyped call: a non-string as its JSON; a string that is valid JSON as
      * that JSON (a number keeps its text exactly); any other string quoted.</li>
      * </ul>
-     * A non-finite number (beyond the range of a double) is refused.
+     * A non-finite number (beyond the range of a double) is refused. Every opening
+     * brace inside a string or key is written as its JSON escape, as in
+     * {@link #escapeContent}.
      */
     static String bareJson(String name, Object value, JsonNode typedValue) {
         JsonNode node;
@@ -1202,7 +1390,7 @@ public final class ToolArgumentBodyEscaper {
                 return "\"" + escapeContent(text) + "\"";
             }
             requireFinite(name, parsed);
-            return parsed.isNumber() ? text.trim() : plainJson(parsed);
+            return parsed.isNumber() ? text.trim() : bareText(parsed);
         } else {
             try {
                 node = PLAIN_JSON.valueToTree(value);
@@ -1211,7 +1399,15 @@ public final class ToolArgumentBodyEscaper {
             }
         }
         requireFinite(name, node);
-        return plainJson(node);
+        return bareText(node);
+    }
+
+    private static String bareText(JsonNode node) {
+        try {
+            return BARE_JSON.writeValueAsString(node);
+        } catch (Exception e) {
+            throw refused("bare_value", "An argument cannot be written as a JSON value. The request was NOT sent.");
+        }
     }
 
     private static JsonNode parseValueOrNull(String text) {

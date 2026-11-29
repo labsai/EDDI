@@ -57,6 +57,7 @@ non-JSON and rule-path cases.
 
 - `{data:x}` under a section that declares an alias `x` (`{#let x=...}`) reads the argument, because `data:` reads the template data and not the section's locals. The analysis applied the alias check to it anyway, so a body whose only argument read was such an expression counted as not mentioning an argument and was rendered raw, unescaped and unchecked. A `data:` read is now matched against the argument names without the alias check (`expression`, `expressionRootIsArgument`, `mentionsAny`); in a bare position it is rewritten to the canonical slot like `{data:x}` elsewhere.
 - The reference scan is bounded on both renders. Author data (a client context value, say) is in the inert render as well, so a run of `${vars:` openers sharing one closing brace there was materialised as overlapping spans, which is quadratic in the run's length. `eachReference` now hands out at most twice the text's length (plus 1 KiB) of span characters and refuses (`reason=reference`) past it. Spans that do not overlap never come near that.
+- An argument can no longer write a `${ns:…}` reference that a resolver run after rendering expands, even when the two renders take different branches. The reference comparison counts references across the sent and the inert render, and with an argument-dependent `{#if}` (a value holding `:` is not kept in the inert render) the inert render's other branch could supply the reference the argument wrote: `{"q":"{#if mode == 'x:'}{name}{#else}${vars:greeting}{name}{/if}"}` with `mode="x:"` and `name="${vars:greeting}"` expanded the variable, and a bare `{name}` next to a branch writing `${vault:key}` received the secret. Now every opening brace of an argument goes out as the JSON escape `\u007b`: in the escaped twin (`escapeContent`, so strings, map keys and container text) and in a bare slot's canonical JSON (a `CharacterEscapes` writer, strings and keys only). The receiver decodes the same text; no resolver sees an opener. An argument holding `${…}` in a string or bare slot is therefore sent, escaped, instead of refused. An argument read raw by `{json:…}` is the one route left unescaped, and it is refused up front (`reason=reference`) when it could form a reference there (`holdsRawReference`). `json:serialize` output starts with a quote, a bracket, `{"` or a scalar, so no `$` outside it can join it and only a whole `${name:` inside counts. `json:deserialize` prints the decoded value, whole or by a property path, so every string the argument holds that is JSON is decoded (up to four encodings, deeper is refused), and no text it prints may hold an opener or start with the `{name:` part, which a `$` printed in front would complete. The count comparison stays as the backstop for what is left, an argument `$` in front of a `{name:` the author wrote or argument text after a `${` the author wrote literally, and it holds only where both renders take the same branches. `docs/secrets-vault.md` and the `ApiCall` Javadoc say that such a reference is now sent as text.
 - A call an httpcall tool refuses before sending (`RefusalAwareToolExecutor`) is no longer charged or counted as a success. The refusal used to come back to `ToolExecutionService.executeToolWrapped` as an ordinary result: the wrapper charged the tool's price, counted `eddi.tool.execution.success` and cached the refusal before the loop marked the call not executed. The loop now throws `ToolExecutionService.RefusedBeforeRunning`, which the wrapper treats as a failure that never ran: not charged, not cached, quota reservation released, counted under `eddi.tool.execution.failure`, and the model receives the refusal text unchanged. `discardCachedResult` is gone, because nothing caches a refusal any more.
 
 ### Upgrade note
@@ -64,7 +65,7 @@ non-JSON and rule-path cases.
 Stored configs keep deploying (warnings only). On the tool path, with a JSON body that names an
 argument: an untyped argument in a plain bare position that is not valid JSON is now a quoted string
 (`abc` → `"abc"`, `1,2` → `"1,2"`); a map printed inside a string is its escaped JSON instead of Java's
-`{k=v}`; `{json:serialize(name)}` is unchanged; a compound expression or alias that puts a value of more
+`{k=v}`; `{json:serialize(name)}` is unchanged unless the argument holds a `${name:` opener, which is refused; a compound expression or alias that puts a value of more
 than one JSON token outside a string, and a body that is not valid JSON after substitution, now refuse
 the call instead of sending it; a header value with a control character is refused. String methods on an
 argument inside a string operate on the escaped text. A value a `preRequest` property instruction copies
@@ -121,11 +122,13 @@ and `escapeToolArguments:false` render byte for byte as before.
 
 ### Upgrade note
 
-On the tool path only: an argument containing a `${name:…}` reference in a guarded JSON body is refused
-(before, a `${vars:…}` was expanded); a guarded body that renders empty is refused; a typed argument
+On the tool path only: an argument containing a `${name:…}` reference in a guarded JSON body is sent as
+literal text with its brace JSON-escaped (before, a `${vars:…}` was expanded), and refused when a `{json:…}`
+expression reads it; a guarded body that renders empty is refused; a typed argument
 replaced by a saved response or a scrub renders its live value. A call with `actions` gets the unescaped-splice
 warning for its argument expressions again. Rule path unchanged.
 
 ```decision-log
 | 2026-11-18 | Argument-written `${…}` references are found by comparing the sent body with the inert render, not by escaping `$` | One check covers every emission route, `{json:…}` included, and keeps author-written references and auto-vaulted properties working | Escaping `$` as `$` in the escaped twin (misses the raw `json:` path) |
+| 2026-11-29 | Supersedes the row above: an argument's opening brace is JSON-escaped in strings and bare slots, `json:` reads that could form a reference are refused up front, and the count comparison is only the backstop | Counting references across two renders cannot prove where one came from once an argument-dependent condition sends the renders down different branches (CodeRabbit PRRT_kwDOBDh3Hs69G3JD) | Escaping `$` too (a condition comparing an argument with a `$` literal would silently take the other branch); a branch-aware comparison (refuse whenever a condition reads an argument whose inert stand-in differs, which also refuses valid calls) |
 ```

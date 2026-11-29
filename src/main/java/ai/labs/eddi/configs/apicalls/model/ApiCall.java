@@ -92,15 +92,17 @@ public class ApiCall {
      * Whether a value the <em>model</em> supplies as a tool argument is made safe
      * for a JSON request body before it is substituted. {@code null} and
      * {@code true} (the default): inside a JSON string literal it is JSON-escaped,
-     * so it can only be the content of the literal the author wrote it into; a bare
-     * placeholder ({@code "count":{count}}) must be valid JSON of the declared type
-     * and is emitted canonically (a string as a quoted JSON string). The body
-     * escaping applies only to a call executed as an LLM tool with a JSON
-     * {@code contentType}; author-controlled data ({@code {properties.x}},
-     * {@code {context.y}}, API responses) is never changed. The same switch also
-     * covers the rendered-header check on the tool path, whatever the content type
-     * (a {@code text/plain} call included): a header whose value, after
-     * {@code ${vars:...}} expansion, holds a control character is refused.
+     * so it can only be the content of the literal the author wrote it into, and
+     * its opening braces are escaped as well, so a reference it holds is sent as
+     * text and never resolved; a bare placeholder ({@code "count":{count}}) must be
+     * valid JSON of the declared type and is emitted canonically (a string as a
+     * quoted JSON string). The body escaping applies only to a call executed as an
+     * LLM tool with a JSON {@code contentType}; author-controlled data
+     * ({@code {properties.x}}, {@code {context.y}}, API responses) is never
+     * changed. The same switch also covers the rendered-header check on the tool
+     * path, whatever the content type (a {@code text/plain} call included): a
+     * header whose value, after {@code ${vars:...}} expansion, holds a control
+     * character is refused.
      * <p>
      * {@code false} restores raw substitution for an author who builds JSON out of
      * argument text on purpose — and turns the header check off with it; the author

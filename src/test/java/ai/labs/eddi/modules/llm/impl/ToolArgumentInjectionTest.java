@@ -197,12 +197,14 @@ class ToolArgumentInjectionTest {
                 sent("unparsed block opening a string", "{\"a\":1,{|\"x\":\"|}{name}\"}", "{\"name\":" + smuggle + "}", "{\"name\":\"benign\"}"),
                 sent("vault reference in a bare position", "{\"a\":\"{name}\",\"k\":${vault:limit}}", "{\"name\":" + smuggle + "}",
                         "{\"name\":\"benign\"}"),
-                // --- references resolved after the check (CodeRabbit 4621747966)
-                refused("variable reference in a string literal", "{\"q\":\"{name}\"}", "{\"name\":\"${vars:greeting}\"}",
+                // --- references resolved after the check (CodeRabbit 4621747966): an argument
+                // brace is
+                // sent as a JSON escape, so a resolver never finds an opener in it
+                sent("variable reference in a string literal", "{\"q\":\"{name}\"}", "{\"name\":\"${vars:greeting}\"}",
                         "{\"name\":\"benign\"}"),
-                refused("variable reference assembled from two arguments", "{\"q\":\"{a}{b}\"}", "{\"a\":\"$\",\"b\":\"{vars:greeting}\"}",
+                sent("variable reference assembled from two arguments", "{\"q\":\"{a}{b}\"}", "{\"a\":\"$\",\"b\":\"{vars:greeting}\"}",
                         "{\"a\":\"benign\",\"b\":\"benign\"}"),
-                refused("argument-supplied vault reference in a bare position", "{\"q\":{name}}", "{\"name\":\"${vault:limit}\"}",
+                sent("argument-supplied vault reference in a bare position", "{\"q\":{name}}", "{\"name\":\"${vault:limit}\"}",
                         "{\"name\":\"benign\"}"),
                 // --- an argument that removes the whole document (CodeRabbit 4621748044)
                 refused("section holding the document switched off", "{#if on}{\"a\":1}{/if}", "{\"on\":false}", "{\"on\":true}"),
@@ -283,6 +285,7 @@ class ToolArgumentInjectionTest {
         when(callerIdentityResolver.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
         when(callerIdentityResolver.redactCallerToken(anyString(), anyString())).thenAnswer(inv -> inv.getArgument(0));
         var engine = Engine.builder().addDefaults().strictRendering(false).addNamespaceResolver(new ConfigReferenceNamespaceResolvers.Vault())
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable())
                 .build();
         var prePostUtils = new PrePostUtils(jsonSerialization, new TemplatingEngine(engine), mock(IDataFactory.class),
                 mock(SecretPropertyVault.class));
@@ -409,6 +412,54 @@ class ToolArgumentInjectionTest {
     }
 
     @Test
+    void anArgumentReferenceIsNotExpandedWhenTheRendersTakeDifferentBranches() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs69G3JD: 'x:' is not kept in the inert render, so
+        // that render takes the else branch, which writes the same reference the
+        // argument does. Counting references across the two renders matched 1 to 1
+        // and the argument's ${vars:greeting} was expanded into the sent body.
+        String body = "{\"q\":\"{#if mode == 'x:'}{name}{#else}${vars:greeting}{name}{/if}\"}";
+        for (String reference : List.of("${vars:greeting}", "${vars:secret}")) {
+            sent.clear();
+            String result = executorFor(call(body)).execute(toolCall("{\"mode\":\"x:\",\"name\":\"" + reference + "\"}"), "m");
+
+            assertFalse(isRefusal(result), reference + ": " + result);
+            assertEquals(1, sent.size(), sent.toString());
+            String wire = sent.getFirst();
+            assertFalse(wire.contains("${") || wire.contains("Welcome"), "no reference reaches a resolver: " + wire);
+            assertEquals(reference, WHOLE_DOCUMENT.readTree(wire).get("q").asText(), "the receiver reads the argument as written");
+        }
+    }
+
+    @Test
+    void anArgumentCannotMoveAVaultReferenceIntoABareSlotThroughABranch() throws Exception {
+        // CodeRabbit's follow-up: the author-only leaf 'a' is "0" in both renders once
+        // the reference is neutralised, and the bare slot matches any value, so the
+        // argument's copy of the reference used to be resolved to the secret in 'q'.
+        ApiCall call = call("{\"a\":\"{#if mode == 'x:'}0{#else}${vault:limit}{/if}\",\"q\":{name}}");
+
+        String result = executorFor(call).execute(toolCall("{\"mode\":\"x:\",\"name\":\"${vault:limit}\"}"), "m");
+
+        assertFalse(isRefusal(result), result);
+        assertEquals(1, sent.size(), sent.toString());
+        String wire = sent.getFirst();
+        assertFalse(wire.contains("${"), wire);
+        JsonNode node = WHOLE_DOCUMENT.readTree(wire);
+        assertEquals("${vault:limit}", node.get("q").asText(), "the secret is not substituted: " + wire);
+        assertEquals("0", node.get("a").asText());
+
+        // A structured value is written by the canonical-JSON writer, not the string
+        // escaper: its strings and keys get the same escape, its own braces do not.
+        sent.clear();
+        result = executorFor(call).execute(toolCall("{\"mode\":\"x:\",\"name\":{\"k\":\"${vault:limit}\"}}"), "m");
+
+        assertFalse(isRefusal(result), result);
+        assertEquals(1, sent.size(), sent.toString());
+        wire = sent.getFirst();
+        assertFalse(wire.contains("${"), wire);
+        assertEquals("${vault:limit}", WHOLE_DOCUMENT.readTree(wire).get("q").get("k").asText(), "the secret is not substituted: " + wire);
+    }
+
+    @Test
     void aRetrySendsTheLiveBindingNotTheValidatedValue() throws Exception {
         // The first response is saved under the argument's own name; the retry renders
         // that, as it would on the rule path, never the value validated before.
@@ -423,7 +474,10 @@ class ToolArgumentInjectionTest {
 
     @Test
     void aRetryRefusedAfterASentAttemptKeepsThatAttemptsOutcome() throws Exception {
-        responseBody = "{\"note\":\"${vars:greeting}\"}";
+        // A saved response too large for a double cannot be written into the bare slot,
+        // so the retry is refused (an argument reference no longer is: it is sent
+        // escaped).
+        responseBody = "{\"note\":1e999}";
         ApiCall call = call("{\"q\":{q}}");
         retryOnceOn200(call, "q");
 

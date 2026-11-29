@@ -70,7 +70,10 @@ The same
 applies to `${eddivault:…}`, `${connection:…}` and `${caller:…}`. A reference that arrives through
 conversation data — user input, a model reply, an API response, client context — refuses the call
 instead of being resolved, with an error naming the field. Grants are checked at deploy time, so
-without this rule a user could have a template substitute any secret of the tenant.
+without this rule a user could have a template substitute any secret of the tenant. One case differs
+in outcome, not in rule: on the LLM tool path, a model argument written into a guarded JSON request
+body has its `{` sent as a JSON escape, so a reference it holds reaches the API as literal text and
+is neither resolved nor refused (see the tool-argument section of the HTTP calls guide).
 
 **Who typed it does not matter.** The rule is about where the reference came from, not who wrote
 it, so there is no way to make a conversation-supplied reference acceptable: an admin pasting
