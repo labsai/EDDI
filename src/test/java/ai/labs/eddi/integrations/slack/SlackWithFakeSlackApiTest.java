@@ -786,6 +786,36 @@ class SlackWithFakeSlackApiTest {
             turns.get(1).onComplete(answer("too late to say"));
             verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.25, 1e-9));
         }
+
+        @Test
+        @DisplayName("an observer whose conversation had ended: a re-sent turn that FAILS is still charged on the fresh conversation")
+        void observerResentTurnThatFailsIsChargedToTheFreshConversation() throws Exception {
+            when(conversationService.startConversation(any(), anyString(), anyString(), any()))
+                    .thenReturn(new ConversationResult("conv-1", URI.create("eddi://conv-1")))
+                    .thenReturn(new ConversationResult("conv-2", URI.create("eddi://conv-2")));
+            build(config(5, 1, 10));
+            holdsTheTurn();
+            observes();
+            Map<String, Double> costs = new ConcurrentHashMap<>(Map.of("conv-1", 0.05, "conv-2", 0.0));
+            when(toolCostTracker.getConversationCosts(anyString())).thenAnswer(inv -> {
+                var metrics = mock(ToolCostTracker.ConversationCostMetrics.class);
+                when(metrics.getTotalCost()).thenReturn(costs.getOrDefault((String) inv.getArgument(0), 0.0));
+                return metrics;
+            });
+
+            unaddressedMessage("the build is red again");
+            waitFor(() -> turns.size() == 1);
+            turns.getFirst().onSkipped(stateOnly(ConversationState.ENDED));
+            waitFor(() -> turns.size() == 2);
+            assertEquals(List.of("conv-1", "conv-2"), turnConversations);
+
+            costs.put("conv-2", 0.30); // the fresh turn spent tool budget, then failed
+            turns.get(1).onComplete(null);
+
+            verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.30, 1e-9));
+            assertTrue(postedTexts().isEmpty(), "a failed observer turn posts nothing: " + postedTexts());
+            verify(router, never()).lockThreadTarget(any(), any(), any(), any());
+        }
     }
 
     // ─── Helpers ───

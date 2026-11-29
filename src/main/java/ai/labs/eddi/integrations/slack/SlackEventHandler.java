@@ -39,6 +39,8 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -738,6 +740,10 @@ public class SlackEventHandler {
             String conversationId = null;
             OptionalDouble costBefore = OptionalDouble.empty();
             CompletableFuture<SimpleConversationMemorySnapshot> stillRunning = null;
+            // Set once a fresh conversation replaces an ended one, before the turn is
+            // sent to it — so a re-sent turn that then FAILS is still charged on the
+            // conversation it ran in, not on the ended one.
+            AtomicReference<String> freshConversation = new AtomicReference<>();
             try {
                 String intent = threadIntent(channelId, target.getTargetId(), threadTs);
                 ThreadConversation thread = openThreadConversation(target.getTargetId(), user, intent, resolved);
@@ -748,7 +754,8 @@ public class SlackEventHandler {
                 // virtual thread waits instead — the late-answer window on top of the
                 // request timeout — so the spend below is read once the turn has ended.
                 Sent sent = sendInThread(resolved, target.getTargetId(), user, intent, thread, channelId, threadTs,
-                        message, botToken, LateWait.block(slackConfig.getLateAnswerWindowSeconds() * 1000L));
+                        message, botToken, LateWait.block(slackConfig.getLateAnswerWindowSeconds() * 1000L),
+                        freshConversation::set);
                 String deliveredTo = sent.conversationId();
                 if (!deliveredTo.equals(conversationId)) {
                     // The conversation ended between opening and sending and the
@@ -783,6 +790,13 @@ public class SlackEventHandler {
                 LOGGER.warnf("[OBSERVE] Target '%s' was still answering in channel %s after the late-answer window "
                         + "— nothing posted", sanitize(target.getName()), sanitize(channelId));
             } catch (Exception e) {
+                String fresh = freshConversation.get();
+                if (fresh != null && !fresh.equals(conversationId)) {
+                    // The re-send to a fresh conversation failed — its spend so far is
+                    // still this turn's, measured from zero, as on the other paths.
+                    conversationId = fresh;
+                    costBefore = OptionalDouble.of(0.0);
+                }
                 LOGGER.errorf(e, "[OBSERVE] Target '%s' failed to answer in channel %s",
                         sanitize(target.getName()), sanitize(channelId));
             } finally {
@@ -946,8 +960,9 @@ public class SlackEventHandler {
                         ThreadConversation thread, String channelId, String threadTs, String message,
                         String botToken)
             throws Exception {
-        return sendInThread(resolved, agentId, user, intent, thread, channelId, threadTs, message, botToken, LateWait.DEFER)
-                .conversationId();
+        return sendInThread(resolved, agentId, user, intent, thread, channelId, threadTs, message, botToken, LateWait.DEFER,
+                fresh -> {
+                }).conversationId();
     }
 
     /**
@@ -961,17 +976,22 @@ public class SlackEventHandler {
      * @return the conversation the message was delivered to, and whether Slack
      *         accepted its outcome ({@code true} for a deferred turn, which counts
      *         its own delivery)
+     * @param onFreshConversation
+     *            told the id of a fresh conversation as soon as it replaces an
+     *            ended one, before the message is sent to it — so a caller that
+     *            accounts for the turn still knows where it ran when the re-send
+     *            fails
      */
     private Sent sendInThread(ResolvedTarget resolved, String agentId, SlackUser user, String intent,
                               ThreadConversation thread, String channelId, String threadTs, String message,
-                              String botToken, LateWait wait)
+                              String botToken, LateWait wait, Consumer<String> onFreshConversation)
             throws Exception {
         announceReplacement(thread, channelId, threadTs, botToken);
         String endedId = thread.conversationId();
         EndedRecovery lateRecovery = remainingMillis -> {
             requireTimeLeft(remainingMillis);
             return resendInFreshConversation(resolved, agentId, user, intent, endedId, channelId, threadTs, message,
-                    botToken, LateWait.within(remainingMillis)).delivered();
+                    botToken, LateWait.within(remainingMillis), onFreshConversation).delivered();
         };
         try {
             boolean delivered = sendAndDeliver(resolved, endedId, agentId, channelId, threadTs, message, botToken, wait,
@@ -979,7 +999,7 @@ public class SlackEventHandler {
             return new Sent(endedId, delivered);
         } catch (IConversationService.ConversationEndedException e) {
             return resendInFreshConversation(resolved, agentId, user, intent, endedId, channelId, threadTs, message,
-                    botToken, wait);
+                    botToken, wait, onFreshConversation);
         }
     }
 
@@ -991,10 +1011,11 @@ public class SlackEventHandler {
      */
     private Sent resendInFreshConversation(ResolvedTarget resolved, String agentId, SlackUser user, String intent,
                                            String endedId, String channelId, String threadTs, String message,
-                                           String botToken, LateWait wait)
+                                           String botToken, LateWait wait, Consumer<String> onFreshConversation)
             throws Exception {
         ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, endedId, endReasonOf(endedId),
                 resolved);
+        onFreshConversation.accept(fresh.conversationId());
         announceReplacement(fresh, channelId, threadTs, botToken);
         boolean delivered = sendAndDeliver(resolved, fresh.conversationId(), agentId, channelId, threadTs, message, botToken,
                 wait, null);
@@ -1554,13 +1575,11 @@ public class SlackEventHandler {
                                            String threadTs, EventOrigin origin)
             throws Exception {
         String intent = followUpIntent(channelId, parentTs);
-        UserConversation stored;
-        try {
-            stored = userConversationStore.readUserConversation(intent, user.eddiUserId());
-        } catch (Exception e) {
-            LOGGER.debugf("Could not read the follow-up mapping for channel %s: %s", sanitize(channelId), e.getMessage());
-            return false;
-        }
+        // A failed read propagates to handleEvent's error notice. "Not handled" would
+        // send the reply on to ordinary routing, which locks the thread to the
+        // channel's default target — one transient store error would then move this
+        // thread, and every later reply in it, to another agent for 24 hours.
+        UserConversation stored = userConversationStore.readUserConversation(intent, user.eddiUserId());
         if (stored == null || stored.getAgentId() == null) {
             return false;
         }

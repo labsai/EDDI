@@ -286,6 +286,27 @@ class SlackThreadParticipationTest {
     }
 
     @Test
+    @DisplayName("a follow-up lookup that fails after participation found the mapping does not route to the default target")
+    void followUpReadFailure_doesNotLockTheDefaultTarget() throws Exception {
+        String intent = "channel:followup:" + CHANNEL + ":100.1";
+        // The participation check reads the mapping; the follow-up path's own read
+        // fails.
+        when(userConversationStore.readUserConversation(intent, "slack:T1:U0ALICE"))
+                .thenReturn(new UserConversation(intent, "slack:T1:U0ALICE", Deployment.Environment.production, "agent-member",
+                        "conv-fu"))
+                .thenThrow(new IllegalStateException("db down"));
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString())).thenReturn(locked());
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "and the risks?"), BOT, origin());
+
+        verify(userConversationStore, timeout(2000).times(2)).readUserConversation(intent, "slack:T1:U0ALICE");
+        // handleEvent's error notice handles it — not the channel's default agent.
+        verify(router, after(700).never()).resolveTarget(any(), any(), any());
+        verify(router, never()).lockThreadTarget(any(), any(), any(), any());
+        verify(conversationService, never()).say(any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
     @DisplayName("a stored follow-up is not continued for an event another app signed")
     void followUpMappingFromAnotherApp_isRefused() throws Exception {
         String intent = "channel:followup:" + CHANNEL + ":100.1";

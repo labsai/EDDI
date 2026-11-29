@@ -197,3 +197,18 @@ and a reply that opened with another person's mention was dropped.
 - Tests: the re-sent turn's deadline test bounds the wait it measures from when `say()` got the turn, so a
   stalled test thread can fail it but never pass it; the refused late answer test checks that the refused
   request is the answer itself.
+
+### Review follow-ups (CodeRabbit, 2026-11-29 review)
+
+- **A failed stored follow-up read is an error, not "no follow-up"**: `continueStoredFollowUp` no longer
+  swallows a failure to read the follow-up mapping. It used to return "not handled", so ordinary routing
+  chose the channel's default target and locked the thread to it for 24 hours after one transient store
+  error. The failure now reaches `handleEvent`'s error notice and nothing is locked. This read runs for
+  every thread reply without a lock (a first mention in a plain thread, a DM thread reply), so a store
+  failure there now gets the error notice instead of the default agent.
+- **A failed re-send is charged on the fresh conversation**: when an observer's conversation had ended
+  and the re-sent turn in the fresh conversation then failed, the spend was read from the ended one, so
+  the fresh turn's tool spend was never charged. `sendInThread` now reports the fresh conversation as soon
+  as it exists, and the observer charges it from zero on that path too.
+- Not changed, answered on the PR: continuing stored follow-ups on legacy-only channels. `main` does not
+  continue them either.
