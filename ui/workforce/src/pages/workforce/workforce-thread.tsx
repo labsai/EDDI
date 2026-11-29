@@ -1077,6 +1077,16 @@ function WorkforceThread() {
   const [isStarting, setIsStarting] = useState(true);
   /** Why the thread could not be opened, when it could not. */
   const [initError, setInitError] = useState<string | null>(null);
+  // Both belong to the thread they were raised on. An adopted entry skips the
+  // init effect's reset, so without this a failure on B (and its Retry, which
+  // re-sends B's question) would show on A. Cleared during render, before the
+  // effect below replays a failure the entry itself deferred.
+  const errorsEntryRef = useRef(entry);
+  if (errorsEntryRef.current !== entry) {
+    errorsEntryRef.current = entry;
+    if (sendError) setSendError(null);
+    if (initError) setInitError(null);
+  }
   /** Bumped by "Try again" to re-run the initialisation. */
   const [initAttempt, setInitAttempt] = useState(0);
   /** A restart is in flight — keeps the button from firing twice. */

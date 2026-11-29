@@ -126,6 +126,10 @@ Code review wave 2, section Q (shared client code of the Manager, Workforce and 
   A's running controller; Retry is hidden for a `turn_not_stored` with `retryable: false`; the live region
   re-announces a repeated notice and one present when it mounts; sent-image preview URLs of a parked thread are
   revoked when the registry disposes of the entry (`onDispose`), not when the page leaves.
+- **Workforce, third round (2026-11-29).** The send-failure banner and the init error belong to the thread entry
+  they were raised on: moving to another entry clears them during render, before that entry's deferred failure is
+  replayed. An adopted entry skips the init reset, so B's banner used to show on A, and its Retry sent B's question
+  and attachments to A.
 
 ### Not done
 
