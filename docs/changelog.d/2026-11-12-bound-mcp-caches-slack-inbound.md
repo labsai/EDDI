@@ -26,7 +26,9 @@ unrelated servers hashed to the same bin.
   A's tools were already in the result, and every later call to them reached
   the closed client. A client that is removed from the cache (by eviction,
   `closeClient` or secret rotation) while a call or a discovery still holds it
-  is closed when the last of those finishes, not under it. A removed client is
+  is closed when the last of those finishes, not under it. The resource
+  bridge's `<name>_list_resources` and `<name>_read_resource` calls lease the
+  client the same way. A removed client is
   marked retired and is never leased again. The substitute executor keeps the
   tool's fixed name and the attribute policy that `McpToolProvider` uses.
   Cancelling an async call cancels the MCP call itself. A call that has to

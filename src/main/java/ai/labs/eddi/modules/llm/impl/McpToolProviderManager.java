@@ -1122,9 +1122,18 @@ public class McpToolProviderManager {
                         .required("uri").build())
                 .build();
 
+        // Each call leases the client, as the tool executors do: an eviction,
+        // closeClient or a secret rotation during the call defers the close until the
+        // call has returned, instead of closing the client under it.
+        String key = cacheKey(serverConfig);
         ToolExecutor listExecutor = (request, memoryId) -> {
             try {
-                return renderResourceList(getOrCreateClient(serverConfig), serverName);
+                McpClient client = leaseClient(serverConfig, key);
+                try {
+                    return renderResourceList(client, serverName);
+                } finally {
+                    releaseClient(key, client);
+                }
             } catch (Exception e) {
                 LOGGER.warnf("MCP list_resources failed for '%s': %s", sanitize(serverName), e.getMessage());
                 return "Error listing resources from MCP server '" + serverName + "': " + e.getMessage();
@@ -1136,7 +1145,12 @@ public class McpToolProviderManager {
                 return "Error: the 'uri' argument is required - call " + listName + " for the available uris.";
             }
             try {
-                return renderResourceContents(getOrCreateClient(serverConfig).readResource(uri, RESOURCE_BRIDGE_INVOCATION), uri, serverName);
+                McpClient client = leaseClient(serverConfig, key);
+                try {
+                    return renderResourceContents(client.readResource(uri, RESOURCE_BRIDGE_INVOCATION), uri, serverName);
+                } finally {
+                    releaseClient(key, client);
+                }
             } catch (Exception e) {
                 LOGGER.warnf("MCP read_resource failed for '%s' uri '%s': %s", sanitize(serverName), sanitize(uri), e.getMessage());
                 return "Error reading resource '" + uri + "' from MCP server '" + serverName + "': " + e.getMessage();

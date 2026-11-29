@@ -13,7 +13,11 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.invocation.InvocationContext;
 import dev.langchain4j.mcp.client.McpClient;
+import dev.langchain4j.mcp.client.McpReadResourceResult;
+import dev.langchain4j.mcp.client.McpResource;
+import dev.langchain4j.mcp.client.McpTextResourceContents;
 import dev.langchain4j.service.tool.ToolExecutionResult;
 import dev.langchain4j.service.tool.ToolProviderResult;
 import org.junit.jupiter.api.AfterEach;
@@ -387,6 +391,54 @@ class McpClientCacheBoundsTest {
         assertEquals("answered by " + url, inFlight.get(10, TimeUnit.SECONDS));
         assertTrue(closed.containsKey(url), "closed as soon as the call released it");
         assertEquals(0, manager.pendingCloseCount());
+    }
+
+    /**
+     * A recording client whose resource list and read both block until
+     * {@code release}, opening {@code entered} first.
+     */
+    private McpClient busyResourceClient(String url, CountDownLatch entered, CountDownLatch release) {
+        McpClient client = recordingClient(url);
+        when(client.listResources(any(InvocationContext.class))).thenAnswer(invocation -> {
+            entered.countDown();
+            await(release);
+            return List.of(new McpResource("eddi://doc", "doc", "text/plain", "A document."));
+        });
+        when(client.readResource(any(), any(InvocationContext.class))).thenAnswer(invocation -> {
+            entered.countDown();
+            await(release);
+            return new McpReadResourceResult(List.of(new McpTextResourceContents("eddi://doc", "the content", "text/plain")));
+        });
+        return client;
+    }
+
+    @Test
+    @DisplayName("closeClient during a resource-bridge list or read defers the close until the call returns")
+    void closeClientWaitsForTheResourceCallInFlight() throws Exception {
+        for (String tool : List.of("list", "read")) {
+            closed.clear();
+            String url = "http://resources-" + tool + ".example/mcp";
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var manager = manager(16, c -> busyResourceClient(c.getUrl(), entered, release));
+            var bridge = manager.resourceBridgeTools(config(url));
+            String suffix = "list".equals(tool) ? "_list_resources" : "_read_resource";
+            var executor = bridge.executors().entrySet().stream().filter(e -> e.getKey().endsWith(suffix)).findFirst().orElseThrow()
+                    .getValue();
+            var request = ToolExecutionRequest.builder().name(tool).arguments("{\"uri\":\"eddi://doc\"}").build();
+
+            Future<String> inFlight = pool.submit(() -> executor.execute(request, null));
+            assertTrue(entered.await(10, TimeUnit.SECONDS), tool);
+            manager.closeClient(url);
+            assertTrue(closed.isEmpty(), tool + ": closeClient must not close the client under the call");
+            assertEquals(1, manager.pendingCloseCount(), tool);
+
+            release.countDown();
+            String result = inFlight.get(10, TimeUnit.SECONDS);
+            assertTrue(result.contains("list".equals(tool) ? "eddi://doc" : "the content"), tool + ": " + result);
+            assertTrue(closed.containsKey(url), tool + ": closed as soon as the call released it");
+            assertEquals(0, manager.pendingCloseCount(), tool);
+        }
     }
 
     @Test
