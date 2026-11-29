@@ -118,6 +118,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | **Context Control**        |         |                                                       |                   |
 | `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none) | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
+| `emptyInputPrompt`         | string  | The user turn EDDI adds to a model request that would otherwise hold no user or assistant message. Unset (or blank): `(The conversation has just started. Greet the user.)` at the opening of the conversation (the greeting that runs at conversation start with empty input), `(Continue the conversation.)` afterward. A default, not a switch: a request that already has content is never changed. The turn is English, so an agent that answers in the user's language should set this in that language, or as a template such as `Greet the user in {context.language}.` — the parameter is templated like every other, except when a paused human-approval turn cannot restore its transcript: that degraded rebuild uses the raw text, as it does for `systemMessage` and `prompt`. Request-only: never stored in the conversation | see description |
 | **Output Control**         |         |                                                       |                   |
 | `convertToObject`          | boolean | Parse response as JSON. Enables three-layer enforcement: system prompt reinforcement, native API JSON mode (see the [provider matrix](#native-json-mode--provider-matrix)), and pre-parse validation | false             |
 | `responseSchema`           | string  | JSON schema for structured output. When set with `convertToObject=true`, the exact schema is injected into the system prompt so the LLM knows the expected format. If it is a JSON Schema it is also validated against the parsed reply and sent natively to OpenAI, Azure OpenAI, Mistral and Gemini — see [Structured Output](#shape-validation-responseschema-and-nonblankfields) | ""                |
@@ -930,7 +931,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `maxToolCallsPerTurn`      | int      | Most tool calls executed across the whole turn (all iterations, including those a HITL resume continues). Refused the same way. `-1`/`0` disables | 100 |
 | `toolRepeatGuard` | object | Refuses a tool call that already failed identically with nothing succeeding since, instead of re-running it. **On by default**; `{"enabled": false}` turns it off. See [Repeated failing tool calls](#repeated-failing-tool-calls) | enabled |
 | `maxToolContextTokens`     | int      | Aggregate token ceiling on the **in-turn** tool-call context (tool requests + tool results across all loop iterations). The oldest complete tool exchange is evicted when exceeded. `-1`/`0` disables. See [In-Turn Tool Context Budget](#in-turn-tool-context-budget). | 60000 |
-| `toolResponseLimits`       | object   | Character limit on each single tool result, and what to do with a result over it. See [Tool Response Limits](#tool-response-limits) | (none) |
+| `toolResponseLimits`       | object   | Character limit on each single tool result, and what to do with a result over it. See [Tool Response Limits](#tool-response-limits) | 50,000 chars, `headTail` |
 | **Cost & Performance**     |          |                                                  |                        |
 | `maxBudgetPerConversation` | number   | Ceiling on accumulated **tool** cost per conversation, in USD. Enforced unless `enforceBudget` opts out | (unlimited) |
 | `enforceBudget`            | boolean  | Refuse tool calls once `maxBudgetPerConversation` is passed. **Opt-out** — `false` keeps the ceiling report-only (cost is still tracked), and such a task is named once in a WARN | true (`eddi.tools.budget.enforce-by-default`) |
@@ -1474,7 +1475,15 @@ An omitted whitelist therefore means the standard built-in tools plus user memor
 
 ### Tool response limits
 
-`toolResponseLimits` caps how much of one tool response reaches the model.
+`toolResponseLimits` caps how much of one tool response reaches the model. A task that sets no `toolResponseLimits` gets the defaults below — 50,000 characters, `headTail` — rather than no ceiling: a remote tool could otherwise return tens of megabytes into the prompt and the stored trace. Room for the provenance envelope is reserved inside that ceiling, as it is for a configured one.
+
+> **Upgrade note.** Before this change a task with **no** `toolResponseLimits` passed every tool result to the model whole. It now gets the defaults above, so a result longer than 50,000 characters keeps its start and its end and loses the middle, with a note saying so. An agent that relies on large tool results sets the limit on its task — per tool or for all:
+>
+> ```json
+> "toolResponseLimits": { "defaultMaxChars": 200000, "perToolLimits": { "fetch_report": 500000 } }
+> ```
+>
+> `"defaultMaxChars": 0` (or `0` for one tool in `perToolLimits`) turns the cap off entirely, as before. There is no deployment-wide default property; the ceiling is set per LLM task.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -3477,6 +3486,12 @@ not a provider requirement.
 - **Solution**: Historical. The Messages API no longer documents a "first message must be
   the user's" rule, and an assistant-first history is accepted — so `includeFirstAgentMessage`
   is not the fix for a modern Anthropic failure. Leave it unset.
+
+### `GenerateContentRequest.contents: contents is not specified` (Gemini, HTTP 400)
+
+- **Problem**: The task that opens the conversation (a greeting) fails with `INVALID_ARGUMENT` and the configured fallback is served.
+- **Cause**: The greeting runs at `CONVERSATION_START` with empty input. The history is empty, so the request held only the system message — which EDDI sends as Gemini's `systemInstruction`, not as `contents` — and Gemini rejects any request without contents.
+- **Solution**: Fixed in the release after 6.7.0: a request with no user or assistant message gets one user turn, `emptyInputPrompt` (default `(The conversation has just started. Greet the user.)` at the conversation opening, `(Continue the conversation.)` otherwise). The turn lives only in the request. Set `emptyInputPrompt` on the task to change its wording or language, for example `Greet the user in {context.language}.`
 
 ### `invalid_request_error: messages: Field required` (Anthropic)
 
