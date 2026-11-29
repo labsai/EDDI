@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -294,7 +295,7 @@ public class LlmSpendGate {
     private Refusal refusedByReservation(IConversationMemory memory, double maxUsd, String what) {
         QuotaCheckResult held;
         try {
-            held = tenantQuotaService.holdForCall(tenantQuotaService.getDefaultTenantId(), memory.getTenantCostHolds(), maxUsd);
+            held = tenantQuotaService.holdForCall(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), memory.getTenantCostHolds(), maxUsd);
         } catch (RuntimeException e) {
             return refused(memory, new Refusal(REASON_TENANT_CHECK_ERROR, tenantCheckFailed(meterRegistry, memory.getConversationId(), what, e)));
         }
@@ -316,7 +317,8 @@ public class LlmSpendGate {
             return;
         }
         try {
-            tenantQuotaService.shrinkHolds(tenantQuotaService.getDefaultTenantId(), memory.getTenantCostHolds(), unmeteredStepCost(memory));
+            tenantQuotaService.shrinkHolds(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), memory.getTenantCostHolds(),
+                    unmeteredStepCost(memory));
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Settling the cost holds of conversation %s failed - they are given back when the turn is charged",
                     memory.getConversationId());
@@ -344,7 +346,7 @@ public class LlmSpendGate {
         }
         QuotaCheckResult costCheck;
         try {
-            costCheck = tenantQuotaService.checkCostBudget(tenantQuotaService.getDefaultTenantId(), unsettledUsd);
+            costCheck = tenantQuotaService.checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), unsettledUsd);
         } catch (RuntimeException e) {
             // The gate runs outside LlmTask's guarded model phase, so a throw here fails
             // the whole turn. The service already turns a store outage into a result, so

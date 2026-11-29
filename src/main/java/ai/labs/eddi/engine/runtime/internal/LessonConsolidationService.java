@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import java.util.Objects;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LessonConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.LessonConsolidationConfig;
@@ -636,7 +637,7 @@ public class LessonConsolidationService {
         if (tenantQuotaService == null) {
             return false;
         }
-        QuotaCheckResult check = tenantQuotaService.checkCostBudget(tenantQuotaService.getDefaultTenantId());
+        QuotaCheckResult check = tenantQuotaService.checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()));
         return !check.allowed();
     }
 
@@ -651,7 +652,7 @@ public class LessonConsolidationService {
         try {
             double cost = DreamService.pricedCost(llm, inputLength, config.inputPricePer1M(), config.outputPricePer1M());
             if (cost > 0.0 && Double.isFinite(cost)) {
-                tenantQuotaService.recordCost(tenantQuotaService.getDefaultTenantId(), cost);
+                tenantQuotaService.recordCost(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), cost);
             }
         } catch (RuntimeException e) {
             LOGGER.warnf("[LESSONS] Could not charge the consolidation call to the tenant budget: %s", LogSanitizer.sanitize(e.getMessage()));

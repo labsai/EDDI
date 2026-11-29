@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.openai;
 
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionResponse;
 import ai.labs.eddi.integrations.openai.model.ChatMessage;
@@ -29,6 +30,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
+import java.io.IOException;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.resteasy.reactive.NoCache;
@@ -209,7 +211,10 @@ public class RestOpenAiAdapter {
      */
     private Response streamingResponse(OpenAiConversationBridge.PreparedTurn turn,
                                        String completionId, String model, long created, boolean includeUsage) {
-        StreamingOutput body = out -> {
+        // the body runs after this @OrgBound method has returned: capture the org now
+        // (plan §6.2)
+        OrgPropagation.Captured org = OrgPropagation.capture();
+        StreamingOutput turnBody = out -> {
             var writer = new OpenAiSseWriter(out, objectMapper, completionId, model, created, includeUsage);
             if (!inFlight.tryAcquire()) {
                 bridge.abandon(turn);
@@ -221,6 +226,18 @@ public class RestOpenAiAdapter {
                 bridge.stream(turn, writer);
             } finally {
                 inFlight.release();
+            }
+        };
+        StreamingOutput body = out -> {
+            try {
+                org.call(() -> {
+                    turnBody.write(out);
+                    return null;
+                });
+            } catch (IOException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
             }
         };
         return Response.ok(body)

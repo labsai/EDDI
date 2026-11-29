@@ -46,35 +46,44 @@ class OrgHandOffGuardTest {
     private static final Path MAIN = Path.of("src", "main", "java");
 
     /**
-     * Thread hand-offs: executors, async futures, Mutiny threading, raw threads.
+     * Thread hand-offs: executors, async futures, Mutiny threading, raw threads,
+     * and the work that runs after a resource method returned
+     * ({@code StreamingOutput} bodies, {@code SseEventSink} writes; plan §6.2).
      */
     private static final Pattern RAW_ASYNC = Pattern.compile("Executors\\.new|newVirtualThread|ManagedExecutor|supplyAsync\\(|runAsync\\("
             + "|then(Apply|Accept|Compose|Run|Combine)Async|(whenComplete|handle|exceptionally)Async|emitOn\\(|runSubscriptionOn\\("
             + "|Thread\\.ofVirtual|new Thread\\(|ForkJoinPool|parallelStream\\(|executeBlocking\\("
             + "|(?i:executor|scheduler|pool)\\w*(\\(\\))?\\.(execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay)\\("
-            + "|\\.schedule(AtFixedRate|WithFixedDelay)\\(|\\.execute\\(\\(\\) ->|\\.submit\\(\\(\\) ->");
-    private static final Pattern PROPAGATES = Pattern.compile("\\bOrgPropagation\\b|\\bOrgCapturedTask\\b");
+            + "|\\.schedule(AtFixedRate|WithFixedDelay)\\(|\\.execute\\(\\(\\) ->|\\.submit\\(\\(\\) ->|\\bStreamingOutput\\b|\\bSseEventSink\\b");
+    /**
+     * An interface only declares a hand-off's signature; its implementation does
+     * it.
+     */
+    private static final Pattern INTERFACE = Pattern.compile("(?m)^public interface ");
+    /**
+     * {@code OrgPropagation} itself, the coordinators' capture, or the caller
+     * identity wrappers, which carry the org binding with the identity (package 6).
+     */
+    private static final Pattern PROPAGATES = Pattern
+            .compile("\\bOrgPropagation\\b|\\bOrgCapturedTask\\b|callerIdentityContext\\.(withIdentity|withIdentitySupplying|propagate)\\(");
 
     /**
      * Raw async users that do not propagate yet. Shrink it; never grow it without
      * deciding the hand-off needs no org (and then say so in the class instead).
      */
     private static final Set<String> NOT_YET_PROPAGATING = Set.of(
-            "A2AInFlightLimiter", "AgentTestRunner", "AgentTestService", "AlertDispatcher",
-            "ApiCallsTask", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader", "BoundedFanOut", "BoundedHostResolver",
-            "BoundedLogStore", "CascadingModelExecutor", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
-            "ClusterPresence", "ClusterWatcher", "ConversationTitleService", "EmailReplyComposer", "EmailReplySender",
-            "GroupApprovedResultActions", "GroupConversationService", "GroupHitlCoordinator", "GroupTieBreakPauses",
-            "GuardrailModelClient", "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule", "JetStreamEventBus",
-            "KvLeaseManager", "LlmConfiguration", "LlmTask", "McpCallsTask", "MetricsScrapeRoute", "NatsClusterRpc",
-            "NatsConnectionManager", "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler",
-            "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PhaseExecutionEngine", "PostgresAuditStore",
+            "A2AInFlightLimiter", "AlertDispatcher", "ApiCallsTask", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader",
+            "BoundedFanOut", "BoundedHostResolver", "BoundedLogStore", "ClusterActivityLog", "ClusterAdminService",
+            "ClusterHitlRecovery", "ClusterPresence", "ClusterWatcher", "EmailReplyComposer", "EmailReplySender",
+            "GroupApprovedResultActions", "GuardrailModelClient", "HitlCrashRecoveryObserver", "HttpCallToolsProvider",
+            "HttpClientModule", "JetStreamEventBus", "KvLeaseManager", "LlmConfiguration", "LlmTask", "MetricsScrapeRoute",
+            "NatsClusterRpc", "NatsConnectionManager", "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel",
+            "OffloadingScheduler", "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PostgresAuditStore",
             "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger", "RagSourceIngestionService",
-            "RestAgentEngineStreaming", "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload", "RestClusterAdmin",
-            "RestCoordinatorAdmin", "RestGroupConversation", "RestLogAdmin", "RestRagIngestion", "RetryConfiguration",
-            "SampledAuditRecorder", "SchedulePollerService", "ServiceConvergenceJudge", "SlackEventHandler",
-            "SlackInteractivityHandler", "TaskForceEngine", "ToolExecutionService", "ToolLoopRunner", "UnrestrictedSecretsCheck",
-            "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
+            "RestA2AEndpoint", "RestAgentEngineStreaming", "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload",
+            "RestClusterAdmin", "RestConversationRatingAdmin", "RestCoordinatorAdmin", "RestLogAdmin", "RestRagIngestion",
+            "RestUserEvents", "RetryConfiguration", "SampledAuditRecorder", "ServiceConvergenceJudge", "SseUserEventSink",
+            "ToolLoopRunner", "UnrestrictedSecretsCheck", "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
 
     private record Source(String name, String text) {
     }
@@ -99,7 +108,7 @@ class OrgHandOffGuardTest {
         Set<String> unpropagated = new TreeSet<>();
         Set<String> propagating = new TreeSet<>();
         for (Source s : sources()) {
-            if (!RAW_ASYNC.matcher(s.text()).find()) {
+            if (!RAW_ASYNC.matcher(s.text()).find() || INTERFACE.matcher(s.text()).find()) {
                 continue;
             }
             if (PROPAGATES.matcher(s.text()).find()) {

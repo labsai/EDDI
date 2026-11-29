@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.pricing.SpendEvent;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.modules.llm.impl.UnpricedCallPolicy;
@@ -1141,7 +1142,7 @@ public class DreamService {
         if (tenantQuotaService == null) {
             return false;
         }
-        QuotaCheckResult check = tenantQuotaService.checkCostBudget(tenantQuotaService.getDefaultTenantId());
+        QuotaCheckResult check = tenantQuotaService.checkCostBudget(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()));
         if (check.allowed()) {
             return false;
         }
@@ -1175,7 +1176,7 @@ public class DreamService {
         }
         double charge = cost + pendingTenantCost.getAndSet(0.0);
         try {
-            QuotaCheckResult result = tenantQuotaService.recordCost(tenantQuotaService.getDefaultTenantId(), charge);
+            QuotaCheckResult result = tenantQuotaService.recordCost(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), charge);
             if (result.accountingUnavailable()) {
                 pendingTenantCost.accumulateAndGet(charge, Double::sum);
                 LOGGER.warnf("[DREAM] Could not charge $%.6f of consolidation to the tenant cost budget — quota accounting unavailable; "
@@ -1184,7 +1185,8 @@ public class DreamService {
             meterRegistry.counter("eddi.tenant.cost.metering", "outcome",
                     result.accountingUnavailable() ? "unavailable" : result.allowed() ? "recorded" : "over_budget").increment();
             if (!result.accountingUnavailable() && spendSinks != null) {
-                spendSinks.fire(new SpendEvent(tenantQuotaService.getDefaultTenantId(), null, null, null, null, null, null, SpendEvent.Kind.DREAM,
+                spendSinks.fire(new SpendEvent(OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()), null, null, null, null, null, null,
+                        SpendEvent.Kind.DREAM,
                         "dream", charge, 0, llmResult != null ? llmResult.inputTokens() : 0, llmResult != null ? llmResult.outputTokens() : 0,
                         Instant.now()));
             }

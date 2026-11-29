@@ -20,6 +20,8 @@ import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.TestCase;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Turn;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.agenttests.ScriptedEngine.Step;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun.AttemptResult;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -37,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -139,6 +142,17 @@ class AgentTestRunnerTest {
 
         verify(runStore).update(run);
         verify(runStore).pruneOlderRuns(AGENT_ID, 50);
+    }
+
+    @Test
+    @DisplayName("each case runs in the run's org on its own thread (plan §6.3)")
+    void casesRunInTheRunsOrg() throws Exception {
+        var engine = engine();
+
+        OrgContext.callAs(OrgId.DEFAULT, () -> runner(engine, 4).run(started(false), suite(null, null, happyPath(), happyPath())));
+
+        assertEquals(2, engine.boundAtStart.size());
+        assertTrue(engine.boundAtStart.stream().allMatch(Optional.of(OrgId.DEFAULT)::equals), engine.boundAtStart::toString);
     }
 
     @Test

@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -278,7 +279,7 @@ public class SlackEventHandler {
             return;
         }
 
-        executorService.submit(() -> {
+        executorService.submit(OrgPropagation.wrap((Runnable) () -> {
             try {
                 handleEvent(event, botUserId, effectiveOrigin);
             } catch (Exception e) {
@@ -306,7 +307,7 @@ public class SlackEventHandler {
                     }
                 }
             }
-        });
+        }));
     }
 
     /**
@@ -600,7 +601,7 @@ public class SlackEventHandler {
         LOGGER.infof("[OBSERVE] Target '%s' answering an unaddressed message in channel %s",
                 sanitize(target.getName()), sanitize(channelId));
 
-        executorService.submit(() -> {
+        executorService.submit(OrgPropagation.wrap((Runnable) () -> {
             String conversationId = null;
             OptionalDouble costBefore = OptionalDouble.empty();
             try {
@@ -646,7 +647,7 @@ public class SlackEventHandler {
                             sanitize(conversationId));
                 }
             }
-        });
+        }));
         return true;
     }
 
@@ -1132,7 +1133,7 @@ public class SlackEventHandler {
             // Only register for follow-up routing in expanded mode (compact has no
             // channel-level messages)
             if (listener.isExpandedMode()) {
-                executorService.submit(() -> registerAgentThreadMappings(listener, resolved, channelId));
+                executorService.submit(OrgPropagation.wrap((Runnable) () -> registerAgentThreadMappings(listener, resolved, channelId)));
             }
 
         } catch (Exception e) {

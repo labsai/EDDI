@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -151,13 +152,14 @@ public class AgentTestService {
 
         final AgentTestRun started = run;
         try {
-            Thread.ofVirtual().name("agent-test-run-" + started.id()).start(() -> {
+            // the run belongs to the requester's org, on its own thread too (plan §6.3)
+            Thread.ofVirtual().name("agent-test-run-" + started.id()).start(OrgPropagation.wrap(() -> {
                 try {
                     runner.run(started, suite);
                 } finally {
                     concurrentRuns.release();
                 }
-            });
+            }));
         } catch (RuntimeException e) {
             concurrentRuns.release();
             throw e;

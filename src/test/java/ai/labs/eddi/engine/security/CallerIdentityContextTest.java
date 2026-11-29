@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import io.quarkus.security.credential.TokenCredential;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -15,6 +17,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -47,6 +50,32 @@ class CallerIdentityContextTest {
     @AfterEach
     void tearDown() {
         context.clear();
+    }
+
+    @Test
+    @DisplayName("every identity wrapper carries the creating thread's org to the thread that runs it (plan §6.3)")
+    void identityWrappersCarryTheOrg() throws Exception {
+        var identity = new CallerIdentity("tok", "alice", "https://eddi.example:443");
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            Callable<Optional<OrgId>> callable = OrgContext.callAs(OrgId.DEFAULT,
+                    () -> context.withIdentity(identity, (Callable<Optional<OrgId>>) OrgContext::current));
+            AtomicReference<Optional<OrgId>> fromRunnable = new AtomicReference<>();
+            Runnable runnable = OrgContext.callAs(OrgId.DEFAULT,
+                    () -> context.withIdentity(identity, (Runnable) () -> fromRunnable.set(OrgContext.current())));
+            var supplier = OrgContext.callAs(OrgId.DEFAULT, () -> context.withIdentitySupplying(identity, OrgContext::current));
+            Callable<Optional<OrgId>> propagated = OrgContext.callAs(OrgId.DEFAULT,
+                    () -> context.propagate((Callable<Optional<OrgId>>) OrgContext::current));
+
+            assertEquals(Optional.of(OrgId.DEFAULT), pool.submit(callable).get());
+            pool.submit(runnable).get();
+            assertEquals(Optional.of(OrgId.DEFAULT), fromRunnable.get());
+            assertEquals(Optional.of(OrgId.DEFAULT), CompletableFuture.supplyAsync(supplier, pool).get());
+            assertEquals(Optional.of(OrgId.DEFAULT), pool.submit(propagated).get());
+            assertEquals(Optional.empty(), pool.submit(OrgContext::current).get(), "the pooled thread keeps nothing");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

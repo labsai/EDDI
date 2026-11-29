@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.agenttests;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.configs.agenttests.IAgentTestSuiteStore;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.TestCase;
@@ -32,6 +34,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -112,6 +116,21 @@ class AgentTestServiceTest {
         verify(administration, never()).deployAgent(eq(Environment.production), anyString(), anyInt(), anyBoolean(), anyBoolean());
         verify(accessGuard).requireAccess(SUITE_ID, AccessLevel.VIEW, "agent test suite");
         verify(runner, timeout(5_000)).run(any(AgentTestRun.class), any(AgentTestSuite.class));
+    }
+
+    @Test
+    @DisplayName("the run thread keeps the requester's org (plan §6.3)")
+    void theRunThreadKeepsTheRequestersOrg() throws Exception {
+        deployAnswers("READY", 7);
+        var bound = new CompletableFuture<Optional<OrgId>>();
+        doAnswer(i -> {
+            bound.complete(OrgContext.current());
+            return null;
+        }).when(runner).run(any(AgentTestRun.class), any(AgentTestSuite.class));
+
+        OrgContext.callAs(OrgId.DEFAULT, () -> service.startRun(SUITE_ID, 3, AGENT_ID, 7, false));
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get(5, TimeUnit.SECONDS));
     }
 
     @Test

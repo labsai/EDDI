@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.cluster.admin;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -565,6 +567,27 @@ class ClusterAdminServiceTest {
     @Nested
     @DisplayName("bulk replay and discard")
     class Bulk {
+
+        @Test
+        @DisplayName("a replayed turn binds as a background entry point: its platform-plane caller binds no org (plan §8.9)")
+        void replayedTurnRunsBound() throws Exception {
+            when(coordinator.getDeadLetter("ok")).thenReturn(Optional.of(entry("ok", "fenced", "n1", turn("a1", "hi"))));
+            AtomicLong revision = new AtomicLong(3);
+            when(memoryStore.getRevision(anyString())).thenAnswer(i -> revision.get());
+            AtomicReference<Optional<OrgId>> bound = new AtomicReference<>();
+            doAnswer(i -> {
+                bound.set(OrgContext.current());
+                revision.incrementAndGet();
+                ConversationResponseHandler handler = i.getArgument(6);
+                handler.onComplete(new SimpleConversationMemorySnapshot());
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+            service.replay(List.of("ok"), "admin-1");
+
+            assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
+            assertEquals(Optional.empty(), OrgContext.current());
+        }
 
         @Test
         @DisplayName("reports every id's outcome; a secret entry is NOT_REPLAYABLE with its reason; one audit entry for the batch")
