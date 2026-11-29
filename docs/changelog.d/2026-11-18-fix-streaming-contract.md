@@ -196,8 +196,9 @@ through the bounded pool in `RestAgentEngineStreamingContractTest`. Adjusted whe
   cancelled by its own first event); the backstop waits for the next tick instead of blocking the shared ticker on a
   producer's write lock; the node byte reservation is a compare-and-set; `resume()` reports generation finished; a
   resume admission ended by an `Error` releases its slot.
-- **Second round (2026-11-29).** A zero-backoff retry wait no longer retries on an interrupted thread (it used to
-  reach `Thread.sleep(0)`, which threw); a turn cancelled while it waits to retry a timed-out stream propagates the
+- **Second round (2026-11-29).** A zero-backoff retry wait no longer retries on an interrupted thread: the sliced
+  wait returned before any sleep, so it never saw the interrupt that `main`'s plain `Thread.sleep(0)` still threw
+  on; a turn cancelled while it waits to retry a timed-out stream propagates the
   cancel instead of being handed to `onStreamingTimeout` as an empty timeout; a stream closed at its pending-event
   bound by stalled keep-alives before its first event signals the disconnect on its turn's first send, as a client
   gone before the first event already did.
