@@ -42,6 +42,12 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
      */
     public static final String DISCORD_INTERACTION_DEDUP = "discord-interaction-dedup";
 
+    /**
+     * Discord thread → group conversation id, so a command in a group thread
+     * continues that thread's discussion on any node.
+     */
+    public static final String DISCORD_GROUP_THREADS = "discord-group-threads";
+
     private final ConcurrentHashMap<String, Cache<?, ?>> caches = new ConcurrentHashMap<>();
 
     // ---- cluster mode (eddi.messaging.type=nats) ----
@@ -67,6 +73,9 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             Map.entry("slack-event-dedup", "DEDUP"),
             Map.entry("webhook-event-dedup", "DEDUP"),
             Map.entry(DISCORD_INTERACTION_DEDUP, "DEDUP"),
+            // Its own bucket: a bucket's age is the first registrant's, and these links
+            // live a week while channel-thread-locks live a day.
+            Map.entry(DISCORD_GROUP_THREADS, "DISCORD_GROUPS"),
             Map.entry("channel-thread-locks", "CHANNEL"),
             Map.entry("rag-ingestion-status", "RAG_INGESTION"));
 
@@ -304,7 +313,10 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
 
             // One key per verified Discord interaction or event for its 10-minute window,
             // shared by every Discord integration of the deployment.
-            Map.entry(DISCORD_INTERACTION_DEDUP, 10_000L));
+            Map.entry(DISCORD_INTERACTION_DEDUP, 10_000L),
+
+            // One key per Discord thread that runs a group discussion, kept for a week.
+            Map.entry(DISCORD_GROUP_THREADS, 10_000L));
 
     private static final long DEFAULT_MAX_SIZE = 1_000L;
 

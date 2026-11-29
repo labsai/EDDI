@@ -2306,9 +2306,13 @@ your tool schemas do not cover it, not as a routine first step:
   added to a server outside allowedGuildIds shows as eddi_discord_app_events_total{outcome=
   "guild_not_allowed"}. Other metrics: eddi_discord_requests_refused_total{reason},
   eddi_discord_interactions_total{outcome}, eddi_discord_thread_created_total{source},
-  eddi_discord_api_requests_total{route,outcome}. Buttons, approvals and group discussions in
-  Discord are not available yet. Admins set it up on the Channels page; point them there and to
-  the "discord" page.
+  eddi_discord_api_requests_total{route,outcome}. A GROUP target runs a group discussion in the
+  thread: each member's contribution and the synthesis are posted there, and /eddi again in that
+  thread by the same user continues the same discussion (another round; another user is refused,
+  while it runs or is paused the thread says so, a failed or cancelled one is replaced). Pauses for approval or a human member are resolved in the Manager, Workforce, REST or MCP;
+  Discord approval buttons are not available yet (eddi_discord_group_runs_total{outcome},
+  eddi.discord.group-completion-timeout-seconds 900). Admins set it up on the Channels page; point
+  them there and to the "discord" page.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset):

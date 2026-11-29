@@ -13068,7 +13068,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Outbound Discord calls by route and outcome (`eddi_discord_api_requests_total`; circuit_open = not sent because the integration's breaker is open), breakers opened after five 401/403 answers in a row (`eddi_discord_circuit_opened_total`), threads by source (`eddi_discord_thread_created_total`: deferred_response, own_message, existing, failed), webhook events (`eddi_discord_app_events_total`) and applications whose integrations disagree on the public key (`eddi_discord_key_disagreement_total`).",
+          "description": "Outbound Discord calls by route and outcome (`eddi_discord_api_requests_total`; circuit_open = not sent because the integration's breaker is open), breakers opened after five 401/403 answers in a row (`eddi_discord_circuit_opened_total`), threads by source (`eddi_discord_thread_created_total`: deferred_response, own_message, existing, failed), webhook events (`eddi_discord_app_events_total`) and applications whose integrations disagree on the public key (`eddi_discord_key_disagreement_total`). Group discussions in a thread by outcome (`eddi_discord_group_runs_total`: started, continued, busy, not_owner, failed, start_failed, timeout).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -13130,6 +13130,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "key disagreement"
+            },
+            {
+              "refId": "F",
+              "expr": "sum by (outcome) (rate(eddi_discord_group_runs_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "group {{outcome}}"
             }
           ],
           "fieldConfig": {

@@ -161,6 +161,7 @@ public class DiscordInteractionHandler {
     private final Clock clock;
     private final ExecutorService executor;
     private final Semaphore turns;
+    private final DiscordGroupThreads groups;
 
     static final int ORIGINAL_ATTEMPTS = 3;
 
@@ -169,14 +170,16 @@ public class DiscordInteractionHandler {
 
     @Inject
     public DiscordInteractionHandler(ChannelTargetRouter router, DiscordApiClient api, ChatThreadConversations threads,
-            IConversationService conversationService, DiscordMetrics metrics,
+            IConversationService conversationService, DiscordGroupThreads groups, DiscordMetrics metrics,
             @ConfigProperty(name = "eddi.discord.request-timeout-seconds", defaultValue = "300") int requestTimeoutSeconds,
             @ConfigProperty(name = "eddi.discord.max-concurrent-turns", defaultValue = "32") int maxConcurrentTurns) {
-        this(router, api, threads, conversationService, metrics, requestTimeoutSeconds, Clock.systemUTC(), maxConcurrentTurns);
+        this(router, api, threads, conversationService, metrics, requestTimeoutSeconds, Clock.systemUTC(), maxConcurrentTurns, groups);
     }
 
     DiscordInteractionHandler(ChannelTargetRouter router, DiscordApiClient api, ChatThreadConversations threads,
-            IConversationService conversationService, DiscordMetrics metrics, int requestTimeoutSeconds, Clock clock, int maxConcurrentTurns) {
+            IConversationService conversationService, DiscordMetrics metrics, int requestTimeoutSeconds, Clock clock, int maxConcurrentTurns,
+            DiscordGroupThreads groups) {
+        this.groups = groups;
         this.turns = new Semaphore(Math.max(1, maxConcurrentTurns));
         this.router = router;
         this.api = api;
@@ -463,7 +466,7 @@ public class DiscordInteractionHandler {
         String message = resolved.strippedMessage() != null ? resolved.strippedMessage() : interaction.text();
         switch (target.getType()) {
             case AGENT -> converseWithAgent(reply, interaction, conversationKey, target.getTargetId(), message);
-            case GROUP -> trySend(reply, GROUP_NOT_SUPPORTED);
+            case GROUP -> discussInThread(reply, interaction, conversationKey, target.getTargetId(), message);
             default -> LOGGER.warnf("[DISCORD] Unsupported target type %s", target.getType());
         }
     }
@@ -481,6 +484,25 @@ public class DiscordInteractionHandler {
         String application = a.getPlatformConfig().get(DiscordChannelType.KEY_APPLICATION_ID);
         return channel != null && application != null && channel.equals(b.getPlatformConfig().get(DiscordChannelType.KEY_CHANNEL_ID))
                 && application.equals(b.getPlatformConfig().get(DiscordChannelType.KEY_APPLICATION_ID));
+    }
+
+    /**
+     * A group discussion in the conversation's thread. The thread (with the
+     * application) keys it: the first command starts it, a later one in the same
+     * thread continues it. Every message goes through {@link #send}, so the thread,
+     * permission and archive handling is the agent path's.
+     */
+    private void discussInThread(Reply reply, Interaction interaction, String conversationKey, String groupId, String message) {
+        if (groups == null) {
+            trySend(reply, GROUP_NOT_SUPPORTED);
+            return;
+        }
+        try {
+            groups.run(interaction.applicationId() + "|" + conversationKey, groupId, DiscordUserIdentity.eddiUserId(interaction.userId()),
+                    message, text -> trySend(reply, text));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void converseWithAgent(Reply reply, Interaction interaction, String conversationKey, String agentId, String message) {
@@ -581,7 +603,16 @@ public class DiscordInteractionHandler {
      * </ul>
      */
     void send(Reply reply, String text) {
-        List<String> chunks = DiscordMessageChunker.chunk(text + reply.suffix());
+        // A group discussion posts from the group service's thread while the turn's
+        // own thread may post a timeout notice: one reply at a time keeps the edit of
+        // the deferred message and the follow-ups in order.
+        synchronized (reply) {
+            sendNow(reply, text);
+        }
+    }
+
+    private void sendNow(Reply reply, String text) {
+        List<String> chunks = DiscordMessageChunker.chunk(text + reply.takeSuffix());
         if (chunks.isEmpty()) {
             return;
         }
@@ -635,7 +666,8 @@ public class DiscordInteractionHandler {
 
     /**
      * Where a turn's answers go. Mutable only in whether the deferred message was
-     * already replaced, and confined to the one background task.
+     * already replaced and whether its suffix was shown; written under the reply's
+     * lock by {@link #send}, because a group discussion posts from another thread.
      */
     static final class Reply {
         private final Accepted accepted;
@@ -643,7 +675,8 @@ public class DiscordInteractionHandler {
         private final String threadId;
         private final boolean inThread;
         private final String suffix;
-        private boolean originalUsed;
+        private volatile boolean originalUsed;
+        private volatile boolean suffixShown;
 
         Reply(Accepted accepted, InteractionRef ref, String threadId, boolean inThread, String suffix) {
             this.accepted = accepted;
@@ -669,7 +702,15 @@ public class DiscordInteractionHandler {
             return inThread;
         }
 
-        String suffix() {
+        /**
+         * The suffix (the missing-thread-permissions note) once, on the first message
+         * of the turn; a streamed group discussion does not repeat it on every post.
+         */
+        String takeSuffix() {
+            if (suffixShown || suffix == null || suffix.isEmpty()) {
+                return "";
+            }
+            suffixShown = true;
             return suffix;
         }
 

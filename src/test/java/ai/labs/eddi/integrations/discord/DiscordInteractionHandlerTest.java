@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.math.BigInteger;
 import java.time.Clock;
@@ -72,6 +73,7 @@ class DiscordInteractionHandlerTest {
     private DiscordApiClient api;
     private ChatThreadConversations threads;
     private IConversationService conversationService;
+    private DiscordGroupThreads groups;
     private SimpleMeterRegistry meters;
     private AtomicReference<Instant> now;
     private DiscordInteractionHandler handler;
@@ -102,7 +104,8 @@ class DiscordInteractionHandlerTest {
                 return now.get();
             }
         };
-        handler = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 5, clock, 4);
+        groups = mock(DiscordGroupThreads.class);
+        handler = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 5, clock, 4, groups);
         handler.originalRetryDelay = Duration.ZERO;
 
         integration = new ChannelIntegrationConfiguration();
@@ -408,14 +411,36 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
-        void groupTargetsAreNotSupportedYet() throws Exception {
+        @DisplayName("a GROUP target runs the discussion keyed by application and thread, posting into the thread")
+        void groupTargetsRunInTheThread() throws Exception {
+            ChannelTarget group = new ChannelTarget();
+            group.setName("team");
+            group.setType(ChannelTarget.TargetType.GROUP);
+            group.setTargetId("g");
+            when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString())).thenReturn(new ResolvedTarget(group, "the question", integration,
+                    null, null));
+            handler.handle(accepted(command("hello")));
+            var poster = ArgumentCaptor.forClass(DiscordGroupPauseNotices.Poster.class);
+            verify(groups).run(eq(APP + "|" + ORIGINAL), eq("g"), eq("discord:" + USER), eq("the question"), poster.capture());
+            poster.getValue().post("**Ada**\nhello");
+            verify(api).createMessage(integration, ORIGINAL, "**Ada**\nhello");
+            verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        }
+
+        @Test
+        @DisplayName("without the group service a GROUP target says so")
+        void groupTargetsWithoutService() throws Exception {
+            var noGroups = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 5,
+                    Clock.systemUTC(), 4, null);
+            noGroups.originalRetryDelay = Duration.ZERO;
             ChannelTarget group = new ChannelTarget();
             group.setName("team");
             group.setType(ChannelTarget.TargetType.GROUP);
             group.setTargetId("g");
             when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString())).thenReturn(new ResolvedTarget(group, "x", integration, null, null));
-            handler.handle(accepted(command("hello")));
+            noGroups.handle(noGroups.triage(APP, KEY, command("hello")).accepted());
             verify(api).createMessage(integration, ORIGINAL, DiscordInteractionHandler.GROUP_NOT_SUPPORTED);
+            noGroups.shutdown();
         }
 
         @Test
@@ -516,7 +541,7 @@ class DiscordInteractionHandlerTest {
             return null;
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         var one = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 1,
-                Clock.systemUTC(), 1);
+                Clock.systemUTC(), 1, groups);
         one.originalRetryDelay = Duration.ZERO;
         Accepted accepted = one.triage(APP, KEY, command("hello")).accepted();
         assertTrue(one.handleAsync(accepted));
@@ -534,6 +559,18 @@ class DiscordInteractionHandlerTest {
         }
         assertTrue(freed);
         one.shutdown();
+    }
+
+    @Test
+    @DisplayName("the missing-permissions note is shown on the first message only, not on every streamed one")
+    void suffixShownOnce() throws Exception {
+        Accepted accepted = triage(command("hello")).accepted();
+        var reply = new DiscordInteractionHandler.Reply(accepted,
+                new DiscordApiClient.InteractionRef(APP, INTERACTION, "interaction-token"), null, false, " (note)");
+        handler.send(reply, "one");
+        handler.send(reply, "two");
+        verify(api).editOriginal(eq(integration), any(), eq("one (note)"));
+        verify(api).followup(eq(integration), any(), eq("two"), eq(false));
     }
 
     @Test

@@ -5,10 +5,10 @@ EDDI answers in Discord through a **slash command** over Discord's HTTP interact
 thread. Running the command again inside the thread continues the same conversation. No socket and
 no privileged intent are needed — EDDI only needs a public HTTPS endpoint Discord can reach.
 
-> **What this covers (D1).** Slash commands in text channels and their threads, agent targets.
-> Not yet: buttons and approval cards (HITL), modals, group discussions in a thread (D2), and
+> **What this covers.** Slash commands in text channels and their threads, agent targets (D1), and
+> group discussions in a thread (D2). Not yet: buttons and approval cards (HITL), modals, and
 > listening to ordinary messages, `@mention`s and direct messages, which need Discord's Gateway
-> (D3). A `GROUP` target answers that group discussions are not available in Discord yet.
+> (D3).
 
 ## How a conversation works
 
@@ -41,7 +41,39 @@ Edge cases:
 | The command from a **user install** | A private refusal (see [Security](#security)) |
 | A direct message | A private refusal: DMs need the Gateway or a global command, neither of which D1 registers |
 | `/eddi` with no text, or `help` | A private help line |
-| A paused turn (HITL) | The output so far and a notice that the conversation waits for a reviewer; approvals happen in the Manager, Slack or over REST/MCP — Discord buttons are D2 |
+| A paused turn (HITL) | The output so far and a notice that the conversation waits for a reviewer; approvals happen in the Manager, Slack or over REST/MCP — Discord buttons are not built yet |
+
+## Group discussions
+
+A target of type `GROUP` runs a [group discussion](group-conversations.md) in the conversation's
+thread, over the same REST calls as an agent answer — no Gateway:
+
+- The thread first says which style and how many members; then each phase name, each member's
+  contribution under the member's name in bold (a reply to a peer shows `Name → Peer`), and the
+  moderator's **Synthesis** at the end. Members that time out or are skipped are named in one line.
+- Agent output stays plain message `content`, chunked at 2,000 characters like every answer.
+  Display names, phase and style names come from the group configuration and are written flattened:
+  one line, no mention, heading or emphasis syntax.
+- The discussion is started as the Discord user (`discord:<userId>`). A later `/eddi` **by the same
+  user in the same thread** continues that discussion with the new question (another round). Someone
+  else's command there is refused — a round runs the members' conversations as the discussion's
+  owner, and REST checks ownership before a continue too — and they are told to start their own in
+  the channel. While the discussion is still running, paused for a reviewer, or waiting for a human
+  member, the thread says so instead of starting a second one; one that failed, was cancelled,
+  rejected or closed is replaced by a new discussion, as is one of another group. The thread →
+  discussion link is kept for seven days (`discord-group-threads`, its own cluster bucket); after
+  that a command starts a new discussion.
+- A pause for approval or for a human member's turn posts a notice (the member is not named: an
+  escalation to a person carries an internal id there) and stops streaming. It is
+  resolved where group pauses are resolved today — the Manager, Workforce, REST or MCP — and the rest
+  of that run is not posted back into the thread yet. Discord approval buttons come with HITL (D2,
+  second part).
+- A failure posts a generic notice once (the error is logged, not shown); a cancellation says so. A
+  discussion — a first run or a continued round — that runs longer than
+  `eddi.discord.group-completion-timeout-seconds` keeps running, the thread is told, and the result
+  stays in EDDI.
+
+A whole discussion holds one of the node's `eddi.discord.max-concurrent-turns` slots until it stops.
 
 Every message EDDI sends carries `allowed_mentions: {"parse": []}`: an `@everyone` or a role mention
 in an agent's output does not ping anyone.
@@ -211,6 +243,7 @@ so one application's deauthorization would erase what the user keeps with anothe
 | --- | --- | --- |
 | `eddi.discord.max-body-bytes` | `262144` | Largest request body accepted (413 above), checked before verification |
 | `eddi.discord.request-timeout-seconds` | `300` | How long one turn may run before EDDI stops waiting and says so |
+| `eddi.discord.group-completion-timeout-seconds` | `900` | How long a group discussion's thread waits for it to stop before saying it is still running |
 | `eddi.discord.max-concurrent-turns` | `32` | Turns running at once across all Discord integrations of the node; more get a private busy answer |
 | `eddi.discord.erase-on-deauthorize` | `false` | Erase `discord:<userId>` on `APPLICATION_DEAUTHORIZED` (see above) |
 
@@ -218,7 +251,8 @@ so one application's deauthorization would erase what the user keeps with anothe
 
 `eddi_discord_requests_refused_total{reason}`, `eddi_discord_interactions_total{outcome}`,
 `eddi_discord_thread_created_total{source}`, `eddi_discord_api_requests_total{route,outcome}`,
-`eddi_discord_circuit_opened_total`, `eddi_discord_app_events_total{event,outcome}` and
+`eddi_discord_circuit_opened_total`, `eddi_discord_app_events_total{event,outcome}`,
+`eddi_discord_group_runs_total{outcome}` and
 `eddi_discord_key_disagreement_total`; [Metrics](metrics.md#discord-channel-metrics) explains each,
 and the Full Metrics Reference dashboard charts them in the Integrations row.
 

@@ -129,6 +129,17 @@ public class DiscordMetrics {
         }
     }
 
+    /**
+     * {@code eddi_discord_group_runs_total{outcome}}: group discussions in a thread
+     * ({@code started}, {@code continued}, {@code busy}, {@code not_owner},
+     * {@code failed}, {@code start_failed}, {@code timeout}).
+     */
+    public void groupRun(String outcome) {
+        if (meterRegistry != null && outcome != null) {
+            meterRegistry.counter("eddi_discord_group_runs_total", "outcome", outcome).increment();
+        }
+    }
+
     public void appEvent(String event, String outcome) {
         if (meterRegistry != null && event != null && outcome != null) {
             meterRegistry.counter("eddi_discord_app_events_total", "event", event, "outcome", outcome).increment();
