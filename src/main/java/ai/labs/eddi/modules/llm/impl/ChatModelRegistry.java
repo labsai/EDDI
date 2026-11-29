@@ -213,7 +213,7 @@ public class ChatModelRegistry {
      * neither resolved nor subject to {@link VaultReferencePlacement} — a prompt
      * may quote reference-shaped text.
      */
-    public static final Set<String> NON_MODEL_PARAMETERS = Set.of(KEY_INCLUDE_FIRST_AGENT_MESSAGE, KEY_SYSTEM_MESSAGE, KEY_PROMPT,
+    public static final Set<String> NON_MODEL_PARAMETERS = Set.of(KEY_INCLUDE_FIRST_AGENT_MESSAGE, "emptyInputPrompt", KEY_SYSTEM_MESSAGE, KEY_PROMPT,
             KEY_LOG_SIZE_LIMIT, KEY_ADD_TO_OUTPUT, KEY_CONVERT_TO_OBJECT);
 
     /**
