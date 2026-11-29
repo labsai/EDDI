@@ -118,6 +118,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | **Context Control**        |         |                                                       |                   |
 | `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none) | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
+| `emptyInputPrompt`         | string  | The user turn EDDI adds to a model request that would otherwise hold no user or assistant message. Unset (or blank): `(The conversation has just started. Greet the user.)` at the opening of the conversation (the greeting that runs at conversation start with empty input), `(Continue the conversation.)` afterward. A default, not a switch: a request that already has content is never changed. The turn is English, so an agent that answers in the user's language should set this in that language, or as a template such as `Greet the user in {context.language}.` — the parameter is templated like every other, except when a paused human-approval turn cannot restore its transcript: that degraded rebuild uses the raw text, as it does for `systemMessage` and `prompt`. Request-only: never stored in the conversation | see description |
 | **Output Control**         |         |                                                       |                   |
 | `convertToObject`          | boolean | Parse response as JSON. Enables three-layer enforcement: system prompt reinforcement, native API JSON mode (see the [provider matrix](#native-json-mode--provider-matrix)), and pre-parse validation | false             |
 | `responseSchema`           | string  | JSON schema for structured output. When set with `convertToObject=true`, the exact schema is injected into the system prompt so the LLM knows the expected format. If it is a JSON Schema it is also validated against the parsed reply and sent natively to OpenAI, Azure OpenAI, Mistral and Gemini — see [Structured Output](#shape-validation-responseschema-and-nonblankfields) | ""                |
@@ -930,7 +931,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `maxToolCallsPerTurn`      | int      | Most tool calls executed across the whole turn (all iterations, including those a HITL resume continues). Refused the same way. `-1`/`0` disables | 100 |
 | `toolRepeatGuard` | object | Refuses a tool call that already failed identically with nothing succeeding since, instead of re-running it. **On by default**; `{"enabled": false}` turns it off. See [Repeated failing tool calls](#repeated-failing-tool-calls) | enabled |
 | `maxToolContextTokens`     | int      | Aggregate token ceiling on the **in-turn** tool-call context (tool requests + tool results across all loop iterations). The oldest complete tool exchange is evicted when exceeded. `-1`/`0` disables. See [In-Turn Tool Context Budget](#in-turn-tool-context-budget). | 60000 |
-| `toolResponseLimits`       | object   | Character limit on each single tool result, and what to do with a result over it. See [Tool Response Limits](#tool-response-limits) | (none) |
+| `toolResponseLimits`       | object   | Character limit on each single tool result, and what to do with a result over it. See [Tool Response Limits](#tool-response-limits) | 50,000 chars, `headTail` |
 | **Cost & Performance**     |          |                                                  |                        |
 | `maxBudgetPerConversation` | number   | Ceiling on accumulated **tool** cost per conversation, in USD. Enforced unless `enforceBudget` opts out | (unlimited) |
 | `enforceBudget`            | boolean  | Refuse tool calls once `maxBudgetPerConversation` is passed. **Opt-out** — `false` keeps the ceiling report-only (cost is still tracked), and such a task is named once in a WARN | true (`eddi.tools.budget.enforce-by-default`) |
@@ -1474,7 +1475,15 @@ An omitted whitelist therefore means the standard built-in tools plus user memor
 
 ### Tool response limits
 
-`toolResponseLimits` caps how much of one tool response reaches the model.
+`toolResponseLimits` caps how much of one tool response reaches the model. A task that sets no `toolResponseLimits` gets the defaults below — 50,000 characters, `headTail` — rather than no ceiling: a remote tool could otherwise return tens of megabytes into the prompt and the stored trace. Room for the provenance envelope is reserved inside that ceiling, as it is for a configured one.
+
+> **Upgrade note.** Before this change a task with **no** `toolResponseLimits` passed every tool result to the model whole. It now gets the defaults above, so a result longer than 50,000 characters keeps its start and its end and loses the middle, with a note saying so. An agent that relies on large tool results sets the limit on its task — per tool or for all:
+>
+> ```json
+> "toolResponseLimits": { "defaultMaxChars": 200000, "perToolLimits": { "fetch_report": 500000 } }
+> ```
+>
+> `"defaultMaxChars": 0` (or `0` for one tool in `perToolLimits`) turns the cap off entirely, as before. There is no deployment-wide default property; the ceiling is set per LLM task.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -1793,6 +1802,51 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 - **responseObjectName**: Name for storing the full response object in memory
 - **responseMetadataObjectName**: Name for storing response metadata (token usage, finish reason) in memory
+
+## Documents (`documents`)
+
+An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
+
+**Nothing in the block is available yet.** The block exists in the configuration model so that the shape is stable, but every key is refused when the configuration is saved:
+
+```
+langchain.task[0].documents.sharing.delegation is not available in this version
+```
+
+An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
+
+How values resolve, once keys become available:
+
+- **Every key is optional.** Unset means the deployment default, `eddi.documents.defaults.<path>` (for example `eddi.documents.defaults.split.maxUnitTokens=8000`), and without one the built-in default.
+- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed: a bound never un-deploys an agent.
+- **Stored keys that are not available do not stop a deploy.** Every save path — the REST API, JSON patch, ZIP import, agent setup and upgrade — refuses them, so they reach a stored configuration only by being written directly to the database or saved by a newer EDDI. At deploy such a key is ignored, and the deploy log names it at WARN.
+
+The full shape, with every key at its default:
+
+```json
+"documents": {
+  "structure": "OFF",
+  "split":   { "strategy": "AUTO", "pagesPerUnit": 10, "maxUnitTokens": 12000, "minUnitTokens": 500, "maxUnits": 60 },
+  "unitForm": "AUTO",
+  "images":  { "mode": "EMBEDDED", "pageRender": "NEVER", "maxPerUnit": 20, "maxEdgePx": 1568, "minEdgePx": 48, "renderDpi": 110 },
+  "tables":  { "image": "NEVER", "format": "MARKDOWN", "maxInlineRows": 60 },
+  "audio":   { "extract": false, "maxFiles": 10, "maxPerUnit": 2, "maxDurationSeconds": 600 },
+  "embeddedFiles": { "extract": "NONE", "mimeTypes": [] },
+  "derived": { "maxPerSource": 200, "maxBytesPerSource": 52428800 },
+  "sharing": { "delegation": false, "handoff": false, "maxFilesPerShare": 5, "maxSharesPerTurn": 10, "maxDepth": 3 },
+  "library": { "enabled": false, "promote": "TOOL", "scopes": ["self"], "teams": [], "memoryCard": true,
+               "maxCardsRecalled": 5, "retentionDays": null },
+  "index":   { "rag": null },
+  "large":   { "thresholdPages": 80, "thresholdBytes": 10485760, "processOnUpload": false, "onReady": "NOTE",
+               "summary": { "llm": null, "leafOutputTokens": 300, "reduceFanIn": 12, "maxLevels": 4,
+                            "maxParallelUnits": 4, "maxCostPerDocument": 5.00, "images": "CAPTIONS" } },
+  "bridge":  null
+}
+```
+
+| Key | Available since |
+|---|---|
+| *(none yet)* | — |
 
 ## Conversation Window Management
 
@@ -3430,6 +3484,12 @@ not a provider requirement.
 - **Solution**: Historical. The Messages API no longer documents a "first message must be
   the user's" rule, and an assistant-first history is accepted — so `includeFirstAgentMessage`
   is not the fix for a modern Anthropic failure. Leave it unset.
+
+### `GenerateContentRequest.contents: contents is not specified` (Gemini, HTTP 400)
+
+- **Problem**: The task that opens the conversation (a greeting) fails with `INVALID_ARGUMENT` and the configured fallback is served.
+- **Cause**: The greeting runs at `CONVERSATION_START` with empty input. The history is empty, so the request held only the system message — which EDDI sends as Gemini's `systemInstruction`, not as `contents` — and Gemini rejects any request without contents.
+- **Solution**: Fixed in the release after 6.7.0: a request with no user or assistant message gets one user turn, `emptyInputPrompt` (default `(The conversation has just started. Greet the user.)` at the conversation opening, `(Continue the conversation.)` otherwise). The turn lives only in the request. Set `emptyInputPrompt` on the task to change its wording or language, for example `Greet the user in {context.language}.`
 
 ### `invalid_request_error: messages: Field required` (Anthropic)
 

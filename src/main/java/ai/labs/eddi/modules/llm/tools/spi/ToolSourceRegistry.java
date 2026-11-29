@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools.spi;
 
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.jboss.logging.Logger;
@@ -12,6 +13,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * Iterates {@link ToolSourceProvider}s in a fixed order and merges their
@@ -68,13 +71,13 @@ public final class ToolSourceRegistry {
      *            entries would change the map the rate-limit, pricing and
      *            cache-scope lookups see
      * @param toolRequestResolvers
-     *            dispatch name → {@link ToolRequestResolver}, http source only.
-     *            Copied into the merged map ONLY when the spec that owns the name
-     *            actually survives collision resolution below — a name a later
-     *            source lost still had its resolver registered before that verdict
-     *            was known, and carrying it forward would let an approver be shown
-     *            a preview of, and the pre-execution re-check compare against, a
-     *            request that is not the one about to run.
+     *            dispatch name → {@link ToolRequestResolver}, http, MCP and A2A
+     *            sources only. Copied into the merged map ONLY when the spec that
+     *            owns the name actually survives collision resolution below — a
+     *            name a later source lost still had its resolver registered before
+     *            that verdict was known, and carrying it forward would let an
+     *            approver be shown a preview of, and the pre-execution re-check
+     *            compare against, a request that is not the one about to run.
      * @param failures
      *            every provider's structured failures, concatenated
      * @param toolGroups
@@ -139,6 +142,7 @@ public final class ToolSourceRegistry {
         private final Map<String, ToolRequestResolver> toolRequestResolvers = new LinkedHashMap<>();
         private final List<ProviderFailure> failures = new ArrayList<>();
         private final Map<String, ToolGroup> toolGroups = new LinkedHashMap<>();
+        private final List<MandatoryApprovalRule> mandatoryApprovalRules = new ArrayList<>();
 
         private Merger() {
         }
@@ -148,7 +152,9 @@ public final class ToolSourceRegistry {
             if (provider == null) {
                 return this;
             }
-            merge(provider.source(), contributeSafely(provider, ctx));
+            Contributed contributed = contributeSafely(provider, ctx);
+            merge(provider.source(), contributed.contribution());
+            mandatoryApprovalRules.addAll(contributed.rules());
             return this;
         }
 
@@ -180,6 +186,14 @@ public final class ToolSourceRegistry {
             return List.copyOf(specs);
         }
 
+        /**
+         * The mandatory-approval rules of every provider merged so far
+         * ({@link ToolSourceProvider#mandatoryApprovals}), in provider order.
+         */
+        public List<MandatoryApprovalRule> mandatoryApprovalRules() {
+            return List.copyOf(mandatoryApprovalRules);
+        }
+
         public Assembled build() {
             return new Assembled(List.copyOf(specs), Map.copyOf(executors), Map.copyOf(toolSources),
                     Map.copyOf(toolEndpoints), Map.copyOf(toolCanonicalNames), Map.copyOf(toolRequestResolvers),
@@ -204,12 +218,12 @@ public final class ToolSourceRegistry {
                     LOGGER.warnf("Tool name collision: %s tool '%s' clashes with the already-registered %s tool of "
                             + "the same name — the %s tool is DROPPED and the %s tool keeps the name. Rename the "
                             + "colliding tool in its own source config (for MCP servers, 'toolsBlacklist' can "
-                            + "exclude it instead).", source, name, incumbent, source, incumbent);
+                            + "exclude it instead).", source, sanitize(name), incumbent, source, incumbent);
                     continue;
                 }
                 ToolExecutor executor = contribution.executors().get(name);
                 if (executor == null) {
-                    LOGGER.warnf("%s tool '%s' has a specification but no executor — skipping", source, name);
+                    LOGGER.warnf("%s tool '%s' has a specification but no executor — skipping", source, sanitize(name));
                     continue;
                 }
 
@@ -254,10 +268,21 @@ public final class ToolSourceRegistry {
      * ({@code OutOfMemoryError}, {@code StackOverflowError}) will resurface at the
      * next allocation regardless, so swallowing them here delays nothing.
      */
-    private static ToolContribution contributeSafely(ToolSourceProvider provider, ToolAssemblyContext ctx) {
+    private static Contributed contributeSafely(ToolSourceProvider provider, ToolAssemblyContext ctx) {
         try {
             ToolContribution contribution = provider.contribute(ctx);
-            return contribution != null ? contribution : ToolContribution.empty();
+            // Asked inside the same try: a provider whose rules cannot be built loses its
+            // tools as well, so no tool is ever offered without the rules governing it.
+            List<MandatoryApprovalRule> rules = provider.mandatoryApprovals(ctx);
+            List<MandatoryApprovalRule> kept = new ArrayList<>();
+            if (rules != null) {
+                for (MandatoryApprovalRule rule : rules) {
+                    if (rule != null) {
+                        kept.add(rule);
+                    }
+                }
+            }
+            return new Contributed(contribution != null ? contribution : ToolContribution.empty(), List.copyOf(kept));
         } catch (Throwable t) {
             // Restore the interrupt before swallowing: a provider that was interrupted
             // mid-discovery clears the flag on the way out, and this catch is broad
@@ -274,22 +299,25 @@ public final class ToolSourceRegistry {
             // near-undiagnosable without the stack trace naming the missing class.
             LOGGER.warnf(t, "Tool source '%s' failed to contribute and was skipped — the remaining sources still assemble",
                     provider.source());
-            return ToolContribution.empty();
+            return new Contributed(ToolContribution.empty(), List.of());
         }
     }
 
-    /**
-     * Whether {@code t} is, or wraps, an {@link InterruptedException}. Bounded and
-     * cycle-safe: a self-referential cause chain (rare, but legal — a
-     * {@code Throwable} can be its own cause via {@code initCause} misuse) would
-     * otherwise spin here, inside the very handler whose job is to keep one bad
-     * provider from taking the assembly down.
-     */
+    /** One provider's contribution and its mandatory-approval rules. */
+    private record Contributed(ToolContribution contribution, List<MandatoryApprovalRule> rules) {
+    }
+
     /**
      * Deeper than any real wrapper chain, shallow enough that a cycle cannot spin.
      */
     private static final int MAX_CAUSE_CHAIN_HOPS = 64;
 
+    /**
+     * Whether {@code t} is, or wraps, an {@link InterruptedException}. Bounded and
+     * cycle-safe: a cyclic cause chain (rare, but legal — {@code A -> B -> A} via
+     * {@code initCause}) would otherwise spin here, inside the very handler whose
+     * job is to keep one bad provider from taking the assembly down.
+     */
     private static boolean isCausedByInterrupt(Throwable t) {
         // Bounded by hop count, not by a self-cycle test. `cause != cause.getCause()`
         // only rejects A -> A, which Throwable.initCause already makes impossible

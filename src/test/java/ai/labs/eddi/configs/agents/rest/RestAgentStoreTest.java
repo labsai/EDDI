@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -34,6 +35,7 @@ import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -122,6 +124,8 @@ class RestAgentStoreTest {
     private AgentSigningService agentSigningService;
     @Mock
     private IAgentFactory agentFactory;
+    @Mock
+    private VaultGrantService vaultGrantService;
 
     private RestAgentStore restAgentStore;
 
@@ -130,7 +134,7 @@ class RestAgentStoreTest {
         openMocks(this);
         restAgentStore = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                 capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), agentSigningService, agentFactory, "default",
-                mock(AgentCascadeService.class));
+                mock(AgentCascadeService.class), vaultGrantService);
         // The Agent is live at v1: a cascade is only allowed against the CURRENT
         // version, since it tears down workflows and schedules before the delete —
         // the only place the version used to be checked — has run.
@@ -236,6 +240,57 @@ class RestAgentStoreTest {
         }
 
         @Test
+        @DisplayName("a permanent delete drops the agent's cached versions even with no live deployment")
+        void permanentDeleteInvalidatesCachesWithoutDeployment() throws Exception {
+            restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
+
+            verify(agentFactory).invalidateAgentCaches(AGENT_ID);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a soft delete leaves the cached versions alone")
+        void softDeleteKeepsCaches() throws Exception {
+            restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
+
+            verify(agentFactory, never()).invalidateAgentCaches(anyString());
+        }
+
+        @Test
+        @DisplayName("a permanent delete removes the agent from every vault grant")
+        void permanentDeleteRevokesVaultGrants() throws Exception {
+            restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
+
+            verify(vaultGrantService).revokeDeletedAgent(eq(AGENT_ID), any());
+        }
+
+        @Test
+        @DisplayName("a soft delete keeps the vault grants, so a restored agent is still granted")
+        void softDeleteKeepsVaultGrants() throws Exception {
+            restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
+
+            verify(vaultGrantService, never()).revokeDeletedAgent(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a permanent delete that fails keeps the vault grants of the agent it did not delete")
+        void refusedPermanentDeleteKeepsVaultGrants() throws Exception {
+            doThrow(new IllegalStateException("store unavailable")).when(AgentStore).deleteAllPermanently(AGENT_ID);
+
+            assertThrows(RuntimeException.class, () -> restAgentStore.deleteAgent(AGENT_ID, 1, true, false));
+
+            verify(vaultGrantService, never()).revokeDeletedAgent(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a failed grant sweep does not fail the delete that already happened")
+        void failedGrantSweepDoesNotFailDelete() throws Exception {
+            when(vaultGrantService.revokeDeletedAgent(anyString(), any())).thenThrow(new IllegalStateException("vault down"));
+
+            assertDoesNotThrow(() -> restAgentStore.deleteAgent(AGENT_ID, 1, true, false));
+        }
+
+        @Test
         @DisplayName("a refused delete leaves the Agent running")
         void refusedDeleteKeepsAgentRunning() throws Exception {
             when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
@@ -281,11 +336,62 @@ class RestAgentStoreTest {
             doThrow(new ForbiddenException("no")).when(denyingGuard).requireAccess(eq("agent-x"), eq(AccessLevel.EDIT), any());
             var guardedStore = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, denyingGuard, agentSigningService, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
 
             assertThrows(ForbiddenException.class, () -> guardedStore.updateAgent("agent-x", 1, referencing(PKG1_ID), false));
 
             verify(restWorkflowStore, never()).readWorkflow(anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("an agent-originated update that the oversight guard refuses writes nothing")
+        void agentOriginatedOversightChangeIsRefusedBeforeAnyWrite() throws Exception {
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            doThrow(new ForbiddenException("oversight")).when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            assertThrows(ForbiddenException.class, () -> restAgentStore.updateAgent(AGENT_ID, 1, referencing(PKG1_ID), false));
+
+            verify(AgentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
+            verifyNoInteractions(capabilityRegistryService);
+        }
+
+        @Test
+        @DisplayName("version 0 is resolved to the current version before the oversight guard reads the stored agent")
+        void oversightGuardReadsTheResolvedVersion() throws Exception {
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            AtomicBoolean storedAgentRead = new AtomicBoolean();
+            doAnswer(invocation -> {
+                ((AgentCallOversightGuard.StoredAgent) invocation.getArgument(2)).read();
+                storedAgentRead.set(true);
+                return null;
+            }).when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            restAgentStore.updateAgent(AGENT_ID, 0, referencing(PKG1_ID), false);
+
+            assertTrue(storedAgentRead.get(), "the guard's stored-agent callback ran");
+            // read(AGENT_ID, 1) also serves the dynamicOrigin lookup; the point is that
+            // nothing asks the store for the literal version 0.
+            verify(AgentStore, atLeastOnce()).read(AGENT_ID, 1);
+            verify(AgentStore, never()).read(AGENT_ID, 0);
+        }
+
+        @Test
+        @DisplayName("version 0 is resolved once: the oversight check and the write target the same version even if a new one lands between")
+        void oversightCheckAndWriteUseOneResolvedVersion() throws Exception {
+            // The current version moves from 1 to 2 after the first lookup — a human saving
+            // in between. Both the check and the write must stay on the first answer.
+            when(AgentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(AGENT_ID, 1), resourceId(AGENT_ID, 2));
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            doAnswer(invocation -> ((AgentCallOversightGuard.StoredAgent) invocation.getArgument(2)).read())
+                    .when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            restAgentStore.updateAgent(AGENT_ID, 0, referencing(PKG1_ID), false);
+
+            verify(AgentStore).update(eq(AGENT_ID), eq(1), any(), anyBoolean());
+            verify(AgentStore, never()).update(eq(AGENT_ID), eq(2), any(), anyBoolean());
         }
 
         @Test
@@ -892,7 +998,7 @@ class RestAgentStoreTest {
             signing = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
             when(AgentStore.update(eq(AGENT_ID), eq(1), any(), anyBoolean())).thenReturn(2);
         }
 
@@ -1224,7 +1330,7 @@ class RestAgentStoreTest {
             signing = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
             stored = new AgentConfiguration();
             stored.setWorkflows(new ArrayList<>());
             // A fresh copy per read, as the real store deserializes one: the endpoint
@@ -1510,7 +1616,7 @@ class RestAgentStoreTest {
             signing = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
             v1 = signing.generateKey("default", AGENT_ID, 1);
             v2 = signing.generateKey("default", AGENT_ID, 2);
             var identity = new AgentConfiguration.AgentIdentity();

@@ -35,6 +35,7 @@ import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
@@ -52,6 +53,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
@@ -215,6 +217,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Refuses an agent-originated merge that would change an existing agent's
+     * {@code hitlConfig.oversight}. Null when built outside the container.
+     */
+    private AgentCallOversightGuard oversightGuard;
+
+    @Inject
+    void useOversightGuard(AgentCallOversightGuard guard) {
+        this.oversightGuard = guard;
     }
 
     /**
@@ -899,6 +912,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // import), and surfaced as a 500 instead of a 400.
                 HitlConfigValidation.validate(agentConfig.getHitlConfig());
                 AgentStore.validateContinuation(agentConfig);
+                // Before the workflows land, like the checks above.
+                if (isMerge && isSelected(selectedSet, agentOriginId)) {
+                    requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
+                }
 
                 // Each distinct workflow once. The first pass repoints every occurrence of
                 // a URI, so a repeated one used to be imported again for nothing — a full
@@ -975,11 +992,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         throw noAgentFileFound();
     }
 
-    /**
-     * The compatibility generation of the agent version at {@code agentUri}, or
-     * null when it cannot be read — reporting it is best effort and never fails the
-     * import.
-     */
+    /** Whether both URIs name the same agent, whatever their versions. */
     private static boolean sameAgent(URI a, URI b) {
         if (a == null || b == null) {
             return false;
@@ -989,6 +1002,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         return left != null && right != null && left.getId() != null && left.getId().equals(right.getId());
     }
 
+    /**
+     * The compatibility generation of the agent version at {@code agentUri}, or
+     * null when it cannot be read — reporting it is best effort and never fails the
+     * import.
+     */
     private Integer generationOf(URI agentUri) {
         try {
             IResourceId id = RestUtilities.extractResourceId(agentUri);
@@ -1428,6 +1446,27 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         String targetSpace = spaceContext != null ? spaceContext.defaultWriteSpace() : null;
         String space = descriptor.getSpaceId();
         return targetSpace == null || space == null || space.isBlank() || targetSpace.equals(space);
+    }
+
+    /**
+     * Refuses (403) a merge import carrying {@code X-EDDI-Agent-Call} whose agent
+     * would replace an existing agent's {@code hitlConfig.oversight} with a
+     * different one. The merge's agent write goes through
+     * {@code RestAgentStore.updateAgent}, which refuses it too, but only after the
+     * workflows and extensions were written; checked here, nothing is. An archive
+     * agent with no local match is created as a new agent and is not checked.
+     */
+    void requireNoAgentOriginatedOversightChange(AgentConfiguration incoming, String agentOriginId) {
+        if (oversightGuard == null || !oversightGuard.isAgentOriginated()) {
+            return;
+        }
+        URI existingUri = findLocalUriByOriginId(agentOriginId);
+        IResourceId localResId = existingUri != null ? RestUtilities.extractResourceId(existingUri) : null;
+        if (localResId == null) {
+            return;
+        }
+        IResourceStore<AgentConfiguration> store = resolveStore(IAgentStore.class);
+        oversightGuard.requireNoOversightChange(localResId.getId(), incoming, () -> store.read(localResId.getId(), localResId.getVersion()));
     }
 
     private URI createOrUpdateAgent(AgentConfiguration agentConfiguration, String agentOriginId, boolean compatible,
@@ -1998,7 +2037,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewBehaviors(List<RuleSetConfiguration> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction)).toList();
+        // An imported ruleset exists already (it was exported from a working agent):
+        // a retired condition config is accepted with a WARN, as on deploy.
+        return configs.stream()
+                .map(c -> ExistingRuleSetWrite.call(() -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction)))
+                .toList();
     }
 
     private List<URI> createNewApiCalls(List<ApiCallsConfiguration> configs, ImportTransaction transaction) {
@@ -2028,8 +2071,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateBehavior(RuleSetConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestRuleSetStore store = getRestResourceStore(IRestRuleSetStore.class);
-        return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config, store::updateRuleSet,
-                transaction);
+        // The scope is entered inside the callback: updateTracked also calls it for
+        // the compensation, which runs after this method has returned.
+        return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> ExistingRuleSetWrite.call(() -> store.updateRuleSet(id, version, document)), transaction);
     }
 
     private URI updateApiCalls(ApiCallsConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
@@ -3740,8 +3785,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     // ==================== Live Sync Endpoints ====================
 
     /**
-     * In development mode, allow HTTP for remote sync (easier local testing). In
-     * production, enforce HTTPS to prevent credential leakage.
+     * In development and test mode, allow HTTP for remote sync (easier local
+     * testing). Elsewhere HTTPS is required unless the deployment's
+     * {@link SyncSourcePolicy} relaxes it.
      * <p>
      * Read from the launch mode, not from the {@code quarkus.profile} <em>system
      * property</em>: that property is only set when someone passed
@@ -3974,8 +4020,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * <p>
      * A {@link RemoteApiResourceSource.RemoteReadException} anywhere in the cause
      * chain means the source could not be read: {@code 502 Bad Gateway}, because
-     * this deployment is fine and the one it was told to read is not. Anything else
-     * is this deployment's own failure and stays a {@code 500} — with a body.
+     * this deployment is fine and the one it was told to read is not. Otherwise an
+     * access refusal anywhere in the chain is a {@code 403}, and anything else is
+     * this deployment's own failure and stays a {@code 500} — with a body.
      */
     private WebApplicationException syncFailure(String what, Exception cause) {
         String reason = cause.getMessage() == null || cause.getMessage().isBlank()
@@ -4140,6 +4187,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     /**
+     * Row types an import writes on their own, without creating an agent version.
+     */
+    private static final Set<String> STANDALONE_TYPES = Set.of(SNIPPET_EXT, SCHEDULE_EXT, CONNECTION_EXT);
+
+    /**
      * {@code preview} with what writing the next version of its target would do to
      * the conversations running on it, whether the operator declares it compatible
      * or not — the preview is read before that choice, so it carries both answers.
@@ -4150,8 +4202,6 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * SKIP (nothing would be written, so no version is created), and when the
      * caller may not see the counts.
      */
-    private static final Set<String> STANDALONE_TYPES = Set.of(SNIPPET_EXT, SCHEDULE_EXT, CONNECTION_EXT);
-
     private ImportPreview withConversationImpact(ImportPreview preview) {
         if (promotionImpactReader == null || preview == null || preview.targetAgentId() == null) {
             return preview;
