@@ -565,6 +565,31 @@ class McpClientCacheBoundsTest {
         assertEquals(buildsBefore + 3, builds.get(), "an open circuit fails the call without connecting");
     }
 
+    @Test
+    @DisplayName("an error naming the server redacts a credential in its URL")
+    void serverNamedInAnErrorIsRedacted() throws Exception {
+        String secret = "fixturefixturefixture";
+        String url = "http://keyed.example/mcp?access_token=" + secret;
+        var serverDown = new AtomicBoolean();
+        var manager = manager(16, c -> {
+            if (serverDown.get()) {
+                throw new IllegalStateException("connection refused");
+            }
+            return toolClient(c.getUrl(), () -> {
+            });
+        });
+        var tools = manager.discoverTools(List.of(config(url)));
+        manager.closeClient(url);
+        serverDown.set(true);
+        for (int i = 0; i < 3; i++) {
+            assertThrows(IllegalStateException.class, () -> call(tools, url));
+        }
+
+        var refused = assertThrows(IllegalStateException.class, () -> call(tools, url));
+        assertTrue(refused.getMessage().contains("keyed.example"), refused.getMessage());
+        assertFalse(refused.getMessage().contains(secret), "the token must not reach the message: " + refused.getMessage());
+    }
+
     /**
      * A server whose tools were discovered and whose client has since been dropped;
      * every rebuild after that throws {@code failure.get()} once {@code buildGate}

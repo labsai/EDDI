@@ -30,6 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -81,9 +82,33 @@ class SlackInboundAdmissionTest {
      * null key behaves exactly as it does in a deployment.
      */
     private SlackEventHandler handler(int maxConcurrent, int maxQueued) {
+        return handler(maxConcurrent, maxQueued, id -> {
+        });
+    }
+
+    /**
+     * {@link #handler(int, int)} whose dedup cache runs {@code afterClaim} with the
+     * event id each time an id is newly claimed — the point where a concurrent
+     * Slack retry of the same event can arrive.
+     */
+    private SlackEventHandler handler(int maxConcurrent, int maxQueued, Consumer<String> afterClaim) {
         var cacheFactory = mock(ICacheFactory.class);
-        doAnswer(invocation -> new CacheImpl<>(invocation.getArgument(0), Caffeine.newBuilder().build()))
-                .when(cacheFactory).getCache(anyString(), any(Duration.class));
+        doAnswer(invocation -> {
+            String name = invocation.getArgument(0);
+            if (!"slack-event-dedup".equals(name)) {
+                return new CacheImpl<>(name, Caffeine.newBuilder().build());
+            }
+            return new CacheImpl<String, Boolean>(name, Caffeine.newBuilder().build()) {
+                @Override
+                public Boolean putIfAbsent(String key, Boolean value) {
+                    Boolean previous = super.putIfAbsent(key, value);
+                    if (previous == null) {
+                        afterClaim.accept(key);
+                    }
+                    return previous;
+                }
+            };
+        }).when(cacheFactory).getCache(anyString(), any(Duration.class));
         handler = new SlackEventHandler(router, observeGate, mock(ToolCostTracker.class),
                 mock(SlackWebApiClient.class), mock(IConversationService.class), mock(IGroupConversationService.class),
                 userConversationStore, cacheFactory,
@@ -210,6 +235,64 @@ class SlackInboundAdmissionTest {
         assertEquals(Admission.ACCEPTED, redelivery);
         awaitValue(processed, 2);
         assertEquals(2, processed.get());
+    }
+
+    @Test
+    @DisplayName("a retry arriving while a refused delivery is in flight is not answered as a duplicate")
+    void retryOfARefusedDeliveryIsNotADuplicate() throws Exception {
+        List<Admission> retries = new CopyOnWriteArrayList<>();
+        AtomicInteger reentered = new AtomicInteger();
+        handler = handler(1, 0, id -> {
+            // Slack's retry of the same event, arriving just after the first
+            // delivery's id was claimed.
+            if ("evt-lost".equals(id) && reentered.getAndIncrement() == 0) {
+                retries.add(handler.handleEventAsync("evt-lost", blockingEvent(), null));
+            }
+        });
+        assertEquals(Admission.ACCEPTED, handler.handleEventAsync("evt-busy", blockingEvent(), null));
+        awaitValue(inside, 1);
+
+        Admission first = handler.handleEventAsync("evt-lost", blockingEvent(), null);
+
+        assertEquals(Admission.OVERLOADED, first, "the only slot is taken");
+        assertTrue(retries.stream().noneMatch(a -> a == Admission.DUPLICATE),
+                "a 2xx for the retry while the first delivery is refused loses the event: " + retries);
+        release.countDown();
+        awaitValue(processed, 1);
+        Admission redelivery = Admission.OVERLOADED;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (redelivery == Admission.OVERLOADED && System.nanoTime() < deadline) {
+            redelivery = handler.handleEventAsync("evt-lost", blockingEvent(), null);
+            if (redelivery == Admission.OVERLOADED) {
+                Thread.sleep(10);
+            }
+        }
+        assertEquals(Admission.ACCEPTED, redelivery, "Slack's later redelivery is processed");
+    }
+
+    @Test
+    @DisplayName("duplicates give their admission permit back")
+    void duplicatesDoNotLeakCapacity() throws Exception {
+        var handler = handler(1, 1);
+        assertEquals(Admission.ACCEPTED, handler.handleEventAsync("evt-held", blockingEvent(), null));
+        for (int i = 0; i < 5; i++) {
+            assertEquals(Admission.DUPLICATE, handler.handleEventAsync("evt-held", blockingEvent(), null));
+        }
+        assertEquals(Admission.ACCEPTED, handler.handleEventAsync("evt-fresh", blockingEvent(), null),
+                "the queue place is still free after five duplicates");
+        release.countDown();
+        awaitValue(processed, 2);
+        assertEquals(2, processed.get());
+    }
+
+    @Test
+    @DisplayName("a queue bound near Integer.MAX_VALUE does not overflow the admission count")
+    void hugeQueueBoundDoesNotOverflow() throws Exception {
+        var handler = handler(32, Integer.MAX_VALUE);
+        release.countDown();
+        assertEquals(Admission.ACCEPTED, handler.handleEventAsync("evt-1", blockingEvent(), null));
+        awaitValue(processed, 1);
+        assertEquals(1, processed.get());
     }
 
     @Test

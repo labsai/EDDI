@@ -179,8 +179,9 @@ public class RestSlackWebhook {
                                     origin.signingSecret()));
                     // At capacity: refuse with a retryable status rather than take the
                     // event and drop it. Slack redelivers an event it got no 2xx for
-                    // (up to three times, backing off over minutes), and the handler has
-                    // released the event's dedup claim so the redelivery is processed.
+                    // (up to three times, backing off over minutes), and the handler
+                    // claims an event_id only once it has admitted the event, so the
+                    // redelivery is processed rather than skipped as a duplicate.
                     if (admission == SlackEventHandler.Admission.OVERLOADED) {
                         return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                                 .header("Retry-After", "1")

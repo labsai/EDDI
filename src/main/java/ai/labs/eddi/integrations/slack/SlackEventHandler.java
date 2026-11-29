@@ -210,7 +210,11 @@ public class SlackEventHandler {
         this.executorService = Executors.newVirtualThreadPerTaskExecutor();
         int running = Math.max(1, slackConfig.getMaxConcurrentEvents());
         this.runningEvents = new Semaphore(running);
-        this.admittedEvents = new Semaphore(running + Math.max(0, slackConfig.getMaxQueuedEvents()));
+        // Summed as a long and saturated: running + queued near Integer.MAX_VALUE
+        // wrapped to a negative permit count, which Semaphore accepts — and then
+        // every event was refused and no worker could ever release a permit.
+        long admitted = (long) running + Math.max(0, slackConfig.getMaxQueuedEvents());
+        this.admittedEvents = new Semaphore((int) Math.min(Integer.MAX_VALUE, admitted));
     }
 
     /**
@@ -224,8 +228,8 @@ public class SlackEventHandler {
         /** Already seen under the same {@code event_id} — a Slack retry. */
         DUPLICATE,
         /**
-         * Every processing slot and queue place is taken. The event's dedup claim is
-         * released, so Slack's redelivery is processed rather than taken for a
+         * Every processing slot and queue place is taken. The event's {@code event_id}
+         * is not claimed, so Slack's redelivery is processed rather than taken for a
          * duplicate.
          */
         OVERLOADED
@@ -336,14 +340,21 @@ public class SlackEventHandler {
         // Slack always sends an event_id on event_callback; a key derived from
         // channel and ts instead would collapse a message and its app_mention, which
         // Slack delivers as two events for one ts.
+        //
+        // Capacity is taken before the id is claimed. The other way round, a claim
+        // existed for an event that might still be refused: a retry arriving in that
+        // gap was answered 200 as a duplicate, the first delivery was then refused
+        // with 503 and its claim dropped — and since Slack stops redelivering on the
+        // 200, neither delivery processed the event. Now only an admitted event
+        // holds a claim, so a duplicate is always of an event that was admitted.
         boolean deduplicated = eventId != null && !eventId.isBlank();
+        if (!admittedEvents.tryAcquire()) {
+            return refuseOverloaded(eventId, false);
+        }
         if (deduplicated && eventDedup.putIfAbsent(eventId, Boolean.TRUE) != null) {
+            admittedEvents.release();
             LOGGER.debugf("Duplicate Slack event %s — skipping", sanitize(eventId));
             return Admission.DUPLICATE;
-        }
-
-        if (!admittedEvents.tryAcquire()) {
-            return refuseOverloaded(eventId, deduplicated);
         }
         try {
             executorService.submit(() -> runAdmitted(eventId, event, botUserId, effectiveOrigin));
@@ -356,13 +367,14 @@ public class SlackEventHandler {
     }
 
     /**
-     * Refuses an event for want of capacity. The dedup claim is given back first:
-     * the webhook answers with a retryable status, and the redelivery carries the
-     * same {@code event_id} — left claimed, it would be skipped as a duplicate and
-     * the event lost after all.
+     * Refuses an event for want of capacity. An event refused after its id was
+     * claimed (only when the executor rejects it at shutdown) gives the claim back
+     * first: the webhook answers with a retryable status, and the redelivery
+     * carries the same {@code event_id} — left claimed, it would be skipped as a
+     * duplicate and the event lost after all.
      */
-    private Admission refuseOverloaded(String eventId, boolean deduplicated) {
-        if (deduplicated) {
+    private Admission refuseOverloaded(String eventId, boolean claimed) {
+        if (claimed) {
             eventDedup.remove(eventId);
         }
         long now = System.currentTimeMillis();

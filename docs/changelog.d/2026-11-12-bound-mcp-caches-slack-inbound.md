@@ -55,6 +55,10 @@ unrelated servers hashed to the same bin.
 - Shutdown, secret rotation and `closeClient` remove the entries one by one and
   close the clients synchronously. A client still being built when its entry is
   dropped is closed as soon as its build finishes, instead of leaking.
+- The server URL named in a close warning, an open-circuit error and a
+  retired-client error goes through `UriRedactor`, as the listing-limit close
+  warning it replaced did: a token in the URL's query is not written to the log
+  or returned to the model in the tool error.
 
 **Files:** [`McpToolProviderManager.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/McpToolProviderManager.java),
 [`McpClientCacheBoundsTest.java`](../../src/test/java/ai/labs/eddi/modules/llm/impl/McpClientCacheBoundsTest.java),
@@ -76,8 +80,14 @@ duplicate.
   `eddi.slack.max-queued-events` (default `256`) more may wait. The webhook
   thread only calls `tryAcquire`, so it never blocks.
 - Past that limit the Events API webhook answers **503 with `Retry-After: 1`**
-  instead of 200, and the handler first releases the event's dedup claim, so
-  Slack's redelivery is processed rather than skipped. WARN logs are throttled to
+  instead of 200. The handler takes capacity **before** it claims the
+  `event_id`, so a refused event holds no claim and Slack's redelivery is
+  processed rather than skipped. Claiming first left a gap: a retry arriving
+  between the claim and the refusal was answered 200 as a duplicate, the first
+  delivery then got 503, and Slack, having had its 200, never redelivered. The
+  admission permit sum is computed as a `long` and saturated at
+  `Integer.MAX_VALUE`; `max-queued-events=2147483647` wrapped it negative, and
+  every event was refused. WARN logs are throttled to
   one every 10 s. `handleEventAsync` returns an `Admission`
   (`ACCEPTED`/`DUPLICATE`/`OVERLOADED`), and only `OVERLOADED` changes the HTTP
   answer.

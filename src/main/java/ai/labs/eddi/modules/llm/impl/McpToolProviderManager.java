@@ -461,13 +461,17 @@ public class McpToolProviderManager {
         }
     }
 
-    /** The URL part of a cache key, for log lines — never the credential digest. */
+    /**
+     * The URL part of a cache key, for log lines and error messages — never the
+     * credential digest, and with any credential in the URL itself (a token in the
+     * query) redacted.
+     */
     private static String serverOf(String key) {
         if (key == null) {
             return null;
         }
         int bar = key.indexOf('|');
-        return bar < 0 ? key : key.substring(0, bar);
+        return UriRedactor.redactUri(bar < 0 ? key : key.substring(0, bar));
     }
 
     /**
