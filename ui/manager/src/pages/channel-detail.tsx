@@ -321,7 +321,11 @@ export function ChannelDetailPage() {
   const seedGeneration = useRef(0);
   useEffect(() => {
     const key = `${id}@${version}`;
-    if (config && seededFor.current !== key) {
+    // Not while a versionless link resolves: `version` is a placeholder 1 then,
+    // and the disabled query can still hand back that version's cached data.
+    // Seeding from it would replace the draft, and the resolved version reseed it
+    // again from the stored configuration, losing an unsaved edit.
+    if (hasVersion && config && seededFor.current !== key) {
       seededFor.current = key;
       setDraftKey(key);
       seedGeneration.current += 1;
@@ -329,7 +333,7 @@ export function ChannelDetailPage() {
       setBaseline(JSON.stringify(config));
       setTargetKeys(config.targets.map(() => nextTargetKey()));
     }
-  }, [config, id, version]);
+  }, [config, id, version, hasVersion]);
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";

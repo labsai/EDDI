@@ -659,6 +659,47 @@ describe("ChannelDetailPage — a link without ?version (the owner digest's)", (
     expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack");
   });
 
+  it("keeps an unsaved edit of the current version when a versionless link to the same channel resolves", async () => {
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("*/channelstore/channels/ch1/currentversion", async () => {
+        await pending;
+        return HttpResponse.json(2);
+      }),
+      http.get("*/channelstore/channels/ch1", ({ request }) => {
+        const v = new URL(request.url).searchParams.get("version") ?? "";
+        return HttpResponse.json({ name: `Engineering Slack v${v}`, channelType: "slack", platformConfig: {}, targets: [] });
+      }),
+    );
+    renderPage(
+      "/manage/channels/ch1?version=1", // puts version 1 in the cache
+      <>
+        <Link to="/manage/channels/ch1?version=2" data-testid="go-v2">v2</Link>
+        <Link to="/manage/channels/ch1" data-testid="go-ch1">ch1</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack v1");
+    await userEvent.click(screen.getByTestId("go-v2"));
+    await waitFor(() => expect(screen.getByTestId("channel-name-input")).toHaveValue("Engineering Slack v2"));
+    const input = screen.getByTestId("channel-name-input");
+    await userEvent.clear(input);
+    await userEvent.type(input, "Unsaved edit");
+
+    // While the lookup is pending, the disabled version-1 query still returns its
+    // cached data. It must not reseed the draft, or the resolved version 2 reseeds
+    // again from the stored configuration and the edit is gone.
+    await userEvent.click(screen.getByTestId("go-ch1"));
+    expect(await screen.findByTestId("channel-detail-loading")).toBeInTheDocument();
+    release();
+
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Unsaved edit");
+  });
+
   it("shows no mail log on an older email version when the integration is no longer email", async () => {
     server.use(
       http.get("*/channelstore/channels/ch-email/currentversion", () => HttpResponse.json(2)),

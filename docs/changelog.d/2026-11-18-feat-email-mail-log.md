@@ -42,7 +42,9 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   in the query cache and drops every cached page of the log, also when the section is not mounted; rows and the
   lookup stay hidden until a successful read sent after the denial (Retry). The channel page opens a link without
   `?version` (the digest's) at the current version, with one lookup per visit and a retryable error instead of a
-  silent fallback to version 1; the mail log follows the integration's current type (case-insensitive).
+  silent fallback to version 1; the mail log follows the integration's current type (case-insensitive). While that
+  lookup runs the form is not seeded: the placeholder version 1 query is disabled but still returns cached data, and
+  seeding from it replaced an unsaved edit of the current version on a versionless link to the same channel.
 - IMAP: a refused login names the server's own reply (e.g. Gmail's `[AUTHENTICATIONFAILED] Invalid credentials`)
   in the poll failure.
 - Platform Operator: `GET /channelstore/channels/{id}/email-log` on the read allow-list and a "why didn't the
