@@ -367,6 +367,8 @@ public final class HitlConfigValidation {
         ApprovalContextValidation.validate(hitlConfig.getApprovalContext(), "hitlConfig.approvalContext",
                 ApprovalContextValidation.Scope.GROUP);
         validateGroupNotify(hitlConfig.getNotify(), "hitlConfig.notify");
+        validateRange(hitlConfig.getMaxPausedCadenceRuns(), 0, AgentGroupConfiguration.HitlConfig.MAX_PAUSED_CADENCE_RUNS,
+                "hitlConfig.maxPausedCadenceRuns");
     }
 
     /**

@@ -50,7 +50,7 @@ announces its pauses, and every committed pause gets the same card.
   through (`SlackEventHandler`), so only the others go unannounced. Collapsing the section keeps an unsavable name
   blocking the save.
 - **Platform Operator.** The prompt explains when a pause gets a Slack card and which settings decide it; revision
-  82 → 83 after merging main (main was at 82; the revision is a counter, not the PR's own step).
+  83 → 84 after merging main (main was at 83; the revision is a counter, not the PR's own step).
 
 ### Design decisions
 
