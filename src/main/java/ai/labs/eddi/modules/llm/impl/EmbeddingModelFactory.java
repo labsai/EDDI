@@ -472,7 +472,7 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildOllama(Map<String, String> params) {
-        String baseUrl = params.getOrDefault("baseUrl", "http://localhost:11434");
+        String baseUrl = params.getOrDefault("baseUrl", DEFAULT_BASE_URLS.get("ollama"));
         // Never the cloud instance-metadata service; with
         // eddi.security.ssrf-protection.enabled no private address either.
         targetPolicy.validateUrl(baseUrl);
@@ -565,7 +565,7 @@ public class EmbeddingModelFactory {
      */
     private EmbeddingModel buildBedrock(Map<String, String> params) {
         String model = EmbeddingParameters.modelName(params, "amazon.titan-embed-text-v2:0");
-        String region = params.getOrDefault("region", "us-east-1");
+        String region = params.getOrDefault("region", DEFAULT_BEDROCK_REGION);
         var builder = BedrockTitanEmbeddingModel.builder().model(model).region(Region.of(region));
         applyInt(params, "dimensions", builder::dimensions);
         return builder.build();
@@ -614,7 +614,7 @@ public class EmbeddingModelFactory {
      */
     private EmbeddingModel buildVertex(Map<String, String> params) {
         String project = params.get("project");
-        String location = params.getOrDefault("location", "us-central1");
+        String location = params.getOrDefault("location", DEFAULT_VERTEX_LOCATION);
         String model = EmbeddingParameters.modelName(params, "text-embedding-005");
         if (project == null || project.isBlank()) {
             throw new IllegalArgumentException("Vertex AI embedding requires 'project' parameter");

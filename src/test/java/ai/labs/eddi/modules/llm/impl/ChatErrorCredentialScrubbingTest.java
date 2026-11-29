@@ -125,6 +125,26 @@ class ChatErrorCredentialScrubbingTest {
     }
 
     @Test
+    @DisplayName("a whole-value reference to a vaulted header or query map captures each value the client sends")
+    void vaultedMapCapturesEachValue() throws Exception {
+        // Low-entropy and prefix-less, so only the by-value capture can scrub them.
+        String headerValue = "header" + "k".repeat(12);
+        String queryValue = "query" + "m".repeat(12);
+        var registry = registry(mock(SecretResolver.class), Map.of("${vault:headers}", "{\"X-Gateway-Key\":\"" + headerValue + "\"}",
+                "${vault:query}", "{\"api-key\":\"" + queryValue + "\"}"));
+
+        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}", "customQueryParams", " ${vault:query} "));
+
+        for (String value : List.of(headerValue, queryValue)) {
+            String scrubbed = registry.resolvedCredentials.scrub("401: " + value + " is not valid for this deployment");
+            assertFalse(scrubbed.contains(value), scrubbed);
+            assertTrue(scrubbed.contains("is not valid"), scrubbed);
+        }
+        // The key names are not secrets.
+        assertEquals("missing X-Gateway-Key", registry.resolvedCredentials.scrub("missing X-Gateway-Key"));
+    }
+
+    @Test
     @DisplayName("two references with a separator that also occurs inside the first secret: each secret is captured in full")
     void separatorInsideASecretIsCapturedInFull() throws Exception {
         // The reviewer's cases: ${vault:a}0${vault:b} and ${vault:a}:${vault:b}, where

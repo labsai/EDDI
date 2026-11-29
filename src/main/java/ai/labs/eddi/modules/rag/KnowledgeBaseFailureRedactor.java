@@ -258,7 +258,11 @@ public class KnowledgeBaseFailureRedactor {
     }
 
     private static final String SHORT_CREDENTIAL = "this knowledge base has a credential too short to remove from it";
-    private static final String UNRESOLVABLE_REFERENCE = "a vault reference of this knowledge base cannot be resolved now,"
+    /**
+     * One text for a vault reference and a global variable alike, so the reply does
+     * not tell which of the two is missing.
+     */
+    private static final String UNRESOLVABLE_REFERENCE = "a credential reference of this knowledge base cannot be resolved now,"
             + " so its secret cannot be removed from it";
 
     private Secrets secretsOf(RagConfiguration config) {
@@ -306,6 +310,12 @@ public class KnowledgeBaseFailureRedactor {
                 String value = expanded.get(key);
                 if (value != null && !value.contains("${")) {
                     sort(value.trim(), IDENTITY_PARAMETERS.contains(key), plaintexts, shortPlaintexts);
+                } else if (value != null && GlobalVariableResolver.VARS_PATTERN.matcher(value).find()) {
+                    // A variable that no longer expands: the failing client may have been
+                    // built while it held a literal key, which is unknown here, so the
+                    // provider text cannot be cleared of it. Fail closed, as for an
+                    // unresolvable vault reference.
+                    unresolvable = true;
                 }
             }
             for (String reference : VaultHostAllowlist.referencesIn(expanded.values())) {

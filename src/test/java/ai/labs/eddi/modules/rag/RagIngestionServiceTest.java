@@ -265,15 +265,18 @@ class RagIngestionServiceTest {
         Handler handler = new Handler() {
             @Override
             public void publish(LogRecord record) {
-                logged.add(String.valueOf(record.getMessage()));
+                // One entry per record, added whole: the waiter below must never see
+                // a record's message without its parameters.
+                StringBuilder line = new StringBuilder(String.valueOf(record.getMessage()));
                 if (record.getParameters() != null) {
                     for (Object parameter : record.getParameters()) {
-                        logged.add(String.valueOf(parameter));
+                        line.append('\n').append(parameter);
                     }
                 }
                 if (record.getThrown() != null) {
-                    logged.add(String.valueOf(record.getThrown()));
+                    line.append('\n').append(record.getThrown());
                 }
+                logged.add(line.toString());
             }
 
             @Override

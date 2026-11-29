@@ -218,6 +218,22 @@ class KnowledgeBaseFailureRedactorTest {
     }
 
     @Test
+    @DisplayName("a global variable in a credential that no longer expands withholds the provider's text, with the vault reference's reason")
+    void unresolvedVariableWithholdsTheText() {
+        String heldKey = "heldkey" + "v".repeat(12);
+        var config = knowledgeBase();
+        // The mock resolver returns the parameters unchanged: the variable is gone.
+        config.setEmbeddingParameters(Map.of("apiKey", "${vars:embedding-key}"));
+
+        var redacted = redactor.redactFailure(config, new IllegalStateException("401: key " + heldKey + " rejected"));
+
+        assertTrue(redacted.altered());
+        assertFalse(redacted.text().contains(heldKey), redacted.text());
+        assertTrue(redacted.text().contains("cannot be resolved now"), redacted.text());
+        assertFalse(redacted.logText().contains(heldKey), redacted.logText());
+    }
+
+    @Test
     @DisplayName("a value a live client was built with before a rotation is removed, though the reference now resolves to another")
     void preRotationValueHeldByALiveClientIsRemoved() {
         String rotatedAway = "before-rotation-" + "r".repeat(12);

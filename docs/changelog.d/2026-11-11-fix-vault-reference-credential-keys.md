@@ -93,8 +93,9 @@ so the fallback stays usable.
   Otherwise every inspected message of the cause chain is redacted, and the log always gets that redacted
   chain, never the exception object (ingestion status, inspection and evaluation endpoints alike): at most 16
   causes are inspected, and further causes and suppressed exceptions are named as not inspected rather than
-  printed. A knowledge base whose vault reference cannot be resolved at failure time also has its provider
-  text withheld (the failing client may hold the plaintext), and the redactor additionally removes every
+  printed. A knowledge base whose vault reference cannot be resolved at failure time, or whose credential
+  parameter still names a global variable (`${vars:…}`) that no longer expands, also has its provider text
+  withheld (the failing client may hold the plaintext), with one reason text for both, and the redactor additionally removes every
   credential a live model or store client was built with, so a value rotated away while a request was in
   flight is still removed.
 - `ResolvedCredentials` ties recorded plaintexts to the client built with them (`record(holder, values)`,
@@ -111,6 +112,11 @@ so the fallback stays usable.
   them and pass or pin it; a held credential under 8 characters withholds the provider text.
 - `SecretCapture` (shared by `ChatModelRegistry` and both embedding factories) resolves each distinct
   reference once and captures the secret it stood for, so `prefix-${vault:key}` captures the secret itself.
+  A parameter whose whole value is one reference to a JSON object (a vaulted `customHeaders` or
+  `customQueryParams` map) also captures each of the object's values, which the client sends one by one.
+  Gemini's chat clients are given the default endpoint the host check vets instead of relying on
+  langchain4j's identical default, and the embedding builders read the same default constants as their
+  host check.
 - `EmbeddingModelFactory` records a client's credentials against the object it returns as well as the provider
   model inside it: a Gemini or Cohere model comes back wrapped (`InputTypedEmbeddingModel`), and the ingestion
   and inspection lookups found nothing for it.

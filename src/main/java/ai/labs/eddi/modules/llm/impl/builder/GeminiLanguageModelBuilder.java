@@ -278,8 +278,9 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
         var b = GoogleAiGeminiChatModel.builder().httpClientBuilder(httpClientBuilder).defaultRequestParameters(s.requestParameters());
         if (s.apiKey() != null)
             b.apiKey(s.apiKey());
-        if (s.baseUrl() != null)
-            b.baseUrl(s.baseUrl());
+        // The host defaultEndpoint vets is the host dialled, whatever langchain4j's
+        // own default becomes.
+        b.baseUrl(s.baseUrl() != null ? s.baseUrl() : DEFAULT_ENDPOINT);
         if (s.timeoutMs() != null)
             b.timeout(Duration.ofMillis(s.timeoutMs()));
         if (s.logRequestsAndResponses() != null)
@@ -323,8 +324,9 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
                 .defaultRequestParameters(s.requestParameters());
         if (s.apiKey() != null)
             b.apiKey(s.apiKey());
-        if (s.baseUrl() != null)
-            b.baseUrl(s.baseUrl());
+        // The host defaultEndpoint vets is the host dialled, whatever langchain4j's
+        // own default becomes.
+        b.baseUrl(s.baseUrl() != null ? s.baseUrl() : DEFAULT_ENDPOINT);
         if (s.timeoutMs() != null)
             b.timeout(Duration.ofMillis(s.timeoutMs()));
         if (s.logRequestsAndResponses() != null)
