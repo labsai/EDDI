@@ -145,6 +145,33 @@ class ChatErrorCredentialScrubbingTest {
     }
 
     @Test
+    @DisplayName("a vaulted header map's short entries are not captured: they would withhold unrelated errors of every agent")
+    void vaultedMapSkipsShortValues() throws Exception {
+        String authorization = "bearer" + "q".repeat(14);
+        var registry = registry(mock(SecretResolver.class),
+                Map.of("${vault:headers}", "{\"Authorization\":\"" + authorization + "\",\"X-Env\":\"prod\"}"));
+
+        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}"));
+
+        assertEquals("production database unreachable", registry.resolvedCredentials.scrub("production database unreachable"));
+        String scrubbed = registry.resolvedCredentials.scrub("401: " + authorization + " rejected");
+        assertFalse(scrubbed.contains(authorization), scrubbed);
+    }
+
+    @Test
+    @DisplayName("only customHeaders and customQueryParams have their entries captured one by one")
+    void onlyMapParametersCaptureEachValue() throws Exception {
+        // A vaulted JSON object in some other parameter: its fields are not sent one
+        // by one, so they are not captured (the whole value still is).
+        String field = "project" + "p".repeat(12);
+        var registry = registry(mock(SecretResolver.class), Map.of("${vault:account}", "{\"project_id\":\"" + field + "\"}"));
+
+        registry.getOrCreate("openai", Map.of("apiKey", "${vault:account}"));
+
+        assertEquals("quota exceeded for " + field, registry.resolvedCredentials.scrub("quota exceeded for " + field));
+    }
+
+    @Test
     @DisplayName("two references with a separator that also occurs inside the first secret: each secret is captured in full")
     void separatorInsideASecretIsCapturedInFull() throws Exception {
         // The reviewer's cases: ${vault:a}0${vault:b} and ${vault:a}:${vault:b}, where

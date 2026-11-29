@@ -33,11 +33,11 @@ import java.util.Set;
  * Nothing is resolved a second time, so a rotation in between cannot make the
  * captured value differ from the one in the client.
  * <p>
- * A parameter whose whole value is one reference to a JSON object (a vaulted
- * {@code customHeaders} or {@code customQueryParams} map, say) also captures
- * each top-level value of that object, as the builders' string maps send it:
- * the client transmits the header or query values one by one, so a provider
- * error echoes one of them, never the whole object.
+ * A {@code customHeaders} or {@code customQueryParams} parameter whose whole
+ * value is one reference to a JSON object also captures each top-level value of
+ * {@link ResolvedCredentials#MIN_LENGTH} characters or more, as the builders'
+ * string maps send it: the client transmits the header or query values one by
+ * one, so a provider error echoes one of them, never the whole object.
  */
 public final class SecretCapture {
 
@@ -45,6 +45,15 @@ public final class SecretCapture {
     private static final String RESOLVED_KEY = "reference";
 
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * The parameters whose value the builders parse as a map and send one entry at
+     * a time. Only these get their entries captured one by one: the captured values
+     * are recorded process-wide ({@link ResolvedCredentials#record}), so capturing
+     * every field of any vaulted JSON object (a service-account file, say) would
+     * scrub its non-secret fields from every agent's errors.
+     */
+    private static final Set<String> MAP_PARAMETERS = Set.of("customHeaders", "customQueryParams");
 
     private SecretCapture() {
     }
@@ -68,7 +77,8 @@ public final class SecretCapture {
             if (!uncapturedKeys.contains(parameter.getKey()) && parameter.getValue() != null) {
                 Collection<String> references = VaultHostAllowlist.referencesIn(List.of(parameter.getValue()));
                 capturedReferences.addAll(references);
-                if (references.size() == 1 && references.contains(parameter.getValue().strip())) {
+                if (MAP_PARAMETERS.contains(parameter.getKey()) && references.size() == 1
+                        && references.contains(parameter.getValue().strip())) {
                     wholeValueReferences.addAll(references);
                 }
             }
@@ -112,7 +122,9 @@ public final class SecretCapture {
             List<String> values = new ArrayList<>();
             if (parsed != null) {
                 for (Object value : parsed.values()) {
-                    if (value != null && !String.valueOf(value).isBlank()) {
+                    // A short entry ("prod", "true") is no credential, and recorded it would
+                    // withhold every error that mentions it, for every agent.
+                    if (value != null && String.valueOf(value).strip().length() >= ResolvedCredentials.MIN_LENGTH) {
                         values.add(String.valueOf(value));
                     }
                 }

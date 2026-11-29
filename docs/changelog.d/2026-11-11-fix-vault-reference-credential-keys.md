@@ -112,8 +112,9 @@ so the fallback stays usable.
   them and pass or pin it; a held credential under 8 characters withholds the provider text.
 - `SecretCapture` (shared by `ChatModelRegistry` and both embedding factories) resolves each distinct
   reference once and captures the secret it stood for, so `prefix-${vault:key}` captures the secret itself.
-  A parameter whose whole value is one reference to a JSON object (a vaulted `customHeaders` or
-  `customQueryParams` map) also captures each of the object's values, which the client sends one by one.
+  A `customHeaders` or `customQueryParams` parameter whose whole value is one reference to a JSON object
+  also captures each of the object's values of 8 characters or more, which the client sends one by one;
+  other parameters and shorter values are not split, since captured values are scrubbed process-wide.
   Gemini's chat clients are given the default endpoint the host check vets instead of relying on
   langchain4j's identical default, and the embedding builders read the same default constants as their
   host check.
