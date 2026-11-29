@@ -52,6 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -71,6 +72,8 @@ class ToolLoopRunnerToolPolicyTest {
 
     private ToolLoopRunner runner;
     private ToolResponseTruncator truncator;
+    private ToolCostTracker costTracker;
+    private SimpleMeterRegistry serviceMeters;
     private LlmConfiguration.Task task;
 
     @BeforeEach
@@ -84,15 +87,16 @@ class ToolLoopRunnerToolPolicyTest {
         setField(rateLimiter, "meterRegistry", new SimpleMeterRegistry());
         rateLimiter.init();
 
-        ToolCostTracker costTracker = new ToolCostTracker();
+        costTracker = new ToolCostTracker();
         setField(costTracker, "meterRegistry", new SimpleMeterRegistry());
         costTracker.init();
+        serviceMeters = new SimpleMeterRegistry();
 
         ToolExecutionService service = new ToolExecutionService();
         setField(service, "cacheService", cache);
         setField(service, "rateLimiter", rateLimiter);
         setField(service, "costTracker", costTracker);
-        setField(service, "meterRegistry", new SimpleMeterRegistry());
+        setField(service, "meterRegistry", serviceMeters);
         service.init();
 
         truncator = mock(ToolResponseTruncator.class);
@@ -323,7 +327,7 @@ class ToolLoopRunnerToolPolicyTest {
         }
 
         /** An httpcall-like tool that refuses its arguments before sending anything. */
-        private static final class RefusingTool implements ToolExecutor, RefusalAwareToolExecutor {
+        private static class RefusingTool implements ToolExecutor, RefusalAwareToolExecutor {
             @Override
             public String execute(ToolExecutionRequest request, Object memoryId) {
                 return executeJudged(request, null).result();
@@ -358,6 +362,43 @@ class ToolLoopRunnerToolPolicyTest {
 
             assertEquals("done", result.response());
             assertEquals(0, observed.get(), "an argument refusal is no executed call");
+        }
+
+        @Test
+        @DisplayName("a call the tool refused before running is neither charged, cached nor counted as a success")
+        void argumentRefusalIsNotChargedCachedOrASuccess() throws Exception {
+            // CodeRabbit 4728304293: the refusal used to come back to the wrapper as an
+            // ordinary result, which charged the tool's price and counted a success.
+            task.setMaxToolContextTokens(-1);
+            task.setEnableToolCaching(true);
+            var judged = new AtomicInteger();
+            ToolExecutor tool = new RefusingTool() {
+                @Override
+                public Outcome executeJudged(ToolExecutionRequest request, ToolMockRegistry.MockResult mock) {
+                    judged.incrementAndGet();
+                    return super.executeJudged(request, mock);
+                }
+            };
+            var spec = ToolSpecification.builder().name("createUser").description("d").build();
+            var setup = new AgentOrchestrator.ToolSetup(List.of(spec), new HashMap<>(Map.of("createUser", tool)),
+                    new HashMap<>(Map.of("createUser", "http")), List.of(spec), new HashMap<>(), new HashMap<>(), new HashMap<>());
+            ChatModel model = mock(ChatModel.class);
+            when(model.chat(any(ChatRequest.class))).thenAnswer(invocation -> {
+                requests.add(invocation.getArgument(0));
+                return requests.size() <= 2
+                        ? ChatResponse.builder().aiMessage(AiMessage.from(ToolExecutionRequest.builder().id("c" + requests.size())
+                                .name("createUser").arguments("{\"name\":\"x\"}").build())).build()
+                        : ChatResponse.builder().aiMessage(AiMessage.from("done")).build();
+            });
+
+            var result = runner.executeWithTools(model, null, List.of(UserMessage.from("go")), setup, task, memory("conv-1"), null, -1, 0, null);
+
+            assertEquals("done", result.response());
+            assertEquals(2, judged.get(), "the identical second call is judged again, not served the refusal from the cache");
+            assertNull(costTracker.getToolCosts("createUser"), "a call that never ran is not charged");
+            assertNull(serviceMeters.find("eddi.tool.execution.success").tag("tool", "createUser").counter(),
+                    "a refusal is no success");
+            assertEquals(2.0, serviceMeters.get("eddi.tool.execution.failure").tag("tool", "createUser").counter().count());
         }
 
         /**

@@ -698,7 +698,9 @@ public final class ToolArgumentBodyEscaper {
         }
         String root = leadingIdentifier(target);
         String rest = target.substring(root.length());
-        boolean argumentRoot = names.contains(root) && !shadowed(root, sections);
+        // data: reads the template data itself, past every local a section declares,
+        // so an alias of the same name does not make it anything but the argument.
+        boolean argumentRoot = names.contains(root) && (!prefix.isEmpty() || !shadowed(root, sections));
         if (!inString) {
             if (argumentRoot && rest.isBlank() && !insideWith(sections)) {
                 bare.add(root);
@@ -763,14 +765,16 @@ public final class ToolArgumentBodyEscaper {
     }
 
     private static boolean expressionRootIsArgument(String expression, Set<String> names, Deque<Section> sections) {
-        String target = expression.startsWith("data:") ? expression.substring(5) : expression;
-        String root = leadingIdentifier(target);
-        return names.contains(root) && !shadowed(root, sections);
+        boolean dataRead = expression.startsWith("data:");
+        String root = leadingIdentifier(dataRead ? expression.substring(5) : expression);
+        return names.contains(root) && (dataRead || !shadowed(root, sections));
     }
 
     /**
      * Whether {@code text} names an argument as an identifier of its own (not as a
-     * property after a dot, not as a namespace).
+     * property after a dot, not as a namespace). A name read through {@code data:}
+     * is the argument even where a section declares an alias of the same name: that
+     * namespace reads the template data, not the section's locals.
      */
     private static boolean mentionsAny(String text, Set<String> names, Deque<Section> sections) {
         int i = 0;
@@ -783,7 +787,8 @@ public final class ToolArgumentBodyEscaper {
                 }
                 String word = text.substring(i, end);
                 boolean namespaceName = end < text.length() && text.charAt(end) == ':' && !"data".equals(word);
-                if (!namespaceName && names.contains(word) && !shadowed(word, sections)) {
+                boolean dataRead = i >= 5 && text.startsWith("data:", i - 5) && (i == 5 || !isIdentifierPart(text.charAt(i - 6)));
+                if (!namespaceName && names.contains(word) && (dataRead || !shadowed(word, sections))) {
                     return true;
                 }
                 i = end;
@@ -1038,10 +1043,15 @@ public final class ToolArgumentBodyEscaper {
      */
     static boolean referencesComeFromTheTemplate(String inert, String sent) {
         Map<String, Integer> allowed = new HashMap<>();
-        eachReference(inert, reference -> {
+        boolean complete = eachReference(inert, reference -> {
             allowed.merge(reference, 1, Integer::sum);
             return true;
         });
+        if (!complete) {
+            // Too many openers sharing a closing brace to compare; refused rather than
+            // judged on a partial count.
+            return false;
+        }
         // Checked as each reference is met, so the first one the template did not
         // write ends the scan: a value made of thousands of openers costs one
         // refusal, not a list of overlapping suffixes.
@@ -1059,14 +1069,21 @@ public final class ToolArgumentBodyEscaper {
      * Hands each reference opener ({@link #REFERENCE_OPENER}) of {@code text}, with
      * what follows it up to the first closing brace (or the end) — the span a
      * resolver would read — to {@code visitor}, and stops at the first
-     * {@code false}. Each reference is materialised only when it is visited, and
-     * the closing brace is searched once per brace rather than once per opener, so
-     * the scan is linear however many openers the text holds.
+     * {@code false}. The closing brace is searched once per brace rather than once
+     * per opener, so finding the spans is linear however many openers the text
+     * holds. The spans themselves are not: openers that share one closing brace
+     * give overlapping spans, and materialising each would cost the square of their
+     * number. So the characters handed out are capped at
+     * {@link #referenceSpanBudget} — twice the text, which spans that do not
+     * overlap never come near — and the scan stops, as refused, past it.
      *
-     * @return {@code false} when the visitor stopped the scan
+     * @return {@code false} when the visitor stopped the scan or the span budget
+     *         ran out
      */
     private static boolean eachReference(String text, Predicate<String> visitor) {
         Matcher opener = REFERENCE_OPENER.matcher(text);
+        long budget = referenceSpanBudget(text);
+        long spent = 0;
         int from = 0;
         int close = -2; // -2: not searched yet, -1: no closing brace at all
         while (from < text.length() && opener.find(from)) {
@@ -1074,12 +1091,22 @@ public final class ToolArgumentBodyEscaper {
                 close = text.indexOf('}', opener.end());
             }
             int end = close < 0 ? text.length() : close + 1;
-            if (!visitor.test(text.substring(opener.start(), end))) {
+            spent += end - opener.start();
+            if (spent > budget || !visitor.test(text.substring(opener.start(), end))) {
                 return false;
             }
             from = opener.end();
         }
         return true;
+    }
+
+    /**
+     * How many characters of reference spans {@link #eachReference} hands out for
+     * {@code text}: twice its length plus a small constant. References that do not
+     * overlap add up to at most the text itself.
+     */
+    static long referenceSpanBudget(String text) {
+        return 2L * text.length() + 1024;
     }
 
     private static JsonNode parseOrNull(String text) {

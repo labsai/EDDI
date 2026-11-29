@@ -222,19 +222,18 @@ public class ToolExecutionService {
     }
 
     /**
-     * Removes the result {@link #executeToolWrapped} just stored for a call, when
-     * the caller learns afterwards that the call never ran: a tool that refuses its
-     * arguments answers with an error object, which the in-band failure test
-     * ({@code Error:} prefix) does not recognise, so the answer was cached and an
-     * identical later call would be served the refusal without the tool judging it
-     * again. Successful results are untouched.
-     *
-     * @param cacheScopeTag
-     *            the tag the call was made with; {@code null} removes nothing
+     * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
+     * the tool refused the call before doing anything (an httpcall whose arguments
+     * cannot be placed in its request). The call is then accounted as what it was,
+     * a call that never ran: not charged, not cached, its quota reservation given
+     * back, and counted as a failure rather than a success. The model receives the
+     * message verbatim, so it must hold only what the model may see.
      */
-    public void discardCachedResult(String cacheScopeTag, ToolInvocation invocation, String arguments) {
-        if (cacheScopeTag != null) {
-            cacheService.invalidate(cacheScopeTag, invocation.dispatchName(), arguments);
+    public static final class RefusedBeforeRunning extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public RefusedBeforeRunning(String modelMessage) {
+            super(modelMessage, null, false, false);
         }
     }
 
@@ -609,6 +608,10 @@ public class ToolExecutionService {
      * </ul>
      */
     static String describeFailure(String toolName, long executionTime, Throwable failure) {
+        RefusedBeforeRunning refused = causeOfType(failure, RefusedBeforeRunning.class);
+        if (refused != null) {
+            return refused.getMessage();
+        }
         ToolFailureException toolFailure = causeOfType(failure, ToolFailureException.class);
         if (toolFailure != null) {
             LOGGER.debugf("Tool '%s' reported a failure (%dms): %s", sanitize(toolName), executionTime, sanitize(toolFailure.getMessage()));

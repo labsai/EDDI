@@ -175,6 +175,12 @@ class ToolArgumentInjectionTest {
                 sent("bare each alias with numbers", "{\"ids\":[{#each ids}{it}{#if it_hasNext},{/if}{/each}]}", "{\"ids\":[1,2,3]}",
                         "{\"ids\":[7,8,9]}"),
                 sent("bare data namespace is plain", "{\"n\":{data:n}}", "{\"n\":\"1,\\\"admin\\\":true\"}", "{\"n\":\"benign\"}"),
+                // --- data: under a same-named alias still reads the argument (CodeRabbit
+                // 4728304273)
+                sent("data namespace past a same-named let alias in a string", "{\"q\":\"{#let name=properties.role}{data:name}{/let}\"}",
+                        "{\"name\":" + smuggle + "}", "{\"name\":\"benign\"}"),
+                sent("bare data namespace past a same-named let alias", "{\"n\":{#let n=properties.role}{data:n}{/let}}",
+                        "{\"n\":\"1,\\\"admin\\\":true\"}", "{\"n\":\"benign\"}"),
                 sent("bare object with hostile keys", "{\"filter\":{filter}}", "{\"filter\":{\"x\\\",\\\"admin\\\":true,\\\"y\\\":\\\"\":\"1\"}}",
                         "{\"filter\":{\"benignK\":\"1\"}}"),
                 sent("bare array of hostile strings", "{\"tags\":{tags}}", "{\"tags\":" + tags + "}", "{\"tags\":" + benignTags + "}"),

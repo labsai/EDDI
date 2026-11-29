@@ -25,6 +25,7 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -305,6 +306,31 @@ class ToolArgumentBodyEscaperTest {
         String authored = "{\"a\":\"${vars:x}\",\"b\":\"${vars:x}\"}";
         assertTrue(ToolArgumentBodyEscaper.referencesComeFromTheTemplate(authored, authored));
         assertFalse(ToolArgumentBodyEscaper.referencesComeFromTheTemplate("{\"a\":\"${vars:x}\"}", authored));
+    }
+
+    @Test
+    void openersInAuthorDataReachBothRendersAndStayLinear() {
+        // CodeRabbit 4728304279: author data (here a client context value) is in the
+        // inert render as well, so the inert scan met the same run of openers sharing
+        // one closing brace and kept every overlapping span, about 9 billion
+        // characters at this size. Bounded now, and refused.
+        var guard = guard("{\"q\":\"{name}\",\"c\":\"{ctx}\"}", Set.of("name"));
+        Map<String, Object> data = Map.of("name", "benign", "ctx", "${vars:".repeat(50_000));
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.renderBody(data, RENDER)));
+        // an author reference next to the argument is still allowed
+        assertEquals("{\"q\":\"benign\",\"c\":\"${vars:x}\"}",
+                assertDoesNotThrow(() -> guard.renderBody(Map.of("name", "benign", "ctx", "${vars:x}"), RENDER)));
+    }
+
+    @Test
+    void aDataReadPastASameNamedAliasIsAMentionOfTheArgument() {
+        // CodeRabbit 4728304273: data: reads the template data, not the let's local.
+        assertTrue(ToolArgumentBodyEscaper.analyse("{\"q\":\"{#let title=properties.t}{data:title}{/let}\"}", Set.of("title")).mentions());
+        assertEquals("{\"n\":{#let n=properties.t}{eddiJsonVal_n}{/let}}",
+                ToolArgumentBodyEscaper.analyse("{\"n\":{#let n=properties.t}{data:n}{/let}}", Set.of("n")).rewritten());
+        assertFalse(ToolArgumentBodyEscaper.analyse("{\"q\":\"{#let title=properties.t}{title}{/let}\"}", Set.of("title")).mentions(),
+                "the unqualified name is still the alias");
     }
 
     @Test

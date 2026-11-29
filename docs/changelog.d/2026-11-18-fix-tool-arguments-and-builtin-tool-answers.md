@@ -48,10 +48,16 @@ non-JSON and rule-path cases.
 ### Review follow-ups (2026-11-25)
 
 - The reference comparison (`referencesComeFromTheTemplate`) now visits each `${namespace:` span as it is found and stops at the first one the template did not write; it used to collect every overlapping suffix first, which a value of thousands of openers turned into hundreds of millions of characters.
-- The `eddi.httpcalls.tool.argument.refused` series are registered at zero for every reason at startup (`ApiCallsModule`), so `rate()` shows the first refusal of each reason.
-- A tool refusal is no longer left in the result cache when an httpcall tool opts into `toolCacheScopes`: the next identical call reaches the tool again and is judged and counted as refused again (`ToolExecutionService.discardCachedResult`).
+- The `eddi.httpcalls.tool.argument.refused` series are registered at zero for every reason at startup (`ApiCallsModule`), so `rate()` can show the first refusal of each reason, provided Prometheus has scraped the zero before it. A refusal that lands before the first scrape is still a series whose first sample is already `1`.
+- A tool refusal is no longer left in the result cache when an httpcall tool opts into `toolCacheScopes`: the next identical call reaches the tool again and is judged and counted as refused again.
 - The HTML encoding prescan skips quoted tag attributes before it recognises a comment opener, so `<html data-note="<!--">` no longer hides the real `<meta charset>`.
 - A Wikipedia answer whose `query.search` is missing, `null` or not an array is a failed search; only an array with no hits means "nothing found".
+
+### Review follow-ups (2026-11-29)
+
+- `{data:x}` under a section that declares an alias `x` (`{#let x=...}`) reads the argument, because `data:` reads the template data and not the section's locals. The analysis applied the alias check to it anyway, so a body whose only argument read was such an expression counted as not mentioning an argument and was rendered raw, unescaped and unchecked. A `data:` read is now matched against the argument names without the alias check (`expression`, `expressionRootIsArgument`, `mentionsAny`); in a bare position it is rewritten to the canonical slot like `{data:x}` elsewhere.
+- The reference scan is bounded on both renders. Author data (a client context value, say) is in the inert render as well, so a run of `${vars:` openers sharing one closing brace there was materialised as overlapping spans, which is quadratic in the run's length. `eachReference` now hands out at most twice the text's length (plus 1 KiB) of span characters and refuses (`reason=reference`) past it. Spans that do not overlap never come near that.
+- A call an httpcall tool refuses before sending (`RefusalAwareToolExecutor`) is no longer charged or counted as a success. The refusal used to come back to `ToolExecutionService.executeToolWrapped` as an ordinary result: the wrapper charged the tool's price, counted `eddi.tool.execution.success` and cached the refusal before the loop marked the call not executed. The loop now throws `ToolExecutionService.RefusedBeforeRunning`, which the wrapper treats as a failure that never ran: not charged, not cached, quota reservation released, counted under `eddi.tool.execution.failure`, and the model receives the refusal text unchanged. `discardCachedResult` is gone, because nothing caches a refusal any more.
 
 ### Upgrade note
 

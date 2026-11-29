@@ -1970,6 +1970,12 @@ class ToolLoopRunner {
                     execution = () -> {
                         RefusalAwareToolExecutor.Outcome outcome = judged.executeJudged(toolRequest, mock);
                         refusedBeforeRunning.set(outcome.refused());
+                        if (outcome.refused()) {
+                            // Thrown, not returned: a returned refusal was charged, cached and
+                            // counted as a success by the wrapper before this loop learned
+                            // it never ran.
+                            throw new ToolExecutionService.RefusedBeforeRunning(outcome.result());
+                        }
                         return outcome.result();
                     };
                 } else {
@@ -1993,13 +1999,6 @@ class ToolLoopRunner {
                                     execution, enableRateLimiting, cacheThisCall, trackCost, rateLimit, toolTimeoutMs, quotaGate);
                     // The quota refused it, or the tool refused its arguments: it never ran.
                     notExecuted = refusedBeforeRunning.get() || quotaGate != null && quotaGate.refused();
-                    if (refusedBeforeRunning.get() && cacheThisCall) {
-                        // A refusal is not an answer: the cache stored it as one (its
-                        // JSON error object is not an in-band "Error:" string), and the
-                        // next identical call would be served it without the tool
-                        // judging the call again, nor counting it as refused.
-                        toolExecutionService.discardCachedResult(cacheScopeTag, invocation, toolRequest.arguments());
-                    }
                 }
             }
         } else {
