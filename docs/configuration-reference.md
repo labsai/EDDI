@@ -547,6 +547,7 @@ Full guide: [attachments-guide.md](attachments-guide.md).
 | `eddi.attachments.max-total-bytes-per-conversation` | `104857600` (100 MB) | Aggregate bytes per conversation |
 | `eddi.attachments.max-per-user` | `500` | Attachments per user across all of their conversations, counted against the conversation's owner. `0` disables the quota — it used to be the default, which let one user fill the attachment store alone. Quotas are checked and the blob stored under a lock per scope, so concurrent uploads cannot overshoot any of them |
 | `eddi.attachments.max-total-bytes-per-user` | `1073741824` (1 GiB) | Aggregate bytes per user across all of their conversations; `0` disables |
+| `eddi.attachments.blob.pg-chunks.chunk-bytes` | `4194304` (4 MiB) | Chunk size of the `pg-chunks` blob backend on PostgreSQL: a large object is stored as rows of this size in `attachment_chunks`, each committed on its own and read back one row per query, so a transfer's heap is bounded by the chunk, not the file. A changed value applies to new objects only; each object keeps the chunk size it was written with. 1 byte to 256 MiB. **Not used yet**: the attachment stores still keep every blob inline (the large-document path that writes to it lands later) |
 | `eddi.attachments.max-forward-bytes` | `10485760` (10 MB) | Per-file ceiling on what is forwarded to the LLM, across every source |
 | `eddi.attachments.max-forward-aggregate-bytes` | `20971520` (20 MB) | Aggregate ceiling for one message |
 | `eddi.attachments.extraction.max-chars` | `50000` | Cap on text extracted from a document |
@@ -794,6 +795,7 @@ The Helm chart sets each of these from its `eddi.branding.*` values, and mounts 
 | `eddi.logs.db-enabled` | `true` | Also persist logs to the database |
 | `eddi.logs.db-flush-interval-seconds` | `5` | Persistence batch cadence |
 | `eddi.logs.db-persist-min-level` | `WARN` | Minimum level persisted. Lowering this to `DEBUG` in production will fill the database quickly |
+| `eddi.logs.exception-max-frames` | `10` | Stack frames kept per throwable in a log entry's `exception` field (ring buffer, SSE stream and database history). The type, message and `Caused by:` chain are always kept, within an 8 KB total; `0` keeps no frames. Redacted like the message |
 | `eddi.logs.db-retention-days` | `-1` | Delete persisted log entries older than this many days. `-1` (or `0`) keeps them until deleted by hand. Persisted entries carry the user id (pseudonymized on GDPR erasure) and the message text, so set this wherever a data-retention policy applies. Applies to entries already stored even after `eddi.logs.db-enabled=false` |
 | `eddi.logs.db-retention-interval` | `24h` | How often the retention sweep runs |
 | `eddi.logs.db-retention-initial-delay` | `4m` | Delay before the first sweep after startup |
