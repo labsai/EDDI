@@ -11,6 +11,7 @@ import ai.labs.eddi.backup.IResourceSource.WorkflowSourceData;
 import ai.labs.eddi.backup.model.ImportPreview;
 import ai.labs.eddi.backup.model.ImportPreview.DiffAction;
 import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
+import ai.labs.eddi.backup.model.UpgradeResult;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -46,6 +47,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -62,7 +64,8 @@ import static org.mockito.Mockito.when;
  * Agent settings an upgrade would adopt and the caller may not author: refused
  * with the 403 the authoring policy and the agent store throw
  * ({@link ForbiddenException}, JAX-RS), before anything is written where the
- * check can run up front, and at the agent write otherwise.
+ * check can run up front; at the agent write otherwise, where the refusal is
+ * reported in the result.
  */
 @DisplayName("UpgradeExecutor — refused agent settings")
 class UpgradeExecutorAgentSettingsRefusalTest {
@@ -122,8 +125,8 @@ class UpgradeExecutorAgentSettingsRefusalTest {
     }
 
     @Test
-    @DisplayName("refused only by the agent store (the up-front read failed): the JAX-RS 403 reaches the caller, not a 500")
-    void agentStoreRefusalPassesThroughAs403() throws Exception {
+    @DisplayName("refused only by the agent store (the up-front read failed): reported as the agent's failure, not a 500")
+    void agentStoreRefusalIsReported() throws Exception {
         var settings = new AgentConfiguration();
         when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(settings);
         var agentConfig = new AgentConfiguration();
@@ -136,10 +139,14 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         var source = source(List.of());
         givenPreview(List.of(agentUpdate()));
 
-        var thrown = assertThrows(ForbiddenException.class,
-                () -> withStoresInCdi(Map.of(), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+        // As every refused agent write since main's refusedAgentWrite: the workflows
+        // and
+        // extensions written by then are listed as not deployed, the run is not
+        // aborted.
+        UpgradeResult result = withStoresInCdi(Map.of(), () -> executor.executeUpgrade(source, AGENT_ID, null, null));
 
-        assertEquals(403, thrown.getResponse().getStatus());
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType()) && f.reason().contains("refused")),
+                "a refused agent write must be reported, got: " + result.failures());
         verify(agentStore).updateAgent(eq(AGENT_ID), eq(1), any(), any());
     }
 
