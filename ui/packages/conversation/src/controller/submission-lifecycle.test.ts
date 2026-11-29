@@ -83,6 +83,21 @@ describe("a kept key never names a NEW message (M2)", () => {
     expect(keys[1]).not.toBe(keys[0]);
   });
 
+  it("an undo or redo the server refused rewrote nothing: the same words keep the key", async () => {
+    for (const move of ["undo", "redo"] as const) {
+      const { transport, keys } = setup(unknownThenOk(), {
+        [move]: vi.fn(async () => {
+          throw new ApiError(409, "", "t");
+        }),
+      });
+      const c = await opened(transport);
+      await c.send("yes");
+      await c[move]();
+      await c.send("yes");
+      expect(keys[1], move).toBe(keys[0]);
+    }
+  });
+
   it("open (a new start) and a rerun also end the pending submission", async () => {
     for (const act of [(c: AgentConversation) => c.open(true), (c: AgentConversation) => c.retry()]) {
       const { transport, keys } = setup(unknownThenOk());

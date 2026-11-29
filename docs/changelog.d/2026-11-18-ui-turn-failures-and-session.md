@@ -130,6 +130,9 @@ Code review wave 2, section Q (shared client code of the Manager, Workforce and 
   they were raised on: moving to another entry clears them during render, before that entry's deferred failure is
   replayed. An adopted entry skips the init reset, so B's banner used to show on A, and its Retry sent B's question
   and attachments to A.
+- **Controller, third round (2026-11-29).** Undo and redo forget the pending submission key only once the server
+  accepted the rewrite. A refused one (a 409 while the unsettled turn still runs) changed nothing, and dropping the
+  key there let the resend after it run the turn a second time.
 
 ### Not done
 

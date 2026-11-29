@@ -1850,14 +1850,16 @@ export class AgentConversation {
     if (!conversationId) return;
     const gen = this.currentGeneration;
     if (this.transport.mode === "local") return;
-    // Undo and redo rewrite the history: the same words next are a new message.
-    this.forgetSubmission();
     const dispatch = this.dispatch;
     try {
       dispatch({ type: "SET_PROCESSING", value: true });
       dispatch({ type: "SET_HISTORY_BUSY" });
       // Both answer 200 with an EMPTY body; re-read the snapshot to rebuild.
       await (move === "undo" ? this.transport.undo(conversationId) : this.transport.redo(conversationId));
+      // Undo and redo rewrite the history: the same words next are a new message.
+      // Only once the server accepted the rewrite: a refused one (a 409 while the
+      // unsettled turn still runs) changed nothing, and its retry needs the key.
+      this.forgetSubmission();
       const snapshot = await this.transport.read(conversationId);
       // A New Conversation meanwhile must not get the old history.
       if (!this.isCurrent(gen)) return;
