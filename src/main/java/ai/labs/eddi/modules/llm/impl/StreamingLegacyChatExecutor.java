@@ -172,8 +172,11 @@ class StreamingLegacyChatExecutor {
             // A timeout before any text, after its retries: nothing was forwarded, so
             // there is no PartiallyStreamedRoundException — but an active
             // onStreamingTimeout policy exists to act on exactly this, and LlmTask runs it
-            // only on a normal return flagged streamingTimeout (its fallback, say).
-            if (partial == null && timedOut(e) && hasActiveTimeoutPolicy(task)) {
+            // only on a normal return flagged streamingTimeout (its fallback, say). Not for
+            // a turn cancelled while it waited to retry the timed-out attempt: that
+            // exception keeps the timeout as its cause, and the cancel must propagate.
+            if (partial == null && !(e instanceof LifecycleException.LifecycleInterruptedException) && timedOut(e)
+                    && hasActiveTimeoutPolicy(task)) {
                 return emptyTimeout();
             }
             throw e;

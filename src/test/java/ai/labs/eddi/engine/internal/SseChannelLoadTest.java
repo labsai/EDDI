@@ -589,6 +589,30 @@ class SseChannelLoadTest {
     }
 
     @Test
+    @DisplayName("a stream stalled on keep-alives before its first event is closed at its bound; the turn's first send signals the disconnect")
+    void stalledBeforeFirstEventSignalsOnTheFirstSend() {
+        var immediate = new AtomicInteger();
+        var sink = new FakeSse.Sink(true);
+        var channel = open(sink, () -> {
+        });
+        channel.onClientGoneNow(immediate::incrementAndGet);
+
+        for (int round = 0; round < MAX_PENDING_EVENTS + 5; round++) {
+            now.addAndGet(TimeUnit.SECONDS.toMillis(KEEPALIVE_SECONDS));
+            List.copyOf(ticks).forEach(Runnable::run);
+        }
+
+        assertTrue(channel.isReleased(), "closed for backpressure at its bound");
+        assertEquals(0, immediate.get(), "nothing is cancelled while an earlier turn may own the conversation");
+        assertTrue(goneTasks.isEmpty());
+
+        // The queued turn's own first event: the disconnect is now its own.
+        assertFalse(channel.send("token", "late"));
+        assertEquals(1, immediate.get());
+        assertEquals(1, goneTasks.size());
+    }
+
+    @Test
     @DisplayName("the backstop waits for the next tick while a producer holds the write lock, instead of blocking the ticker")
     void backstopDoesNotBlockTheTicker() throws Exception {
         var release = new CountDownLatch(1);

@@ -519,7 +519,9 @@ public class RetryConfiguration {
                 }
                 long left = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime());
                 if (left <= 0) {
-                    return !isCancelled(cancelled);
+                    // No Thread.sleep on this path (a zero backoff never sleeps), so the
+                    // interrupt it would have thrown is checked here; the flag stays set.
+                    return !isCancelled(cancelled) && !Thread.currentThread().isInterrupted();
                 }
                 Thread.sleep(cancelled == null ? left : Math.min(left, CANCEL_CHECK_SLICE_MS));
             }

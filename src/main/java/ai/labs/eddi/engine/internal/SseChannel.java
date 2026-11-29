@@ -542,8 +542,12 @@ final class SseChannel {
                     overflow();
                 } else {
                     // Before the stream's first own event its turn may still be queued
-                    // behind another turn of the conversation: close, but cancel nothing.
-                    close(CloseReason.BACKPRESSURE);
+                    // behind another turn of the conversation: close, but cancel nothing
+                    // yet — the turn's own first send signals the disconnect (see send),
+                    // as for a client that left before the first event.
+                    if (close(CloseReason.BACKPRESSURE)) {
+                        goneBeforeFirstEvent = true;
+                    }
                 }
             }
         }

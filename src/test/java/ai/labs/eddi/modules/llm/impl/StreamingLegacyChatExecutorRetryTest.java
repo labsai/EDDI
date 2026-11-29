@@ -25,7 +25,10 @@ import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.ChatResponseMetadata;
+import dev.langchain4j.model.chat.response.PartialThinking;
+import dev.langchain4j.model.chat.response.PartialThinkingContext;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.model.chat.response.StreamingHandle;
 import dev.langchain4j.model.output.FinishReason;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -230,6 +233,47 @@ class StreamingLegacyChatExecutorRetryTest {
                     eventSink, task(3), JsonResponseFormatPolicy.DISABLED, memory));
 
             assertEquals(0, calls.get());
+        }
+
+        @Test
+        @DisplayName("a turn cancelled while it waits to retry a timed-out attempt propagates the cancel, not an empty timeout")
+        void cancelDuringTheRetryWaitIsNotAnEmptyTimeout() {
+            var calls = new AtomicInteger();
+            var cancelled = new AtomicBoolean();
+            // The attempt times out with nothing forwarded; stopping its stream (what the
+            // timeout does) is where the turn's cancel lands, before the retry wait.
+            StreamingChatModel model = new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                    calls.incrementAndGet();
+                    handler.onPartialThinking(new PartialThinking("..."), new PartialThinkingContext(new StreamingHandle() {
+                        @Override
+                        public void cancel() {
+                            cancelled.set(true);
+                        }
+
+                        @Override
+                        public boolean isCancelled() {
+                            return cancelled.get();
+                        }
+                    }));
+                }
+            };
+            var memory = mock(IConversationMemory.class);
+            when(memory.isCancelled()).thenAnswer(invocation -> cancelled.get());
+            var task = task(3);
+            task.getRetry().setBackoffDelayMs(5_000L);
+            task.setStreamingTimeoutSeconds(1);
+            var validation = new LlmConfiguration.ResponseValidation();
+            validation.setEnabled(true);
+            validation.setOnStreamingTimeout("error");
+            task.setResponseValidation(validation);
+
+            var thrown = assertThrows(LifecycleException.class,
+                    () -> executor.execute(model, messages(), eventSink, task, JsonResponseFormatPolicy.DISABLED, memory));
+
+            assertInstanceOf(LifecycleException.LifecycleInterruptedException.class, thrown, String.valueOf(thrown));
+            assertEquals(1, calls.get(), "the cancelled turn is not retried");
         }
     }
 
