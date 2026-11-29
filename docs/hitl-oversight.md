@@ -60,7 +60,7 @@ At most 50 rules; a `match` may appear once.
 
 ### `autonomyPolicy`
 
-Only the categories named in `categories` are evaluated; `defaults` fills the fields a category leaves out. A category
+Only the categories named in `categories` (at most 200) are evaluated; `defaults` fills the fields a category leaves out. A category
 key is an approval category as [HITL Review & Audit](hitl-review-and-audit.md#configuration) assigns it — `tool:<the
 requireApproval pattern that gated the call>`, a rule's `approvalCategory`, or a `sampledAudit` category.
 
@@ -202,6 +202,7 @@ approvers see every agent; anyone else must pass an `agentId` they hold `EDIT` o
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/hitl/analytics/summary` | `agentId`, `groupId`, `category`, `from`, `to`, `surface`, `pauseType`, `channel`, `agentVersion`, `groupBy` |
+| GET | `/hitl/analytics/outcomes` | Per approval category, the decided units joined with the real-world outcomes reported against them; needs `groupId` (see [Team Learning Loop](team-learning-loop.md)) |
 | GET | `/hitl/analytics/decisions` | Decision rows, newest first; `index`, `limit` (≤ 100); `userId` for administrators only |
 | POST | `/hitl/analytics/rebuild` | eddi-admin; `from`, `to` (default last 90 days); runs in the background |
 | GET | `/hitl/samples` | `agentId`, `category`, `status` (PENDING default, OK, FLAGGED, EXPIRED, ALL), `from`, `to`, `index`, `limit` |
@@ -237,6 +238,12 @@ Neither an agent nor a model can influence its own promotion:
   `eddi.hitl.oversight.self-hosts`.
 - **The self-ungating guard** refuses an approved tool call that writes to those paths, and an agent-document write that
   changes `hitlConfig.oversight` (an agent could otherwise lower its own sample rate or loosen its own policy).
+- **The agent store refuses it too, on arrival.** A `PUT /agentstore/agents/{id}` carrying `X-EDDI-Agent-Call` that
+  changes the stored `hitlConfig.oversight` — lowers a rate, loosens a policy, adds the block or drops it — answers 403,
+  whether or not the call needed approval. A write that leaves the block as stored passes, and an unmarked request (a
+  human's edit) is unaffected. A marked merge import or upgrade/sync (`/backup/import`) whose agent would change an
+  existing agent's oversight block is refused the same way, before any workflow or extension is written. No MCP tool writes an existing agent's `hitlConfig`: `update_agent` changes the
+  descriptor only, and `update_resource` has no agent type.
 - **The overlay field is transient** (`@JsonIgnore`): configuration can neither pre-set nor clear a suspension.
 - **Apply** re-checks the evidence server-side, requires the reviewed agent version, validates, writes through the agent
   store and is audited; it never deploys.

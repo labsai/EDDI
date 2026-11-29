@@ -6,7 +6,7 @@ import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from "r
 function LocationProbe() {
   return <span data-testid="loc">{useLocation().search}</span>;
 }
-import { ThemeProvider } from "@/components/layout/theme-provider";
+import { ThemeProvider } from "@eddi/ui";
 import { LogsPage } from "@/pages/logs";
 import { useLogStream } from "@/hooks/use-logs";
 import userEvent from "@testing-library/user-event";
@@ -38,7 +38,7 @@ vi.mock("@/hooks/use-logs", () => ({
   useInstanceId: vi.fn().mockReturnValue({ data: { instanceId: "test-instance-123" } }),
 }));
 
-vi.mock("@/hooks/use-chat", () => ({
+vi.mock("@eddi/app-kit/hooks/use-chat", () => ({
   useDeployedAgents: vi.fn().mockReturnValue({
     data: [
       { id: "agent1", name: "Test Agent" },
@@ -50,7 +50,7 @@ vi.mock("@/hooks/use-onboarding", () => ({
   useOnboarding: vi.fn().mockReturnValue(vi.fn()),
 }));
 
-vi.mock("@/lib/api/conversations", () => ({
+vi.mock("@eddi/app-kit/lib/api/conversations", () => ({
   getConversationDescriptors: vi.fn().mockResolvedValue([]),
   parseConversationUri: vi.fn((uri: string) => uri.split("/").pop() ?? ""),
 }));
@@ -253,6 +253,24 @@ describe("LogsPage", () => {
     expect(screen.queryByText("Low memory")).not.toBeInTheDocument();
   });
 
+  it("finds an entry by its exception text", async () => {
+    const base = vi.mocked(useLogStream)();
+    vi.mocked(useLogStream).mockReturnValue({
+      ...base,
+      entries: [
+        { timestamp: 1700000004000, level: "ERROR", message: "API agent sync failed", loggerName: "sync", exception: "java.net.ConnectException: refused" },
+        { timestamp: 1700000005000, level: "INFO", message: "Unrelated line", loggerName: "main" },
+      ],
+    });
+    renderLogs();
+
+    await userEvent.setup().type(screen.getByTestId("text-search"), "connectexception");
+
+    expect(screen.getByText("API agent sync failed")).toBeInTheDocument();
+    expect(screen.queryByText("Unrelated line")).not.toBeInTheDocument();
+    vi.mocked(useLogStream).mockReturnValue(base);
+  });
+
   it("shows instance badge", () => {
     renderLogs();
     expect(screen.getByText("test-instance-123")).toBeInTheDocument();
@@ -377,5 +395,33 @@ describe("LogsPage", () => {
     expect(screen.getByText("Hide stacktrace")).toBeInTheDocument();
     vi.mocked(useLogStream).mockReturnValue(base);
   });
-});
 
+  // The server now sends the record's throwable as its own field instead of
+  // leaving it in the container's stdout; the row renders it behind the same
+  // collapsed toggle as a stacktrace embedded in a message.
+  it("renders the exception field behind a collapsed toggle", async () => {
+    const base = vi.mocked(useLogStream)();
+    vi.mocked(useLogStream).mockReturnValue({
+      ...base,
+      entries: [
+        {
+          timestamp: 1700000004000,
+          level: "ERROR",
+          message: "API agent sync failed",
+          loggerName: "sync",
+          exception:
+            "java.net.ConnectException: refused\n\tat a.B.c(B.java:1)\nCaused by: java.io.IOException: boom\n\tat a.D.e(D.java:2)",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderLogs();
+
+    expect(screen.getByText("API agent sync failed")).toBeInTheDocument();
+    expect(screen.queryByText((content) => content.includes("java.net.ConnectException"))).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("stacktrace-toggle"));
+    expect(screen.getByText((content) => content.includes("java.net.ConnectException: refused"))).toBeInTheDocument();
+    expect(screen.getByText((content) => content.includes("Caused by: java.io.IOException: boom"))).toBeInTheDocument();
+    vi.mocked(useLogStream).mockReturnValue(base);
+  });
+});
