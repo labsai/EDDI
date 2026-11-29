@@ -98,6 +98,21 @@ describe("a kept key never names a NEW message (M2)", () => {
     }
   });
 
+  it("an undo or redo whose answer was lost may have rewritten the history: the same words get a new key", async () => {
+    for (const move of ["undo", "redo"] as const) {
+      const { transport, keys } = setup(unknownThenOk(), {
+        [move]: vi.fn(async () => {
+          throw new TypeError("Failed to fetch");
+        }),
+      });
+      const c = await opened(transport);
+      await c.send("yes");
+      await c[move]();
+      await c.send("yes");
+      expect(keys[1], move).not.toBe(keys[0]);
+    }
+  });
+
   it("open (a new start) and a rerun also end the pending submission", async () => {
     for (const act of [(c: AgentConversation) => c.open(true), (c: AgentConversation) => c.retry()]) {
       const { transport, keys } = setup(unknownThenOk());

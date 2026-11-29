@@ -1081,9 +1081,10 @@ function WorkforceThread() {
   // init effect's reset, so without this a failure on B (and its Retry, which
   // re-sends B's question) would show on A. Cleared during render, before the
   // effect below replays a failure the entry itself deferred.
-  const errorsEntryRef = useRef(entry);
-  if (errorsEntryRef.current !== entry) {
-    errorsEntryRef.current = entry;
+  // State, not a ref: a render React discards must not count as handled.
+  const [errorsEntry, setErrorsEntry] = useState(entry);
+  if (errorsEntry !== entry) {
+    setErrorsEntry(entry);
     if (sendError) setSendError(null);
     if (initError) setInitError(null);
   }
