@@ -1695,6 +1695,27 @@ public class UpgradeExecutor {
                 return "its new " + added.type() + " '" + added.name() + "' was left out of the selection";
             }
         }
+        // Every added resource's authoring policies too, before the first is created,
+        // as createNewWorkflow does: a refusal of the second addition (a restricted LLM
+        // config, say) once the first was created refused the adoption and left the
+        // first behind, unreferenced, on every retry. createExtension checks again on
+        // what it stores.
+        for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(sourceWf.config())) {
+            if (targetRefs.containsKey(ref.key())) {
+                continue;
+            }
+            ExtensionSourceData added = sourceWf.extensions().get(ref.key());
+            ResourceDiff addedDiff = diffMap.get(added.sourceId());
+            if (addedDiff.action() != DiffAction.CREATE) {
+                continue;
+            }
+            try {
+                ExtensionStoreOps<Object> ops = resolveExtensionOps(added.type());
+                requireMayCreate(jsonSerialization.deserialize(added.contentJson(), ops.configClass()), added.type());
+            } catch (Exception refused) {
+                return "its new " + added.type() + " '" + added.name() + "' cannot be created: " + refused.getMessage();
+            }
+        }
         return null;
     }
 

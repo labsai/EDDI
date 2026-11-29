@@ -104,15 +104,16 @@ class DelegationCostCeilingTest {
     @Test
     @DisplayName("a continued conversation is charged only what this turn added")
     void continuedConversationIsChargedTheDelta() throws Exception {
-        var owned = new ConversationMemorySnapshot();
+        // 0.3 recorded before this turn; the turn reports the conversation's total,
+        // 0.4.
+        var owned = spentSoFar(0.3);
         owned.setUserId("user-1");
         when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(owned);
-        // No cost recorded before (an empty snapshot totals 0); the turn reports 0.4.
         calleeTurn.setConversationCost(0.4);
 
         tool().converseWithAgent("agent-b", "again", "conv-b");
 
-        assertEquals(0.4, LlmSpendGate.conversationCost(memory), 1e-9);
+        assertEquals(0.1, LlmSpendGate.conversationCost(memory), 1e-9, "the delta, not the callee's cumulative total");
     }
 
     @Test
