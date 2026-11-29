@@ -366,6 +366,18 @@ class ConversationHitlService {
     }
 
     /**
+     * A decision's {@code toolDecisions} refused on the snapshot the resume runs
+     * (after the CAS) — see {@link #validateToolDecisions}. Carries the refusal's
+     * message unchanged; an {@link IllegalArgumentException}, so REST and MCP
+     * answer 400 / {@code BAD_REQUEST}; the pause is restored before it is thrown.
+     */
+    static final class ToolDecisionRefusedException extends IllegalArgumentException {
+        ToolDecisionRefusedException(IllegalArgumentException refusal) {
+            super(refusal.getMessage(), refusal);
+        }
+    }
+
+    /**
      * Whether the current pause requires its decisions to name it: a tool-call
      * pause, with {@code requirePauseId} on its effective tool-approval config or
      * deployment-wide.
@@ -624,6 +636,19 @@ class ConversationHitlService {
                 restorePauseAfterFailedResume(conversationId, null, false);
                 throw new PauseIdRequiredException(HitlPauseIdPolicy.message());
             }
+            // The per-call decisions were validated before the CAS, against the batch read
+            // then. A decision without a pauseId can still land on a newer pause whose
+            // batch reuses a call id (the ids are the provider's), so validate them again
+            // against the batch this resume executes: its allowArgumentAmendments, its
+            // truncated and mandatory calls. The pause is put back untouched, as above.
+            if (hasToolDecisions) {
+                try {
+                    validateToolDecisions(decision, snapshot);
+                } catch (IllegalArgumentException invalid) {
+                    restorePauseAfterFailedResume(conversationId, null, false);
+                    throw new ToolDecisionRefusedException(invalid);
+                }
+            }
             // Plan binding (HitlPlanHash): a decision for another plan, or a human
             // decision without one under strict binding, is refused here, on the
             // snapshot this resume runs. The pause is put back untouched (its timeout
@@ -697,7 +722,8 @@ class ConversationHitlService {
             prePauseFacts = new HitlDecisionRecords.RegularPause(snapshot.getHitlPausedAt(),
                     snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : null, ruleDraftOf(memory));
         } catch (ResourceNotFoundException | IConversationService.PauseMismatchException | ProcessingRestrictedException
-                | PauseIdRequiredException | HitlPlanBinding.PlanHashRequired | MandatoryApprovalRefusedException e) {
+                | PauseIdRequiredException | ToolDecisionRefusedException | HitlPlanBinding.PlanHashRequired
+                | MandatoryApprovalRefusedException e) {
             throw e; // genuinely deleted, or already restored above
         } catch (Exception e) {
             // transient store failure loading the snapshot — restore the pause. No

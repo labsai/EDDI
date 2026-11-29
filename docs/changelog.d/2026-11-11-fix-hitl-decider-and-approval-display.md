@@ -88,6 +88,11 @@ replay and self-continuation.
   partial updates that both parents spread over the current value); the Oversight page no longer offers
   apply, dismiss and lift to a caller without `eddi-admin` / `eddi-editor`. Platform Operator prompt
   documents the decision fields (revision bump).
+- A decision's `toolDecisions` are validated again after the state CAS, against the batch the resume
+  runs (`ConversationHitlService.doResume`). Before, only the pre-CAS read was checked, so a decision
+  without a `pauseId` that lost a race to a newer pause reusing a call id could amend a call that
+  pause's `allowArgumentAmendments=false` (or its truncation or mandatory rule) forbids. The refusal is
+  a 400 and the pause is put back untouched.
 
 ### Still open
 

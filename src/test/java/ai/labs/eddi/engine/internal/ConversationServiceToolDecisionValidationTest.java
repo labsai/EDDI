@@ -505,6 +505,34 @@ class ConversationServiceToolDecisionValidationTest {
         }
 
         @Test
+        @DisplayName("the pause changed between the pre-CAS check and the CAS: the amendment is checked against the batch that runs")
+        void amendmentRecheckedAgainstTheBatchTheResumeRuns() throws Exception {
+            // Pause A (read before the CAS) allows amendments; pause B (what the CAS
+            // consumed) forbids them and reuses the call id. The decision names no pause.
+            var pauseA = toolCallPauseSnapshot();
+            var pauseB = amendmentsOff();
+            pauseB.setHitlPausedAt(pauseA.getHitlPausedAt().plusSeconds(5));
+            stubSuccessfulResumeMachinery(pauseB);
+            doReturn(pauseA, pauseB).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.setToolDecisions(Map.of(CALL_ABC, toolDecision(HitlVerdict.APPROVED, null, "{\"amount\":5000}")));
+
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+            assertTrue(ex.getMessage().contains("allowArgumentAmendments is false"), ex.getMessage());
+            // the CAS consumed pause B, which is put back untouched, and nothing ran
+            verify(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            verify(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+            verify(agentFactory, never()).getAgent(any(), anyString(), any());
+        }
+
+        @Test
         @DisplayName("false: approving as shown still works")
         void approveAsShownStillWorks() throws Exception {
             stubSuccessfulResumeMachinery(amendmentsOff());
