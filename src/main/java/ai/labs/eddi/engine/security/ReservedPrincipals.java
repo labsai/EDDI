@@ -82,7 +82,11 @@ public final class ReservedPrincipals {
      * of that name would own, and on its own erasure re-pseudonymise, the log
      * entries of every user erased that way.
      */
-    public static final Set<String> NAMES = Set.of("anonymous", BoundedLogStore.REMOTE_ERASURE_MARKER);
+    public static final Set<String> NAMES = Set.of("anonymous", BoundedLogStore.REMOTE_ERASURE_MARKER,
+            // Shipped default owner of every anonymous /v1 conversation
+            // (eddi.openai-compat.default-user); OpenAiAuthFilter also refuses a
+            // configured non-default value.
+            "openai-anonymous");
 
     private ReservedPrincipals() {
     }
