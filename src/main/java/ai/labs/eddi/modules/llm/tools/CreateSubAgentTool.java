@@ -511,6 +511,9 @@ public class CreateSubAgentTool {
                 response = "[Initial message not sent: this conversation's cost ceiling is reached]";
             } else if (initialMessage != null && !initialMessage.isBlank()) {
                 boolean charged = false;
+                // The new conversation's total as last read (after its start turn), or NaN:
+                // spent even when the settlement read fails.
+                double knownCost = Double.NaN;
                 OptionalDouble messageAllowance = remaining;
                 try {
                     // The creating conversation's remaining allowance holds the sub-agent's
@@ -532,6 +535,7 @@ public class CreateSubAgentTool {
                             charged = true;
                             throw new IllegalStateException("what the sub-agent spent starting could not be read");
                         }
+                        knownCost = startCost;
                         messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                         if (!(messageAllowance.getAsDouble() > 0.0)) {
                             budget.charge(startCost);
@@ -601,7 +605,7 @@ public class CreateSubAgentTool {
                     }
                 } catch (IConversationService.ConversationAwaitingApprovalException e) {
                     if (!charged) {
-                        DelegationBudget.settleUnfinished(budget, hold, conversationService, conversationId, 0.0, remaining, false);
+                        DelegationBudget.settleUnfinished(budget, hold, conversationService, conversationId, 0.0, knownCost, remaining, false);
                     }
                     response = "PAUSED_FOR_APPROVAL: the sub-agent's conversation " + conversationId
                             + " is awaiting human approval; a reviewer must decide via POST /agents/"
@@ -611,7 +615,7 @@ public class CreateSubAgentTool {
                         // The start turn may have run (and spent) before the message failed;
                         // a timed-out message may still be spending.
                         // The original allowance: the observed spend already includes the start turn.
-                        DelegationBudget.settleUnfinished(budget, hold, conversationService, conversationId, 0.0, remaining,
+                        DelegationBudget.settleUnfinished(budget, hold, conversationService, conversationId, 0.0, knownCost, remaining,
                                 e instanceof TimeoutException || e instanceof InterruptedException);
                     }
                     if (e instanceof InterruptedException) {

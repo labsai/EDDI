@@ -235,6 +235,9 @@ public class UpgradeExecutor {
             // secret scrubber replaced with ${vault:REDACTED} — see
             // restoreRedactedSecrets.
             ImportPreview preview = structuralMatcher.buildPreview(source, targetAgentId, true);
+            // The agent's adopted settings are written last; a refusal of them must come
+            // before the first snippet, extension or workflow is.
+            requireMayAdoptAgentSettings(preview, selectedSourceIds, targetAgentId);
 
             List<WorkflowSourceData> sourceWorkflows = source.readWorkflows();
             List<SnippetSourceData> sourceSnippets = source.readSnippets();
@@ -1804,10 +1807,59 @@ public class UpgradeExecutor {
                     + (resp == null ? "" : " (HTTP " + resp.getStatus() + ")")
                     + ", so the workflows and extensions written by this run are not deployed");
             return null;
+        } catch (ForbiddenException e) {
+            // A refusal of the caller, answered as the 403 it is (see executeUpgrade).
+            throw e;
         } catch (Exception e) {
             LOGGER.errorf(e, "Failed to update agent config %s", LogSanitizer.sanitize(agentId));
             throw new RuntimeException("Agent config update failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Refuses, before anything is written, agent settings this run would adopt that
+     * the caller may not author ({@link LlmProviderAuthorPolicy}). The agent is
+     * written last, after every snippet, extension and workflow, so a refusal there
+     * left those behind, referenced by nothing, on every retry.
+     * {@link #updateAgentConfig} checks again through the agent store on what it
+     * actually writes. A target that cannot be read here is left to that write.
+     */
+    private void requireMayAdoptAgentSettings(ImportPreview preview, Set<String> selectedSourceIds, String agentId) {
+        if (llmProviderAuthorPolicy == null) {
+            return;
+        }
+        ResourceDiff agentDiff = preview.resources().stream().filter(diff -> "agent".equals(diff.resourceType())).findFirst()
+                .orElse(null);
+        if (agentDiff == null || agentDiff.sourceContent() == null || !isSelected(selectedSourceIds, agentDiff.sourceId())) {
+            return;
+        }
+        // As resolveConflict decides it, without recording anything: a CONFLICT is
+        // adopted only when named.
+        boolean adopted = agentDiff.action() == DiffAction.UPDATE || (agentDiff.action() == DiffAction.CONFLICT
+                && selectedSourceIds != null && selectedSourceIds.contains(agentDiff.sourceId()));
+        if (!adopted) {
+            return;
+        }
+        AgentConfiguration current;
+        AgentConfiguration settings;
+        try {
+            Integer version = resolveLatestVersion(agentId);
+            current = version != null ? agentStore.readAgent(agentId, version) : null;
+            settings = jsonSerialization.deserialize(agentDiff.sourceContent(), AgentConfiguration.class);
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the settings of agent %s ahead of the upgrade; the agent write checks them: %s",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
+            return;
+        }
+        if (settings == null) {
+            return;
+        }
+        if (current != null) {
+            // What updateAgentConfig binds to this instance whatever the source says.
+            settings.setIdentity(current.getIdentity());
+            settings.setWorkflows(current.getWorkflows());
+        }
+        llmProviderAuthorPolicy.requireMayAuthor(settings, current, "agent");
     }
 
     /**

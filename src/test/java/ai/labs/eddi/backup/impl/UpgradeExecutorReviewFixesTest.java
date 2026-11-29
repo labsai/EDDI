@@ -52,6 +52,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -331,6 +332,39 @@ class UpgradeExecutorReviewFixesTest {
         verify(wfStore, never()).create(any());
         verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("adopted agent settings an authoring policy refuses are refused with 403 before anything is written")
+    void refusedAgentSettingsLeaveNoOrphans() throws Exception {
+        var policy = mock(LlmProviderAuthorPolicy.class);
+        executor.useLlmProviderAuthorPolicy(policy);
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var restricted = new AgentConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(restricted);
+        doThrow(new ForbiddenException("restricted setting")).when(policy).requireMayAuthor(same(restricted), any(), eq("agent"));
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+        lenient().when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+
+        // A new workflow, and agent settings the caller may not author.
+        var source = newWorkflowWithRag(ragWorkflow());
+        // The agent store refuses the write the same way, as RestAgentStore does.
+        lenient().when(agentStore.updateAgent(eq(AGENT_ID), eq(1), any(), any())).thenThrow(new ForbiddenException("restricted setting"));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.UPDATE, AGENT_ID, 1, "targetAgent", "{\"restricted\":1}", "{}",
+                        -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        assertThrows(ForbiddenException.class,
+                () -> withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                        () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
     }
 
     // ==================== fixtures ====================

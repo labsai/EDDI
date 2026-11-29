@@ -228,6 +228,9 @@ public class ConverseWithAgentTool {
 
         // Outside the try: a timeout settles what the delegated turn spent so far.
         double costBefore = 0.0;
+        // The delegated conversation's total as last read (after a start turn), or NaN:
+        // spent even when the settlement read fails.
+        double knownCost = Double.NaN;
         OptionalDouble messageAllowance = OptionalDouble.empty();
         // The whole allowance handed down, before a start turn's spend is subtracted.
         OptionalDouble delegatedAllowance = OptionalDouble.empty();
@@ -366,6 +369,7 @@ public class ConverseWithAgentTool {
                         return "⚠️ What agent '%s' spent starting could not be read, so the message was not sent. Try again later."
                                 .formatted(agentId);
                     }
+                    knownCost = startCost;
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                     if (!(messageAllowance.getAsDouble() > 0.0)) {
                         budget.charge(startCost);
@@ -478,7 +482,8 @@ public class ConverseWithAgentTool {
             // be running, exactly as on a timeout below.
             Thread.currentThread().interrupt();
             LOGGER.warnf("[CONVERSE] Interrupted waiting for agent '%s' response", agentId);
-            DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, delegatedAllowance, true);
+            DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost, delegatedAllowance,
+                    true);
             settled = true;
             return "⚠️ Stopped waiting for agent '%s' to respond.".formatted(agentId);
         } catch (TimeoutException e) {
@@ -489,7 +494,8 @@ public class ConverseWithAgentTool {
             // The ORIGINAL allowance: settleUnfinished subtracts everything observed since
             // costBefore, the start turn's spend included — the reduced message allowance
             // would subtract it twice and hold too little.
-            DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, delegatedAllowance, true);
+            DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost, delegatedAllowance,
+                    true);
             settled = true;
             // The number has to come from the same config the wait used, or the
             // message tells the model a limit that was never applied — which is how
@@ -504,7 +510,7 @@ public class ConverseWithAgentTool {
                 // Every other exit — a refusal, a failed start, say() throwing after the
                 // start spent, an approval pause: charge what the delegated conversation
                 // recorded (nothing when there is none) and stop holding.
-                DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, delegatedAllowance,
+                DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost, delegatedAllowance,
                         false);
             }
         }

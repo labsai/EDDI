@@ -152,12 +152,28 @@ public interface DelegationBudget {
      */
     static void settleUnfinished(DelegationBudget budget, Hold hold, IConversationService conversationService, String conversationId,
                                  double costBefore, OptionalDouble allowance, boolean stillRunning) {
+        settleUnfinished(budget, hold, conversationService, conversationId, costBefore, Double.NaN, allowance, stillRunning);
+    }
+
+    /**
+     * As above, with {@code knownCost}: the callee conversation's total as last
+     * read successfully during this delegation (its start turn's, say), or
+     * {@code NaN} when none was. When the settlement read fails, that total is
+     * still spent: charging only from {@code costBefore} would charge nothing and
+     * free the hold while the callee had already spent it. A read that succeeds is
+     * charged as it stands.
+     */
+    static void settleUnfinished(DelegationBudget budget, Hold hold, IConversationService conversationService, String conversationId,
+                                 double costBefore, double knownCost, OptionalDouble allowance, boolean stillRunning) {
         if (budget == null) {
             return;
         }
         double observed = 0.0;
         if (conversationId != null) {
-            double now = costOf(conversationService, conversationId, costBefore);
+            double now = costOf(conversationService, conversationId, Double.NaN);
+            if (Double.isNaN(now)) {
+                now = Double.isFinite(knownCost) && knownCost > costBefore ? knownCost : costBefore;
+            }
             observed = Double.isFinite(now - costBefore) && now - costBefore > 0.0 ? now - costBefore : 0.0;
             budget.charge(observed);
         }

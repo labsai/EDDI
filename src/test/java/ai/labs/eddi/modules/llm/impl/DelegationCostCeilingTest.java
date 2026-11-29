@@ -322,6 +322,25 @@ class DelegationCostCeilingTest {
     }
 
     @Test
+    @DisplayName("say() failing after a paid start, with the settlement read failing too, still charges the start it read")
+    void failedSayAndFailedSettlementReadStillChargeTheStart() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        doThrow(new IllegalStateException("say failed")).when(conversationService)
+                .say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        // Read once after the start (0.20 spent); the store is down when the failure
+        // is settled.
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.2))
+                .thenThrow(new IllegalStateException("store down"));
+
+        String result = tool().converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(result.contains("Error"), result);
+        assertEquals(0.2, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9);
+        assertEquals(0.3, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "the start is not handed out again");
+    }
+
+    @Test
     @DisplayName("the allowance is held at admission: a parallel delegation of the same turn is not handed it again")
     void admissionHoldsTheAllowance() {
         memory.setConversationCostCeilingUsd(1.0);
