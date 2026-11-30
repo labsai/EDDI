@@ -72,13 +72,17 @@ conversation data — user input, a model reply, an API response, client context
 instead of being resolved, with an error naming the field. Grants are checked at deploy time, so
 without this rule a user could have a template substitute any secret of the tenant. One case differs
 in outcome, not in rule: on the LLM tool path, a model argument written into a guarded JSON request
-body has its `{` sent as a JSON escape, so a reference it holds reaches the API as literal text and
-is neither resolved nor refused (see the tool-argument section of the HTTP calls guide).
+body by an ordinary substitution (`{name}`, inside a string or outside one) has its `{` sent as a
+JSON escape, so a reference it holds reaches the API as literal text and is neither resolved nor
+refused. An argument the body reads raw through `{json:…}` is printed unescaped, so one that could
+form a reference there refuses the call instead (see the tool-argument section of the HTTP calls
+guide).
 
 **Who typed it does not matter.** The rule is about where the reference came from, not who wrote
 it, so there is no way to make a conversation-supplied reference acceptable: an admin pasting
 `${vault:openai-prod}` into a chat, a model copying one out of a configuration it read, and a
-reference in a tool call all arrive as conversation data and are refused the same way. The error
+reference in a tool call all arrive as conversation data and are never resolved: refused, or on the
+guarded tool path above sent as literal text. The refusal error
 says so, and says what to do instead: **send the credential's NAME in a field the endpoint documents
 for that, or edit with a partial update that does not repeat the credential — never a reference.**
 For creating an agent over REST that field is [`vaultKeyName`](#reusing-one-key-across-agents): a

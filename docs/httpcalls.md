@@ -282,8 +282,10 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   `{n.or(10)}`, an alias like `[{#each ids}{it}…{/each}]` — is checked on every
   call: the body is rendered a second time with inert stand-ins and must parse
   as JSON of the same structure. A value that is a single JSON token (a number,
-  `true`, a plain word) passes; `1,2,3` is refused with a tool error and the
-  request is not sent. Deploying the agent logs a warning naming each such
+  `true`, `false` or `null`) passes; a plain word such as `ready` is not JSON
+  there, so `{status ?: 'ready'}` sending it is refused, and so is `1,2,3` — with
+  a tool error, and the request is not sent. Text belongs in a quoted position
+  (`"{status ?: 'ready'}"`) or in a plain `{status}` slot, which quotes it. Deploying the agent logs a warning naming each such
   construct, so the operator sees it before a user does. A value with no
   character that can form JSON structure (no quote, backslash, brace, bracket,
   comma, colon, `$` or control character — `express delivery` qualifies) is
@@ -328,8 +330,10 @@ sample of executed calls never records it).
 
 Not changed: the body of a call whose template is a single variable
 (`{requestBody}`, the model writes the whole document and the body guard
-validates it), `{json:serialize(...)}` expressions (they read the raw value —
-they are the author's own escaping), a body that does not mention any
+validates it), the value `{json:serialize(...)}` expressions read (still the
+raw argument — they are the author's own escaping; an argument they read that
+could form a reference is refused before serialisation, see **No `${...}`
+reference from an argument** above), a body that does not mention any
 argument, URL path and query values (percent-encoded per segment), a call
 triggered by a behavior rule (a call with `actions` runs there unescaped, so the
 deploy-time warning keeps naming its argument expressions), and everything the
