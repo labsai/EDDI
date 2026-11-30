@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
+import ai.labs.eddi.modules.llm.tools.UrlValidationUtils.HostResolver;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -35,6 +36,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -88,6 +90,12 @@ public class AttachmentForwarder {
     private final Counter forwardedCounter;
     private final Counter reinlinedCounter;
     private final Counter errorsCounter;
+
+    /**
+     * Resolves the host of an attachment URL for the address check. Replaceable
+     * only so unit tests need no DNS.
+     */
+    HostResolver hostResolver = InetAddress::getAllByName;
 
     @Inject
     public AttachmentForwarder(IAttachmentStore attachmentStore,
@@ -347,6 +355,11 @@ public class AttachmentForwarder {
                 && capabilityService.supportsVision(provider, model, visionOverride)
                 && capabilityService.supportsImageUrl(provider, model)) {
             try {
+                // The same check the download path makes: the URL came from a client,
+                // and the model client that receives it may fetch it from where it
+                // runs — inside this network when an operator turns image-url on for
+                // a self-hosted provider. Only http(s) to a public address passes.
+                validateUrl(att.getUrl(), hostResolver);
                 return ImageContent.from(URI.create(att.getUrl()));
             } catch (Exception e) {
                 errors.add("Image '" + name + "' URL could not be attached: " + e.getMessage());
@@ -435,7 +448,7 @@ public class AttachmentForwarder {
 
     private byte[] download(String url, String name) throws ForwardSkipException {
         try {
-            validateUrl(url);
+            validateUrl(url, hostResolver);
             OutboundRequest request = OutboundRequest.get(Profile.DEFAULT, URI.create(url)).ssrf(SsrfPolicy.STRICT).build();
             // Bounded at the per-file limit and read as it arrives, so an over-sized
             // or endlessly-streaming URL is aborted rather than buffered whole and

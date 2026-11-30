@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -208,6 +209,7 @@ public class RestAgentEngine implements IRestAgentEngine {
         // and takes the CPU the admitted turns need. admitTurn stays the real check.
         conversationService.refuseIfAtCapacity("(new conversation of agent " + agentId + ")");
         requireTypedContext(context);
+        clientContextGuard.requireWithinLimits(context);
         try {
             // USE, not VIEW: talking to an agent is not reading how it was built. Checked
             // here rather than in ConversationService, because the system-initiated starts
@@ -385,6 +387,7 @@ public class RestAgentEngine implements IRestAgentEngine {
         // next conversation.
         conversationAccessGuard.requireConversationTurnAccess(conversationId);
         requireTypedContext(inputData.getContext());
+        clientContextGuard.requireWithinLimits(inputData.getContext());
 
         sayInternal(conversationId, returnDetailed, returnCurrentStepOnly, returningFields, clientContextGuard.strip(inputData), false,
                 response);
@@ -667,12 +670,25 @@ public class RestAgentEngine implements IRestAgentEngine {
         }
         for (var entry : context.entrySet()) {
             if (entry.getValue() == null || entry.getValue().getType() == null) {
-                String message = "Context entry '" + sanitize(entry.getKey()) + "' has no \"type\"; use one of "
-                        + Arrays.toString(Context.ContextType.values());
-                throw new BadRequestException(message, Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON)
-                        .entity(errorBody(new TurnError("INVALID_CONTEXT", false, null, message))).build());
+                throw invalidContext("Context entry '" + sanitize(entry.getKey()) + "' has no \"type\"; use one of "
+                        + Arrays.toString(Context.ContextType.values()));
+            }
+            if (ConversationLogGenerator.KEY_INPUT_FILES.equals(entry.getKey())) {
+                // The legacy multimodal key: its URLs became model content parts with no
+                // URL policy at all, and some model clients fetch such a URL from inside
+                // the EDDI JVM. attachment_<n> entries go through the attachment
+                // pipeline's checks instead (docs/attachments-guide.md).
+                throw invalidContext("Context entry 'inputFiles' is no longer accepted. Send each file as its own "
+                        + "'attachment_<n>' entry of type object, e.g. {\"attachment_0\": {\"type\": \"object\", \"value\": "
+                        + "{\"mimeType\": \"image/png\", \"url\": \"https://...\"}}}, or upload it and send its storageRef "
+                        + "(see the attachments guide).");
             }
         }
+    }
+
+    private static BadRequestException invalidContext(String message) {
+        return new BadRequestException(message, Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON)
+                .entity(errorBody(new TurnError("INVALID_CONTEXT", false, null, message))).build());
     }
 
     @Override

@@ -131,11 +131,16 @@ curl -s -X POST "$EDDI/agents/<CONVERSATION_ID>" \
 The JSON body (`InputData`) has two fields: `input` (the message) and `context`
 (a map of name → `{ "type": …, "value": … }`, where `type` is `string`,
 `expressions`, `object` or `array`). Context keys the engine reserves for itself
-are removed from client-supplied context. Input longer than
+are removed from client-supplied context, and so is an `output*` entry of type
+`object` (that is how the engine hands itself a reply; a client cannot write
+the agent's). The legacy key `inputFiles` is refused with `400`; send files as
+`attachment_<n>` entries ([Attachments](attachments-guide.md)). Input longer than
 `eddi.conversations.max-input-chars` (default 200,000 characters) is refused
 with `413`, and so is a context entry of type `expressions` that is longer
 than `eddi.expressions.max-length` (32,768 characters) or nests deeper than
-`eddi.expressions.max-depth` (32 levels).
+`eddi.expressions.max-depth` (32 levels), and context longer than
+`eddi.conversation.client-context.max-entry-chars` per entry (200,000) or
+`eddi.conversation.client-context.max-total-chars` in all (500,000).
 
 **Response** (`200`, abridged — `conversationSteps` is cut short):
 

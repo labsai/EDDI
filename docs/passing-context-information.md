@@ -140,9 +140,52 @@ again — EDDI logs a warning at startup when it does:
 eddi.conversation.client-context.permitted-reserved-keys=groupId
 ```
 
-Only the keys in the table can be listed; anything else is ignored. Listing a key also
-permits the keys that start with it (`groupIdLabel` once `groupId` is listed). The default
-permits none.
+Only the keys in the table can be listed, plus `output` (next section); anything else is
+ignored. Listing a key also permits the keys that start with it (`groupIdLabel` once
+`groupId` is listed). The default permits none.
+
+### The Agent's Reply Is Not Context
+
+An `output*` context entry of type `object` (`output`, `outputExtra`, …) is what the output
+step stores as the **agent's** reply. Only the engine writes one: an httpcall's
+`postResponse` with `outputBuildInstructions`. A client could otherwise make the
+conversation log show its own text as the agent's message, so EDDI drops an `output*`
+entry of type `object` from client context at the same entry points as the reserved keys.
+The request still succeeds. An `output*` entry of type `string` or `array` is an ordinary
+template variable (`{context.outputFormat}`) and passes.
+
+A deployment that relied on sending replies as context can allow it again, for trusted
+callers only, with `eddi.conversation.client-context.permitted-reserved-keys=output`.
+
+Quick replies are different: a client may still send `quickReplies*` context. They are
+displayed, but never taken into account by the parser
+([Output Configuration](output-configuration.md)).
+
+### Files: `attachment_<n>`, Not `inputFiles`
+
+Files go with a turn as `attachment_<n>` entries — a URL, inline base64 or the
+`storageRef` of an upload — see the [Attachments Guide](attachments-guide.md). The legacy
+key `inputFiles` is refused with `400 INVALID_CONTEXT`: its URLs reached the model without
+any check, and some model clients fetch such a URL from inside the EDDI server. Turns
+stored with `inputFiles` before this still load and still show the files in the
+conversation log (`GET /agents/{conversationId}/log`, http and https URLs only), but they
+are no longer sent to a model.
+
+### Size Limits
+
+Context is stored with the turn and returned with the conversation, so a client's context
+is limited in size: **200,000 characters per entry** and **500,000 in all**, counted over
+the strings, numbers and map keys of each value at any depth. Larger context is refused
+with `413 input_too_large`, like a too-long input, before the turn runs. The inline
+base64 `data` of an `attachment_*` entry does not count; the attachment limits cover it.
+Context EDDI sets itself (group members, schedules, integrations) is not limited.
+
+```properties
+eddi.conversation.client-context.max-entry-chars=200000
+eddi.conversation.client-context.max-total-chars=500000
+```
+
+`0` or a negative value turns a limit off.
 
 ### How Context is Used
 

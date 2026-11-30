@@ -502,6 +502,27 @@ A grant is on the file's root and lets the receiving conversation read the whole
 
 ---
 
+### Client turn context
+
+A chat client sends `context` with a conversation start and with every turn (`POST /agents/{agentId}/start`, `POST /agents/{conversationId}`, its streaming twin, managed conversations — role `eddi-user`, or anyone when authentication is off). Context is a map of named, typed values that templates and behavior rules read, so it is untrusted input with a long reach. What a client may send, enforced by `ClientContextGuard` and `RestAgentEngine` at those entry points:
+
+- **No engine-reserved keys.** The keys EDDI sets when it drives a conversation itself (`groupId`, `delegationDepth`, `selfContinuation`, …), and any key that starts with one, are dropped. See [Reserved Context Keys](passing-context-information.md#reserved-context-keys).
+- **No agent reply.** An `output*` entry of type `object` is how an httpcall's `postResponse` hands the output step the agent's reply. From a client it would put the client's text into the conversation log as the agent's message, so it is dropped too. The output step decides what counts as a reply with the same predicate the guard drops, so the two cannot drift apart.
+- **No `inputFiles`.** The legacy multimodal key turned client URLs into model content parts with no URL check, and Ollama's client fetched them from inside the EDDI JVM — loopback ports, `file:` URLs, each with a distinguishable error. It is refused with `400 INVALID_CONTEXT`; files go through the `attachment_<n>` pipeline, which checks every URL ([SSRF Protection](#ssrf-protection--urlvalidationutils)) before downloading it or handing it to a provider that fetches by URL. Turns stored with `inputFiles` earlier are shown in the log (http and https only, malformed entries skipped) and never sent to a model.
+- **Bounded size.** 200,000 characters per entry and 500,000 in all by default (`eddi.conversation.client-context.max-entry-chars` / `max-total-chars`), answered `413 input_too_large` before the turn runs. Without it a context value as large as the HTTP body limit was stored with the turn — in the step and in the turn's output, the copy clients read. (A third copy, the step datum's one-element `possibleResults`, is no longer written.)
+
+Context EDDI itself puts into a conversation — a group member's transcript, a schedule's fire, an inbound mail or webhook event — reaches `IConversationService` directly and is not subject to these client rules.
+
+One property of the template model to know when reviewing configurations: context entries are also placed at the **top level** of the template data (`MemoryItemConverter`), next to the engine's own names, and a top-level name a client's context already took is not always replaced:
+
+- `vars` and `snippets`: a client entry of that name shadows the deployment's global variables or prompt snippets for the turn (`{vars.x}` reads the client's value; EDDI logs a warning once per process). This is deliberate — per-turn context has always won there.
+- `properties` and `memory`: replaced by the engine's, except on a turn where the conversation has no properties (or no memory items) yet, when a client's entry of that name stays.
+- `userInfo` and `conversationInfo`: when a client's entry is an object, the engine writes the real `userId` / `conversationId` / `agentId` / `agentVersion` into it (the client's other fields stay); when it is a string, the engine's values are missing for that turn.
+
+It only affects what that turn's own templates render, and none of these names is reserved, because existing clients send them (`userInfo` especially) as ordinary data. When reviewing an agent, treat a `{vars.…}` or `{snippets.…}` value as client-controlled wherever clients can reach the agent — an httpcall URL built from `{vars.baseUrl}` is a URL the client chooses.
+
+---
+
 ### Cluster control plane (NATS)
 
 In cluster mode the nodes steer each other over NATS: node RPCs (cancel, drain, GDPR stop,

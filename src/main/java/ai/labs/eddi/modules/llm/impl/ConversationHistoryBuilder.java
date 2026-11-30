@@ -218,13 +218,14 @@ class ConversationHistoryBuilder {
         if (skipSteps > 0) {
             chatMessages = generateMessagesFromOutputs(memory, skipSteps, logSizeLimit, includeFirstAgentMessage);
         } else {
-            chatMessages = new ArrayList<>(new ConversationLogGenerator(memory).generate(logSizeLimit, includeFirstAgentMessage, true, true)
-                    .getMessages().stream().map(this::convertMessage).toList());
+            chatMessages = new ArrayList<>(
+                    new ConversationLogGenerator(memory).generate(logSizeLimit, includeFirstAgentMessage, true, true, false)
+                            .getMessages().stream().map(this::convertMessage).toList());
         }
 
         // If a custom prompt is defined, replace the last user input with it
         if (!isNullOrEmpty(prompt)) {
-            replaceCurrentInput(chatMessages, prompt, memory, skipSteps == 0);
+            replaceCurrentInput(chatMessages, prompt, memory);
         }
 
         // Assemble full message list: system + history
@@ -339,13 +340,13 @@ class ConversationHistoryBuilder {
         if (skipSteps > 0) {
             allMessages = generateMessagesFromOutputs(memory, skipSteps, -1, includeFirstAgentMessage);
         } else {
-            allMessages = new ArrayList<>(new ConversationLogGenerator(memory).generate(-1, includeFirstAgentMessage, true, true).getMessages()
-                    .stream().map(this::convertMessage).toList());
+            allMessages = new ArrayList<>(new ConversationLogGenerator(memory).generate(-1, includeFirstAgentMessage, true, true, false)
+                    .getMessages().stream().map(this::convertMessage).toList());
         }
 
         // If a custom prompt is defined, replace the last user input with it
         if (!isNullOrEmpty(prompt)) {
-            replaceCurrentInput(allMessages, prompt, memory, skipSteps == 0);
+            replaceCurrentInput(allMessages, prompt, memory);
         }
 
         // If conversation is short enough, try to fit everything
@@ -596,23 +597,18 @@ class ConversationHistoryBuilder {
      * Replaces the current turn's input with the configured prompt. When the turn
      * before was a fallback its unanswered question was merged into the same user
      * message (to keep roles alternating); that earlier question stays, and only
-     * the current input's contents are replaced.
-     *
-     * @param inputFilesAreContents
-     *            whether the history was built by {@link ConversationLogGenerator}
-     *            (input files are separate contents ahead of the text) rather than
-     *            from the plain outputs
+     * the current input's contents are replaced: its text, the last content (the
+     * history a model sees carries no input files, so there is nothing ahead of
+     * it).
      */
-    private static void replaceCurrentInput(List<ChatMessage> messages, String prompt, IConversationMemory memory,
-                                            boolean inputFilesAreContents) {
+    private static void replaceCurrentInput(List<ChatMessage> messages, String prompt, IConversationMemory memory) {
         ChatMessage last = messages.isEmpty() ? null : messages.removeLast();
         var outputs = memory.getConversationOutputs();
         if (last instanceof UserMessage user && outputs != null && outputs.size() >= 2
                 && ConversationLogGenerator.isFallbackStep(memory.getAllSteps(), outputs.size() - 2)) {
-            int current = 1 + (inputFilesAreContents ? ConversationLogGenerator.inputFileCount(outputs.getLast()) : 0);
             var contents = user.contents();
-            if (contents.size() > current) {
-                var merged = new ArrayList<>(contents.subList(0, contents.size() - current));
+            if (contents.size() > 1) {
+                var merged = new ArrayList<>(contents.subList(0, contents.size() - 1));
                 merged.add(TextContent.from(prompt));
                 messages.add(UserMessage.from(merged));
                 return;
@@ -622,23 +618,25 @@ class ConversationHistoryBuilder {
     }
 
     /**
-     * Convert an EDDI ConversationPart into a langchain4j ChatMessage. Supports
-     * multi-modal content (text, image, pdf, audio, video) for user messages.
+     * Convert an EDDI ConversationPart into a langchain4j ChatMessage. Only text
+     * contents are carried over. A non-text content of a transcript is a URL a
+     * client once sent as legacy {@code inputFiles}, never checked; turned into an
+     * image, PDF, audio or video part, some model clients (Ollama's among them)
+     * fetch it from inside the EDDI JVM, outside every SSRF check. Files reach a
+     * model through the attachment pipeline instead ({@code AttachmentForwarder}).
      */
     ChatMessage convertMessage(ConversationLog.ConversationPart eddiMessage) {
         return switch (eddiMessage.getRole().toLowerCase()) {
             case "user" -> {
                 var contentList = new LinkedList<Content>();
                 for (var content : eddiMessage.getContent()) {
-                    switch (content.getType()) {
-                        case text -> contentList.add(TextContent.from(content.getValue()));
-                        case pdf -> contentList.add(PdfFileContent.from(content.getValue()));
-                        case audio -> contentList.add(AudioContent.from(content.getValue()));
-                        case video -> contentList.add(VideoContent.from(content.getValue()));
-                        case image -> contentList.add(ImageContent.from(content.getValue()));
-                        default -> {
-                        }
+                    if (content.getType() == ConversationLog.ConversationPart.ContentType.text) {
+                        contentList.add(TextContent.from(content.getValue()));
                     }
+                }
+                if (contentList.isEmpty()) {
+                    // A message needs a content; one made only of files keeps an empty text.
+                    contentList.add(TextContent.from(""));
                 }
                 yield UserMessage.from(contentList);
             }

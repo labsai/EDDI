@@ -1,0 +1,64 @@
+## Client turn context: no forged replies, no `inputFiles`, a size limit (2026-11-30)
+
+**Repo:** EDDI · **Branch:** `fix/client-turn-context-safety`
+
+A review of `main` at `5d84eafb60` reproduced three defects on running instances, all in
+the `context` a chat client sends with a turn or a start (`POST /agents/{conversationId}`,
+start, streaming, managed conversations — role `eddi-user`, or anyone with auth off).
+
+- **`inputFiles` reached the model with no URL check.** `ConversationLogGenerator` turned
+  the legacy key's URLs into content parts and `ConversationHistoryBuilder` into
+  langchain4j image/PDF/audio/video parts; with Ollama the EDDI JVM fetched a client-chosen
+  `http://127.0.0.1:…` URL (closed ports, `file:` URLs and missing ones each failed
+  differently). An empty `inputFiles` array made `GET /agents/{id}/log` answer 500.
+  Now: `RestAgentEngine.requireTypedContext` refuses the key with `400 INVALID_CONTEXT`
+  naming `attachment_<n>`; `ConversationLogGenerator.legacyInputFiles` reads stored ones
+  without trusting their shape (empty list, null/unknown type, non-string values, non-http(s)
+  URLs are skipped, never thrown on); the model-facing build leaves them out entirely
+  (`generate(…, includeInputFiles=false)`), and `ConversationHistoryBuilder.convertMessage`
+  passes only text contents on. `inputFileCount` is gone (nothing is ahead of the text any
+  more). The attachment pipeline's image-URL fast path, which handed the URL to the model
+  client unchecked, now runs `validateUrl` like the download path (`AttachmentForwarder`,
+  with an injectable resolver so its tests need no DNS).
+- **A client could write the agent's reply.** An `output*` context entry of type `object` is
+  stored by `OutputGenerationTask` as the agent's output, so the log showed the client's text
+  as the agent's message. `ClientContextGuard` now drops that shape at the same entry points
+  as the reserved keys; `OutputGenerationTask` decides with the same predicate,
+  `ClientContextGuard.isContextReply`. String-typed `output*` entries stay (template
+  variables). The only engine writer is an httpcall's `postResponse` (`PrePostUtils`, straight
+  into the step), which never passes the guard; no group, HITL, schedule or integration path
+  sends `output*` context. Operators can permit it again with
+  `permitted-reserved-keys=output`.
+- **Context had no size limit.** `ClientContextGuard.requireWithinLimits` caps an entry at
+  `eddi.conversation.client-context.max-entry-chars` (200,000) and all entries at
+  `max-total-chars` (500,000), counted iteratively with an early stop; refused with the
+  `InputTooLargeException` → `413 input_too_large` a long input gets, on start, turn and
+  streaming turn (before the stream opens). The inline base64 `data` of `attachment_*`
+  entries is not counted. Internal callers (group transcripts, mail, webhooks) are not
+  limited: the check is at the REST boundary, not in `ConversationService`.
+- **Stored three times → twice.** The copies were the step datum's `result`, its one-element
+  `possibleResults` from the two-argument `Data` constructor (read by nothing for context),
+  and the turn output's `context` map (the copy clients read and the log uses).
+  `Conversation.createContextData` no longer writes `possibleResults`. Stored documents with
+  the old shape load unchanged.
+
+Tests: `ClientContextGuardTurnContextTest`, `RestAgentEngineTurnContextTest`,
+`ConversationContextStorageTest` (new), plus `ConversationLogGeneratorTest`,
+`ConversationHistoryBuilderTest` and `AttachmentForwarderTest`. Each fix was mutation-checked
+(reverting it fails its tests).
+
+Docs: [security.md → Client turn context](../security.md#client-turn-context),
+[passing-context-information.md](../passing-context-information.md#the-agents-reply-is-not-context),
+[attachments-guide.md](../attachments-guide.md#inputfiles-is-not-accepted),
+[configuration-reference.md](../configuration-reference.md), [rest-api-reference.md](../rest-api-reference.md).
+
+Not changed, noted in security.md: `MemoryItemConverter` flattens context onto the template
+root, so a client's `vars` / `snippets` entry shadows the deployment's for that turn (and
+`properties` / `memory` when the conversation has none yet). Reserving those names would break
+clients that send them (`userInfo` especially). Also not size-capped by this change: the
+OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
+
+```decision-log
+| 2026-11-30 | Client `output*` object context is dropped at the client boundary (`ClientContextGuard`), not ignored in `OutputGenerationTask` by `Context.isServerGenerated()` | A client could store text as the agent's reply | Gating on the transient server-generated flag: it is lost on a HITL tool-call resume, so a postResponse reply built before the pause would vanish |
+| 2026-11-30 | Legacy `inputFiles` is refused with 400 and never sent to a model, even from stored turns | Its URLs reached model clients unvalidated; Ollama's fetches inside the JVM | Validating and passing the URL on: the provider client's own fetch follows redirects and re-resolves outside every SSRF check |
+```
