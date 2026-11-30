@@ -246,7 +246,7 @@ public class ApiCallsTask implements ILifecycleTask {
             List<String> checkedPerCall = toolArgumentFindings(call);
             if (!checkedPerCall.isEmpty()) {
                 LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s. Such a value is sent only when it renders as a single "
-                        + "JSON token (a number, boolean or plain word); anything else refuses the call. Write the argument as a plain "
+                        + "JSON token (a number, true, false or null); anything else refuses the call. Write the argument as a plain "
                         + "{name} (typed by argumentSchema) or inside a JSON string (see docs/httpcalls.md).", call.getName(), uriObj,
                         String.join("; ", checkedPerCall));
             }

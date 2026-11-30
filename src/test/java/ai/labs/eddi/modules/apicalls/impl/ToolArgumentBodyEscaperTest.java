@@ -440,10 +440,24 @@ class ToolArgumentBodyEscaperTest {
                 guard("{\"n\":{order-items}}", Set.of("order-items")).renderBody(Map.of("order-items", List.of(1, 2)), RENDER));
         assertEquals(Set.of("order-items"),
                 ToolArgumentBodyEscaper.analyse("{\"q\":{json:serialize(order-items)}}", Set.of("order-items")).raw());
-        assertFalse(ToolArgumentBodyEscaper.analyse("{\"a\":\"{order-items-x}\"}", Set.of("order-items")).bare().contains("order-items"));
+        assertEquals(Set.of(), ToolArgumentBodyEscaper.analyse("{\"a\":{order-items-x}}", Set.of("order-items")).bare(),
+                "a longer name is not the argument");
+        // Qute also starts an identifier with a digit
+        var digit = guard("{\"a\":\"{2fa}\"}", Set.of("2fa"));
+        var digitSent = JSON.readTree(digit.renderBody(Map.of("2fa", hostile), RENDER));
+        assertEquals(1, digitSent.size(), digitSent.toString());
+        assertEquals(hostile, digitSent.get("a").asText());
         assertTrue(ToolArgumentBodyEscaper.isArgumentExpression("{order-items}", Set.of("order-items")));
         assertTrue(ToolArgumentBodyEscaper.isArgumentExpression("{order-items.size}", Set.of("order-items")));
         assertFalse(ToolArgumentBodyEscaper.isArgumentExpression("{order-items-x}", Set.of("order-items")));
+    }
+
+    @Test
+    void aPlainWordInABarePositionIsRefused() throws Exception {
+        // docs/httpcalls.md: only a number, true, false or null passes there.
+        var guard = guard("{\"s\":{status ?: 'ready'}}", Set.of("status"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.renderBody(Map.of("status", "ready"), RENDER));
+        assertEquals("{\"s\":true}", guard.renderBody(Map.of("status", true), RENDER));
     }
 
     @Test

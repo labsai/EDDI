@@ -479,7 +479,7 @@ public final class ToolArgumentBodyEscaper {
             JsonNode expected = benign == null ? null : parseOrNull(benign);
             if (expected == null || !sameStructure(expected, actual)) {
                 throw refused("structure", "The request was NOT sent: an argument value would change the structure of the JSON "
-                        + "request body. A value used outside a JSON string may only be a plain number, boolean or single word; "
+                        + "request body. A value used outside a JSON string may only be a plain number, true, false or null; "
                         + "send simpler values.");
             }
             if (!referencesComeFromTheTemplate(benign, sent)) {
@@ -1045,7 +1045,7 @@ public final class ToolArgumentBodyEscaper {
     }
 
     private static boolean isIdentifierStart(char c) {
-        return Character.isLetter(c) || c == '_';
+        return Character.isLetterOrDigit(c) || c == '_';
     }
 
     private static boolean isIdentifierPart(char c) {

@@ -125,7 +125,9 @@ Review round (CodeRabbit on `9782c836`):
   identifier, so `{order-items}` is the argument `order-items`. The scan stopped at the hyphen, found no
   argument and rendered the body raw, past the escaping and the structure check. A declared name that is
   not a plain identifier is now a mention wherever its text appears, and it is matched whole as an
-  expression root (bare rewrite, `data:`, `json:` reads, `isArgumentExpression`).
+  expression root (bare rewrite, `data:`, `json:` reads, `isArgumentExpression`). A tag starting with a
+  digit (`{2fa}`) is an expression too, as in Qute; it was skipped as text, with the same raw render.
+  The `structure` refusal and the deploy-time warning no longer call a plain word a valid bare value.
 - **Quote state per branch**: each alternative of an `{#if}`, `{#when}`/`{#switch}` or loop starts at the
   string state of the section's entry, and the state after the section is the one the alternatives agree
   on (an `{#if}` without `{#else}` and a loop include the entry). Where they disagree the state is unknown
