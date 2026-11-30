@@ -75,6 +75,13 @@ was partly mitigated and is hardened, and one was already fully mitigated.
   `ToolLoopRunner` now rewrites the body before truncating, whenever the result will be wrapped; the
   rewrite is idempotent, so `mark` applying it again changes nothing. A summarize-strategy summary is
   new text and can still grow by the rewrite.
+- **Nonce expiry survives a backward clock step.** A nonce was forgotten once its message expired on
+  the verifying node's wall clock; if that clock then stepped back (an NTP correction, a VM resumed
+  from a snapshot), the message was fresh again, its nonce was gone, and a captured copy was accepted
+  a second time. `ClusterMessageSigner` now judges freshness and nonce expiry on a clock that never
+  goes back (the latest wall-clock reading it has seen), so an expired message stays expired. Signing
+  keeps the wall clock. Trade-off: a node whose clock ran ahead and is corrected back by more than the
+  window refuses its peers' messages as expired until its clock catches up, or it restarts.
 
 ### Upgrade notes
 

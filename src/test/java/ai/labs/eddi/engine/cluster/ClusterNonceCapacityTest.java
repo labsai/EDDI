@@ -138,6 +138,41 @@ class ClusterNonceCapacityTest {
     }
 
     @Test
+    @DisplayName("a forgotten nonce cannot be replayed after the clock steps back into its window")
+    void backwardClockStepDoesNotReopenTheWindow() {
+        ClusterMessageSigner signer = signer(10);
+        long signedAt = now.get();
+        Signed captured = sign(signer, "first");
+        assertTrue(verify(signer, captured).accepted());
+
+        // The message expires and its nonce is removed, not merely due.
+        now.set(signedAt + WINDOW.toMillis() + 1);
+        signer.forgetExpiredNonces();
+        // Then the wall clock is corrected back, inside the captured message's window.
+        now.set(signedAt + 1);
+
+        Verdict replay = verify(signer, captured);
+
+        // Refused by its age: the verifier's clock does not go back, so the message it
+        // already saw expire is still expired, and its nonce is no longer needed.
+        assertFalse(replay.accepted(), "a captured message must not be accepted twice");
+        assertEquals(Rejection.EXPIRED, replay.rejection());
+    }
+
+    @Test
+    @DisplayName("a step back of the wall clock does not change the time the signer stamps")
+    void signingKeepsTheWallClock() {
+        ClusterMessageSigner signer = signer(10);
+        assertTrue(verify(signer, sign(signer, "first")).accepted());
+        now.addAndGet(-5_000);
+
+        Headers headers = sign(signer, "second").headers();
+
+        assertTrue(headers.getFirst(ClusterMessageSigner.HEADER_SIGNATURE).contains(";t=" + now.get() + ";"),
+                "peers judge this node's messages by its wall clock, not by the latest time it verified at");
+    }
+
+    @Test
     @DisplayName("the capacity defaults when it is not positive")
     void nonPositiveCapacityDefaults() {
         ClusterMessageSigner signer = signer(0);

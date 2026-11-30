@@ -297,7 +297,12 @@ SHA-256 of the body. A receiving node:
   replayed. Each nonce is remembered exactly until its message expires and never forgotten
   earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
   (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
-  than evict one whose message could still be replayed;
+  than evict one whose message could still be replayed. Freshness and nonce expiry are
+  judged on a clock that never goes back (the latest wall-clock reading the node has seen),
+  so a correction of the node's clock cannot make an expired message fresh again after its
+  nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more
+  than the window refuses its peers' messages as expired until its clock catches up, or
+  until it restarts. Run NTP;
 - drops a reply that is not signed over the nonce of the request it answers.
 
 A refused request gets no reply; the caller sees what an unreachable node looks like.
