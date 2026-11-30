@@ -144,7 +144,9 @@ jobs:
             // (the required-checks list, a test the build skips, a base image, the
             // installer users pipe into bash) while every check stays green. Globs:
             // `*` stays inside one path segment, `**` crosses segments, and a leading
-            // `**/` also matches at the repository root.
+            // `**/` also matches at the repository root. Matching ignores case: a
+            // Windows or macOS checkout loads `Agents.md` or `.Claude/` just as it
+            // loads the canonical spelling, so a case variant must not slip past.
             const PROTECTED_GLOBS = [
               '.github/**', '.githooks/**', 'scripts/**',
               '**/pom.xml', '.mvn/**', 'mvnw*', 'checkstyle.xml', 'eclipse-formatter.xml',
@@ -204,10 +206,12 @@ jobs:
               // design-system sync package.
               'ui/*/src/lib/operator/**', 'ui/*/*.html', 'ui/manager/.ds-sync/package.json',
               // Docs build, container and compose helpers, the env reference, and the
-              // instructions AI assistants are loaded with (root and nested, e.g.
-              // ui/manager/AGENTS.md).
+              // instructions AI assistants are loaded with, at any depth (e.g.
+              // ui/manager/AGENTS.md, ui/manager/.claude/skills/), for every
+              // assistant the repository configures.
               'docs-site/**', 'docker/**', '.env.example',
-              '.claude/**', '.cursor/**', '**/AGENTS.md', '**/CLAUDE.md',
+              '**/.claude/**', '**/.cursor/**', '**/AGENTS.md', '**/CLAUDE.md',
+              '.amazonq/**', '.claude-plugin/**',
               'integrations/claude-plugin/**', 'docs/monitoring/**',
             ];
             function globToRegExp(glob) {
@@ -226,7 +230,7 @@ jobs:
                   re += c;
                 }
               }
-              return new RegExp('^' + re + '$');
+              return new RegExp('^' + re + '$', 'i');
             }
             const PROTECTED_PATTERNS = PROTECTED_GLOBS.map(g => ({ glob: g, re: globToRegExp(g) }));
             function protectedGlobFor(path) {

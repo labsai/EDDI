@@ -202,6 +202,12 @@ class AutoApproveCopilotPolicyTest {
                 "docs-site/astro.config.mjs", "docker/cluster/nginx.conf", ".env.example",
                 ".claude/skills/ship-pr/SKILL.md", ".cursor/rules/eddi.mdc", "AGENTS.md", "CLAUDE.md",
                 "ui/manager/AGENTS.md", "ui/workforce/AGENTS.md", "ui/chat/AGENTS.md", "ui/manager/CLAUDE.md",
+                // Nested assistant config and the other assistants' instruction files.
+                "ui/manager/.claude/skills/x/SKILL.md", "ui/manager/.claude/launch.json", "ui/chat/.cursor/rules/x.mdc",
+                ".amazonq/rules/project-context.md", ".claude-plugin/marketplace.json",
+                // Case variants: Windows and macOS checkouts load these like the canonical
+                // names.
+                "Agents.md", "ui/x/claude.md", ".Claude/settings.json", ".GITHUB/workflows/ci.yml",
                 "integrations/claude-plugin/README.md", "docs/monitoring/prometheus.yml");
         List<String> ordinaryPaths = List.of(
                 "src/main/java/ai/labs/eddi/engine/Foo.java",

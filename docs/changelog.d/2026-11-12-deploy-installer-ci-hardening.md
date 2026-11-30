@@ -137,6 +137,12 @@ Seventh round (CodeRabbit on `13bac660`):
 - `auto-approve-copilot.yml` protects `**/AGENTS.md` and `**/CLAUDE.md`, not only the root
   files: a PR that changed only `ui/manager/AGENTS.md` (the instructions assistants load for
   the Manager) could be auto-approved. `AutoApproveCopilotPolicyTest` lists the nested files.
+- The same check now ignores case and covers every assistant's configuration at any depth:
+  `**/.claude/**`, `**/.cursor/**`, `.amazonq/**` and `.claude-plugin/**`. A Windows or macOS
+  checkout loads `Agents.md` or `ui/manager/.claude/skills/` just as it loads the canonical
+  spelling, and both stayed auto-approvable. Being case-insensitive can only protect more
+  paths, never fewer. The test adds nested and case-variant paths; it fails without the `i`
+  flag (`Agents.md`) and without the nested globs (`ui/manager/.claude/skills/x/SKILL.md`).
 - Both bash verifiers (`verify_download`, and `_verify_download` in `eddi update`) refuse a
   listed file whose hash cannot be computed instead of installing it unchecked.
 - `eddi update` removes only an EMPTY directory at an asset path (`rmdir`, as the fresh install
