@@ -23,6 +23,7 @@
 - Conversations: without `agents.read`, an `?agent=` / `?version=` filter from the URL is shown with a Clear action (new keys `conversations.agentFilterActive` and `conversations.clearAgentFilter`, all locales).
 - Group wizard: the per-card "Create this agent" and moderator create buttons, and their callbacks, need `setup.guided` too. Workforce team builder: the shared-key check gets the same permission as the cards, so an editor is not pointed at a key that cannot help.
 - User Data: the active tab is derived on every render, so the Conversations panel leaves with its tab when the permission does.
+- After merging `main`: the Agent Health overview (`/manage/health`, new on `main`) is gated with `agents.read` (admin, editor), like the agent pages its rows open; no health REST endpoint exists yet to derive the roles from. The sidebar entry follows the same map.
 - `route-integrity`: an ignored region keeps its line breaks, so failures after it report the right line. `docs/docker.md`: the seeded `viewer` also inherits `eddi-user`.
 
 **Deliberate narrowing:** `eddi-user` cannot open `/manage/chat` or `/manage/operator` although the engine endpoints admit the role, because both screens need the agent list (admin and editor only); Workforce is the user's chat.

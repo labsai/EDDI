@@ -47,6 +47,7 @@ describe("rolesForScreen", () => {
     ["/manage", [ROLE_ADMIN, ROLE_EDITOR]],
     ["/manage/agents", [ROLE_ADMIN, ROLE_EDITOR]],
     ["/manage/agentview/a1", [ROLE_ADMIN, ROLE_EDITOR]],
+    ["/manage/health", [ROLE_ADMIN, ROLE_EDITOR]],
     ["/manage/groups/g1/workspace", [ROLE_ADMIN, ROLE_EDITOR]],
     ["/manage/studio/a1", [ROLE_ADMIN, ROLE_EDITOR]],
     // IRestAgentSetup: the guided wizard ends in an admin-only endpoint (OI3).

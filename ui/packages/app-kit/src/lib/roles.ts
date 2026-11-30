@@ -141,6 +141,10 @@ const SCREENS: ReadonlyArray<{ path: string; capability: Capability; exact?: boo
   { path: "/manage/studio", capability: "agents.write" },
   { path: "/manage/agents", capability: "agents.read" },
   { path: "/manage/agentview", capability: "agents.read" },
+  // Agent Health overview: a portfolio of agents whose every row opens the
+  // agent page's Health tab (`/manage/agentview/:id#health`). No health REST
+  // endpoint exists yet to derive roles from, so it follows the agent pages.
+  { path: "/manage/health", capability: "agents.read" },
   { path: "/manage/workflows", capability: "workflows.read" },
   { path: "/manage/workflowview", capability: "workflows.read" },
   { path: "/manage/resources", capability: "resources.read" },
