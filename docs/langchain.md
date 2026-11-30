@@ -1420,7 +1420,24 @@ All three are checked at deploy time: a missing parameter, a bad issue code or a
 
 ### Streaming
 
-Tokens already streamed to a client cannot be taken back. A task with an output guardrail whose action is `block`, `redact` or `reprompt` therefore **buffers** its answer — exactly like a task with a `retry` response-validation policy — and the client receives the screened answer once. `warn`-only output guardrails do not change the text and keep streaming — unless their `failMode` is `closed`: a `warn` guardrail that fails closed withholds the answer when it cannot check it, so it buffers too. If live streaming matters more than output screening for a task, use `warn`, or screen at the input side only.
+By default, tokens already streamed are treated as final. A task with an output guardrail whose action is `block`, `redact` or `reprompt` therefore **buffers** its answer — exactly like a task with a `retry` response-validation policy — and the client receives the screened answer once. `warn`-only output guardrails do not change the text and keep streaming — unless their `failMode` is `closed`: a `warn` guardrail that fails closed withholds the answer when it cannot check it, so it buffers too. If live streaming matters more than output screening for a task, use `warn`, screen at the input side only, or let the guardrail **retract**.
+
+**Stream, then retract (`streaming: "retract"`).** An output guardrail can let the answer stream and take it back afterwards. Set `streaming` on the guardrail (default `buffer`, today's behaviour):
+
+```json
+{
+  "outputGuardrails": [
+    { "type": "judge", "action": "reprompt", "streaming": "retract", "parameters": { "...": "..." } },
+    { "type": "pii-redaction", "action": "redact" }
+  ]
+}
+```
+
+The task buffers only while at least one output guardrail that can change the answer is **not** `retract` — above, the PII redaction keeps it buffered; remove it (or screen PII on the input side) and the answer streams. With every changing guardrail on `retract`, the answer streams as it is written; the guardrails then run on the complete answer exactly as before. If the outcome changes the visible text — a `block` (the block message), a `redact` (the redacted text), a `reprompt` (the new answer), a fail-closed withhold — EDDI first sends the SSE event **`stream_retracted`** `{reason: "guardrail", taskId}`, and the client clears what it showed; the replacement then arrives as one chunk, and the turn's `done` snapshot stays authoritative. The Manager's chat, Workforce and the Chat UI handle it. Works on every streaming path (plain chat, the tool loop, a cascade's live last step, a resumed turn) and with [`streamTextField`](#streaming-one-field-of-a-json-answer-streamtextfield).
+
+> **`retract` is for quality, tone and format checks only.** The user **will have seen** the text before it is taken back (and a client could have kept it). Never use it for safety, compliance or personal data — keep `buffer` for `pii-redaction`, `prompt-injection`, a safety `classifier` or anything a regulator cares about. The deploy logs a warning for `retract` on those three types; `retract` on an input guardrail, or a value other than `buffer`/`retract`, fails the deploy.
+
+A client that cannot take text back — the OpenAI-compatible `/v1` API and A2A, whose clients treat every token as final — gets a `retract` task's answer **buffered**, as before. `eddi.llm.stream.retracted{reason, cause}` counts retractions (`cause` is the guardrail type).
 
 ### Audit, events and metrics
 
@@ -3217,6 +3234,37 @@ A violation is outcome **`schema_mismatch`** (see the table below). Unlike `inva
 
 Up to three violations are listed, joined by `; `. Reasons contain only the keyword and the path from your schema — **never a model value or a key taken from the reply** — so they are safe to quote back to the model in a corrective re-ask. What to *do* about a mismatch (ignore, retry, escalate, fall back) is the response-validation policy's job, not the parser's.
 
+### Streaming one field of a JSON answer (`streamTextField`)
+
+A `convertToObject` task normally never streams its user-facing text: partial JSON is not renderable, so the answer reaches an SSE client in one block at the end (or, with `addToOutput: "false"`, only through the `postResponse` output). When the reply object carries the answer text in one top-level field, name it in the task field `streamTextField` and EDDI streams **only that field's decoded string value** as ordinary `token` events while the model writes; everything else is held back.
+
+```json
+{
+  "id": "support",
+  "type": "openai",
+  "streamTextField": "answer",
+  "parameters": {
+    "convertToObject": "true",
+    "addToOutput": "false",
+    "responseSchema": "{\"type\":\"object\",\"required\":[\"answer\"],\"properties\":{\"answer\":{\"type\":\"string\"},\"analysis\":{\"type\":\"object\"},\"quickReplies\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+  },
+  "responseObjectName": "aiOutput"
+}
+```
+
+The model answers `{"answer": "Your order ships today…", "analysis": {…}, "quickReplies": […]}`; the client sees `Your order ships today…` token by token, with JSON escapes (`\n`, `\"`, `\u00e9`, surrogate pairs) decoded. Only a key of the **root** object matches — the same name inside `analysis`, or inside a string value, does not.
+
+- **Nothing else changes.** The complete reply still goes through the [parser](#how-the-reply-is-parsed-never-throws) (fence strip, repairs, `fieldAliases`, shape check, `recoverFields`, `wrap`), `responseValidation` and `postResponse`, and the `done` snapshot is authoritative: the Manager's chat, Workforce and the Chat UI replace the streamed bubble with the final output. The streamed text is a live preview of the field, not a second output.
+- **`addToOutput: "false"` no longer stops streaming** for such a task — that setting decides what is *stored as output*, and the raw JSON is never streamed either way.
+- **Field order.** The field streams once the model reaches it. Put it **first** in the schema and the prompt: OpenAI and Azure follow the schema's property order as a strong hint (EDDI sends the schema non-strict, see [Native schema enforcement](#native-schema-enforcement)); Anthropic and Gemini rely on the prompt. If another field comes first, the answer streams after it.
+- **The field never streamed** (missing, `null`, a number, renamed by `fieldAliases`, rescued by `wrap` or `recoverFields`): once the reply is parsed, the field's value is sent as **one chunk**, if the parsed object has it as a string. Otherwise nothing is streamed — never the raw JSON; the client takes the answer from `done`.
+- **Re-asks keep working.** `onInvalidJson` / `onSchemaMismatch` / `onUnwrappable: "retry"` and the other [recovery policies](#recovery-policies-retry-where-it-helps) stay usable: each attempt streams its field, and before a re-ask EDDI sends `stream_retracted` `{reason: "retry", taskId}` (then `llm_retry`), and the client clears what it showed. A [fallback](#fallback-answers-and-onerror) served after text streamed is preceded by `stream_retracted` `{reason: "fallback"}`. A truncation re-ask raises the output cap on the streamed request as on the plain one. The rescue options (`wrap`, `recoverFields`) do not hold the task back as they do for a plain-text task.
+- **Clients that cannot take text back** — the OpenAI-compatible `/v1` API and A2A — get a task that may be re-asked (or has a [retracting guardrail](#streaming)) **buffered**: the field is sent once, when the reply is final. Without a re-ask policy the field streams to them too, and what streamed is final there.
+- **Output guardrails** that can change the answer still buffer it (`buffer`, the default) — streaming never shows text a guardrail exists to stop. With [`streaming: "retract"`](#streaming) on all of them, the field streams and is retracted if a guardrail changes it.
+- **Paths.** Plain streaming, the tool loop (a tool round's interim commentary streams as before; a round with an API-level JSON format, which used to stream nothing, now streams its field), the live last step of a [cascade](model-cascade.md) and a turn resumed after a tool approval.
+- **Not with `answerMode: "tool"`** (the answer arrives as the reply tool's arguments, not as text) — refused at save time, as are a dotted or otherwise non-plain name and a task without `convertToObject: "true"`.
+- **Metrics.** `eddi.llm.stream.text_field{outcome}` per turn: `streamed` (live), `single_chunk` (sent once after the parse), `not_found` (nothing sent); `eddi.llm.stream.retracted{reason, cause}` for every retraction.
+
 ### Using with Output Configuration
 
 When `convertToObject=true`, the LLM's JSON response is a parsed object in the task's template data, under `responseObjectName` (or the task id). To read it in a later Output Configuration, store it as a property in `postResponse` — for example `{"name": "aiOutputObject", "fromObjectPath": "aiOutput", "scope": "conversation"}` with `responseObjectName: "aiOutput"` (see [Post-Response Configuration](#post-response-configuration)). You can then reference its fields:
@@ -3377,7 +3425,7 @@ A reply the task cannot use is usually fixed by asking again, and the model that
 
 **Tools are never re-run.** In tool mode only the **final** model call is re-asked, over a transcript that already holds the tool calls and results. A tool request in the re-asked answer is ignored. Truncation and context-too-long retries are not available in tool mode (the loop reports no finish reason, and shrinking the prompt after tools ran would mean replaying them); empty and invalid-JSON re-asks are.
 
-**Streaming.** A task that may re-ask is **buffered**, not streamed: the tokens of an attempt that is then retried cannot be taken back. The final answer reaches the client once. An SSE event `llm_retry` with `{reason, attempt}` (`reason`: `empty`, `truncated`, `content_filter`, `invalid_json`, `schema_mismatch`, `context_too_long`) is sent before each re-ask so a UI can show "retrying…".
+**Streaming.** A task that may re-ask is **buffered**, not streamed: the tokens of an attempt that is then retried cannot be taken back. The final answer reaches the client once. An SSE event `llm_retry` with `{reason, attempt}` (`reason`: `empty`, `truncated`, `content_filter`, `invalid_json`, `schema_mismatch`, `context_too_long`) is sent before each re-ask so a UI can show "retrying…". The exception is a task with a [`streamTextField`](#streaming-one-field-of-a-json-answer-streamtextfield) on a client that can take text back: each attempt streams its field, and before a re-ask EDDI sends `stream_retracted` `{reason: "retry", taskId}` so the client clears the attempt it showed.
 
 **Cost.** Every attempt's tokens are summed into the turn's token usage and cost, so re-asks show up in the audit ledger and in `maxCostPerRun`. The step records `llm:retry:<taskId>` = `{reasks, unresolved}`. Metrics: `eddi.llm.recovery{action=retry|escalate, outcome, trigger}` (see [metrics](metrics.md)).
 

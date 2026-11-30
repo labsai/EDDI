@@ -742,6 +742,9 @@ eddi_llm_recovery_total                     # Recovery actions of the LLM task; 
                                             #   action=repair,   outcome=recovered, trigger=invalid_json       (a reply parsed only after fence stripping / extraction)
                                             #   action=circuit_skip, outcome=skipped, trigger=<class>          (a model with an open circuit was not called)
                                             # every action also writes one INFO line, "LLM recovery conversationId=... action=..." (see llm-resilience.md)
+eddi_llm_stream_text_field_total            # How a streamTextField reached the client, once per turn; tag: outcome (streamed|single_chunk|not_found)
+eddi_llm_stream_retracted_total             # Streamed reply text withdrawn (stream_retracted); tags: reason (retry|guardrail|fallback),
+                                            #   cause (the re-ask trigger, the guardrail type, or fallback)
 eddi_llm_streaming_no_partials_total        # Provider streamed, but emitted no partial tokens
 eddi_llm_stream_timeouts_total              # EDDI abandoned a stream at its own backstop; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)
