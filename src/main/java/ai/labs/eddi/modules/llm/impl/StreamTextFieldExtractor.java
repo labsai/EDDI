@@ -15,16 +15,18 @@ package ai.labs.eddi.modules.llm.impl;
  * matches: the same name inside a nested object, or inside a string value, does
  * not. Escapes ({@code \" \\ \/ \b \f \n \r \t \}{@code uXXXX}, surrogate pairs
  * included) are decoded even when split across chunks, and a surrogate pair is
- * never split across two returned pieces. Once the value's closing quote
- * arrives the extractor is {@link #done()} and returns nothing more; a value
- * that is not a string ({@code null}, a number, an object) yields nothing at
- * all.
+ * never split across two returned pieces; a lone surrogate is dropped. Once the
+ * value's closing quote arrives the extractor is {@link #done()} and returns
+ * nothing more; a value that is not a string ({@code null}, a number, an
+ * object) yields nothing at all. An object that closes without the field does
+ * not end the scan: a later object in the reply is searched too.
  * <p>
  * Before the root object: leading whitespace, a markdown fence
  * (<code>```json</code>) and prose are skipped — or, with
  * {@code passLeadingProse}, prose is returned as it is (a tool round's interim
  * commentary, which streams today) until a <code>{</code> or a fence starts the
- * JSON.
+ * JSON. Braces in such commentary that hold no quoted key are shown once they
+ * close; an object with keys is never shown raw.
  * <p>
  * Pure and single-threaded: one instance per model call, guarded by its caller.
  * It never throws on malformed input; it simply finds nothing. The complete
@@ -84,6 +86,18 @@ final class StreamTextFieldExtractor {
     private boolean found;
     private boolean emitted;
 
+    /** Whether text before the JSON is returned (a tool round's commentary). */
+    private final boolean passLeadingProse;
+    /**
+     * Pass mode: the raw text of the object being read, so braces in commentary
+     * that turn out not to be JSON can be shown after all. Null when not kept.
+     */
+    private StringBuilder rootRaw;
+    /** Whether the object being read has a quoted key: then it is JSON. */
+    private boolean rootHasKey;
+    /** Longest brace text kept for re-showing as prose. */
+    private static final int MAX_HELD_BRACE_CHARS = 2_000;
+
     /**
      * @param field
      *            the top-level property whose string value is returned
@@ -92,6 +106,7 @@ final class StreamTextFieldExtractor {
      */
     StreamTextFieldExtractor(String field, boolean passLeadingProse) {
         this.field = field;
+        this.passLeadingProse = passLeadingProse;
         this.state = passLeadingProse ? State.START : State.BEFORE_ROOT;
     }
 
@@ -121,10 +136,6 @@ final class StreamTextFieldExtractor {
             return "";
         }
         StringBuilder out = new StringBuilder();
-        if (pendingHigh != 0) {
-            out.append(pendingHigh);
-            pendingHigh = 0;
-        }
         for (int i = 0; i < chunk.length() && state != State.DONE; i++) {
             char c = chunk.charAt(i);
             switch (state) {
@@ -135,18 +146,22 @@ final class StreamTextFieldExtractor {
                         enterRoot();
                     }
                 }
-                case IN_ROOT -> inRoot(c);
+                case IN_ROOT -> {
+                    if (rootRaw != null) {
+                        rootRaw.append(c);
+                        if (rootRaw.length() > MAX_HELD_BRACE_CHARS) {
+                            rootRaw = null;
+                        }
+                    }
+                    inRoot(c, out);
+                }
                 case TARGET -> target(c, out);
                 default -> {
                 }
             }
         }
-        // Never end a returned piece on half a surrogate pair: hold it for the next
-        // chunk (or drop it with the reply's end — a lone high surrogate is not text).
-        if (state == State.TARGET && !out.isEmpty() && Character.isHighSurrogate(out.charAt(out.length() - 1))) {
-            pendingHigh = out.charAt(out.length() - 1);
-            out.setLength(out.length() - 1);
-        }
+        // A returned piece never ends on half a surrogate pair: emitChar holds a
+        // high surrogate back until its partner arrives.
         if (state == State.TARGET || (state == State.DONE && found)) {
             emitted |= !out.isEmpty();
         }
@@ -192,22 +207,50 @@ final class StreamTextFieldExtractor {
         state = State.IN_ROOT;
         depth = 1;
         slot = Slot.KEY_EXPECTED;
+        inString = false;
+        escape = false;
+        rootHasKey = false;
+        rootRaw = passLeadingProse ? new StringBuilder("{") : null;
     }
 
-    private void inRoot(char c) {
+    /**
+     * The object being read closed without the field (once found, the value ends
+     * the extraction instead). A model can write another object later — the parser
+     * may take that one — so scanning goes on: in pass mode as prose, and braces
+     * that held no quoted key (commentary such as "{the order}") are shown after
+     * all; a real JSON object is never shown raw.
+     */
+    private void rootClosed(StringBuilder out) {
+        if (found) {
+            state = State.DONE;
+            return;
+        }
+        if (passLeadingProse) {
+            if (!rootHasKey && rootRaw != null) {
+                out.append(rootRaw);
+            }
+            state = State.PROSE;
+        } else {
+            state = State.BEFORE_ROOT;
+        }
+        rootRaw = null;
+    }
+
+    private void inRoot(char c, StringBuilder out) {
         if (depth > 1 || slot == Slot.IN_VALUE) {
-            nested(c);
+            nested(c, out);
             return;
         }
         switch (slot) {
             case KEY_EXPECTED -> {
                 if (c == '"') {
                     slot = Slot.IN_KEY;
+                    rootHasKey = true;
                     key.setLength(0);
                     keyEscape = false;
                     keyTooLong = false;
                 } else if (c == '}') {
-                    state = State.DONE;
+                    rootClosed(out);
                 }
             }
             case IN_KEY -> readKey(c);
@@ -216,12 +259,12 @@ final class StreamTextFieldExtractor {
                     slot = Slot.VALUE_EXPECTED;
                 }
             }
-            case VALUE_EXPECTED -> value(c);
+            case VALUE_EXPECTED -> value(c, out);
             case AFTER_VALUE -> {
                 if (c == ',') {
                     slot = Slot.KEY_EXPECTED;
                 } else if (c == '}') {
-                    state = State.DONE;
+                    rootClosed(out);
                 }
             }
             default -> {
@@ -256,7 +299,7 @@ final class StreamTextFieldExtractor {
         }
     }
 
-    private void value(char c) {
+    private void value(char c, StringBuilder out) {
         if (Character.isWhitespace(c)) {
             return;
         }
@@ -278,7 +321,7 @@ final class StreamTextFieldExtractor {
         } else if (c == ',') {
             slot = Slot.KEY_EXPECTED;
         } else if (c == '}') {
-            state = State.DONE;
+            rootClosed(out);
         } else {
             // a scalar (number, true, false, null): skipped until , or }
             slot = Slot.IN_VALUE;
@@ -289,7 +332,7 @@ final class StreamTextFieldExtractor {
      * A value other than the target, at any depth: strings (with escapes) and
      * nesting are skipped until the value ends at depth 1.
      */
-    private void nested(char c) {
+    private void nested(char c, StringBuilder out) {
         if (inString) {
             if (escape) {
                 escape = false;
@@ -311,7 +354,7 @@ final class StreamTextFieldExtractor {
                 if (depth == 1) {
                     slot = Slot.AFTER_VALUE;
                 } else if (depth < 1) {
-                    state = State.DONE;
+                    rootClosed(out);
                 }
             }
             case ',' -> {
@@ -337,31 +380,54 @@ final class StreamTextFieldExtractor {
             unicodeValue = unicodeValue * 16 + digit;
             if (++unicodeDigits == 4) {
                 unicodeDigits = -1;
-                out.append((char) unicodeValue);
+                emitChar((char) unicodeValue, out);
             }
             return;
         }
         if (targetEscape) {
             targetEscape = false;
             switch (c) {
-                case 'b' -> out.append('\b');
-                case 'f' -> out.append('\f');
-                case 'n' -> out.append('\n');
-                case 'r' -> out.append('\r');
-                case 't' -> out.append('\t');
+                case 'b' -> emitChar('\b', out);
+                case 'f' -> emitChar('\f', out);
+                case 'n' -> emitChar('\n', out);
+                case 'r' -> emitChar('\r', out);
+                case 't' -> emitChar('\t', out);
                 case 'u' -> {
                     unicodeDigits = 0;
                     unicodeValue = 0;
                 }
-                default -> out.append(c); // \" \\ \/ and, leniently, anything else
+                default -> emitChar(c, out); // \" \\ \/ and, leniently, anything else
             }
             return;
         }
         if (c == '\\') {
             targetEscape = true;
         } else if (c == '"') {
+            // the value ends: a high surrogate still waiting for its partner is dropped
+            pendingHigh = 0;
             state = State.DONE;
         } else {
+            emitChar(c, out);
+        }
+    }
+
+    /**
+     * One decoded character of the value. A high surrogate is held until the next
+     * character shows whether it completes a pair; a lone surrogate (high or low)
+     * is dropped — it is not text, and sent alone it would not encode.
+     */
+    private void emitChar(char c, StringBuilder out) {
+        boolean paired = false;
+        if (pendingHigh != 0) {
+            if (Character.isLowSurrogate(c)) {
+                out.append(pendingHigh);
+                paired = true;
+            }
+            pendingHigh = 0;
+        }
+        if (Character.isHighSurrogate(c)) {
+            pendingHigh = c;
+        } else if (!Character.isLowSurrogate(c) || paired) {
             out.append(c);
         }
     }

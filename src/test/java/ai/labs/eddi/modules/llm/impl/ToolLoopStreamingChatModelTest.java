@@ -22,6 +22,7 @@ import org.mockito.InOrder;
 
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -360,5 +362,22 @@ class ToolLoopStreamingChatModelTest {
 
         assertSame(providerFailure, thrown);
         verify(eventSink, never()).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("streamTextField: a final round answering in prose, wrapped into the field by the parser, is not shown twice")
+    void proseRoundWrappedIntoFieldIsNotRepeated() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        var bridge = new ToolLoopStreamingChatModel(streaming("The order ", "ships today."), eventSink, 30, "anthropic", answer);
+
+        bridge.chat(request());
+        // what LlmTask does once onInvalidJson "wrap" (wrapField == streamTextField)
+        // parsed the reply
+        answer.emitFieldOf(Map.of("answer", "The order ships today."));
+
+        InOrder inOrder = inOrder(eventSink);
+        inOrder.verify(eventSink).onToken("The order ");
+        inOrder.verify(eventSink).onToken("ships today.");
+        verify(eventSink, times(2)).onToken(anyString());
     }
 }

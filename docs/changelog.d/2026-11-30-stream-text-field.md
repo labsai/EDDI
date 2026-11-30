@@ -22,7 +22,10 @@ and wanted the answer to appear as it is written.
   Save-time validation in `StreamTextFieldValidator` (plain top-level name,
   `convertToObject`, not `answerMode: "tool"`).
 - **One retraction signal**, the new SSE event **`stream_retracted`**
-  `{reason: retry|guardrail|fallback, taskId}`. A `streamTextField` task that may
+  `{reason: retry|guardrail|fallback, taskId, chars}`. `chars` is what that task
+  streamed for the withdrawn answer, separators included, in UTF-16 code units,
+  so the client removes only that from the reply: an earlier task of the same
+  turn may have streamed into the same bubble. A `streamTextField` task that may
   be re-asked now streams each attempt and retracts it before the re-ask; a
   fallback after streamed text retracts it too.
 - **`streaming: "buffer" | "retract"` on output guardrails** (scope addition):
@@ -36,8 +39,9 @@ and wanted the answer to appear as it is written.
   `canRetractStreamedText()` (default `false`) and `onStreamRetracted`. Only the
   EDDI SSE endpoints (`RestAgentEngineStreaming`) can retract; the OpenAI `/v1`
   adapter and A2A keep getting such answers buffered.
-- **UI.** `@eddi/conversation` clears the streaming bubble on `stream_retracted`
-  (`CLEAR_LAST_AGENT_TEXT`, the turn counts as token-less again so `done`
+- **UI.** `@eddi/conversation` removes the last `chars` code units of the
+  streaming bubble on `stream_retracted` (`CLEAR_LAST_AGENT_TEXT`; all of it when
+  `chars` is absent; a bubble left empty counts as token-less again so `done`
   rebuilds it); `@eddi/core` declares the event. The Manager's guardrail sheet
   gets a "While the answer streams" select (all 11 locales) and the LLM task
   types `streamTextField` / `streaming`. Platform Operator prompt updated,
@@ -71,6 +75,14 @@ and wanted the answer to appear as it is written.
   text, reprompt's answer), not re-streamed.
 - One event for all retractions instead of extending `llm_retry`: a guardrail
   rewrite and a fallback are not re-asks.
+
+- Review round 1: a client that cannot retract (`/v1`, A2A) never gets a
+  fallback appended to text that already streamed; prose a tool round streamed
+  and `wrap` then put into the field is not sent twice; a guardrail change outside
+  the field retracts nothing in field mode; the extractor keeps scanning after an
+  object without the field (and re-shows key-less braces of commentary); a lone
+  surrogate is dropped; the retraction metric's `cause` maps an unregistered
+  guardrail type to `other`.
 
 ### Known limitations / next
 

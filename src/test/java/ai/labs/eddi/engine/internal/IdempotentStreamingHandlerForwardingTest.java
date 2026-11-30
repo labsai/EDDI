@@ -54,9 +54,9 @@ class IdempotentStreamingHandlerForwardingTest {
         constructor.setAccessible(true);
         var handler = (StreamingResponseHandler) constructor.newInstance(delegate, mock(TurnIdempotencyService.class), "conv", "key");
 
-        handler.onStreamRetracted("retry", "support");
+        handler.onStreamRetracted("retry", "support", 3);
 
-        verify(delegate).onStreamRetracted("retry", "support");
+        verify(delegate).onStreamRetracted("retry", "support", 3);
         assertTrue(handler.canRetractStreamedText());
     }
 }

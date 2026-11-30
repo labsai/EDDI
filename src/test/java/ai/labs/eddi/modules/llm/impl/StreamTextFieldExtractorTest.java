@@ -207,4 +207,53 @@ class StreamTextFieldExtractorTest {
             assertEquals("é", extractor.feed("e9"));
         }
     }
+
+    @Nested
+    @DisplayName("review round 1")
+    class ReviewRound1 {
+
+        @Test
+        @DisplayName("an object without the field does not end the scan: a later object is searched")
+        void laterObject() {
+            for (String reply : List.of("{\"x\":1} {\"answer\":\"hi\"}", "{\"x\": {\"y\": [1, \"}\"]}}\n\n{\"answer\": \"hi\"}")) {
+                for (int i = 0; i <= reply.length(); i++) {
+                    assertEquals("hi", extract(List.of(reply.substring(0, i), reply.substring(i))), reply + " split at " + i);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("pass mode: braces in commentary are shown once they close, and the JSON after them still streams its field")
+        void passModeBracesInProse() {
+            String reply = "I'll check {the order} now. {\"answer\": \"Shipped\"}";
+            for (int i = 0; i <= reply.length(); i++) {
+                var extractor = new StreamTextFieldExtractor("answer", true);
+                assertEquals("I'll check {the order} now. Shipped", feedAll(extractor, List.of(reply.substring(0, i), reply.substring(i))),
+                        "split at " + i);
+            }
+        }
+
+        @Test
+        @DisplayName("pass mode: a JSON object without the field is never shown raw")
+        void passModeObjectWithoutField() {
+            var extractor = new StreamTextFieldExtractor("answer", true);
+            assertEquals("Note: ", feedAll(extractor, List.of("Note: {\"x\": 1}")));
+        }
+
+        @Test
+        @DisplayName("a high surrogate followed by the closing quote is dropped, not sent alone")
+        void loneHighSurrogateAtClose() {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            assertEquals("a", extractor.feed("{\"answer\": \"a\\ud83d"));
+            assertEquals("", extractor.feed("\"}"));
+            assertTrue(extractor.done());
+        }
+
+        @Test
+        @DisplayName("a high surrogate followed by something other than its partner is dropped")
+        void loneHighSurrogateMidValue() {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            assertEquals("ab", feedAll(extractor, List.of("{\"answer\": \"a\\ud83d", "b\"}")));
+        }
+    }
 }

@@ -76,7 +76,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * unusable reply ({@code reason}, {@code attempt})</li>
  * <li>{@code stream_retracted} — the text an LLM task streamed for its answer
  * is withdrawn; the client clears it from the reply ({@code reason}:
- * {@code retry}, {@code guardrail} or {@code fallback}; {@code taskId})</li>
+ * {@code retry}, {@code guardrail} or {@code fallback}; {@code taskId};
+ * {@code chars}, how many UTF-16 code units to remove from the reply's
+ * end)</li>
  * <li>{@code guardrail_triggered} — an input or output guardrail fired
  * ({@code type}, {@code phase}, {@code action}, {@code taskId})</li>
  * <li>{@code tool_call} / {@code tool_result} — one tool call started /
@@ -524,8 +526,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             }
 
             @Override
-            public void onStreamRetracted(String reason, String taskId) {
-                stream.sendJson("stream_retracted", new StreamRetractedEvent(reason, taskId));
+            public void onStreamRetracted(String reason, String taskId, int chars) {
+                stream.sendJson("stream_retracted", new StreamRetractedEvent(reason, taskId, chars));
             }
 
             @Override
@@ -1057,7 +1059,7 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     }
 
     /** Typed payload for the {@code stream_retracted} SSE event. */
-    private record StreamRetractedEvent(String reason, String taskId) {
+    private record StreamRetractedEvent(String reason, String taskId, int chars) {
     }
 
     /** Typed payload for the {@code guardrail_triggered} SSE event. */

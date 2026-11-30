@@ -29,11 +29,11 @@ import java.util.Map;
  * of streamed text.</li>
  * <li><b>Retract.</b> When the answer is replaced (a re-ask, an output
  * guardrail's rewrite or block, a fallback), {@link #retract} sends
- * {@code stream_retracted} — once per streamed answer, only if something was
- * shown, and only to a sink that can take text back
- * ({@link ConversationEventSink#canRetractStreamedText()}). A sink that cannot
- * never gets such an answer streamed in the first place: {@link #live()} is
- * false and the task buffers, as before.</li>
+ * {@code stream_retracted} with how many characters this task showed — once per
+ * streamed answer, only if something was shown, and only to a sink that can
+ * take text back ({@link ConversationEventSink#canRetractStreamedText()}). A
+ * sink that cannot never gets such an answer streamed in the first place:
+ * {@link #live()} is false and the task buffers, as before.</li>
  * </ul>
  * Thread-safety: tokens arrive on the provider's callback thread (under the
  * stream call's lock), the rest on the task's thread; every state access is
@@ -70,6 +70,14 @@ final class LiveAnswerStream {
     private StreamTextFieldExtractor extractor;
     private boolean roundShown;
     private boolean shown;
+    /**
+     * UTF-16 code units this task put on the client since the last retraction,
+     * separators included — what {@code stream_retracted} tells the client to
+     * remove (Java {@code String.length()} equals JavaScript's).
+     */
+    private int shownChars;
+    /** What the current round showed, for comparing with a rescued field. */
+    private final StringBuilder roundText = new StringBuilder();
     private boolean fieldShown;
     private boolean fieldShownLive;
     private boolean fieldShownOnce;
@@ -130,6 +138,7 @@ final class LiveAnswerStream {
     synchronized void startRound(boolean passLeadingProse) {
         extractor = field != null ? new StreamTextFieldExtractor(field, passLeadingProse) : null;
         roundShown = false;
+        roundText.setLength(0);
     }
 
     /**
@@ -142,11 +151,13 @@ final class LiveAnswerStream {
         if (text.isEmpty()) {
             return "";
         }
+        roundText.append(text);
         if (!roundShown && shown) {
             text = ROUND_SEPARATOR + text;
         }
         roundShown = true;
         shown = true;
+        shownChars += text.length();
         if (extractor != null && extractor.emittedFieldText()) {
             fieldShown = true;
             fieldShownLive = true;
@@ -176,13 +187,32 @@ final class LiveAnswerStream {
             return;
         }
         synchronized (this) {
+            roundText.append(text);
             if (shown && !roundShown) {
                 text = ROUND_SEPARATOR + text;
             }
             shown = true;
             roundShown = true;
+            shownChars += text.length();
         }
         send(text);
+    }
+
+    /**
+     * Field mode: what the client would be shown of a complete raw reply — the
+     * field's decoded text, as the stream extracts it ({@code ""} when absent).
+     * Plain mode: the reply itself.
+     */
+    String visibleText(String rawReply) {
+        if (field == null) {
+            return rawReply;
+        }
+        return rawReply == null ? "" : new StreamTextFieldExtractor(field, false).feed(rawReply);
+    }
+
+    /** UTF-16 code units shown since the last retraction, separators included. */
+    synchronized int shownChars() {
+        return shownChars;
     }
 
     /**
@@ -196,11 +226,32 @@ final class LiveAnswerStream {
         if (field == null || !(parsed instanceof Map<?, ?> map) || !(map.get(field) instanceof String value) || value.isEmpty()) {
             return;
         }
+        String missing = null;
         synchronized (this) {
             if (fieldShown) {
                 return;
             }
             fieldShown = true;
+            // A round that streamed prose the parser then wrapped into the field (a tool
+            // round without a JSON format answering in plain text, onInvalidJson "wrap")
+            // already shows this value: send only what it lacks, never the text twice.
+            String round = roundText.toString().strip();
+            String wanted = value.strip();
+            if (!round.isEmpty() && (round.startsWith(wanted) || wanted.startsWith(round))) {
+                if (wanted.length() <= round.length()) {
+                    return;
+                }
+                missing = wanted.substring(round.length());
+                roundText.append(missing);
+                shownChars += missing.length();
+            } else if (!round.isEmpty()) {
+                // other text is on screen: the field follows it after a separator
+                roundShown = false;
+            }
+        }
+        if (missing != null) {
+            send(missing);
+            return;
         }
         emitWhole(value);
     }
@@ -218,24 +269,25 @@ final class LiveAnswerStream {
      * @return whether anything was retracted
      */
     boolean retract(String reason, String cause) {
+        int chars;
         synchronized (this) {
-            if (!shown) {
+            // A client that cannot take text back keeps what it has: the stream stays as
+            // it is (nothing is reset), so nothing is appended to it as a replacement.
+            if (!shown || !sink.canRetractStreamedText()) {
                 return false;
             }
+            chars = shownChars;
             shown = false;
             roundShown = false;
+            shownChars = 0;
+            roundText.setLength(0);
             if (fieldShown) {
                 fieldShownOnce = true;
             }
             fieldShown = false;
         }
-        if (!sink.canRetractStreamedText()) {
-            // live() is false for such a sink, so nothing should have been shown; the
-            // final snapshot is authoritative either way.
-            return false;
-        }
         try {
-            sink.onStreamRetracted(reason, taskId);
+            sink.onStreamRetracted(reason, taskId, chars);
         } catch (RuntimeException e) {
             LOGGER.warnf("Error sending stream_retracted event: %s", e.getMessage());
         }
@@ -318,8 +370,8 @@ final class LiveAnswerStream {
         }
 
         @Override
-        public void onStreamRetracted(String reason, String retractedTaskId) {
-            sink.onStreamRetracted(reason, retractedTaskId);
+        public void onStreamRetracted(String reason, String retractedTaskId, int chars) {
+            sink.onStreamRetracted(reason, retractedTaskId, chars);
         }
 
         @Override

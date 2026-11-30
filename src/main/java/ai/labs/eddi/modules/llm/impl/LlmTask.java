@@ -4025,7 +4025,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                         boolean addToOutputExplicitlyFalse) {
         if (fallbackServed != null) {
             liveAnswer.retract(LiveAnswerStream.RETRACT_FALLBACK, LiveAnswerStream.RETRACT_FALLBACK);
-            if (!addToOutputExplicitlyFalse) {
+            // A client that cannot take text back keeps what streamed (retract left it
+            // shown): appending the fallback would read as one answer — the old
+            // modelTextStreamed rule. The final snapshot carries the fallback.
+            if (!addToOutputExplicitlyFalse && !liveAnswer.shown()) {
                 liveAnswer.emitWhole(fallbackServed.text());
             }
             return;
@@ -4054,15 +4057,26 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * it showed is retracted — the replacement follows.
      */
     private static void retractIfScreenedOut(LiveAnswerStream liveAnswer, String before, String after, boolean blocked, String changedBy) {
-        if (liveAnswer != null && (blocked || !Objects.equals(before, after))) {
-            liveAnswer.retract(LiveAnswerStream.RETRACT_GUARDRAIL, changedBy);
+        if (liveAnswer == null || (!blocked && Objects.equals(before, after))) {
+            return;
         }
+        // Field mode: the client saw only the field, so a change elsewhere in the JSON
+        // (a redaction inside "analysis") changes nothing on screen — no flicker, no
+        // retraction counted. A block always retracts.
+        if (!blocked && liveAnswer.fieldMode() && Objects.equals(liveAnswer.visibleText(before), liveAnswer.visibleText(after))) {
+            return;
+        }
+        liveAnswer.retract(LiveAnswerStream.RETRACT_GUARDRAIL, changedBy);
     }
 
-    /** Remembers the type of the last guardrail that did more than warn. */
-    private static GuardrailOutcome noteTextChange(GuardrailOutcome outcome, AtomicReference<String> changedBy) {
+    /**
+     * Remembers the type of the last guardrail that did more than warn — the
+     * {@code cause} tag of the retraction metric. Only a registered type (a bounded
+     * set) is used as a tag; anything else is {@code other}.
+     */
+    private GuardrailOutcome noteTextChange(GuardrailOutcome outcome, AtomicReference<String> changedBy) {
         if (outcome != null && outcome.action() != GuardrailAction.WARN) {
-            changedBy.set(outcome.type());
+            changedBy.set(guardrailService != null && guardrailService.types().contains(outcome.type()) ? outcome.type() : "other");
         }
         return outcome;
     }

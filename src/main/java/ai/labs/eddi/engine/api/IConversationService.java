@@ -275,7 +275,7 @@ public interface IConversationService {
          * The streamed text of an LLM task's answer is withdrawn — see
          * ConversationEventSink#onStreamRetracted. Default no-op.
          */
-        default void onStreamRetracted(String reason, String taskId) {
+        default void onStreamRetracted(String reason, String taskId, int chars) {
         }
 
         /**

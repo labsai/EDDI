@@ -55,7 +55,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -275,7 +277,7 @@ class LlmTaskStreamTextFieldTest {
             InOrder order = inOrder(sink);
             order.verify(sink).onToken("bro");
             order.verify(sink).onToken("ken");
-            order.verify(sink).onStreamRetracted("retry", "taskA");
+            order.verify(sink).onStreamRetracted(eq("retry"), eq("taskA"), anyInt());
             order.verify(sink).onLlmRetry("invalid_json", 1);
             order.verify(sink).onToken("fixed");
             assertEquals("fixed", ((Map<?, ?>) templateData.get("taskA")).get("answer"));
@@ -298,7 +300,7 @@ class LlmTaskStreamTextFieldTest {
 
             verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
             assertEquals(List.of("buffered"), tokens());
-            verify(sink, never()).onStreamRetracted(anyString(), anyString());
+            verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
         }
 
         @Test
@@ -330,7 +332,7 @@ class LlmTaskStreamTextFieldTest {
             InOrder order = inOrder(sink);
             order.verify(sink).onToken("The code is ");
             order.verify(sink).onToken("SECRET42.");
-            order.verify(sink).onStreamRetracted("guardrail", "taskA");
+            order.verify(sink).onStreamRetracted(eq("guardrail"), eq("taskA"), anyInt());
             order.verify(sink).onToken("The code is [REDACTED].");
             assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tags("reason", "guardrail", "cause", "regex-filter")
                     .counter().count());
@@ -347,7 +349,7 @@ class LlmTaskStreamTextFieldTest {
             run(task);
 
             assertEquals(List.of("All ", "fine."), tokens());
-            verify(sink, never()).onStreamRetracted(anyString(), anyString());
+            verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
         }
 
         @Test
@@ -364,7 +366,7 @@ class LlmTaskStreamTextFieldTest {
 
             InOrder order = inOrder(sink);
             order.verify(sink).onToken("SECRET1 leaked");
-            order.verify(sink).onStreamRetracted("guardrail", "taskA");
+            order.verify(sink).onStreamRetracted(eq("guardrail"), eq("taskA"), anyInt());
             order.verify(sink).onToken("Sorry, I can't share that.");
         }
 
@@ -379,7 +381,7 @@ class LlmTaskStreamTextFieldTest {
 
             verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
             assertEquals(List.of("The code is [REDACTED]."), tokens());
-            verify(sink, never()).onStreamRetracted(anyString(), anyString());
+            verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
         }
 
         @Test
@@ -409,8 +411,68 @@ class LlmTaskStreamTextFieldTest {
 
             InOrder order = inOrder(sink);
             order.verify(sink).onToken("code SECRET9");
-            order.verify(sink).onStreamRetracted("guardrail", "taskA");
+            order.verify(sink).onStreamRetracted(eq("guardrail"), eq("taskA"), anyInt());
             order.verify(sink).onToken("code [REDACTED]");
+        }
+    }
+
+    @Nested
+    @DisplayName("review round 1")
+    class ReviewRound1 {
+
+        private LlmConfiguration.Task fallbackTask() {
+            var task = task(true, "true");
+            task.setStreamTextField("answer");
+            task.setNonBlankFields(List.of("summary"));
+            var validation = new ResponseValidation();
+            validation.setEnabled(true);
+            validation.setOnSchemaMismatch("fallback");
+            validation.setFallbackMessage("Sorry, try again.");
+            task.setResponseValidation(validation);
+            return task;
+        }
+
+        @Test
+        @DisplayName("a client that cannot retract keeps the streamed text and gets no fallback appended to it")
+        void fallbackNotAppendedOnNonRetractingClient() throws Exception {
+            when(sink.canRetractStreamedText()).thenReturn(false);
+            var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+
+            run(fallbackTask());
+
+            assertEquals(List.of("Hel", "lo"), tokens());
+            verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a client that can retract gets the streamed text retracted, then the fallback")
+        void fallbackAfterRetraction() throws Exception {
+            var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+
+            run(fallbackTask());
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("lo");
+            order.verify(sink).onStreamRetracted("fallback", "taskA", 5);
+            order.verify(sink).onToken("Sorry, try again.");
+        }
+
+        @Test
+        @DisplayName("field mode: a guardrail that changes only JSON the user never saw does not retract")
+        void invisibleChangeNotRetracted() throws Exception {
+            var model = new ScriptedStreamingModel(List.of("{\"answer\": \"All good\", \"analysis\": {\"note\": \"SECRET7\"}}"));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+            task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
+
+            run(task);
+
+            assertEquals(List.of("All good"), tokens());
+            verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
+            assertEquals("[REDACTED]", ((Map<?, ?>) ((Map<?, ?>) templateData.get("taskA")).get("analysis")).get("note"));
         }
     }
 }

@@ -139,8 +139,14 @@ public interface ConversationEventSink {
      *            {@code fallback} (the fallback answer replaces it)
      * @param taskId
      *            the id of the LLM task whose text is retracted
+     * @param chars
+     *            how much of the reply's streamed text to remove from its end: what
+     *            this task streamed for the retracted answer, separators included,
+     *            in UTF-16 code units (Java {@code String.length()}, JavaScript
+     *            {@code string.length}) — text an earlier task of the turn streamed
+     *            into the same reply stays
      */
-    default void onStreamRetracted(String reason, String taskId) {
+    default void onStreamRetracted(String reason, String taskId, int chars) {
     }
 
     /**

@@ -17,10 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -74,12 +77,12 @@ class LiveAnswerStreamTest {
     void retract() {
         var stream = new LiveAnswerStream(sink, "t1", "answer", true, meters);
         assertFalse(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
-        verify(sink, never()).onStreamRetracted(anyString(), anyString());
+        verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
 
         stream.liveSink().onToken("{\"answer\": \"first");
         assertTrue(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
         assertFalse(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
-        verify(sink).onStreamRetracted("retry", "t1");
+        verify(sink).onStreamRetracted(eq("retry"), eq("t1"), anyInt());
         assertEquals(1, count(LiveAnswerStream.METER_RETRACTED, "reason", "retry", "cause", "invalid_json"));
         assertFalse(stream.shown());
 
@@ -87,7 +90,7 @@ class LiveAnswerStreamTest {
         stream.liveSink().onToken("{\"answer\": \"second\"}");
         InOrder order = inOrder(sink);
         order.verify(sink).onToken("first");
-        order.verify(sink).onStreamRetracted("retry", "t1");
+        order.verify(sink).onStreamRetracted(eq("retry"), eq("t1"), anyInt());
         order.verify(sink).onToken("second");
     }
 
@@ -98,7 +101,7 @@ class LiveAnswerStreamTest {
         var stream = new LiveAnswerStream(sink, "t", null, false, meters);
         stream.emitWhole("text");
         assertFalse(stream.retract(LiveAnswerStream.RETRACT_GUARDRAIL, "regex-filter"));
-        verify(sink, never()).onStreamRetracted(anyString(), any());
+        verify(sink, never()).onStreamRetracted(anyString(), any(), anyInt());
     }
 
     @Test
@@ -137,5 +140,69 @@ class LiveAnswerStreamTest {
         stream.recordFieldOutcome();
         verify(sink, never()).onToken(anyString());
         assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "not_found"));
+    }
+
+    @Test
+    @DisplayName("retract tells the client how many UTF-16 code units this task showed, separators included")
+    void retractCountsChars() {
+        var stream = new LiveAnswerStream(sink, "t", null, true, meters);
+        stream.filter("Let me check 🎉"); // 15 code units: the emoji is two
+        stream.startRound(true);
+        stream.filter("Done"); // "\n\n" + 4
+        assertEquals(21, stream.shownChars());
+        assertTrue(stream.retract(LiveAnswerStream.RETRACT_GUARDRAIL, "judge"));
+        verify(sink).onStreamRetracted("guardrail", "t", 21);
+        assertEquals(0, stream.shownChars());
+        stream.emitWhole("new");
+        assertEquals(3, stream.shownChars());
+    }
+
+    @Test
+    @DisplayName("a sink that cannot retract keeps what it was shown: retract changes nothing, so no replacement is appended")
+    void nonRetractingKeepsShown() {
+        when(sink.canRetractStreamedText()).thenReturn(false);
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.liveSink().onToken("{\"answer\": \"partial");
+        assertFalse(stream.retract(LiveAnswerStream.RETRACT_FALLBACK, "fallback"));
+        assertTrue(stream.shown());
+        assertTrue(stream.fieldShown());
+    }
+
+    @Test
+    @DisplayName("prose a round streamed and the parser then wrapped into the field is not sent twice; a longer value sends only the rest")
+    void wrappedProseNotDuplicated() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.startRound(true);
+        stream.liveSink().onToken("It is sunny ");
+        stream.liveSink().onToken("today.");
+        stream.emitFieldOf(Map.of("answer", "It is sunny today."));
+        verify(sink).onToken("It is sunny ");
+        verify(sink).onToken("today.");
+        verify(sink, times(2)).onToken(anyString());
+
+        var cut = new LiveAnswerStream(sink, "t2", "answer", true, meters);
+        cut.startRound(true);
+        cut.liveSink().onToken("Half of");
+        cut.emitFieldOf(Map.of("answer", "Half of it"));
+        verify(sink).onToken(" it");
+    }
+
+    @Test
+    @DisplayName("an unrelated field value after streamed prose follows it after a separator")
+    void unrelatedFieldAfterProse() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.startRound(true);
+        stream.liveSink().onToken("Checking.");
+        stream.emitFieldOf(Map.of("answer", "Shipped"));
+        verify(sink).onToken(LiveAnswerStream.ROUND_SEPARATOR + "Shipped");
+    }
+
+    @Test
+    @DisplayName("visibleText is what the field stream would show of a complete reply")
+    void visibleText() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        assertEquals("hi", stream.visibleText("{\"analysis\": {\"a\": \"x\"}, \"answer\": \"hi\"}"));
+        assertEquals("", stream.visibleText("{\"other\": 1}"));
+        assertEquals("raw", new LiveAnswerStream(sink, "t", null, true, meters).visibleText("raw"));
     }
 }

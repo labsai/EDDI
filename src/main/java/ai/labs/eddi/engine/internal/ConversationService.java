@@ -1500,8 +1500,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
-            public void onStreamRetracted(String reason, String taskId) {
-                streamingHandler.onStreamRetracted(reason, taskId);
+            public void onStreamRetracted(String reason, String taskId, int chars) {
+                streamingHandler.onStreamRetracted(reason, taskId, chars);
             }
 
             @Override
@@ -2511,8 +2511,8 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         @Override
-        public void onStreamRetracted(String reason, String taskId) {
-            delegate.onStreamRetracted(reason, taskId);
+        public void onStreamRetracted(String reason, String taskId, int chars) {
+            delegate.onStreamRetracted(reason, taskId, chars);
         }
 
         @Override

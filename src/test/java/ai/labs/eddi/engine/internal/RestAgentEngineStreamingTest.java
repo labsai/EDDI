@@ -321,9 +321,9 @@ class RestAgentEngineStreamingTest {
 
             // The EDDI clients take streamed text back on stream_retracted.
             assertTrue(handler.canRetractStreamedText());
-            handler.onStreamRetracted("guardrail", "support");
+            handler.onStreamRetracted("guardrail", "support", 12);
             verify(eventBuilder).name("stream_retracted");
-            verify(eventBuilder).data(any(Class.class), eq(" {\"reason\":\"guardrail\",\"taskId\":\"support\"}"));
+            verify(eventBuilder).data(any(Class.class), eq(" {\"reason\":\"guardrail\",\"taskId\":\"support\",\"chars\":12}"));
             verify(eventSink, times(5)).send(sseEvent);
         }
 
