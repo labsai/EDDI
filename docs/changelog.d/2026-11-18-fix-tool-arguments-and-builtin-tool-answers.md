@@ -128,6 +128,14 @@ Review round (CodeRabbit on `9782c836`):
   expression root (bare rewrite, `data:`, `json:` reads, `isArgumentExpression`). A tag starting with a
   digit (`{2fa}`) is an expression too, as in Qute; it was skipped as text, with the same raw render.
   The `structure` refusal and the deploy-time warning no longer call a plain word a valid bare value.
+- **The guarded render fails closed** (independent review of `301dce49f5`): whether it runs no longer
+  rests on the template analysis alone. `{"msg":"{#let a='}' b=name}{b}{/let}"}` (the tag scan ended at
+  the quoted `}`) and `{"msg":"{#let a='q name=z'}{name}{/let}"}` (the let parameters were split inside
+  the quoted value, so `name` looked like an alias) were read as naming no argument and rendered raw,
+  injecting a key. Any standalone occurrence of an argument name in the body (not a property after a
+  dot) now runs the guarded render, and the tag scan and the `let`/`set` parameter split skip quoted
+  literals as Qute does. A body that names no argument still renders as configured. A
+  `json:serialize(x)` with a method chained after it is no longer treated as a lone serialize.
 - **Quote state per branch**: each alternative of an `{#if}`, `{#when}`/`{#switch}` or loop starts at the
   string state of the section's entry, and the state after the section is the one the alternatives agree
   on (an `{#if}` without `{#else}` and a loop include the entry). Where they disagree the state is unknown

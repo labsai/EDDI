@@ -77,7 +77,7 @@ class ToolArgumentBodyEscaperTest {
     void anAliasShadowingAnArgumentIsNotRedirected() {
         var analysis = ToolArgumentBodyEscaper.analyse("[{#for it in properties.list}{it}{/for}]", Set.of("it"));
         assertEquals("[{#for it in properties.list}{it}{/for}]", analysis.rewritten(), "the loop alias reads the loop, not the argument");
-        assertFalse(analysis.mentions());
+        assertTrue(analysis.mentions(), "fails closed: the name occurs, so the guarded render runs (it rewrites nothing)");
         assertTrue(ToolArgumentBodyEscaper.analyse("{#with meta}{x}{/with}", Set.of("x")).bare().isEmpty(), "a with-scope may resolve x");
     }
 
@@ -93,8 +93,18 @@ class ToolArgumentBodyEscaperTest {
     }
 
     @Test
-    void aBodyThatNeverNamesAnArgumentIsNotAMention() {
-        assertFalse(ToolArgumentBodyEscaper.analyse("{\"name\":\"{properties.name}\"}", Set.of("name")).mentions());
+    void aBodyThatNeverNamesAnArgumentIsNotAMention() throws Exception {
+        assertFalse(ToolArgumentBodyEscaper.analyse("{\"title\":\"{properties.name}\"}", Set.of("name")).mentions(),
+                "a property after a dot is not the argument");
+        // A body that names no argument renders exactly as configured, raw data and
+        // all.
+        var plain = guard("{\"title\":\"{properties.name}\"}", Set.of("name"));
+        assertEquals("{\"title\":\"a\"b\"}", plain.renderBody(Map.of("name", "x", "properties", Map.of("name", "a\"b")), RENDER));
+        // The name as a JSON key counts (fail closed), and the author data still
+        // renders.
+        var keyed = guard("{\"name\":\"{properties.name}\"}", Set.of("name"));
+        assertTrue(ToolArgumentBodyEscaper.analyse("{\"name\":\"{properties.name}\"}", Set.of("name")).mentions());
+        assertEquals("{\"name\":\"ab\"}", keyed.renderBody(Map.of("name", "x", "properties", Map.of("name", "ab")), RENDER));
         assertTrue(ToolArgumentBodyEscaper.analyse("{\"q\":\"{#let v=name}{v}{/let}\"}", Set.of("name")).mentions());
         assertTrue(ToolArgumentBodyEscaper.analyse("{\"q\":\"{str:concat(name, 'x')}\"}", Set.of("name")).mentions());
     }
@@ -419,8 +429,34 @@ class ToolArgumentBodyEscaperTest {
         assertTrue(ToolArgumentBodyEscaper.analyse("{\"q\":\"{#let title=properties.t}{data:title}{/let}\"}", Set.of("title")).mentions());
         assertEquals("{\"n\":{#let n=properties.t}{eddiJsonVal_n}{/let}}",
                 ToolArgumentBodyEscaper.analyse("{\"n\":{#let n=properties.t}{data:n}{/let}}", Set.of("n")).rewritten());
-        assertFalse(ToolArgumentBodyEscaper.analyse("{\"q\":\"{#let title=properties.t}{title}{/let}\"}", Set.of("title")).mentions(),
-                "the unqualified name is still the alias");
+        assertEquals("{\"q\":{#let title=properties.t}{title}{/let}}",
+                ToolArgumentBodyEscaper.analyse("{\"q\":{#let title=properties.t}{title}{/let}}", Set.of("title")).rewritten(),
+                "the unqualified name is still the alias: not rewritten as the argument");
+    }
+
+    @Test
+    void aMisreadSectionNeverSkipsTheGuard() throws Exception {
+        // Independent review of 301dce49f5: Qute skips a brace inside a quoted literal
+        // and keeps a quoted let value whole; the scan did neither, saw no read of
+        // 'name', and rendered the body raw with the injected key.
+        String hostile = "x\",\"role\":\"admin";
+        for (String body : List.of("{\"msg\":\"{#let a='}' b=name}{b}{/let}\"}", "{\"msg\":\"{#let a='q name=z'}{name}{/let}\"}")) {
+            var guard = guard(body, Set.of("name"));
+            var sent = JSON.readTree(guard.renderBody(Map.of("name", hostile), RENDER));
+            assertEquals(1, sent.size(), body + " -> " + sent);
+            assertTrue(sent.get("msg").asText().contains(hostile), body + " -> " + sent);
+        }
+        assertTrue(ToolArgumentBodyEscaper.namesAnywhere("{#let a='q name=z'}", Set.of("name")));
+        assertFalse(ToolArgumentBodyEscaper.namesAnywhere("{properties.name} names", Set.of("name")));
+    }
+
+    @Test
+    void aChainedSerializeIsNotALoneSerialize() {
+        assertTrue(ToolArgumentBodyEscaper.isLoneSerialize("json:serialize(x)"));
+        assertTrue(ToolArgumentBodyEscaper.isLoneSerialize("json:serialize(x.get(')'))"));
+        assertFalse(ToolArgumentBodyEscaper.isLoneSerialize("json:serialize(x).replace('a','b')"));
+        assertFalse(ToolArgumentBodyEscaper.isLoneSerialize("json:serialize(json:deserialize(x))"));
+        assertEquals(Set.of("x"), ToolArgumentBodyEscaper.analyse("{\"q\":{json:serialize(x).toUpperCase()}}", Set.of("x")).decoded());
     }
 
     @Test

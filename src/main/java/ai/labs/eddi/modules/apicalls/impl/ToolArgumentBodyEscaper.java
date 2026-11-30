@@ -724,7 +724,9 @@ public final class ToolArgumentBodyEscaper {
                 i = stop;
                 continue;
             }
-            int end = body.indexOf('}', i + 1);
+            // Qute skips a brace inside a quoted literal of a section or expression
+            // ({#let a='}' b=name}), so the tag ends at the first brace outside one.
+            int end = next == '#' || isIdentifierStart(next) ? tagEnd(body, i + 1) : body.indexOf('}', i + 1);
             if (end < 0) {
                 out.append(body, i, n);
                 break;
@@ -775,7 +777,117 @@ public final class ToolArgumentBodyEscaper {
             mentions |= mentionsAny(tag, names, sections) || expressionRootIsArgument(tag, names, sections);
             i = end + 1;
         }
+        // Fail closed: mentions only decides whether the guarded render runs, and a
+        // misread of Qute's syntax above must never make it skip a body that names an
+        // argument. Any standalone occurrence of a name (not a property after a dot)
+        // counts, aliases and literals included.
+        mentions |= namesAnywhere(body, names);
         return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings));
+    }
+
+    /**
+     * Whether any argument name occurs in {@code body} as a token of its own: not
+     * preceded by an identifier character or a dot, not followed by an identifier
+     * character. A name that is not a plain identifier counts wherever it occurs.
+     */
+    static boolean namesAnywhere(String body, Set<String> names) {
+        for (String name : names) {
+            if (name.isEmpty()) {
+                continue;
+            }
+            if (!isPlainIdentifier(name)) {
+                if (body.contains(name)) {
+                    return true;
+                }
+                continue;
+            }
+            for (int at = body.indexOf(name); at >= 0; at = body.indexOf(name, at + 1)) {
+                int after = at + name.length();
+                boolean startOk = at == 0 || !isIdentifierPart(body.charAt(at - 1)) && body.charAt(at - 1) != '.';
+                boolean endOk = after == body.length() || !isIdentifierPart(body.charAt(after));
+                if (startOk && endOk) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The closing brace of the tag that starts at {@code from}, skipping braces
+     * inside a single- or double-quoted literal, as Qute does; -1 when none.
+     */
+    private static int tagEnd(String body, int from) {
+        char literal = 0;
+        for (int k = from; k < body.length(); k++) {
+            char ch = body.charAt(k);
+            if (literal != 0) {
+                if (ch == literal) {
+                    literal = 0;
+                }
+            } else if (ch == '\'' || ch == '"') {
+                literal = ch;
+            } else if (ch == '}') {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Whether {@code expression} is exactly one {@code json:serialize(...)} call:
+     * no other {@code json:} inside it and nothing chained after its closing
+     * parenthesis (a method on the serialised text could rebuild what it escaped).
+     */
+    static boolean isLoneSerialize(String expression) {
+        String call = "json:serialize(";
+        if (!expression.startsWith(call) || expression.indexOf("json:", 5) >= 0) {
+            return false;
+        }
+        int depth = 0;
+        char literal = 0;
+        for (int k = call.length() - 1; k < expression.length(); k++) {
+            char ch = expression.charAt(k);
+            if (literal != 0) {
+                if (ch == literal) {
+                    literal = 0;
+                }
+            } else if (ch == '\'' || ch == '"') {
+                literal = ch;
+            } else if (ch == '(') {
+                depth++;
+            } else if (ch == ')' && --depth == 0) {
+                return expression.substring(k + 1).isBlank();
+            }
+        }
+        return false;
+    }
+
+    /** Section parameters split on whitespace outside quoted literals. */
+    private static List<String> splitParams(String params) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char literal = 0;
+        for (int k = 0; k < params.length(); k++) {
+            char ch = params.charAt(k);
+            if (literal == 0 && Character.isWhitespace(ch)) {
+                if (!current.isEmpty()) {
+                    parts.add(current.toString());
+                    current.setLength(0);
+                }
+                continue;
+            }
+            if (literal != 0 && ch == literal) {
+                literal = 0;
+            } else if (literal == 0 && (ch == '\'' || ch == '"')) {
+                literal = ch;
+            }
+            current.append(ch);
+        }
+        if (!current.isEmpty()) {
+            parts.add(current.toString());
+        }
+        return parts;
     }
 
     /**
@@ -790,7 +902,7 @@ public final class ToolArgumentBodyEscaper {
         }
         if ("let".equals(sectionName) || "set".equals(sectionName)) {
             StringBuilder read = new StringBuilder();
-            for (String assignment : params.split("\\s+")) {
+            for (String assignment : splitParams(params)) {
                 int eq = assignment.indexOf('=');
                 read.append(eq < 0 ? assignment : assignment.substring(eq + 1)).append(' ');
             }
@@ -811,7 +923,7 @@ public final class ToolArgumentBodyEscaper {
             }
             case "each" -> aliases.add("it");
             case "let", "set" -> {
-                for (String assignment : params.split("\\s+")) {
+                for (String assignment : splitParams(params)) {
                     int eq = assignment.indexOf('=');
                     if (eq > 0) {
                         aliases.add(assignment.substring(0, eq).trim());
@@ -837,7 +949,7 @@ public final class ToolArgumentBodyEscaper {
             String ns = namespace.group(1);
             if ("json".equals(ns)) {
                 // Only a lone json:serialize(...) never decodes what it reads.
-                boolean decodes = !expression.startsWith("json:serialize(") || expression.indexOf("json:", 5) >= 0;
+                boolean decodes = !isLoneSerialize(expression);
                 return rawReferences(expression, names, sections, raw, decodes ? decoded : null);
             }
             if (!"data".equals(ns)) {
