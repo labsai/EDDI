@@ -198,6 +198,9 @@ describe("ConnectionDetailPage", () => {
     expect(await screen.findByTestId("connection-description-input")).toBeDisabled();
     expect(screen.getByTestId("connection-auth-type-select")).toBeDisabled();
     expect(screen.getByTestId("allow-unverified-principal")).toBeDisabled();
+    // The composite fields too: their inputs and buttons are native controls.
+    expect(screen.getByTestId("connection-scopes-input")).toBeDisabled();
+    expect(screen.getByTestId("connection-add-param")).toBeDisabled();
     expect(screen.queryByTestId("save-connection-btn")).not.toBeInTheDocument();
     expect(screen.getByTestId("connection-linked-accounts-link")).toHaveAttribute("href", "/manage/linked-accounts");
     expect(screen.getByRole("button", { name: /Raw configuration/ })).toBeEnabled();
