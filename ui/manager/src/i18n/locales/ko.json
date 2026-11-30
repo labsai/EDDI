@@ -801,6 +801,8 @@
     "monitorActive": "활성 모니터링",
     "filterByAgent": "에이전트로 필터",
     "filterByVersion": "에이전트 버전으로 필터",
+    "agentFilterActive": "에이전트 필터: {{agent}}",
+    "clearAgentFilter": "에이전트 필터 지우기",
     "allVersions": "모든 버전",
     "version": "v{{version}}",
     "showingRange": "{{from}}–{{to}} 표시 중",

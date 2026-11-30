@@ -508,7 +508,10 @@ function TeamBuilder({
   // fixes all of them, rather than on the first advisor's own key input.
   const defaultsKeyMissing =
     showErrors &&
-    members.some((m) => !m.provider && memberIssue(m, llmDefaults) === "apiKey");
+    // With the same permission as each card: for a role that cannot provision,
+    // a new advisor's problem is "needs an administrator", and a shared key
+    // would not resolve it.
+    members.some((m) => !m.provider && memberIssue(m, llmDefaults, mayCreateAgents) === "apiKey");
 
   const updateMember = useCallback(
     (index: number, updated: MemberSlot) => {

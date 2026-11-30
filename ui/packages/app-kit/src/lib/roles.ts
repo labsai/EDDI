@@ -179,11 +179,34 @@ const SCREENS: ReadonlyArray<{ path: string; capability: Capability; exact?: boo
 ];
 // route-integrity:ignore-end
 
+/**
+ * Decodes each segment of a path the way React Router does before it matches
+ * routes: an encoded slash stays `%2F`, so it cannot split a segment in two. A
+ * segment with a malformed escape is kept as written, which can only make the
+ * lookup stricter: the router does not decode it into a screen path either.
+ */
+function decodePathSegments(path: string): string {
+  return path
+    .split("/")
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment).replace(/\//g, "%2F");
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+}
+
 /** The capability the screen at `path` needs, or `null` when any role may open it. */
 export function capabilityForScreen(path: string): Capability | null {
   // React Router matches case-insensitively and tolerates repeated slashes, so
   // /manage/Logs and /manage//logs must find the same entry as /manage/logs.
-  const bare = (path.split(/[?#]/, 1)[0] ?? path).toLowerCase().replace(/\/{2,}/g, "/");
+  // It also matches on the DECODED path while useLocation() keeps it encoded,
+  // so /manage/%67dpr renders the GDPR screen and must be gated as one.
+  const bare = decodePathSegments(path.split(/[?#]/, 1)[0] ?? path)
+    .toLowerCase()
+    .replace(/\/{2,}/g, "/");
   const trimmed = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
   const hit = SCREENS.find((s) =>
     s.exact ? trimmed === s.path : trimmed === s.path || trimmed.startsWith(`${s.path}/`),

@@ -801,6 +801,8 @@
     "monitorActive": "सक्रिय निगरानी",
     "filterByAgent": "एजेंट के अनुसार फ़िल्टर करें",
     "filterByVersion": "एजेंट संस्करण के अनुसार फ़िल्टर करें",
+    "agentFilterActive": "एजेंट फ़िल्टर: {{agent}}",
+    "clearAgentFilter": "एजेंट फ़िल्टर हटाएँ",
     "allVersions": "सभी संस्करण",
     "version": "v{{version}}",
     "showingRange": "{{from}}–{{to}} दिखा रहे हैं",

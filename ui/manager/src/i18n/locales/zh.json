@@ -801,6 +801,8 @@
     "monitorActive": "监控活跃",
     "filterByAgent": "按 Agent 筛选",
     "filterByVersion": "按 Agent 版本筛选",
+    "agentFilterActive": "Agent 筛选：{{agent}}",
+    "clearAgentFilter": "清除 Agent 筛选",
     "allVersions": "所有版本",
     "version": "v{{version}}",
     "showingRange": "显示 {{from}}–{{to}}",

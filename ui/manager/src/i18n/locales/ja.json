@@ -801,6 +801,8 @@
     "monitorActive": "アクティブを監視",
     "filterByAgent": "エージェントで絞り込み",
     "filterByVersion": "エージェントバージョンで絞り込み",
+    "agentFilterActive": "エージェントの絞り込み: {{agent}}",
+    "clearAgentFilter": "エージェントの絞り込みを解除",
     "allVersions": "すべてのバージョン",
     "version": "v{{version}}",
     "showingRange": "{{from}}–{{to}} を表示",

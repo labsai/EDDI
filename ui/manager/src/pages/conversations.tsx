@@ -278,6 +278,31 @@ export function ConversationsPage() {
 
       {/* Agent + version filter row */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center" data-testid="agent-filter">
+        {/* Without agents.read there is no picker, but ?agent= and ?version=
+            from a link still filter the list: show them, with a way out that
+            needs no agent-store read. */}
+        {!mayReadAgents && (agentFilter || versionFilter != null) && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="agent-filter-active">
+            <Bot className="h-4 w-4 shrink-0" />
+            <span className="truncate font-mono text-xs" dir="ltr">
+              {t("conversations.agentFilterActive", "Agent filter: {{agent}}", {
+                agent: agentFilter
+                  ? versionFilter != null
+                    ? `${agentFilter} v${versionFilter}`
+                    : agentFilter
+                  : `v${versionFilter}`,
+              })}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setAgentFilter("")}
+              data-testid="agent-filter-clear"
+            >
+              {t("conversations.clearAgentFilter", "Clear agent filter")}
+            </Button>
+          </div>
+        )}
         {mayReadAgents && (
         <div className="flex items-center gap-1.5 sm:w-80">
           <Bot className="h-4 w-4 shrink-0 text-muted-foreground" />

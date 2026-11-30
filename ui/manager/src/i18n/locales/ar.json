@@ -817,6 +817,8 @@
     "monitorActive": "مراقبة النشطة",
     "filterByAgent": "تصفية حسب الوكيل",
     "filterByVersion": "تصفية حسب إصدار الوكيل",
+    "agentFilterActive": "تصفية حسب الوكيل: {{agent}}",
+    "clearAgentFilter": "إزالة تصفية الوكيل",
     "allVersions": "جميع الإصدارات",
     "version": "v{{version}}",
     "showingRange": "عرض {{from}}–{{to}}",

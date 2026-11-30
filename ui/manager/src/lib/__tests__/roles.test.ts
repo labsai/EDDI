@@ -56,6 +56,18 @@ describe("rolesForScreen", () => {
     expect(rolesForScreen(path)).toEqual(roles);
   });
 
+  it("decodes each path segment as the router does before looking it up", () => {
+    expect(rolesForScreen("/manage/%67dpr")).toEqual([ROLE_ADMIN]);
+    expect(rolesForScreen("/manage/%47DPR/")).toEqual([ROLE_ADMIN]);
+    expect(rolesForScreen("/manage//%67dpr")).toEqual([ROLE_ADMIN]);
+    expect(rolesForScreen("/manage/agents/%77izard")).toEqual([ROLE_ADMIN]);
+    // An encoded slash stays inside its segment, as it does for the router.
+    expect(capabilityForScreen("/manage%2Fgdpr")).toBeNull();
+    // A malformed escape is kept as written, and the other segments still decode.
+    expect(rolesForScreen("/manage/%67dpr/%E0%A4%A")).toEqual([ROLE_ADMIN]);
+    expect(capabilityForScreen("/manage/%zz")).toBeNull();
+  });
+
   it("matches whole path segments, not a shared prefix", () => {
     expect(rolesForScreen("/manage/logs?level=ERROR")).toEqual([ROLE_ADMIN]);
     expect(rolesForScreen("/manage/logsearch")).toBeNull();

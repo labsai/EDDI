@@ -801,6 +801,8 @@
     "monitorActive": "ตรวจสอบที่ใช้งาน",
     "filterByAgent": "กรองตามเอเจนต์",
     "filterByVersion": "กรองตามเวอร์ชันเอเจนต์",
+    "agentFilterActive": "ตัวกรองเอเจนต์: {{agent}}",
+    "clearAgentFilter": "ล้างตัวกรองเอเจนต์",
     "allVersions": "ทุกเวอร์ชัน",
     "version": "v{{version}}",
     "showingRange": "กำลังแสดง {{from}}–{{to}}",

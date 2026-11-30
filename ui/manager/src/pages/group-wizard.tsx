@@ -1509,6 +1509,9 @@ function MembersStep({
   const { data: agentDescriptors, refetch: refetchAgents } = useAgentDescriptors(100);
   const agents = agentDescriptors ? groupAgentsByName(agentDescriptors) : [];
   const { deploy } = useDeployWithGrants();
+  // Provisioning a new agent ends in the admin-only setup endpoint. The cards
+  // disable their create buttons too; this keeps the callbacks honest.
+  const mayCreateAgents = useCan("setup.guided");
 
   // Every member and moderator write goes through the current state, keyed by
   // slot id: the agent creations below write back after awaiting the server,
@@ -1533,7 +1536,7 @@ function MembersStep({
 
   async function createAgentForSlot(id: string) {
     const slot = state.members.find((m) => m.id === id);
-    if (!slot || slot.creating || !slot.displayName.trim() || missingApiKey(slot)) return;
+    if (!mayCreateAgents || !slot || slot.creating || !slot.displayName.trim() || missingApiKey(slot)) return;
 
     updateMember(id, { creating: true });
 
@@ -1576,7 +1579,7 @@ function MembersStep({
 
   async function createModeratorAgent() {
     const mod = state.moderator;
-    if (!mod || mod.creating || missingApiKey(mod)) return;
+    if (!mayCreateAgents || !mod || mod.creating || missingApiKey(mod)) return;
 
     updateModerator({ creating: true });
 
@@ -2229,7 +2232,8 @@ function MemberCard({
                   {/* Create button */}
                   <button
                     onClick={onCreateAgent}
-                    disabled={member.creating || !member.displayName.trim() || keyMissing}
+                    disabled={!mayCreateAgents || member.creating || !member.displayName.trim() || keyMissing}
+                    title={mayCreateAgents ? undefined : t("groupWizard.createNewAdminOnly", "Creating a new agent needs an administrator. Use an existing agent.")}
                     className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-xs font-medium text-primary hover:bg-primary/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     data-testid={`gw-create-agent-${index}`}
                   >
@@ -2444,7 +2448,8 @@ function ModeratorCard({
           )}
           <button
             onClick={onCreateAgent}
-            disabled={moderator.creating || keyMissing}
+            disabled={!mayCreateAgents || moderator.creating || keyMissing}
+            title={mayCreateAgents ? undefined : t("groupWizard.createNewAdminOnly", "Creating a new agent needs an administrator. Use an existing agent.")}
             className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-xs font-medium text-primary hover:bg-primary/20 transition-colors disabled:opacity-50"
             data-testid="gw-create-moderator"
           >

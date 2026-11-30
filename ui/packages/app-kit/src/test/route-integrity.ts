@@ -319,7 +319,12 @@ export function elementBefore(text: string, index: number): string {
  * (`homePathForRoles`) checked, which excluding the whole file would not.
  */
 export function withoutIgnoredRegions(src: string): string {
-  return src.replace(/\/\/ route-integrity:ignore-start[^\n]*\n[\s\S]*?\/\/ route-integrity:ignore-end[^\n]*\n/g, "");
+  // Blanked, not cut: the region's line breaks stay, so a target after it is
+  // still reported at its own line.
+  return src.replace(
+    /\/\/ route-integrity:ignore-start[^\n]*\n[\s\S]*?\/\/ route-integrity:ignore-end[^\n]*\n/g,
+    (region) => region.replace(/[^\n]/g, ""),
+  );
 }
 
 export function collectTargets(files: string[]): { checkable: Target[]; unresolvable: Target[] } {

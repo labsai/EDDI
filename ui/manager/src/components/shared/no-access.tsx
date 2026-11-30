@@ -73,6 +73,10 @@ export function NoAccess({ needed, capability }: NoAccessProps) {
   const home = NAV_SECTIONS.flatMap((s) => s.items).find((item) => item.path === homePath && mayOpen(item.path));
   const mayUseWorkforce = canAuthor || roles.includes(ROLE_USER);
   const homeLabel = home ? pageLabel(t, home) : "";
+  // Quick Create is the way forward from the guided setup only for a role that
+  // can open the Agents page; a viewer or an approver would land on this page
+  // again, so they get the regular way home instead.
+  const offerQuickCreate = capability === "setup.guided" && mayOpen("/manage/agents");
 
   return (
     <div
@@ -103,12 +107,12 @@ export function NoAccess({ needed, capability }: NoAccessProps) {
         </p>
       )}
       <div className="mt-6 flex flex-wrap justify-center gap-2">
-        {capability === "setup.guided" && (
+        {offerQuickCreate && (
           <Button asChild data-testid="no-access-quick-create">
             <AppLink to="/manage/agents">{t("access.quickCreate", "Open Agents (Quick Create)")}</AppLink>
           </Button>
         )}
-        {home && capability !== "setup.guided" && (
+        {home && !offerQuickCreate && (
           <Button asChild data-testid="no-access-home">
             <AppLink to={home.path}>{t("access.goTo", "Go to {{page}}", { page: homeLabel })}</AppLink>
           </Button>

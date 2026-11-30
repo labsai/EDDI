@@ -29,10 +29,14 @@ export function UserDataPage() {
   // The user-conversations store is admin-only; an eddi-user gets the other two tabs.
   const mayListConversations = useCan("userdata.conversations");
   const tabs = TABS.filter((tab) => tab !== "conversations" || mayListConversations);
-  const initialTab = (searchParams.get("tab") as Tab) || "memories";
-  const [activeTab, setActiveTab] = useState<Tab>(
-    tabs.includes(initialTab) ? initialTab : "memories",
+  const requestedTab = searchParams.get("tab") as Tab | null;
+  const [selectedTab, setActiveTab] = useState<Tab>(
+    requestedTab && TABS.includes(requestedTab) ? requestedTab : "memories",
   );
+  // Derived on every render, not only at mount: when the permission changes
+  // (a refreshed token) the Conversations tab disappears, and its panel must go
+  // with it rather than stay mounted without a tab.
+  const activeTab: Tab = tabs.includes(selectedTab) ? selectedTab : "memories";
 
   // One user id for all three tabs, kept in the URL: switching tabs (or
   // reloading) used to drop it and make the admin retype it.

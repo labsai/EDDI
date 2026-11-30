@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ConnectionDetailPage } from "@/pages/connection-detail";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 const toastError = vi.spyOn(toast, "error");
 beforeEach(() => toastError.mockClear());
@@ -181,6 +182,38 @@ describe("ConnectionDetailPage", () => {
     // couples them both ways, leaving exactly one legal value per type.
     expect(screen.getByTestId("connection-auth-type-select")).toBeInTheDocument();
     expect(screen.queryByTestId("connection-binding-select")).not.toBeInTheDocument();
+  });
+
+  it("is read-only for an editor: fields disabled, linked accounts and raw view still open", async () => {
+    // connections.manage is admin-only. Without Save, an editable field only
+    // built a draft the editor could not keep, and armed the unsaved-changes guard.
+    renderPage(
+      "/manage/connections/conn1?version=1",
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-editor"] }}>
+        <ConnectionDetailPage />
+      </AuthContext.Provider>,
+      "/manage/connections/:id",
+    );
+
+    expect(await screen.findByTestId("connection-description-input")).toBeDisabled();
+    expect(screen.getByTestId("connection-auth-type-select")).toBeDisabled();
+    expect(screen.getByTestId("allow-unverified-principal")).toBeDisabled();
+    expect(screen.queryByTestId("save-connection-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("connection-linked-accounts-link")).toHaveAttribute("href", "/manage/linked-accounts");
+    expect(screen.getByRole("button", { name: /Raw configuration/ })).toBeEnabled();
+  });
+
+  it("keeps the fields editable for an administrator", async () => {
+    renderPage(
+      "/manage/connections/conn1?version=1",
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-admin"] }}>
+        <ConnectionDetailPage />
+      </AuthContext.Provider>,
+      "/manage/connections/:id",
+    );
+
+    expect(await screen.findByTestId("connection-description-input")).toBeEnabled();
+    expect(screen.getByTestId("save-connection-btn")).toBeEnabled();
   });
 
   it("offers the unverified-principal flag only for a per-user connection", async () => {

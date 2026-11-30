@@ -831,6 +831,8 @@
     "monitorActive": "Monitor active",
     "filterByAgent": "Filter by agent",
     "filterByVersion": "Filter by agent version",
+    "agentFilterActive": "Agent filter: {{agent}}",
+    "clearAgentFilter": "Clear agent filter",
     "allVersions": "All versions",
     "version": "v{{version}}",
     "showingRange": "Showing {{from}}–{{to}}",

@@ -40,6 +40,12 @@ describe("RouteGate", () => {
     expect(screen.getByTestId("no-access-quick-create")).toHaveAttribute("href", "/manage/agents");
   });
 
+  it("does not offer Quick Create to a role that cannot open the Agents page; it offers the way home", () => {
+    renderAs(["eddi-viewer"], "/manage/agents/wizard", routes);
+    expect(screen.queryByTestId("no-access-quick-create")).not.toBeInTheDocument();
+    expect(screen.getByTestId("no-access-home")).toHaveAttribute("href", "/manage/coordinator");
+  });
+
   it("moves focus to the heading of the no-access page", () => {
     renderAs(["eddi-editor"], "/manage/gdpr", routes);
     expect(screen.getByTestId("no-access-title")).toHaveFocus();
@@ -47,6 +53,12 @@ describe("RouteGate", () => {
 
   it("gates a differently spelled path the same way", () => {
     renderAs(["eddi-editor"], "/manage/GDPR", routes);
+    expect(screen.getByTestId("no-access")).toBeInTheDocument();
+  });
+
+  it("gates a percent-encoded path the router decodes to the same screen", () => {
+    renderAs(["eddi-editor"], "/manage/%67dpr", routes);
+    expect(screen.queryByTestId("page")).not.toBeInTheDocument();
     expect(screen.getByTestId("no-access")).toBeInTheDocument();
   });
 

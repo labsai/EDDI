@@ -805,6 +805,8 @@
     "monitorActive": "Monitorear activas",
     "filterByAgent": "Filtrar por agente",
     "filterByVersion": "Filtrar por versión de agente",
+    "agentFilterActive": "Filtro de agente: {{agent}}",
+    "clearAgentFilter": "Quitar filtro de agente",
     "allVersions": "Todas las versiones",
     "version": "v{{version}}",
     "showingRange": "Mostrando {{from}}–{{to}}",

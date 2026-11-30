@@ -16,6 +16,15 @@
 - `keycloak/eddi-realm.json`: the `eddi-frontend` web origins now also list the Workforce (3002) and Chat UI (5174) dev ports. Keycloak cannot take a wildcard port in `webOrigins`, so a custom port still has to be added (or set `EDDI_PORT`).
 - Docs: `docs/security.md` (the `viewer` row and the `eddi-viewer` sentence under Role Tiers said "read-only" / "docs, usage and workspace listings" and omitted the cluster, budget, update-check and conversation reads), `docs/docker.md`, `docs/agent-manager-gui.md`.
 
+**Review follow-ups**
+- The route guard decodes each path segment before the permission lookup, as React Router does before it matches: `/manage/%67dpr` rendered the GDPR screen while the lookup missed it. An encoded slash stays in its segment; a malformed escape is kept as written.
+- The no-access page offers Quick Create on the guided-setup page only to a role that can open Agents, and otherwise the regular way home (a viewer or approver had been sent to a second no-access page).
+- Connection detail is read-only without `connections.manage`: the fields sit in a disabled fieldset, so an editor no longer builds a draft it cannot save; the Linked accounts link and the raw view stay usable.
+- Conversations: without `agents.read`, an `?agent=` / `?version=` filter from the URL is shown with a Clear action (new keys `conversations.agentFilterActive` and `conversations.clearAgentFilter`, all locales).
+- Group wizard: the per-card "Create this agent" and moderator create buttons, and their callbacks, need `setup.guided` too. Workforce team builder: the shared-key check gets the same permission as the cards, so an editor is not pointed at a key that cannot help.
+- User Data: the active tab is derived on every render, so the Conversations panel leaves with its tab when the permission does.
+- `route-integrity`: an ignored region keeps its line breaks, so failures after it report the right line. `docs/docker.md`: the seeded `viewer` also inherits `eddi-user`.
+
 **Deliberate narrowing:** `eddi-user` cannot open `/manage/chat` or `/manage/operator` although the engine endpoints admit the role, because both screens need the agent list (admin and editor only); Workforce is the user's chat.
 
 **Design decisions**

@@ -547,6 +547,11 @@ export function ConnectionDetailPage() {
         </>)}
       </div>
 
+      {/* Read-only without connections.manage: a disabled fieldset disables
+          every control inside it, so an editor cannot change a draft it has
+          no way to save (and trip the unsaved-changes guard on the way out).
+          `contents` keeps the sections' own spacing; links stay usable. */}
+      <fieldset disabled={!mayManage} className="contents" data-testid="connection-fields">
       {/* General */}
       <section className="space-y-4 rounded-xl border border-border/50 p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -652,14 +657,19 @@ export function ConnectionDetailPage() {
                   "connections.bindingPerUserWhere",
                   "People connect their own accounts from",
                 )}{" "}
-                <button
-                  type="button"
-                  onClick={() => leaveFor("/manage/linked-accounts")}
+                {/* A link, not a button: it sits inside the fieldset that is
+                    disabled for a read-only role, and navigating stays allowed. */}
+                <a
+                  href="/manage/linked-accounts"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    leaveFor("/manage/linked-accounts");
+                  }}
                   className="text-primary hover:underline"
                   data-testid="connection-linked-accounts-link"
                 >
                   {t("pages.linkedAccounts.title", "Linked accounts")}
-                </button>
+                </a>
                 .
               </p>
             )}
@@ -870,6 +880,7 @@ export function ConnectionDetailPage() {
           />
         </div>
       </section>
+      </fieldset>
 
       {/* Raw */}
       <section className="overflow-hidden rounded-xl border border-border/50">
