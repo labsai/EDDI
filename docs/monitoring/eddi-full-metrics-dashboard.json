@@ -4681,6 +4681,158 @@
           }
         },
         {
+          "id": 469,
+          "type": "timeseries",
+          "title": "streamTextField outcome",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_llm_stream_text_field_total` — how a task's `streamTextField` reached the client, once per turn: `streamed` (live), `single_chunk` (sent once after the parse) or `not_found` (nothing sent).",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 33
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_llm_stream_text_field_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 470,
+          "type": "timeseries",
+          "title": "Streamed text retracted by reason",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_llm_stream_retracted_total` — streamed reply text withdrawn with `stream_retracted`: `reason` is `retry`, `guardrail` or `fallback`; `cause` is the re-ask trigger or the guardrail type.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 33
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason, cause) (rate(eddi_llm_stream_retracted_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}} / {{cause}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
           "id": 190,
           "type": "timeseries",
           "title": "Structured output outcomes (convertToObject)",
@@ -4769,7 +4921,7 @@
             "h": 7,
             "w": 8,
             "x": 16,
-            "y": 33
+            "y": 40
           },
           "targets": [
             {
@@ -4856,7 +5008,7 @@
             "h": 7,
             "w": 16,
             "x": 0,
-            "y": 33
+            "y": 40
           },
           "targets": [
             {
@@ -4932,7 +5084,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 40
+            "y": 47
           },
           "targets": [
             {
@@ -5008,7 +5160,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 40
+            "y": 47
           },
           "targets": [
             {
@@ -5084,7 +5236,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 47
+            "y": 54
           },
           "targets": [
             {
@@ -5160,7 +5312,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 47
+            "y": 54
           },
           "targets": [
             {
@@ -5236,7 +5388,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 54
+            "y": 61
           },
           "targets": [
             {
@@ -5312,7 +5464,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 61
+            "y": 68
           },
           "targets": [
             {
@@ -5388,7 +5540,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 82
+            "y": 89
           },
           "targets": [
             {
@@ -5475,7 +5627,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 61
+            "y": 68
           },
           "targets": [
             {
@@ -5551,7 +5703,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 54
+            "y": 61
           },
           "targets": [
             {
@@ -5627,7 +5779,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 68
+            "y": 75
           },
           "targets": [
             {
@@ -5703,7 +5855,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 68
+            "y": 75
           },
           "targets": [
             {
@@ -5779,7 +5931,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 75
+            "y": 82
           },
           "targets": [
             {
@@ -5866,7 +6018,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 75
+            "y": 82
           },
           "targets": [
             {
@@ -5942,7 +6094,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 82
+            "y": 89
           },
           "targets": [
             {
