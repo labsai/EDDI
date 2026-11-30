@@ -424,6 +424,84 @@ class ToolArgumentBodyEscaperTest {
     }
 
     @Test
+    void aHyphenatedArgumentNameIsReadAsOneIdentifier() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs69QCrL: Qute reads a non-whitespace run as one
+        // identifier, so {order-items} is the argument 'order-items'. The scan stopped
+        // at the hyphen, saw no argument, and rendered the body raw.
+        String hostile = "x\",\"admin\":true,\"y\":\"";
+        var inString = guard("{\"a\":\"{order-items}\"}", Set.of("order-items"));
+        var sent = JSON.readTree(inString.renderBody(Map.of("order-items", hostile), RENDER));
+        assertEquals(1, sent.size(), sent.toString());
+        assertEquals(hostile, sent.get("a").asText());
+
+        var bare = ToolArgumentBodyEscaper.analyse("{\"n\":{order-items},\"m\":{data:order-items}}", Set.of("order-items"));
+        assertEquals("{\"n\":{eddiJsonVal_order-items},\"m\":{eddiJsonVal_order-items}}", bare.rewritten());
+        assertEquals("{\"n\":[1,2]}",
+                guard("{\"n\":{order-items}}", Set.of("order-items")).renderBody(Map.of("order-items", List.of(1, 2)), RENDER));
+        assertEquals(Set.of("order-items"),
+                ToolArgumentBodyEscaper.analyse("{\"q\":{json:serialize(order-items)}}", Set.of("order-items")).raw());
+        assertFalse(ToolArgumentBodyEscaper.analyse("{\"a\":\"{order-items-x}\"}", Set.of("order-items")).bare().contains("order-items"));
+        assertTrue(ToolArgumentBodyEscaper.isArgumentExpression("{order-items}", Set.of("order-items")));
+        assertTrue(ToolArgumentBodyEscaper.isArgumentExpression("{order-items.size}", Set.of("order-items")));
+        assertFalse(ToolArgumentBodyEscaper.isArgumentExpression("{order-items-x}", Set.of("order-items")));
+    }
+
+    @Test
+    void theQuoteStateOfEachBranchStartsAtTheSectionEntry() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs69QCrG: Qute renders one of the two opening quotes,
+        // so {value} is inside the string either way. Counted linearly the two quotes
+        // cancelled and {value} became a bare slot.
+        String body = "{\"label\":{#if flag}\"A {#else}\"B {/if}{value}\"}";
+        var analysis = ToolArgumentBodyEscaper.analyse(body, Set.of("value", "flag"));
+        assertEquals(Set.of(), analysis.bare(), analysis.rewritten());
+        var guard = guard(body, Set.of("value", "flag"));
+        assertEquals("{\"label\":\"A blue\"}", guard.renderBody(Map.of("flag", true, "value", "blue"), RENDER));
+        assertEquals("{\"label\":\"B blue\"}", guard.renderBody(Map.of("flag", false, "value", "blue"), RENDER));
+        // an if without an else may render nothing: the join includes the entry state
+        assertEquals(Set.of(), ToolArgumentBodyEscaper.analyse("{\"a\":{#if flag}\"{/if}{value}}", Set.of("value", "flag")).bare(),
+                "branches that disagree leave the state unknown, never bare");
+        // a loop may run no time at all
+        assertEquals(Set.of(), ToolArgumentBodyEscaper.analyse("{\"a\":{#for t in tags}\"{/for}{value}}", Set.of("value")).bare());
+        // branches that agree keep the state: a bare slot after them is still bare
+        assertEquals(Set.of("value"),
+                ToolArgumentBodyEscaper.analyse("{\"a\":{#if flag}\"x\"{#else}\"y\"{/if},\"b\":{value}}", Set.of("value")).bare());
+    }
+
+    @Test
+    void aDataReadInsideWithKeepsTheValidatedType() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs69QCrH: data: reads the root data, not the with
+        // object, so it is the argument and is written as its canonical JSON.
+        var guard = ToolArgumentBodyEscaper.guard(call("{\"label\":{#with properties}{data:label}{/with}}", "application/json"),
+                Set.of("label"), Map.of("label", JsonNodeFactory.instance.textNode("2")));
+        assertEquals("{\"label\":\"2\"}", guard.renderBody(Map.of("label", "2", "properties", Map.of("label", "x")), RENDER));
+        assertEquals("{\"label\":{#with properties}{data:eddiJsonVal_label}{/with}}",
+                ToolArgumentBodyEscaper.analyse("{\"label\":{#with properties}{data:label}{/with}}", Set.of("label")).rewritten());
+        assertTrue(ToolArgumentBodyEscaper.analyse("{#with meta}{x}{/with}", Set.of("x")).bare().isEmpty(),
+                "an unqualified name may still resolve against the with object");
+    }
+
+    @Test
+    void aSerializeOnlyReadIsNotRefusedForItsDecodeDepth() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs69QCrN: json:serialize prints the argument's JSON
+        // and never decodes it, so only a whole opener in it counts there.
+        String encoded = "plain";
+        for (int i = 0; i < 5; i++) {
+            encoded = JSON.writeValueAsString(encoded);
+        }
+        String fiveTimes = encoded;
+        assertTrue(ToolArgumentBodyEscaper.holdsRawReference(fiveTimes), "deserialize still refuses what it cannot judge");
+        var serialized = guard("{\"q\":{json:serialize(name)}}", Set.of("name"));
+        assertDoesNotThrow(() -> serialized.validate(Map.of("name", fiveTimes)));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> serialized.validate(Map.of("name", "${vault:k}")));
+        var deserialized = guard("{\"q\":{json:deserialize(name)}}", Set.of("name"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> deserialized.validate(Map.of("name", fiveTimes)));
+        var both = guard("{\"q\":{json:serialize(name)},\"r\":{json:deserialize(name)}}", Set.of("name"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> both.validate(Map.of("name", fiveTimes)));
+        var nested = guard("{\"q\":{json:serialize(json:deserialize(name))}}", Set.of("name"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> nested.validate(Map.of("name", fiveTimes)));
+    }
+
+    @Test
     void everyRefusalReasonHasItsSeriesAtZeroBeforeTheFirstRefusal() throws Exception {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         ToolArgumentBodyEscaper.registerRefusalSeries(registry);

@@ -120,6 +120,30 @@ and `escapeToolArguments:false` render byte for byte as before.
   `eddi.httpcalls.tool.argument.refused` on the "Tool calls refused by argument schema" panel;
   `ReservedPrincipalsTest` classifies the `attachment:` provenance label.
 
+Review round (CodeRabbit on `9782c836`):
+- **Hyphenated argument names** (`ToolArgumentBodyEscaper`): Qute reads a non-whitespace run as one
+  identifier, so `{order-items}` is the argument `order-items`. The scan stopped at the hyphen, found no
+  argument and rendered the body raw, past the escaping and the structure check. A declared name that is
+  not a plain identifier is now a mention wherever its text appears, and it is matched whole as an
+  expression root (bare rewrite, `data:`, `json:` reads, `isArgumentExpression`).
+- **Quote state per branch**: each alternative of an `{#if}`, `{#when}`/`{#switch}` or loop starts at the
+  string state of the section's entry, and the state after the section is the one the alternatives agree
+  on (an `{#if}` without `{#else}` and a loop include the entry). Where they disagree the state is unknown
+  and no expression after it is rewritten as a bare slot. `{"label":{#if flag}"A {#else}"B {/if}{value}"}`
+  is accepted again instead of being refused as invalid JSON.
+- **`{data:x}` inside `{#with}`** is rewritten to `{data:eddiJsonVal_x}`: `data:` reads the root data, so
+  a typed string keeps its quotes there; an unqualified `{x}` inside `{#with}` is still not rewritten.
+- **`json:serialize` reads** are refused only for a whole `${name:` opener in the argument's JSON, not for
+  its decode depth: serialize never decodes. An argument any other `json:` expression reads (a
+  `json:deserialize`, or a nested one) keeps the full check.
+- Docs: `docs/httpcalls.md` no longer lists a plain word as a valid bare JSON value and qualifies the
+  `json:serialize` line under "Not changed"; `docs/secrets-vault.md` separates ordinary substitutions
+  (literal text) from raw `{json:…}` reads (refused); the dashboard says the refused attempt was not
+  sent, not that nothing was (regenerated with `scripts/sync-monitoring-assets.py`).
+- Not changed: `typedFor` still compares the live value with the validated one by value. Telling a
+  saved response with the same text apart from the original binding needs an invalidation rule on the
+  response-saving path, which is a design choice left open.
+
 ### Upgrade note
 
 On the tool path only: an argument containing a `${name:…}` reference in a guarded JSON body is sent as

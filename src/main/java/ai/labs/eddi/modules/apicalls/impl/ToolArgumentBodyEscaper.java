@@ -408,9 +408,12 @@ public final class ToolArgumentBodyEscaper {
          * be relied on for it, because the two renders may take different branches.
          */
         private void requireNoRawReference(Map<String, Object> data) {
-            for (String name : analysis().raw()) {
+            Analysis analysis = analysis();
+            for (String name : analysis.raw()) {
                 Object value = data.get(name);
-                if (holdsRawReference(value)) {
+                // A read that only serialises never decodes the value, so its decode
+                // depth says nothing about what it prints; only a whole opener counts.
+                if (analysis.decoded().contains(name) ? holdsRawReference(value) : serializedHoldsReference(value)) {
                     throw refused("reference", "The request was NOT sent: argument '" + name + "' contains a ${...} reference "
                             + "(or its '{name:' part), which is only resolved where the tool's configuration writes it. Send "
                             + "the value without it.");
@@ -552,7 +555,7 @@ public final class ToolArgumentBodyEscaper {
         if (inner.startsWith("data:")) {
             inner = inner.substring("data:".length());
         }
-        return argumentNames.contains(leadingIdentifier(inner));
+        return argumentNames.contains(rootName(inner, argumentNames));
     }
 
     /**
@@ -579,12 +582,29 @@ public final class ToolArgumentBodyEscaper {
      *            arguments read as a plain bare {@code {arg}}
      * @param raw
      *            arguments read inside a {@code json:} expression
+     * @param decoded
+     *            the {@code raw} arguments read by a {@code json:} expression other
+     *            than a lone {@code json:serialize(...)}: one that may decode them
      * @param mentions
      *            whether any tag of the template mentions an argument at all
      * @param findings
      *            constructs worth a deploy-time warning
      */
-    record Analysis(String rewritten, Set<String> bare, Set<String> raw, boolean mentions, List<String> findings) {
+    record Analysis(String rewritten, Set<String> bare, Set<String> raw, Set<String> decoded, boolean mentions, List<String> findings) {
+    }
+
+    /** JSON string state of the analysis: outside a string. */
+    private static final int OUTSIDE = 0;
+    /** Inside a JSON string. */
+    private static final int INSIDE = 1;
+    /**
+     * Branches of a section left the string state differently: no expression after
+     * them is classified as bare; the structural check judges what they render.
+     */
+    private static final int UNKNOWN = 2;
+
+    private static int toggle(int quote) {
+        return quote == UNKNOWN ? UNKNOWN : 1 - quote;
     }
 
     private static final class Section {
@@ -592,32 +612,66 @@ public final class ToolArgumentBodyEscaper {
         final Set<String> aliases;
         final boolean shadowsAll;
         final boolean readsArgument;
+        /**
+         * An {@code if}, {@code when}/{@code switch} or loop: Qute renders one of its
+         * alternatives (a loop, its body any number of times), so each alternative
+         * starts at {@link #entry} and the state after it is the join of their ends.
+         */
+        final boolean branching;
+        /** A loop, which may render no iteration at all. */
+        final boolean loop;
+        /** The string state where the section starts. */
+        final int entry;
+        /** The string state at the end of each alternative closed so far. */
+        final List<Integer> ends = new ArrayList<>();
+        /** Whether a default alternative ({@code {#else}}) is present. */
+        boolean hasDefault;
         boolean reported;
 
-        Section(String tag, Set<String> aliases, boolean shadowsAll, boolean readsArgument) {
+        Section(String tag, Set<String> aliases, boolean shadowsAll, boolean readsArgument, boolean branching, boolean loop, int entry) {
             this.tag = tag;
             this.aliases = aliases;
             this.shadowsAll = shadowsAll;
             this.readsArgument = readsArgument;
+            this.branching = branching;
+            this.loop = loop;
+            this.entry = entry;
+        }
+
+        /** The string state after the section: the join of every way through it. */
+        int join(int last) {
+            Set<Integer> states = new HashSet<>(ends);
+            states.add(last);
+            if (loop || !hasDefault) {
+                states.add(entry);
+            }
+            return states.size() == 1 ? states.iterator().next() : UNKNOWN;
         }
     }
+
+    private static final Set<String> BRANCHING_SECTIONS = Set.of("if", "when", "switch", "each", "for");
+    private static final Set<String> LOOP_SECTIONS = Set.of("each", "for");
 
     /**
      * One linear pass over the template that tracks JSON string state (unescaped
      * quotes), Qute comments ({@code {! !}}), unparsed blocks ({@code {| |}}), the
-     * Qute brace escape ({@code \{}) and the aliases that sections declare. {@code
-     * mentions} errs on the side of yes: it only decides whether the guarded render
-     * runs, and running it where it was not needed costs a render, while skipping
-     * it where it was needed would send raw values.
+     * Qute brace escape ({@code \{}) and the aliases that sections declare. Each
+     * alternative of an {@code if}, {@code when}/{@code switch} or loop starts at
+     * the string state of the section's entry, and the state after the section is
+     * the one its alternatives agree on — or unknown, where no expression is
+     * classified as bare. {@code mentions} errs on the side of yes: it only decides
+     * whether the guarded render runs, and running it where it was not needed costs
+     * a render, while skipping it where it was needed would send raw values.
      */
     static Analysis analyse(String body, Set<String> names) {
         StringBuilder out = new StringBuilder(body.length() + 32);
         Set<String> bare = new LinkedHashSet<>();
         Set<String> raw = new LinkedHashSet<>();
+        Set<String> decoded = new LinkedHashSet<>();
         Set<String> findings = new LinkedHashSet<>();
         Deque<Section> sections = new ArrayDeque<>();
         boolean mentions = false;
-        boolean inString = false;
+        int quote = OUTSIDE;
         int n = body.length();
         int i = 0;
         while (i < n) {
@@ -625,13 +679,13 @@ public final class ToolArgumentBodyEscaper {
             if (c == '\\') {
                 // Inside a JSON string: a JSON escape, two characters. Outside: only the
                 // Qute brace escape matters, and it makes the brace literal text.
-                int span = i + 1 < n && (inString || body.charAt(i + 1) == '{') ? 2 : 1;
+                int span = i + 1 < n && (quote != OUTSIDE || body.charAt(i + 1) == '{') ? 2 : 1;
                 out.append(body, i, i + span);
                 i += span;
                 continue;
             }
             if (c == '"') {
-                inString = !inString;
+                quote = toggle(quote);
                 out.append(c);
                 i++;
                 continue;
@@ -659,10 +713,10 @@ public final class ToolArgumentBodyEscaper {
                 // Literal output: its quotes are JSON quotes, its braces are not tags.
                 for (int k = i + 2; k < contentEnd; k++) {
                     char u = body.charAt(k);
-                    if (inString && u == '\\') {
+                    if (quote == INSIDE && u == '\\') {
                         k++;
                     } else if (u == '"') {
-                        inString = !inString;
+                        quote = toggle(quote);
                     }
                 }
                 int stop = close < 0 ? n : close + 2;
@@ -683,8 +737,19 @@ public final class ToolArgumentBodyEscaper {
                 boolean readsArgument = mentionsAny(readPart(sectionName, params), names, sections);
                 mentions |= readsArgument;
                 boolean selfClosing = params.endsWith("/");
-                if (!BLOCK_LABELS.contains(sectionName) && !selfClosing) {
-                    sections.push(section("{" + tag + "}", sectionName, params, readsArgument));
+                if (BLOCK_LABELS.contains(sectionName)) {
+                    // The next alternative of the enclosing section starts where the
+                    // section started, not where the previous alternative ended.
+                    Section owner = sections.peek();
+                    if (owner != null && owner.branching) {
+                        owner.ends.add(quote);
+                        quote = owner.entry;
+                        if ("else".equals(sectionName) && params.isEmpty() || "else".equals(params)) {
+                            owner.hasDefault = true;
+                        }
+                    }
+                } else if (!selfClosing) {
+                    sections.push(section("{" + tag + "}", sectionName, params, readsArgument, quote));
                 }
                 out.append(body, i, end + 1);
                 i = end + 1;
@@ -692,7 +757,10 @@ public final class ToolArgumentBodyEscaper {
             }
             if (next == '/') {
                 if (!sections.isEmpty()) {
-                    sections.pop();
+                    Section closed = sections.pop();
+                    if (closed.branching) {
+                        quote = closed.join(quote);
+                    }
                 }
                 out.append(body, i, end + 1);
                 i = end + 1;
@@ -703,11 +771,11 @@ public final class ToolArgumentBodyEscaper {
                 i++;
                 continue;
             }
-            out.append('{').append(expression(tag, inString, names, sections, bare, raw, findings)).append('}');
+            out.append('{').append(expression(tag, quote != OUTSIDE, names, sections, bare, raw, decoded, findings)).append('}');
             mentions |= mentionsAny(tag, names, sections) || expressionRootIsArgument(tag, names, sections);
             i = end + 1;
         }
-        return new Analysis(out.toString(), bare, raw, mentions, List.copyOf(findings));
+        return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings));
     }
 
     /**
@@ -731,7 +799,7 @@ public final class ToolArgumentBodyEscaper {
         return params;
     }
 
-    private static Section section(String tag, String sectionName, String params, boolean readsArgument) {
+    private static Section section(String tag, String sectionName, String params, boolean readsArgument, int quote) {
         Set<String> aliases = new HashSet<>();
         boolean shadowsAll = false;
         switch (sectionName) {
@@ -755,19 +823,22 @@ public final class ToolArgumentBodyEscaper {
                 // if, when, switch and anything else declare no alias.
             }
         }
-        return new Section(tag, aliases, shadowsAll, readsArgument);
+        return new Section(tag, aliases, shadowsAll, readsArgument, BRANCHING_SECTIONS.contains(sectionName),
+                LOOP_SECTIONS.contains(sectionName), quote);
     }
 
     /** Rewrites one {@code {...}} expression and records what it reads. */
     private static String expression(String expression, boolean inString, Set<String> names, Deque<Section> sections, Set<String> bare,
-                                     Set<String> raw, Set<String> findings) {
+                                     Set<String> raw, Set<String> decoded, Set<String> findings) {
         Matcher namespace = NAMESPACE.matcher(expression);
         String target = expression;
         String prefix = "";
         if (namespace.find()) {
             String ns = namespace.group(1);
             if ("json".equals(ns)) {
-                return rawReferences(expression, names, sections, raw);
+                // Only a lone json:serialize(...) never decodes what it reads.
+                boolean decodes = !expression.startsWith("json:serialize(") || expression.indexOf("json:", 5) >= 0;
+                return rawReferences(expression, names, sections, raw, decodes ? decoded : null);
             }
             if (!"data".equals(ns)) {
                 if (!inString && mentionsAny(expression, names, sections)) {
@@ -778,15 +849,19 @@ public final class ToolArgumentBodyEscaper {
             prefix = "data:";
             target = expression.substring(namespace.end());
         }
-        String root = leadingIdentifier(target);
+        String root = rootName(target, names);
         String rest = target.substring(root.length());
         // data: reads the template data itself, past every local a section declares,
         // so an alias of the same name does not make it anything but the argument.
-        boolean argumentRoot = names.contains(root) && (!prefix.isEmpty() || !shadowed(root, sections));
+        boolean dataRead = !prefix.isEmpty();
+        boolean argumentRoot = names.contains(root) && (dataRead || !shadowed(root, sections));
         if (!inString) {
-            if (argumentRoot && rest.isBlank() && !insideWith(sections)) {
+            // Inside {#with x} an unqualified name may resolve against x; a data: read
+            // still reads the root data, so it keeps its namespace in the rewrite.
+            boolean withScope = insideWith(sections);
+            if (argumentRoot && rest.isBlank() && (dataRead || !withScope)) {
                 bare.add(root);
-                return VALUE_PREFIX + root;
+                return (withScope ? "data:" : "") + VALUE_PREFIX + root;
             }
             if (argumentRoot || mentionsAny(expression, names, sections)) {
                 findings.add("{" + expression + "} reads a tool argument outside a JSON string in a compound expression");
@@ -803,8 +878,13 @@ public final class ToolArgumentBodyEscaper {
         return prefix + target;
     }
 
-    /** Inside {@code json:}: argument identifiers read the raw value. */
-    private static String rawReferences(String expression, Set<String> names, Deque<Section> sections, Set<String> raw) {
+    /**
+     * Inside {@code json:}: argument identifiers read the raw value. Each one is
+     * recorded in {@code raw}, and in {@code decoded} too when that is not
+     * {@code null}.
+     */
+    private static String rawReferences(String expression, Set<String> names, Deque<Section> sections, Set<String> raw,
+                                        Set<String> decoded) {
         StringBuilder out = new StringBuilder(expression.length() + 16);
         int i = 0;
         char quote = 0;
@@ -824,15 +904,20 @@ public final class ToolArgumentBodyEscaper {
                 i++;
                 continue;
             }
-            if (isIdentifierStart(c) && (i == 0 || !isIdentifierPart(expression.charAt(i - 1)) && expression.charAt(i - 1) != '.')) {
-                int end = i;
-                while (end < expression.length() && isIdentifierPart(expression.charAt(end))) {
+            boolean partStart = i == 0 || !isIdentifierPart(expression.charAt(i - 1)) && expression.charAt(i - 1) != '.';
+            String hyphenated = partStart ? nonPlainNameAt(expression, i, names) : "";
+            if (!hyphenated.isEmpty() || isIdentifierStart(c) && partStart) {
+                int end = i + hyphenated.length();
+                while (hyphenated.isEmpty() && end < expression.length() && isIdentifierPart(expression.charAt(end))) {
                     end++;
                 }
                 String word = expression.substring(i, end);
                 boolean namespaceName = end < expression.length() && expression.charAt(end) == ':';
                 if (!namespaceName && names.contains(word) && !shadowed(word, sections) && !insideWith(sections)) {
                     raw.add(word);
+                    if (decoded != null) {
+                        decoded.add(word);
+                    }
                     out.append(RAW_PREFIX).append(word);
                 } else {
                     out.append(word);
@@ -848,17 +933,63 @@ public final class ToolArgumentBodyEscaper {
 
     private static boolean expressionRootIsArgument(String expression, Set<String> names, Deque<Section> sections) {
         boolean dataRead = expression.startsWith("data:");
-        String root = leadingIdentifier(dataRead ? expression.substring(5) : expression);
+        String root = rootName(dataRead ? expression.substring(5) : expression, names);
         return names.contains(root) && (dataRead || !shadowed(root, sections));
+    }
+
+    /**
+     * The name an expression starts with, as Qute reads it: Qute takes a whole
+     * non-whitespace run up to a dot as one identifier, so {@code order-items} is
+     * the argument {@code order-items}, never {@code order}. A declared argument
+     * name that is not a plain identifier is matched whole; otherwise the leading
+     * identifier.
+     */
+    private static String rootName(String text, Set<String> names) {
+        String hyphenated = nonPlainNameAt(text, 0, names);
+        return hyphenated.isEmpty() ? leadingIdentifier(text) : hyphenated;
+    }
+
+    /**
+     * The longest declared name that is not a plain identifier
+     * ({@code order-items}, {@code a$b}) and stands whole at {@code at}: followed
+     * by the end, a dot, whitespace or a bracket, parenthesis or comma. Empty when
+     * none does.
+     */
+    private static String nonPlainNameAt(String text, int at, Set<String> names) {
+        String found = "";
+        for (String name : names) {
+            if (name.length() > found.length() && !isPlainIdentifier(name) && text.startsWith(name, at)) {
+                int after = at + name.length();
+                if (after == text.length() || endsQutePart(text.charAt(after))) {
+                    found = name;
+                }
+            }
+        }
+        return found;
+    }
+
+    private static boolean endsQutePart(char c) {
+        return Character.isWhitespace(c) || c == '.' || c == '[' || c == '(' || c == ')' || c == ',';
+    }
+
+    private static boolean isPlainIdentifier(String name) {
+        return !name.isEmpty() && leadingIdentifier(name).length() == name.length();
     }
 
     /**
      * Whether {@code text} names an argument as an identifier of its own (not as a
      * property after a dot, not as a namespace). A name read through {@code data:}
      * is the argument even where a section declares an alias of the same name: that
-     * namespace reads the template data, not the section's locals.
+     * namespace reads the template data, not the section's locals. A declared name
+     * that is not a plain identifier ({@code order-items}, which Qute reads as one
+     * identifier) is a mention wherever its text appears.
      */
     private static boolean mentionsAny(String text, Set<String> names, Deque<Section> sections) {
+        for (String name : names) {
+            if (!isPlainIdentifier(name) && text.contains(name)) {
+                return true;
+            }
+        }
         int i = 0;
         while (i < text.length()) {
             char c = text.charAt(i);
@@ -992,7 +1123,15 @@ public final class ToolArgumentBodyEscaper {
      * in front of it would complete.
      */
     static boolean holdsRawReference(Object value) {
-        return value != null && (REFERENCE_OPENER.matcher(canonicalText(value)).find() || decodedHoldsReference(value, 0));
+        return serializedHoldsReference(value) || value != null && decodedHoldsReference(value, 0);
+    }
+
+    /**
+     * The check for an argument only {@code json:serialize} reads: its JSON holds a
+     * whole opener. Nothing is decoded, so the decode depth does not apply.
+     */
+    static boolean serializedHoldsReference(Object value) {
+        return value != null && REFERENCE_OPENER.matcher(canonicalText(value)).find();
     }
 
     /** Whether a string {@code value} holds, decoded, prints a reference. */
