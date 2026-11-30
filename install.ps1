@@ -996,6 +996,15 @@ function Save-VerifiedDownload {
     try {
         Invoke-WebRequest -Uri $Uri -OutFile $temporary -UseBasicParsing -ErrorAction Stop
         Confirm-DownloadChecksum -RelativePath $RelativePath -Path $temporary
+        # Docker leaves a DIRECTORY at a bind-mount path whose source was missing, and
+        # Move-Item would put the file INTO it. Only an EMPTY one is removed; one with
+        # files in it is refused and left as it is.
+        if (Test-Path -LiteralPath $Target -PathType Container) {
+            if (Get-ChildItem -LiteralPath $Target -Force | Select-Object -First 1) {
+                Write-Fail "$Target is a directory with files in it where $RelativePath belongs. Nothing was replaced; move its contents away and re-run."
+            }
+            Remove-Item -LiteralPath $Target -Force
+        }
         Move-Item -Path $temporary -Destination $Target -Force
     }
     finally {

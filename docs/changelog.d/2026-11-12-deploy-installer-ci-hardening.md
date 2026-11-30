@@ -133,6 +133,28 @@ only after verification, so a failure never deletes or truncates an installed fi
 provisioning directory is missing from the tables, and its ordering checks now fail when a
 marker is missing instead of passing on `indexOf` = -1.
 
+Seventh round (CodeRabbit on `13bac660`):
+- `auto-approve-copilot.yml` protects `**/AGENTS.md` and `**/CLAUDE.md`, not only the root
+  files: a PR that changed only `ui/manager/AGENTS.md` (the instructions assistants load for
+  the Manager) could be auto-approved. `AutoApproveCopilotPolicyTest` lists the nested files.
+- Both bash verifiers (`verify_download`, and `_verify_download` in `eddi update`) refuse a
+  listed file whose hash cannot be computed instead of installing it unchecked.
+- `eddi update` removes only an EMPTY directory at an asset path (`rmdir`, as the fresh install
+  does); one with files in it refuses the update and the files stay. `Save-VerifiedDownload` in
+  `install.ps1` does the same instead of moving the file into the directory.
+- `eddi update` (bash) replaces with rollback, like `eddi-fetch.ps1` already did: each file is
+  set aside as `<file>.eddi-old`, every file already replaced is restored if a later move fails,
+  a restore that fails is named and its backup kept, and leftover `.eddi-old` backups refuse the
+  update before anything changes.
+- Tests run the real code: `InstallerReleaseRefTest` drives `eddi update` with a failing `mv`
+  and with a non-empty and an empty asset directory, runs both verifiers with a failing hash
+  and runs `Save-VerifiedDownload` under pwsh; its `cliUpdate` fixture now shadows the host's
+  `cosign` with a stub, which a real one rejected the stub bundle under. `AlertRulesTest` runs
+  each installer's asset reader on the checked-in overlay and expects
+  `docs/monitoring/eddi-alerts.yml`.
+- `docs/security.md` names the `--local` exception (`docker-compose.local.yml` keeps the
+  checkout copy when the ref lacks it) and that a signature is checked only with `cosign`.
+
 ### Not changed
 
 `io.opentelemetry:opentelemetry-api` resolves to 1.62.0 through the Quarkus platform

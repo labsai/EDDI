@@ -1089,7 +1089,10 @@ verify_download() {
     warn "${rel} is not listed in the SHA256SUMS of release ${EDDI_BRANCH} — not verified."
     return 0
   fi
-  actual=$(sha256_of "$file") || return 0
+  if ! actual=$(sha256_of "$file"); then
+    rm -f "$file"
+    fail "Cannot compute the checksum of ${rel}; it was not installed."
+  fi
   if [[ "$actual" != "$expected" ]]; then
     rm -f "$file"
     fail "Checksum mismatch for ${rel} from release ${EDDI_BRANCH}.\n     Expected: ${expected}\n     Got:      ${actual}\n     The file was not installed. Retry later; if it persists, report it."
@@ -2788,7 +2791,8 @@ _load_release_checksums() {
   fi
 }
 # _verify_download <repository path> <file>: 0 when the file matches the release's
-# list (or there is nothing to check against), 1 on a mismatch.
+# list (or there is nothing to check against), 1 on a mismatch or when its hash
+# cannot be computed.
 _verify_download() {
   local rel="$1" file="$2" expected actual
   [[ -n "$RELEASE_CHECKSUMS" ]] || return 0
@@ -2797,7 +2801,10 @@ _verify_download() {
     echo "WARNING: ${rel} is not listed in the SHA256SUMS of release ${EDDI_BRANCH}; not verified." >&2
     return 0
   fi
-  actual=$(_sha256_of "$file") || return 0
+  if ! actual=$(_sha256_of "$file"); then
+    echo "Cannot compute the checksum of ${rel}; it was not installed." >&2
+    return 1
+  fi
   if [[ "$actual" != "$expected" ]]; then
     echo "Checksum mismatch for ${rel} from release ${EDDI_BRANCH} (expected ${expected}, got ${actual}). It was not installed." >&2
     return 1
@@ -3063,25 +3070,70 @@ case "${1:-help}" in
       fi
     fi
 
+    # An earlier failed rollback leaves an original as <file>.eddi-old (it says
+    # so). Replacing again would overwrite that backup, so refuse before anything
+    # changes and let the user decide which copy is right.
+    for t in ${staged[@]+"${staged[@]}"} ${asset_targets[@]+"${asset_targets[@]}"}; do
+      if [[ -e "${t}.eddi-old" ]]; then
+        _discard_staged
+        echo "Aborting: ${t}.eddi-old is the original kept by an earlier update whose rollback failed. Nothing was changed; restore it as ${t} (or delete it if ${t} is correct) and retry." >&2
+        exit 1
+      fi
+    done
+
     # Every group passed. FIRST clear what is in the way of an asset: Docker leaves a
-    # DIRECTORY at a bind-mount path whose source was missing, and `rm -f` cannot
-    # remove one (`-rf`). This comes before the first replacement so that a failure
-    # here (set -e) stops the update with every file still as it was.
+    # DIRECTORY at a bind-mount path whose source was missing. Only an EMPTY one is
+    # removed (`rmdir`, as the fresh install does); one with files in it refuses the
+    # update and its files stay. This comes before the first replacement so that a
+    # refusal here leaves every file as it was.
     for t in ${asset_targets[@]+"${asset_targets[@]}"}; do
       if [[ -d "$t" ]]; then
-        if ! rm -rf "$t"; then
+        if ! rmdir "$t" 2>/dev/null; then
           _discard_staged
-          echo "Aborting: ${t} is a directory that could not be removed. Nothing was changed; remove it by hand and retry." >&2
+          echo "Aborting: ${t} is a directory with files in it where a monitoring asset belongs. Nothing was changed; move its contents away and retry." >&2
           exit 1
         fi
       fi
     done
-    # Then replace.
-    for s in ${staged[@]+"${staged[@]}"}; do mv -f "${s}.tmp" "$s"; done
-    for t in ${asset_targets[@]+"${asset_targets[@]}"}; do
-      mv -f "${t}.tmp" "$t"
-      echo "  Updated ${t#"${compose_dir}"/}"
+    # Then replace, keeping each original as <file>.eddi-old until EVERY move
+    # succeeded: a move that fails part-way (a full disk, a locked file) restores
+    # every file already replaced, so a later `eddi start` never runs a mixture of
+    # releases under the old recorded version.
+    replaced=()
+    _roll_back() {
+      local r restore_failed=""
+      echo "" >&2
+      echo "Aborting: ${1} could not be replaced." >&2
+      for r in ${replaced[@]+"${replaced[@]}"}; do
+        if [[ -e "${r}.eddi-old" ]]; then
+          mv -f "${r}.eddi-old" "$r" || restore_failed="${restore_failed} ${r}"
+        else
+          rm -f "$r" || restore_failed="${restore_failed} ${r}"
+        fi
+      done
+      _discard_staged
+      if [[ -n "$restore_failed" ]]; then
+        echo "These files could NOT be restored; each original is kept beside it as <file>.eddi-old:" >&2
+        for r in $restore_failed; do echo "  - ${r}" >&2; done
+        echo "Restore them by hand before running eddi again. No version or ref was recorded." >&2
+      else
+        echo "Nothing was changed: every file already replaced was restored, and no version or ref was recorded." >&2
+      fi
+      exit 1
+    }
+    _replace_or_roll_back() {
+      if [[ -e "$1" ]] && ! mv -f "$1" "${1}.eddi-old"; then
+        _roll_back "$1"
+      fi
+      replaced+=("$1")
+      mv -f "${1}.tmp" "$1" || _roll_back "$1"
+    }
+    for s in ${staged[@]+"${staged[@]}"}; do _replace_or_roll_back "$s"; done
+    for s in ${asset_targets[@]+"${asset_targets[@]}"}; do
+      _replace_or_roll_back "$s"
+      echo "  Updated ${s#"${compose_dir}"/}"
     done
+    for r in ${replaced[@]+"${replaced[@]}"}; do rm -f "${r}.eddi-old"; done
 
     # Record the version and ref the files now in place belong to. Reached only when
     # every compose file and asset was fetched, verified and replaced: a file that

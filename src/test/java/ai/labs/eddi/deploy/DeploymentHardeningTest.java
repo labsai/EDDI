@@ -194,7 +194,7 @@ class DeploymentHardeningTest {
             assertTrue(update.contains("_load_release_checksums"));
             assertTrue(update.contains("_verify_download \"$local_name\" \"$tmp_file\""));
             int verify = update.indexOf("_verify_download");
-            int move = update.indexOf("mv -f \"${s}.tmp\" \"$s\"");
+            int move = update.indexOf("_replace_or_roll_back \"$s\"");
             assertTrue(verify > 0 && move > verify, "nothing is moved into place before every file passed");
             assertFalse(update.contains("mv -f \"$tmp_file\" \"$f\""), "the unverified in-place move is gone");
 
@@ -202,11 +202,11 @@ class DeploymentHardeningTest {
             String assets = between(sh, "Fetching monitoring assets...", "Pulling images...");
             assertTrue(assets.contains("_verify_download \"$asset\" \"$tmp_asset\""));
             int assetCheck = assets.indexOf("_verify_download \"$asset\"");
-            assertTrue(assetCheck > 0 && assetCheck < assets.indexOf("mv -f \"${s}.tmp\" \"$s\""),
+            assertTrue(assetCheck > 0 && assetCheck < assets.indexOf("_replace_or_roll_back \"$s\""),
                     "compose files may only be replaced after the monitoring assets were verified too");
-            assertBefore(assets, "mv -f \"${s}.tmp\" \"$s\"", "_set_kv EDDI_VERSION",
+            assertBefore(assets, "_replace_or_roll_back \"$s\"", "_set_kv EDDI_VERSION",
                     "the recorded tag may only change after the files are in place");
-            assertBefore(assets, "mv -f \"${s}.tmp\" \"$s\"", "_set_kv EDDI_BRANCH \"$EDDI_BRANCH\"",
+            assertBefore(assets, "_replace_or_roll_back \"$s\"", "_set_kv EDDI_BRANCH \"$EDDI_BRANCH\"",
                     "the recorded ref may only change after the files are in place");
             String beforeFiles = sh.substring(sh.indexOf("  update)\n"), sh.indexOf("    # Same checks as a fresh install:"));
             assertFalse(beforeFiles.contains("_set_kv EDDI_VERSION \"$NEW_VERSION\""), "persisted before verification");
@@ -386,8 +386,12 @@ class DeploymentHardeningTest {
 
             String sh = read("install.sh");
             String update = between(sh, "    # Every group passed. FIRST clear what is in the way", "    # Record the version and ref");
-            assertBefore(update, "rm -rf \"$t\"", "mv -f \"${s}.tmp\" \"$s\"",
-                    "a directory at an asset path is removed before the first replacement");
+            assertBefore(update, "rmdir \"$t\"", "_replace_or_roll_back \"$s\"",
+                    "an empty directory at an asset path is removed before the first replacement");
+            assertFalse(update.contains("rm -rf"), "a directory with files in it must never be deleted by the update");
+            String bashGuard = between(sh, "    # An earlier failed rollback leaves an original", "    # Record the version and ref");
+            assertBefore(bashGuard, "if [[ -e \"${t}.eddi-old\" ]]", "rmdir \"$t\"",
+                    "the bash update must refuse leftover backups before it changes anything");
             // The PowerShell twin already removes (empty) directories before its first
             // Move-Item.
             assertTrue(helper.indexOf("Remove-Item -LiteralPath $s[1] -Force") < helper

@@ -201,6 +201,7 @@ class AutoApproveCopilotPolicyTest {
                 "ui/manager/index.html", "ui/chat/chat.html", "ui/manager/.ds-sync/package.json",
                 "docs-site/astro.config.mjs", "docker/cluster/nginx.conf", ".env.example",
                 ".claude/skills/ship-pr/SKILL.md", ".cursor/rules/eddi.mdc", "AGENTS.md", "CLAUDE.md",
+                "ui/manager/AGENTS.md", "ui/workforce/AGENTS.md", "ui/chat/AGENTS.md", "ui/manager/CLAUDE.md",
                 "integrations/claude-plugin/README.md", "docs/monitoring/prometheus.yml");
         List<String> ordinaryPaths = List.of(
                 "src/main/java/ai/labs/eddi/engine/Foo.java",

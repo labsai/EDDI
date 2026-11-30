@@ -136,6 +136,149 @@ class InstallerReleaseRefTest {
     }
 
     @Test
+    @DisplayName("eddi update restores every file it already replaced when a later move fails")
+    void cliUpdateRollsBackAPartialReplacement() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.b.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Prepare second = eddiDir -> Files.writeString(eddiDir.resolve("docker-compose.b.yml"), "b: original\n",
+                StandardCharsets.UTF_8);
+
+        Run failed = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_MV_FAIL", "docker-compose.b.yml"), false,
+                second);
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+        assertNotEquals(0, failed.exit(), failed.toString());
+        assertTrue(failed.output().contains("every file already replaced was restored"), failed.toString());
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "the compose file replaced before the failed move must be put back: " + failed);
+        assertEquals("b: original\n", Files.readString(eddiDir.resolve("docker-compose.b.yml"), StandardCharsets.UTF_8),
+                failed.toString());
+        try (var listing = Files.list(eddiDir)) {
+            List<String> leftovers = listing.map(p -> p.getFileName().toString())
+                    .filter(n -> n.endsWith(".eddi-old") || n.endsWith(".tmp")).toList();
+            assertEquals(List.of(), leftovers, "a clean rollback leaves no backup or staged file: " + failed);
+        }
+        assertFalse(failed.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + failed);
+
+        Run replaced = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, second);
+        assertEquals(0, replaced.exit(), replaced.toString());
+        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.b.yml"), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(eddiDir.resolve("docker-compose.yml.eddi-old")), "backups are removed once all moves succeeded");
+        assertTrue(replaced.config().contains("EDDI_BRANCH=" + STUB_TAG), replaced.toString());
+    }
+
+    @Test
+    @DisplayName("eddi update replaces an empty directory at an asset path but never one with files in it")
+    void cliUpdateRemovesOnlyAnEmptyAssetDirectory() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.monitoring.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Map<String, String> monitoring = Map.of("STUB_HTTP_CODE", "200", "STUB_MONITORING_COMPOSE",
+                "volumes: [./docs/monitoring/board.json:/etc/board.json]");
+        Prepare savedFile = eddiDir -> {
+            Files.writeString(eddiDir.resolve("docker-compose.monitoring.yml"), "services: {}\n", StandardCharsets.UTF_8);
+            Path board = Files.createDirectories(eddiDir.resolve("docs/monitoring/board.json"));
+            Files.writeString(board.resolve("saved.txt"), "keep me\n", StandardCharsets.UTF_8);
+        };
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), monitoring, false, savedFile);
+        assertNotEquals(0, refused.exit(), refused.toString());
+        assertTrue(refused.output().contains("is a directory with files in it"), refused.toString());
+        assertEquals("keep me\n",
+                Files.readString(eddiDir.resolve("docs/monitoring/board.json/saved.txt"), StandardCharsets.UTF_8),
+                "a file inside the directory must survive: " + refused);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "nothing may be replaced: " + refused);
+
+        Run replaced = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), monitoring, false, eddiHome -> {
+            Files.writeString(eddiHome.resolve("docker-compose.monitoring.yml"), "services: {}\n", StandardCharsets.UTF_8);
+            Files.createDirectories(eddiHome.resolve("docs/monitoring/board.json"));
+        });
+        assertEquals(0, replaced.exit(), replaced.toString());
+        assertTrue(Files.isRegularFile(eddiDir.resolve("docs/monitoring/board.json")),
+                "the empty directory Docker left must be replaced by the file: " + replaced);
+    }
+
+    /**
+     * A file whose hash cannot be computed (sha256sum failing on it after the
+     * startup probe passed) is refused like a mismatch, by the fresh install and by
+     * the {@code eddi update} wrapper, instead of being installed unchecked.
+     */
+    @Test
+    @DisplayName("both installers refuse a listed file whose checksum cannot be computed")
+    void shellRefusesAFileItCannotHash() throws Exception {
+        Path bash = locateBash();
+        assumeTrue(bash != null, "no non-WSL bash available; CI's ubuntu-latest runner has one");
+        Path dir = sandbox("unhashable");
+        Files.writeString(dir.resolve("sums"), "0".repeat(64) + "  docker-compose.yml\n", StandardCharsets.US_ASCII);
+        Files.writeString(dir.resolve("file"), "x\n", StandardCharsets.US_ASCII);
+        Files.writeString(dir.resolve("driver.sh"), """
+                set -u
+                warn() { echo "WARN: $*"; }
+                fail() { echo "FAIL: $*"; exit 1; }
+                EDDI_BRANCH=9.8.7
+                eval "$(sed -n -e '/^verify_download() {$/,/^}$/p' -e '/^_verify_download() {$/,/^}$/p' "$INSTALL_SH")"
+                sha256_of() { return 1; }
+                _sha256_of() { return 1; }
+                RELEASE_CHECKSUMS=sums
+                if _verify_download docker-compose.yml file; then echo WRAPPER_ACCEPTED; else echo WRAPPER_REFUSED; fi
+                verify_download docker-compose.yml file
+                echo FRESH_ACCEPTED
+                """, StandardCharsets.US_ASCII);
+        Run run = execute(bash, "cd \"" + slashed(dir) + "\" && INSTALL_SH=\"" + slashed(INSTALL_SH.toAbsolutePath())
+                + "\" bash driver.sh", dir, null);
+        assertTrue(run.output().contains("WRAPPER_REFUSED") && !run.output().contains("WRAPPER_ACCEPTED"),
+                "eddi update must refuse a file it cannot hash: " + run.output());
+        assertNotEquals(0, run.exit(), run.output());
+        assertTrue(run.output().contains("FAIL: Cannot compute the checksum of docker-compose.yml")
+                && !run.output().contains("FRESH_ACCEPTED"), "the fresh install must refuse it too: " + run.output());
+    }
+
+    /**
+     * Save-VerifiedDownload moves the verified file onto its target. Where Docker
+     * left a DIRECTORY (a bind-mount source that was missing), Move-Item would put
+     * the file INTO it and report success; an empty one is replaced, one with files
+     * is refused and left as it is.
+     */
+    @Test
+    @DisplayName("install.ps1 replaces an empty directory at a download target but never one with files in it")
+    void powerShellReplacesOnlyAnEmptyDirectory() throws Exception {
+        Path pwsh = locateOnPath(WINDOWS ? "pwsh.exe" : "pwsh");
+        assumeTrue(pwsh != null, "pwsh is not on PATH; CI's ubuntu-latest runner has it");
+        String ps1 = Files.readString(INSTALL_PS1, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        int start = ps1.indexOf("function Save-VerifiedDownload {");
+        assertTrue(start >= 0, "install.ps1 no longer defines Save-VerifiedDownload");
+        String function = ps1.substring(start, ps1.indexOf("\n}\n", start) + 3);
+        Path dir = sandbox("save-verified-download");
+        Files.writeString(dir.resolve("driver.ps1"),
+                """
+                        $ErrorActionPreference = 'Stop'
+                        function Invoke-WebRequest { [CmdletBinding()] param($Uri, $OutFile, [switch]$UseBasicParsing) Set-Content -LiteralPath $OutFile -Value 'new' }
+                        function Confirm-DownloadChecksum { param($RelativePath, $Path) }
+                        function Write-Fail($msg) { throw $msg }
+                        """
+                        + function + """
+                                $full = Join-Path $PSScriptRoot 'full'
+                                New-Item -ItemType Directory -Path $full | Out-Null
+                                Set-Content -LiteralPath (Join-Path $full 'saved.txt') -Value 'keep'
+                                try { Save-VerifiedDownload -Uri 'https://x' -RelativePath 'docs/monitoring/a.json' -Target $full; 'FULL_ACCEPTED' }
+                                catch { "FULL_REFUSED: $_" }
+                                $empty = Join-Path $PSScriptRoot 'empty'
+                                New-Item -ItemType Directory -Path $empty | Out-Null
+                                Save-VerifiedDownload -Uri 'https://x' -RelativePath 'docs/monitoring/b.json' -Target $empty
+                                if (Test-Path -LiteralPath $empty -PathType Leaf) { 'EMPTY_REPLACED' }
+                                """,
+                StandardCharsets.UTF_8);
+        ProcessBuilder builder = new ProcessBuilder(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File",
+                dir.resolve("driver.ps1").toString());
+        builder.redirectErrorStream(true);
+        Run run = finish(builder.start(), null);
+        assertTrue(run.output().contains("FULL_REFUSED") && run.output().contains("is a directory with files in it"), run.toString());
+        assertEquals("keep", Files.readString(dir.resolve("full").resolve("saved.txt"), StandardCharsets.UTF_8).strip(),
+                "the files in the directory must be left as they were: " + run);
+        assertFalse(Files.exists(dir.resolve("full").resolve("a.json")) || Files.exists(dir.resolve("full").resolve("full.download")),
+                "nothing may be moved into the directory: " + run);
+        assertTrue(run.output().contains("EMPTY_REPLACED") && Files.isRegularFile(dir.resolve("empty")), run.toString());
+    }
+
+    @Test
     @DisplayName("eddi.cmd validates the ref without letting cmd.exe parse it")
     void cmdWrapperRefCheck() throws Exception {
         assumeTrue(WINDOWS, "eddi.cmd is a Windows batch file");
@@ -228,12 +371,51 @@ class InstallerReleaseRefTest {
 
     private Run cliUpdate(String config, String env, List<String> args, Map<String, String> procEnv, boolean apiFails)
             throws Exception {
+        return cliUpdate(config, env, args, procEnv, apiFails, eddiDir -> {
+        });
+    }
+
+    /**
+     * Lays out extra files in the sandboxed EDDI_DIR before {@code eddi update}
+     * runs.
+     */
+    @FunctionalInterface
+    private interface Prepare {
+        void accept(Path eddiDir) throws IOException;
+    }
+
+    private Run cliUpdate(String config, String env, List<String> args, Map<String, String> procEnv, boolean apiFails,
+                          Prepare prepare)
+            throws Exception {
         Path bash = locateBash();
         assumeTrue(bash != null, "no non-WSL bash available; CI's ubuntu-latest runner has one");
         Path dir = sandbox("eddi-cli");
         writeCurlStub(dir);
         Files.writeString(dir.resolve("stub").resolve("docker"), "#!/usr/bin/env bash\nexit 0\n", StandardCharsets.US_ASCII);
         dir.resolve("stub").resolve("docker").toFile().setExecutable(true, false);
+        // The stub curl writes "stub" as SHA256SUMS.sigstore.json, which a real cosign
+        // on
+        // the host PATH would reject, failing the update before any ref is checked. A
+        // cosign the fixture controls shadows it, so the result never depends on what
+        // the developer has installed.
+        Files.writeString(dir.resolve("stub").resolve("cosign"), "#!/usr/bin/env bash\nexit 0\n", StandardCharsets.US_ASCII);
+        dir.resolve("stub").resolve("cosign").toFile().setExecutable(true, false);
+        // An mv that fails ONCE when its destination ends with STUB_MV_FAIL (a full
+        // disk or
+        // a locked file part-way through the replacement), and is the real mv
+        // otherwise.
+        Files.writeString(dir.resolve("stub").resolve("mv"), """
+                #!/usr/bin/env bash
+                for last; do :; done
+                marker="$(dirname "$0")/mv.failed"
+                if [[ -n "${STUB_MV_FAIL:-}" && "$last" == *"$STUB_MV_FAIL" && ! -e "$marker" ]]; then
+                  : > "$marker"
+                  echo "mv: cannot move to '$last': Permission denied" >&2
+                  exit 1
+                fi
+                command -p mv "$@"
+                """, StandardCharsets.US_ASCII);
+        dir.resolve("stub").resolve("mv").toFile().setExecutable(true, false);
 
         String installer = Files.readString(INSTALL_SH, StandardCharsets.UTF_8);
         String open = "<< 'EDDI_CLI'\n";
@@ -245,6 +427,7 @@ class InstallerReleaseRefTest {
         Files.writeString(eddiDir.resolve("docker-compose.yml"), "services: {}\n", StandardCharsets.UTF_8);
         Files.writeString(eddiDir.resolve(".eddi-config"), config.formatted(slashed(eddiDir)), StandardCharsets.UTF_8);
         Files.writeString(eddiDir.resolve(".env"), env, StandardCharsets.UTF_8);
+        prepare.accept(eddiDir);
 
         List<String> exports = new ArrayList<>();
         procEnv.forEach((k, v) -> exports.add(k + "='" + v + "'"));
@@ -324,7 +507,7 @@ class InstallerReleaseRefTest {
         String saveVerified = ps.substring(ps.indexOf("function Save-VerifiedDownload {"),
                 ps.indexOf("\n}\n", ps.indexOf("function Save-VerifiedDownload {")));
         assertTrue(Pattern.compile("Invoke-WebRequest -Uri \\$Uri -OutFile \\$temporary [^\\n]*\\n\\s+"
-                + "Confirm-DownloadChecksum -RelativePath \\$RelativePath -Path \\$temporary\\n\\s+"
+                + "Confirm-DownloadChecksum -RelativePath \\$RelativePath -Path \\$temporary\\n[\\s\\S]*?"
                 + "Move-Item -Path \\$temporary -Destination \\$Target").matcher(saveVerified).find(),
                 "Save-VerifiedDownload must download to the temporary path, verify that path, then move it to the target");
 
@@ -483,11 +666,12 @@ class InstallerReleaseRefTest {
         Path curl = stub.resolve("curl");
         Files.writeString(curl, """
                 #!/usr/bin/env bash
-                out=""; url=""
+                out=""; url=""; w=""
                 while [[ $# -gt 0 ]]; do
                   case "$1" in
                     -o) out="$2"; shift ;;
-                    -H|--max-time|-w) shift ;;
+                    -w) w=1; shift ;;
+                    -H|--max-time) shift ;;
                     http*) url="$1" ;;
                   esac
                   shift
@@ -500,8 +684,11 @@ class InstallerReleaseRefTest {
                   *api.github.com*)
                     if [[ "$STUB_API_FAIL" == "1" ]]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
                     printf '{\\n  "url": "https://api.github.com/x",\\n  "tag_name": "%s",\\n  "prerelease": false\\n}\\n' "%s" ;;
+                  *docker-compose.monitoring.yml)
+                    if [[ -n "$out" ]]; then printf '%%s\\n' "${STUB_MONITORING_COMPOSE:-stub}" > "$out"; fi ;;
                   *) if [[ -n "$out" ]]; then echo stub > "$out"; fi ;;
                 esac
+                if [[ -n "$w" && -n "${STUB_HTTP_CODE:-}" ]]; then printf '%%s' "$STUB_HTTP_CODE"; fi
                 exit 0
                 """.formatted("%s", STUB_TAG), StandardCharsets.US_ASCII);
         curl.toFile().setExecutable(true, false);

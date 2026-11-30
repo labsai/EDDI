@@ -204,9 +204,10 @@ jobs:
               // design-system sync package.
               'ui/*/src/lib/operator/**', 'ui/*/*.html', 'ui/manager/.ds-sync/package.json',
               // Docs build, container and compose helpers, the env reference, and the
-              // instructions AI assistants are loaded with.
+              // instructions AI assistants are loaded with (root and nested, e.g.
+              // ui/manager/AGENTS.md).
               'docs-site/**', 'docker/**', '.env.example',
-              '.claude/**', '.cursor/**', 'AGENTS.md', 'CLAUDE.md',
+              '.claude/**', '.cursor/**', '**/AGENTS.md', '**/CLAUDE.md',
               'integrations/claude-plugin/**', 'docs/monitoring/**',
             ];
             function globToRegExp(glob) {

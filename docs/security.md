@@ -1238,8 +1238,14 @@ job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` ca
 with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
 functions and the Windows `eddi.cmd` hands the download to the generated `eddi-fetch.ps1`,
 which embeds the installer's functions. Every compose file and monitoring asset is fetched
-and checked before any is moved into place, a mismatch or an unverifiable list stops the
-update with nothing changed, and an install pinned to a release (a version tag, or
+and checked before any is moved into place, with one exception: on a `--local` install, a
+ref that does not carry `docker-compose.local.yml` keeps the checkout's own copy (it is the
+checkout's overlay, not a file that must match the image), so that one file need not come
+from the selected ref. A checksum mismatch, a file whose hash cannot be computed, or, when
+`cosign` is installed, a list whose signature does not verify stops the update with nothing
+changed (without `cosign` the unsigned list is used, as described below). If a move fails
+part-way, every file already replaced is restored before the update stops. An install
+pinned to a release (a version tag, or
 `latest` resolved to one) **refuses** to fall back to `main` when the lookup of the newest
 release fails — retry, name a version, or choose `main` on purpose by setting
 `EDDI_BRANCH` to `main` for that one run: `EDDI_BRANCH=main eddi update` (bash),
