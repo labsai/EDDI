@@ -282,6 +282,33 @@ describe("send — streaming", () => {
     expect(seen).toContain("Task one. fixed");
   });
 
+  it("raises the thinking indicator only when the retraction empties the reply", async () => {
+    const thinking: Array<[string, boolean]> = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "Task one. "),
+          ev("token", "draft"),
+          ev("stream_retracted", { reason: "retry", taskId: "second", chars: 5 }),
+          ev("token", "x"),
+          ev("stream_retracted", { reason: "retry", taskId: "second", chars: 99 }),
+          done({ conversationState: "READY", conversationOutputs: [output("Task one. x")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => {
+      const s = c.getSnapshot();
+      thinking.push([s.messages.slice(-1)[0]?.content ?? "", s.isThinking]);
+    });
+    await c.send("hi");
+    // partly removed: the earlier task's text is still there, so not "thinking"
+    expect(thinking).toContainEqual(["Task one. ", false]);
+    expect(thinking).not.toContainEqual(["Task one. ", true]);
+    // emptied: thinking again
+    expect(thinking).toContainEqual(["", true]);
+  });
+
   it("a retraction without chars (an older server) clears the whole reply", async () => {
     const seen: string[] = [];
     const transport = fakeTransport({

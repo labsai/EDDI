@@ -26,7 +26,8 @@ package ai.labs.eddi.modules.llm.impl;
  * {@code passLeadingProse}, prose is returned as it is (a tool round's interim
  * commentary, which streams today) until a <code>{</code> or a fence starts the
  * JSON. Braces in such commentary that hold no quoted key are shown once they
- * close; an object with keys is never shown raw.
+ * close; an object with keys is never shown raw, and the whitespace after it
+ * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}).
  * <p>
  * Pure and single-threaded: one instance per model call, guarded by its caller.
  * It never throws on malformed input; it simply finds nothing. The complete
@@ -93,6 +94,12 @@ final class StreamTextFieldExtractor {
      * that turn out not to be JSON can be shown after all. Null when not kept.
      */
     private StringBuilder rootRaw;
+    /**
+     * Pass mode, after an object closed without the field: whitespace is held until
+     * prose follows.
+     */
+    private boolean holdingWhitespace;
+    private final StringBuilder heldWhitespace = new StringBuilder();
     /** Whether the object being read has a quoted key: then it is JSON. */
     private boolean rootHasKey;
     /** Longest brace text kept for re-showing as prose. */
@@ -184,6 +191,20 @@ final class StreamTextFieldExtractor {
     }
 
     private void prose(char c, StringBuilder out) {
+        if (holdingWhitespace) {
+            // After an object that closed without the field: the line break or blanks
+            // that follow a JSON object are shown only in front of more prose, never on
+            // their own and never before a fence or the next object.
+            if (Character.isWhitespace(c)) {
+                heldWhitespace.append(c);
+                return;
+            }
+            holdingWhitespace = false;
+            if (c != '`' && c != '{') {
+                out.append(heldWhitespace);
+            }
+            heldWhitespace.setLength(0);
+        }
         if (c == '`') {
             heldTicks++;
             if (heldTicks == 3) {
@@ -230,6 +251,7 @@ final class StreamTextFieldExtractor {
                 out.append(rootRaw);
             }
             state = State.PROSE;
+            holdingWhitespace = true;
         } else {
             state = State.BEFORE_ROOT;
         }

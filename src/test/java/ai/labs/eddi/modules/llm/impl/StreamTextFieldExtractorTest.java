@@ -256,4 +256,18 @@ class StreamTextFieldExtractorTest {
             assertEquals("ab", feedAll(extractor, List.of("{\"answer\": \"a\\ud83d", "b\"}")));
         }
     }
+
+    @Nested
+    @DisplayName("review round 2")
+    class ReviewRound2 {
+
+        @Test
+        @DisplayName("pass mode: whitespace after an object without the field is shown only in front of prose")
+        void whitespaceAfterClosedObject() {
+            assertEquals("", feedAll(new StreamTextFieldExtractor("answer", true), List.of("{\"x\":1}", "\n")));
+            assertEquals("", feedAll(new StreamTextFieldExtractor("answer", true), List.of("{\"x\":1}\n```")));
+            assertEquals("\nok", feedAll(new StreamTextFieldExtractor("answer", true), List.of("{\"x\":1}\n", "ok")));
+            assertEquals("hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("{\"x\":1}\n \n{\"answer\":\"hi\"}")));
+        }
+    }
 }

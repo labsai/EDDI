@@ -271,7 +271,7 @@ export function isConversationAction(action: { type: string }): action is Conver
  * Falls back to a trailing agent message so a finished bubble is still
  * reconcilable.
  */
-function streamingIndex(messages: ConversationMessage[]): number {
+export function streamingIndex(messages: ConversationMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m && m.role === "agent" && m.isStreaming) return i;

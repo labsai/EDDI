@@ -44,6 +44,7 @@ import { skippedTurnMessage, startFailureMessage } from "./notices";
 import {
   conversationReducer,
   initialConversationState,
+  streamingIndex,
   type AgentConversationState,
   type ConversationAction,
   type ConversationMessage,
@@ -794,9 +795,14 @@ export class AgentConversation {
       // counts as token-less again, so `done` rebuilds it if no token follows.
       case "stream_retracted": {
         dispatch({ type: "CLEAR_LAST_AGENT_TEXT", chars: parseRetractedChars(event.data) });
-        const bubble = this.state.messages.find((m) => m.role === "agent" && m.isStreaming);
-        if (!bubble || bubble.content === "") turn.tokenCount = 0;
-        dispatch({ type: "SET_THINKING", value: true });
+        // The bubble the reducer trimmed. Still holding an earlier task's text, the
+        // reply is not waiting: only an emptied one is token-less and "thinking".
+        const messages = this.state.messages;
+        const idx = streamingIndex(messages);
+        if (idx === -1 || messages[idx]?.content === "") {
+          turn.tokenCount = 0;
+          dispatch({ type: "SET_THINKING", value: true });
+        }
         return false;
       }
 
