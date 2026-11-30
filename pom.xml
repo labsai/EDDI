@@ -25,8 +25,8 @@
              langchain4j-community.version were byte-identical duplicates of
              langchain4j.version and langchain4j-beta.version), which made a
              half-finished bump the likely outcome of any upgrade. -->
-        <langchain4j.version>1.23.0</langchain4j.version>
-        <langchain4j-beta.version>1.23.0-beta33</langchain4j-beta.version>
+        <langchain4j.version>1.24.0</langchain4j.version>
+        <langchain4j-beta.version>1.24.0-beta34</langchain4j-beta.version>
         <jandex-maven-plugin.version>3.6.1</jandex-maven-plugin.version>
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
@@ -615,7 +615,7 @@
         <dependency>
             <groupId>io.nats</groupId>
             <artifactId>jnats</artifactId>
-            <version>2.26.4</version>
+            <version>2.27.0</version>
         </dependency>
         <!-- PostgreSQL JDBC driver + Agroal connection pool (Phase 6.31) -->
         <dependency>
@@ -636,7 +636,7 @@
         <dependency>
             <groupId>io.swagger.parser.v3</groupId>
             <artifactId>swagger-parser</artifactId>
-            <version>2.1.48</version>
+            <version>2.1.49</version>
         </dependency>
 
     </dependencies>
