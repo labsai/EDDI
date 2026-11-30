@@ -460,8 +460,19 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
         if (maxWeight <= 0) {
             return builder.maximumSize(maxSize);
         }
-        int minWeight = (int) Math.min(Integer.MAX_VALUE, Math.max(1, maxWeight / Math.max(1, maxSize)));
+        int minWeight = minimumWeight(maxWeight, maxSize);
         return builder.maximumWeight(maxWeight).<Object, Object>weigher((key, value) -> weightOf(key, value, minWeight));
+    }
+
+    /**
+     * The least one entry of a weighed cache is charged:
+     * {@code maxWeight / maxSize} rounded UP. Rounded down, {@code maxSize + 1}
+     * entries at the floor still fit the weight bound (64 MiB over 10,000 is
+     * 6,710.8; 10,001 entries at 6,710 are 67,106,710 characters), so the entry
+     * count was no longer bounded by {@code maxSize}.
+     */
+    static int minimumWeight(long maxWeight, long maxSize) {
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1, Math.ceilDiv(maxWeight, Math.max(1, maxSize))));
     }
 
     /** What one entry of a weighed cache is charged. */

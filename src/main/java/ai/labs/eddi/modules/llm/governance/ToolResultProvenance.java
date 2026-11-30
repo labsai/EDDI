@@ -104,8 +104,12 @@ public final class ToolResultProvenance {
      * Rewrites every delimiter-shaped fragment in a body so it can no longer match
      * the real delimiters: the opening bracket becomes {@code [quoted: }. The text
      * stays readable to the model; it just cannot close (or open) an envelope.
+     * <p>
+     * Idempotent: rewritten text no longer matches. {@code ToolLoopRunner} applies
+     * it before truncating, so the growth counts against the configured ceiling,
+     * and {@link #mark} applying it again changes nothing.
      */
-    static String neutralizeDelimiters(String body) {
+    public static String neutralizeDelimiters(String body) {
         return DELIMITER_IN_BODY.matcher(body).replaceAll("[quoted: ");
     }
 

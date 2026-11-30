@@ -965,6 +965,33 @@ public class RemoteApiResourceSource implements IResourceSource {
         return names;
     }
 
+    /**
+     * The UTF-8 encoded length of {@code text}, counted without encoding it: a body
+     * can be megabytes, and a copy of it per response only to measure it is waste.
+     * A lone surrogate is counted as three bytes, an upper bound.
+     */
+    static long utf8Length(String text) {
+        if (text == null) {
+            return 0;
+        }
+        long bytes = 0;
+        int length = text.length();
+        for (int i = 0; i < length; i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < length && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        }
+        return bytes;
+    }
+
     /** e.g. {@code /llmstore/llms/} → {@code /llmstore/llms/descriptors}. */
     private static String descriptorsPathOf(String storePath) {
         String path = storePath.endsWith("/") ? storePath.substring(0, storePath.length() - 1) : storePath;
@@ -1001,8 +1028,10 @@ public class RemoteApiResourceSource implements IResourceSource {
             // the callers skip a failed document and go on to the next one, so a
             // source answering every reference with a large error page would
             // otherwise never reach the budget.
+            // Bytes as they came over the wire, not decoded characters: a body of
+            // non-ASCII text is up to three times its length in UTF-8.
             String body = response.body();
-            responseBytesRead += body == null ? 0 : body.length();
+            responseBytesRead += utf8Length(body);
             if (response.status() != 200) {
                 if (responseBytesRead > maxTotalResponseBytes) {
                     throw totalBudgetExceeded();

@@ -185,6 +185,26 @@ class SourceRepeatedReferencesTest {
         }
 
         @Test
+        @DisplayName("the total response budget counts UTF-8 bytes, not characters: non-ASCII documents reach it sooner")
+        void totalResponseBudgetCountsBytes() {
+            int distinct = 3;
+            bodyByPath.put("/agentstore/agents/" + AGENT_ID, workflowRefs(1));
+            bodyByPath.put("/workflowstore/workflows/" + WORKFLOW_ID, IntStream.range(0, distinct)
+                    .mapToObj(i -> "{\"type\":\"eddi://ai.labs.llm\",\"config\":{\"uri\":\"eddi://ai.labs.llm/llmstore/llms/"
+                            + String.format("%024x", i) + "?version=1\"}}")
+                    .collect(Collectors.joining(",", "{\"workflowSteps\":[", "]}")));
+            // About 1,000 characters each, so all of them together stay well under the
+            // budget counted in characters; '€' is three bytes in UTF-8, so in bytes
+            // the three documents alone pass it.
+            bodyByPath.put("/llmstore/llms/", "{\"tasks\":[],\"description\":\"" + "€".repeat(1_000) + "\"}");
+
+            var source = source().withMaxTotalResponseBytes(7_000);
+            var failure = assertThrows(RemoteApiResourceSource.RemoteReadException.class, source::readWorkflows);
+
+            assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_TOTAL_RESPONSE_BYTES_PROPERTY), failure.getMessage());
+        }
+
+        @Test
         @DisplayName("error bodies count against the total response budget too: a source failing every reference still runs out")
         void errorBodiesCountAgainstTheBudget() {
             int distinct = 50;
@@ -205,6 +225,16 @@ class SourceRepeatedReferencesTest {
             int sent = requestsByPath.values().stream().mapToInt(Integer::intValue).sum();
             assertTrue(sent < distinct, "the sync stopped reading at the budget, after " + sent + " requests");
         }
+    }
+
+    @Test
+    @DisplayName("the byte count of a body is its UTF-8 encoded length")
+    void utf8LengthMatchesTheEncoding() {
+        for (String text : List.of("", "plain ascii", "é and ü", "€ sign", "emoji 😀 pair", "x".repeat(1_000) + "€")) {
+            assertEquals(text.getBytes(StandardCharsets.UTF_8).length, RemoteApiResourceSource.utf8Length(text), text);
+        }
+        assertEquals(0, RemoteApiResourceSource.utf8Length(null));
+        assertEquals(3, RemoteApiResourceSource.utf8Length(String.valueOf((char) 0xD800)), "a lone surrogate is counted at its upper bound");
     }
 
     @Test

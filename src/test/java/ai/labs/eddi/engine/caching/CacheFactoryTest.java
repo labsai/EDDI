@@ -546,10 +546,37 @@ class CacheFactoryTest {
         @Test
         @DisplayName("small results are charged a floor, so the entry count stays bounded as before")
         void smallResultsKeepTheEntryBound() {
-            int floor = (int) (CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS / 10_000);
+            long maxSize = CacheFactory.maximumSizeFor("tool-results", null);
+            int floor = CacheFactory.minimumWeight(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS, maxSize);
+            assertTrue(CacheFactory.DEFAULT_TOOL_RESULTS_MAX_CHARS / floor <= maxSize,
+                    "at most " + maxSize + " entries charged the floor fit the weight bound, floor " + floor);
             assertEquals(floor, CacheFactory.weightOf("k", new Result("4"), floor));
             assertEquals(floor + 1, CacheFactory.weightOf("k", new Result("x".repeat(floor)), floor));
             assertEquals(floor, CacheFactory.weightOf("k", "not weighed", floor));
+        }
+
+        @Test
+        @DisplayName("filled with small results, the weighed cache holds no more entries than its count bound")
+        void smallResultsNeverExceedTheCount() {
+            long maxSize = CacheFactory.maximumSizeFor("tool-results", null);
+            ICache<String, Result> cache = factory.getCache("tool-results");
+
+            for (int i = 0; i < maxSize + 500; i++) {
+                cache.put("k" + i, new Result("4"));
+            }
+            ((CacheImpl<?, ?>) cache).backingCache().cleanUp();
+
+            int kept = cache.sizeExact();
+            assertTrue(kept <= maxSize, "kept " + kept + " small results under a count bound of " + maxSize);
+        }
+
+        @Test
+        @DisplayName("the floor is the weight over the count rounded up, and never below one")
+        void minimumWeightRoundsUp() {
+            assertEquals(6_711, CacheFactory.minimumWeight(67_108_864, 10_000));
+            assertEquals(10, CacheFactory.minimumWeight(100, 10));
+            assertEquals(1, CacheFactory.minimumWeight(5, 10));
+            assertEquals(5, CacheFactory.minimumWeight(5, 0), "a count bound of zero is taken as one");
         }
 
         @Test

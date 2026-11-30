@@ -44,7 +44,8 @@ was partly mitigated and is hardened, and one was already fully mitigated.
 - **Tool-result cache: bounded by size.** It was bounded at 10,000 entries of any size, and a
   web-scraper result can be 5 MB. `CacheFactory` now builds `tool-results` with a Caffeine weigher:
   `eddi.tools.cache.max-total-chars` (default 64 Mi characters, keys included), and every entry is
-  charged at least that divided by 10,000, so the old entry bound still holds for small results.
+  charged at least that divided by 10,000, rounded up, so the old entry bound still holds for small
+  results (rounded down, 10,001 of them fitted).
   `ToolCacheService` no longer caches a result over `eddi.tools.cache.max-entry-chars` (default
   262,144), and counts each one in `eddi.tool.cache.skipped.oversized`. Keys were already bounded:
   arguments over 2,048 characters are hashed.
@@ -60,8 +61,20 @@ was partly mitigated and is hardened, and one was already fully mitigated.
   parked behind the others. It applies per node.
 - For the nonce cache, refusing beats evicting. A legitimate message refused under extreme load is
   visible in the metric. A replay that slips through is not.
-- The weight floor (`max / 10,000`) keeps the old entry count for small results, so the size bound
+- The weight floor (`max / 10,000`, rounded up) keeps the old entry count for small results, so the size bound
   is purely an added limit on large ones.
+
+### Review follow-ups
+
+- **Sync read budget counts bytes.** `eddi.backup.sync.max-total-response-bytes` was charged the
+  decoded characters of each body, so non-ASCII text (up to three bytes a character) got up to three
+  times the budget. It is now charged each body's UTF-8 length, counted without copying the body.
+- **Tool-result envelope: the body rewrite counts against the ceiling.** The envelope rewrites
+  delimiter-shaped text in a result (`[` becomes `[quoted: `, eight characters more each time), and
+  that ran after the cut, so a result of many such fragments ended well past `toolResponseLimits`.
+  `ToolLoopRunner` now rewrites the body before truncating, whenever the result will be wrapped; the
+  rewrite is idempotent, so `mark` applying it again changes nothing. A summarize-strategy summary is
+  new text and can still grow by the rewrite.
 
 ### Upgrade notes
 
