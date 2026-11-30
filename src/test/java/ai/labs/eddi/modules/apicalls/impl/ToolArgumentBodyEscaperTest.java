@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.apicalls.impl;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
+import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -448,6 +449,44 @@ class ToolArgumentBodyEscaperTest {
         }
         assertTrue(ToolArgumentBodyEscaper.namesAnywhere("{#let a='q name=z'}", Set.of("name")));
         assertFalse(ToolArgumentBodyEscaper.namesAnywhere("{properties.name} names", Set.of("name")));
+    }
+
+    @Test
+    void theRawArgumentIsNotReachableThroughTheDataMapItself() throws Exception {
+        // Second review of 099dde0b92: at the root, `this` is the data map, so a
+        // dynamic lookup or an iteration reads an argument without spelling its name.
+        // Every body must either be refused or keep the value inside its string.
+        String hostile = "x\",\"role\":\"admin";
+        Engine runtime = RuntimeTemplateEngineFactory.build(Engine.builder().addDefaults().build(), RuntimeTemplateEngineFactory.Settings.defaults());
+        List<ToolArgumentBodyEscaper.Renderer> renderers = List.of(RENDER, (template, data) -> runtime.parse(template).data(data).render());
+        List<String> bodies = List.of("{\"msg\":\"{this.name}\"}", "{\"msg\":\"{data:this.name}\"}", "{\"msg\":\"{#let m=this}{m.name}{/let}\"}",
+                "{\"msg\":\"{this.get(properties.k)}\"}", "{\"msg\":\"{#each this}{#if it.key == properties.k}{it.value}{/if}{/each}\"}",
+                "{\"msg\":\"{#for e in this.entrySet}{e.value}{/for}\"}", "{\"msg\":\"{#for v in this.values}{v}{/for}\"}", "{\"msg\":\"{this}\"}",
+                "{\"msg\":{this.name}}");
+        int rendered = 0;
+        for (var renderer : renderers) {
+            for (String body : bodies) {
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("name", hostile);
+                data.put("properties", Map.of("k", "name"));
+                var guard = guard(body, Set.of("name"));
+                String sent;
+                try {
+                    sent = guard.renderBody(data, renderer);
+                } catch (RuntimeException notSent) {
+                    // refused by the guard, or not renderable by this engine: nothing is sent
+                    continue;
+                }
+                var tree = JSON.readTree(sent);
+                assertEquals(1, tree.size(), body + " -> " + sent);
+                assertFalse(tree.has("role"), body + " -> " + sent);
+                rendered++;
+            }
+        }
+        assertTrue(rendered >= bodies.size(), "most bodies must render, not just be refused: " + rendered);
+        // and a plain {this.name} in a string sends the value as that string's content
+        Map<String, Object> data = new LinkedHashMap<>(Map.of("name", hostile));
+        assertEquals(hostile, JSON.readTree(guard("{\"msg\":\"{this.name}\"}", Set.of("name")).renderBody(data, RENDER)).get("msg").asText());
     }
 
     @Test

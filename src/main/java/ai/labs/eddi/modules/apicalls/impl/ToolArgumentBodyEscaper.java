@@ -84,10 +84,12 @@ import java.util.regex.Pattern;
  * </ol>
  * The cost per guarded call is one extra render of the body and two JSON parses
  * plus a tree walk — paid only when the body is JSON, escaping is on and the
- * template mentions an argument at all; every other render (the rule path, a
- * body that does not mention an argument, a non-JSON body, an opted-out call)
- * is the configured template rendered against the raw data, byte for byte as
- * before.
+ * template mentions an argument (or {@code this}, the data map itself) at all.
+ * A guarded body that mentions none is rendered once against the escaped twins,
+ * so the raw argument is never reachable from it; it reads no argument, so its
+ * output is the same. Every other render (the rule path, a non-JSON body, an
+ * opted-out call) is the configured template rendered against the raw data,
+ * byte for byte as before.
  * <p>
  * {@code {json:...}} expressions read the raw argument (they are the author's
  * own escaping), and an argument they read that could form a reference there is
@@ -435,7 +437,17 @@ public final class ToolArgumentBodyEscaper {
             }
             Analysis analysis = analysis();
             if (!analysis.mentions()) {
-                return renderer.render(body, data);
+                // The raw argument is never reachable from the template, whatever the
+                // analysis concluded: a body that does not read an argument renders
+                // the same against the escaped twins, and one that reads it in a way
+                // the analysis missed reads the escaped value.
+                Map<String, Object> escaped = new LinkedHashMap<>(data);
+                for (String name : names) {
+                    if (data.containsKey(name)) {
+                        escaped.put(name, escapeLeaves(data.get(name)));
+                    }
+                }
+                return renderer.render(body, escaped);
             }
             requireNoRawReference(data);
             Map<String, Object> escaped = new LinkedHashMap<>(data);
@@ -649,6 +661,7 @@ public final class ToolArgumentBodyEscaper {
         }
     }
 
+    private static final Set<String> THIS = Set.of("this");
     private static final Set<String> BRANCHING_SECTIONS = Set.of("if", "when", "switch", "each", "for");
     private static final Set<String> LOOP_SECTIONS = Set.of("each", "for");
 
@@ -781,7 +794,10 @@ public final class ToolArgumentBodyEscaper {
         // misread of Qute's syntax above must never make it skip a body that names an
         // argument. Any standalone occurrence of a name (not a property after a dot)
         // counts, aliases and literals included.
-        mentions |= namesAnywhere(body, names);
+        // `this` at the template root is the data map itself, whose entries include
+        // the arguments: a dynamic lookup or an iteration over it never spells a
+        // name, so it counts as a read and gets the full check.
+        mentions |= namesAnywhere(body, names) || namesAnywhere(body, THIS);
         return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings));
     }
 

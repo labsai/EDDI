@@ -136,6 +136,12 @@ Review round (CodeRabbit on `9782c836`):
   dot) now runs the guarded render, and the tag scan and the `let`/`set` parameter split skip quoted
   literals as Qute does. A body that names no argument still renders as configured. A
   `json:serialize(x)` with a method chained after it is no longer treated as a lone serialize.
+- **The raw argument is never reachable** (second review of `099dde0b92`): at the template root `this`
+  is the data map, so `{this.name}`, `{this.get(properties.k)}`, `{#each this}…{it.value}`,
+  `{#for v in this.values}` or `{this}` read an argument without spelling its name, and the body was
+  rendered against the raw data. A guarded body the analysis finds no argument in is now rendered
+  against the escaped twins too (it reads none, so its output is unchanged), and a body that names
+  `this` gets the full check: escaped render, inert render, structure and reference comparison.
 - **Quote state per branch**: each alternative of an `{#if}`, `{#when}`/`{#switch}` or loop starts at the
   string state of the section's entry, and the state after the section is the one the alternatives agree
   on (an `{#if}` without `{#else}` and a loop include the entry). Where they disagree the state is unknown
