@@ -1,6 +1,6 @@
 ## ✨ feat(llm): stream one field of a JSON answer (`streamTextField`) and let output guardrails stream, then retract (2026-11-30)
 
-**Repo:** EDDI (`claude/jolly-tesla-313rru`, to be renamed `feat/stream-text-field` before the first push)
+**Repo:** EDDI (`feat/stream-text-field`)
 
 ### What changed and why
 
