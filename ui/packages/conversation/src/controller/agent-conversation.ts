@@ -786,16 +786,19 @@ export class AgentConversation {
         if (turn.tokenCount === 0) dispatch({ type: "SET_THINKING", value: true });
         return false;
 
-      // EDDI 6.7: `{reason, taskId}` — the text streamed for this reply is no
-      // longer the answer (re-ask, guardrail rewrite or block, fallback). Clear
-      // it; the replacement arrives as tokens, and `done` stays authoritative.
-      // The turn counts as having streamed nothing again, so a reply that gets
-      // no new token is rebuilt from `done` like any token-less turn.
-      case "stream_retracted":
-        turn.tokenCount = 0;
-        dispatch({ type: "CLEAR_LAST_AGENT_TEXT" });
+      // EDDI 6.7: `{reason, taskId, chars}` — the text one LLM task streamed for
+      // this reply is no longer its answer (re-ask, guardrail rewrite or block,
+      // fallback). Remove those `chars` UTF-16 code units from the bubble's end
+      // (all of it when absent): an earlier task's text stays. The replacement
+      // arrives as tokens, and `done` stays authoritative. A bubble left empty
+      // counts as token-less again, so `done` rebuilds it if no token follows.
+      case "stream_retracted": {
+        dispatch({ type: "CLEAR_LAST_AGENT_TEXT", chars: parseRetractedChars(event.data) });
+        const bubble = this.state.messages.find((m) => m.role === "agent" && m.isStreaming);
+        if (!bubble || bubble.content === "") turn.tokenCount = 0;
         dispatch({ type: "SET_THINKING", value: true });
         return false;
+      }
 
       // Step starts are pure observability — task_start already raised the
       // thinking indicator, guarded on tokenCount so it cannot come back after
@@ -1859,5 +1862,15 @@ export class AgentConversation {
   async retryStart(): Promise<void> {
     this.reset();
     await this.open(false);
+  }
+}
+
+/** `chars` of a `stream_retracted` payload, or undefined when absent or unreadable. */
+function parseRetractedChars(data: string): number | undefined {
+  try {
+    const parsed = JSON.parse(data) as Record<string, unknown>;
+    return typeof parsed.chars === "number" && Number.isFinite(parsed.chars) && parsed.chars >= 0 ? parsed.chars : undefined;
+  } catch {
+    return undefined;
   }
 }

@@ -46,9 +46,11 @@ export type SSEEventType =
   | "guardrail_triggered"
   | "llm_retry"
   /**
-   * EDDI 6.7: `{reason, taskId}` — the text streamed for the current reply is
-   * withdrawn (`reason`: `retry`, `guardrail` or `fallback`); clear it, the
-   * replacement follows as tokens and `done` stays authoritative.
+   * EDDI 6.7: `{reason, taskId, chars}` — the text one LLM task streamed for
+   * the current reply is withdrawn (`reason`: `retry`, `guardrail` or
+   * `fallback`): remove the last `chars` UTF-16 code units (JS `string.length`
+   * units) of the reply; the replacement follows as tokens and `done` stays
+   * authoritative.
    */
   | "stream_retracted"
   | "hitl_resume"

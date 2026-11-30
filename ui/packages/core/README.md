@@ -60,7 +60,8 @@ Each rule names the test that pins it.
 - **Fifteen SSE events** (`RestAgentEngineStreaming`): `task_start`, `task_complete`,
   `task_failed`, `token`, `tool_call`, `tool_result`, `cascade_step_start`,
   `cascade_escalation`, `guardrail_triggered`, `llm_retry`, `stream_retracted`
-  (the streamed reply text is withdrawn — clear it; `@eddi/conversation` does), `approval_required`
+  (`{reason, taskId, chars}`: remove the reply's last `chars` UTF-16 code units — one
+  task's streamed text; `@eddi/conversation` does), `approval_required`
   (just before `done` when the turn pauses), `hitl_resume` (resume streams only),
   `done`, `error`. `SSEEventType` names the eleven a 1:1 client acts on; the widget
   ignores `guardrail_triggered`, `llm_retry`, `approval_required` (the paused `done`

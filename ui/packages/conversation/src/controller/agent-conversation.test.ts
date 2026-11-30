@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type ConversationSnapshot, type SSEEvent, type ToolActivity } from "@eddi/core";
 import { toolResultListener, type ToolResultEvent } from "@eddi/core/tool-events";
 import { AgentConversation, SECRET_BUBBLE } from "./agent-conversation";
-import { initialConversationState } from "./state";
+import { conversationReducer, initialConversationState } from "./state";
 import type { AgentTransport } from "./transport";
 
 type Snap = Partial<ConversationSnapshot>;
@@ -240,7 +240,7 @@ describe("send — streaming", () => {
         events(
           ev("token", "first "),
           ev("token", "draft"),
-          ev("stream_retracted", { reason: "retry", taskId: "llm" }),
+          ev("stream_retracted", { reason: "retry", taskId: "llm", chars: 11 }),
           ev("llm_retry", { reason: "invalid_json", attempt: 1 }),
           ev("token", "Fixed"),
           done({ conversationState: "READY", conversationOutputs: [output("Fixed answer")] }),
@@ -258,13 +258,56 @@ describe("send — streaming", () => {
     expect(texts(c)).toEqual(["hi", "Fixed answer"]);
   });
 
+  it("removes only the retracting task's characters: an earlier task's text stays", async () => {
+    const seen: string[] = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "Task one. "),
+          // the second task streamed "🎉 draft" — 8 UTF-16 code units, the emoji is two
+          ev("token", "🎉 draft"),
+          ev("stream_retracted", { reason: "guardrail", taskId: "second", chars: 8 }),
+          ev("token", "fixed"),
+          done({ conversationState: "READY", conversationOutputs: [output("Task one. fixed")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => seen.push(c.getSnapshot().messages.slice(-1)[0]?.content ?? ""));
+    await c.send("hi");
+    expect(seen).toContain("Task one. 🎉 draft");
+    const afterDraft = seen.slice(seen.indexOf("Task one. 🎉 draft"));
+    expect(afterDraft).toContain("Task one. ");
+    expect(afterDraft).not.toContain("");
+    expect(seen).toContain("Task one. fixed");
+  });
+
+  it("a retraction without chars (an older server) clears the whole reply", async () => {
+    const seen: string[] = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "abc"),
+          ev("stream_retracted", { reason: "retry", taskId: "llm" }),
+          ev("token", "x"),
+          done({ conversationState: "READY", conversationOutputs: [output("x")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => seen.push(c.getSnapshot().messages.slice(-1)[0]?.content ?? ""));
+    await c.send("hi");
+    expect(seen.lastIndexOf("")).toBeGreaterThan(seen.indexOf("abc"));
+    expect(texts(c)).toEqual(["hi", "x"]);
+  });
+
   it("a retraction with no new token rebuilds the reply from done", async () => {
     const transport = fakeTransport({
       stream: vi.fn(() =>
         events(
           ev("token", "leaked text"),
           ev("guardrail_triggered", { type: "regex-filter", phase: "output", action: "block" }),
-          ev("stream_retracted", { reason: "guardrail", taskId: "llm" }),
+          ev("stream_retracted", { reason: "guardrail", taskId: "llm", chars: 11 }),
           done({ conversationState: "READY", conversationOutputs: [output("Blocked.")] }),
         ),
       ),
@@ -1352,3 +1395,24 @@ describe("local transport (the demo)", () => {
     expect(texts(c)).toEqual(["Welcome"]);
   });
 });
+
+describe("CLEAR_LAST_AGENT_TEXT", () => {
+  const withBubble = (content: string) => ({
+    ...initialConversationState,
+    messages: [{ id: "a", role: "agent" as const, content, isStreaming: true, timestamp: 0 }],
+  });
+
+  it("removes the last chars, clamped at the start, and keeps the bubble streaming", () => {
+    const trimmed = conversationReducer(withBubble("keep|drop"), { type: "CLEAR_LAST_AGENT_TEXT", chars: 4 });
+    expect(trimmed.messages[0]).toMatchObject({ content: "keep|", isStreaming: true });
+    const clamped = conversationReducer(withBubble("abc"), { type: "CLEAR_LAST_AGENT_TEXT", chars: 99 });
+    expect(clamped.messages[0]?.content).toBe("");
+  });
+
+  it("clears everything without chars, and ignores a bubble that is already empty", () => {
+    expect(conversationReducer(withBubble("abc"), { type: "CLEAR_LAST_AGENT_TEXT" }).messages[0]?.content).toBe("");
+    const empty = withBubble("");
+    expect(conversationReducer(empty, { type: "CLEAR_LAST_AGENT_TEXT", chars: 2 })).toBe(empty);
+  });
+});
+

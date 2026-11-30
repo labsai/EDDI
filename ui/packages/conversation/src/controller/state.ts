@@ -214,8 +214,11 @@ export type ConversationAction =
     }
   | { type: "CLEAR_RESTORE_DRAFT" }
   | { type: "RECONCILE_LAST_AGENT"; content: string }
-  /** `stream_retracted`: the streamed text of the reply in progress is withdrawn. */
-  | { type: "CLEAR_LAST_AGENT_TEXT" }
+  /**
+   * `stream_retracted`: the last `chars` UTF-16 code units of the reply in
+   * progress are withdrawn (clamped); without `chars`, all of its text.
+   */
+  | { type: "CLEAR_LAST_AGENT_TEXT"; chars?: number }
   | { type: "ADD_GUARDRAIL"; notice: GuardrailNotice }
   | { type: "SET_START_FAILED"; value: boolean }
   | { type: "SET_OPENED_AGENT"; agentId: string | null | undefined };
@@ -559,9 +562,15 @@ export function conversationReducer<S extends AgentConversationState>(state: S, 
       // The server took the streamed text back (a re-ask, a guardrail's rewrite,
       // a fallback). The bubble stays — still streaming, so the replacement
       // tokens land in it — and keeps its guardrail notices.
+      // Only the retracting task's own text goes (`chars`): an earlier task of the
+      // same turn streamed into this bubble too, and its text is still valid.
       const idx = streamingIndex(state.messages);
-      if (idx === -1 || state.messages[idx]?.content === "") return state;
-      return { ...state, messages: patchAt(state.messages, idx, { content: "" }) };
+      const content = idx === -1 ? "" : (state.messages[idx]?.content ?? "");
+      if (content === "") return state;
+      const chars = action.chars;
+      const keep =
+        typeof chars === "number" && Number.isFinite(chars) && chars >= 0 ? Math.max(0, content.length - Math.floor(chars)) : 0;
+      return { ...state, messages: patchAt(state.messages, idx, { content: content.slice(0, keep) }) };
     }
 
     case "ADD_GUARDRAIL": {
