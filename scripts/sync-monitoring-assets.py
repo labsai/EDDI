@@ -23,7 +23,10 @@ The copies keep the source's line breaks: one JSON token per line, exactly as in
 docs/monitoring/, only without the leading spaces (see `serialise`). They used to
 be minified onto a single line, so two branches editing different panels of the
 source, which git merges line by line without trouble, conflicted on the copy
-every time.
+every time. The line-for-line guarantee holds within each part of the split
+dashboard: if a merge changes the panel sizes enough for `split_dashboard` to pick
+another row boundary, the merged parts differ from this script's output and
+`--check` fails until the copies are regenerated.
 
 Usage (from the repository root):
 
@@ -55,7 +58,9 @@ def serialise(data: dict) -> bytes:
 
     docs/monitoring/ is json.dumps(indent=2) output, so indent=0 breaks a line
     exactly where the source does. A git merge of two edits to different panels
-    then resolves in the copy whenever it resolves in the source. Indentation is
+    then resolves in the copy whenever it resolves in the source, within one part
+    of a split dashboard; a merge that moves the split needs a regenerate, which
+    `--check` enforces. Indentation is
     left out because it would cost about a third of the last-applied annotation
     budget; a line break costs two escaped bytes.
     """

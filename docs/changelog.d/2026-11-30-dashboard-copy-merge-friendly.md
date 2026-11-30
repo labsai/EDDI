@@ -14,7 +14,11 @@ review-bot pass.
 - **`serialise`** now writes `json.dumps(indent=0)`: the source's line breaks, without
   its indentation. The sources are `json.dumps(indent=2)` output, so every line of the
   copy maps to one line of the source, and a merge that resolves in the source
-  resolves in the copy too. A scratch-repo proof with the old and the new script
+  resolves in the copy too, within each part of the split Full Metrics dashboard. The
+  one exception: if the merged panel sizes make `split_dashboard` pick a different row
+  boundary, the parts git produced differ from the script's output, `--check` (and
+  `DeploymentManifestsTest`) fail, and `python scripts/sync-monitoring-assets.py` must
+  be run before the copies pass. A scratch-repo proof with the old and the new script
   covers two branches editing panels in the same part (old: conflict, new: clean),
   adding a panel on one side and editing another on the other (old: conflict, new:
   clean), and edits in different parts (clean either way). `--check` passes on every
@@ -22,7 +26,8 @@ review-bot pass.
 - **The split does not move.** Its cut is now placed by a separate `compact_size`
   (minified size), so the line format plays no part in where the dashboard splits.
   The chosen boundary is 1.7 KB from balance and the runner-up 21 KB, so an ordinary
-  panel edit does not move a row between the two parts.
+  panel edit does not move a row between the two parts; a merge that does is caught by
+  `--check` and fixed by regenerating.
 - **Annotation budget:** the line breaks cost two escaped bytes each. The parts now
   escape to about 217 KB and 214 KB, against the unchanged 245,000-byte gate in
   `DeploymentManifestsTest#dashboardConfigMapsFitClientSideApply` (before: about
