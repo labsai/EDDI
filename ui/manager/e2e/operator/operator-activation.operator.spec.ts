@@ -221,7 +221,7 @@ test.describe("Platform Operator activation against a real backend", () => {
       })
       .toBeGreaterThanOrEqual(250);
     const composerBox = await page.getByTestId("operator-input").boundingBox();
-    const statusBox = await page.getByTestId("operator-status-scope-chip").first().boundingBox();
+    const statusBox = await page.getByTestId("operator-status-card").boundingBox();
     expect(composerBox && statusBox, "the composer or the status card is not rendered below lg").toBeTruthy();
     expect(
       composerBox!.y + composerBox!.height,
