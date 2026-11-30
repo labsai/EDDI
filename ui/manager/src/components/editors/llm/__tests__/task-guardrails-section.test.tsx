@@ -173,6 +173,27 @@ describe("TaskGuardrailsSection", () => {
       expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "true");
     });
 
+    it("does not count a retracting guardrail as buffering", () => {
+      show(<Harness initial={{ ...base, outputGuardrails: [{ type: "regex-filter", action: "redact", streaming: "retract" }] }} />);
+      expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "false");
+    });
+
+    it("writes streaming only for retract, offers it only on output, and warns on a safety type", () => {
+      const spy = vi.fn();
+      show(<Harness initial={base} onChangeSpy={spy} />);
+      fireEvent.click(screen.getByTestId("guardrail-add-input"));
+      expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
+      fireEvent.click(screen.getByTestId("guardrail-sheet-close"));
+      fireEvent.click(screen.getByTestId("guardrail-add-output"));
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "retract" } });
+      expect(last(spy).outputGuardrails).toEqual([{ type: "pii-redaction", streaming: "retract" }]);
+      expect(screen.getByTestId("guardrail-retract-safety")).toBeInTheDocument();
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "buffer" } });
+      expect(last(spy).outputGuardrails).toEqual([{ type: "pii-redaction" }]);
+      fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "warn" } });
+      expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
+    });
+
     it("ignores input guardrails: they never change streaming", () => {
       show(<Harness initial={{ ...base, inputGuardrails: [{ type: "prompt-injection" }] }} />);
       expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "false");

@@ -237,6 +237,12 @@ export interface LlmTask {
    */
   nonBlankFields?: string[];
   /**
+   * Top-level field of the `convertToObject` reply whose string value streams
+   * to the client while the model writes it (EDDI 6.7+); everything else is
+   * held back. Needs `convertToObject: "true"`; not with `answerMode: "tool"`.
+   */
+  streamTextField?: string;
+  /**
    * Renames applied to top-level keys of the parsed `convertToObject` reply:
    * `{ "htmlResponseStr": "htmlResponseText" }` renames the key when the target
    * is absent (the target wins when both exist). Independent of
@@ -322,6 +328,13 @@ export type GuardrailActionName = "block" | "redact" | "reprompt" | "warn";
 export type GuardrailOnExhausted = "block" | "deliver-best";
 
 /**
+ * How an output guardrail that can change the answer treats a streaming client:
+ * `buffer` holds the answer back until it is screened; `retract` streams it and
+ * takes it back (`stream_retracted`) when the guardrail changes or blocks it.
+ */
+export type GuardrailStreaming = "buffer" | "retract";
+
+/**
  * One input or output guardrail of an LLM task. Mirrors the backend
  * `LlmConfiguration.GuardrailConfig`. Built-in `type`s: `prompt-injection`
  * (input), `pii-redaction`, `regex-filter`, `max-length`, `classifier` (both),
@@ -343,6 +356,12 @@ export interface GuardrailConfig {
    * best, still screened by every other guardrail.
    */
   onExhausted?: GuardrailOnExhausted;
+  /**
+   * Output guardrails only (EDDI 6.7+): absent = `buffer`. `retract` lets the
+   * answer stream and takes it back when this guardrail changes it — the user
+   * will have seen the text, so only for quality, tone and format checks.
+   */
+  streaming?: GuardrailStreaming;
   /** The answer when this guardrail blocks; used verbatim (never templated). */
   blockMessage?: string;
   /** Per-type settings as plain strings, e.g. `{ patterns: "email,ssn" }`. */

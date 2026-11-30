@@ -786,6 +786,17 @@ export class AgentConversation {
         if (turn.tokenCount === 0) dispatch({ type: "SET_THINKING", value: true });
         return false;
 
+      // EDDI 6.7: `{reason, taskId}` — the text streamed for this reply is no
+      // longer the answer (re-ask, guardrail rewrite or block, fallback). Clear
+      // it; the replacement arrives as tokens, and `done` stays authoritative.
+      // The turn counts as having streamed nothing again, so a reply that gets
+      // no new token is rebuilt from `done` like any token-less turn.
+      case "stream_retracted":
+        turn.tokenCount = 0;
+        dispatch({ type: "CLEAR_LAST_AGENT_TEXT" });
+        dispatch({ type: "SET_THINKING", value: true });
+        return false;
+
       // Step starts are pure observability — task_start already raised the
       // thinking indicator, guarded on tokenCount so it cannot come back after
       // text has begun.

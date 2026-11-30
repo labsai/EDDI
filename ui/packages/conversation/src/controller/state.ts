@@ -214,6 +214,8 @@ export type ConversationAction =
     }
   | { type: "CLEAR_RESTORE_DRAFT" }
   | { type: "RECONCILE_LAST_AGENT"; content: string }
+  /** `stream_retracted`: the streamed text of the reply in progress is withdrawn. */
+  | { type: "CLEAR_LAST_AGENT_TEXT" }
   | { type: "ADD_GUARDRAIL"; notice: GuardrailNotice }
   | { type: "SET_START_FAILED"; value: boolean }
   | { type: "SET_OPENED_AGENT"; agentId: string | null | undefined };
@@ -246,6 +248,7 @@ const ACTION_TYPES: ReadonlySet<string> = new Set<ConversationAction["type"]>([
   "WITHDRAW_LAST_USER_MESSAGE",
   "CLEAR_RESTORE_DRAFT",
   "RECONCILE_LAST_AGENT",
+  "CLEAR_LAST_AGENT_TEXT",
   "ADD_GUARDRAIL",
   "SET_START_FAILED",
   "SET_OPENED_AGENT",
@@ -550,6 +553,15 @@ export function conversationReducer<S extends AgentConversationState>(state: S, 
       if (idx === -1) return state;
       if (state.messages[idx]?.content.trim() === incoming) return state;
       return { ...state, messages: patchAt(state.messages, idx, { content: action.content }) };
+    }
+
+    case "CLEAR_LAST_AGENT_TEXT": {
+      // The server took the streamed text back (a re-ask, a guardrail's rewrite,
+      // a fallback). The bubble stays — still streaming, so the replacement
+      // tokens land in it — and keeps its guardrail notices.
+      const idx = streamingIndex(state.messages);
+      if (idx === -1 || state.messages[idx]?.content === "") return state;
+      return { ...state, messages: patchAt(state.messages, idx, { content: "" }) };
     }
 
     case "ADD_GUARDRAIL": {

@@ -233,6 +233,49 @@ describe("send — streaming", () => {
     expect(c.getSnapshot().isEscalating).toBe(false);
   });
 
+  it("clears the streamed text on stream_retracted and shows the replacement", async () => {
+    const seen: string[] = [];
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "first "),
+          ev("token", "draft"),
+          ev("stream_retracted", { reason: "retry", taskId: "llm" }),
+          ev("llm_retry", { reason: "invalid_json", attempt: 1 }),
+          ev("token", "Fixed"),
+          done({ conversationState: "READY", conversationOutputs: [output("Fixed answer")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    c.subscribe(() => seen.push(c.getSnapshot().messages.slice(-1)[0]?.content ?? ""));
+    await c.send("hi");
+    // The retracted draft is gone before the replacement starts.
+    expect(seen).toContain("first draft");
+    expect(seen.lastIndexOf("")).toBeGreaterThan(seen.indexOf("first draft"));
+    expect(seen.lastIndexOf("")).toBeLessThan(seen.indexOf("Fixed"));
+    expect(seen).toContain("Fixed");
+    expect(texts(c)).toEqual(["hi", "Fixed answer"]);
+  });
+
+  it("a retraction with no new token rebuilds the reply from done", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(
+          ev("token", "leaked text"),
+          ev("guardrail_triggered", { type: "regex-filter", phase: "output", action: "block" }),
+          ev("stream_retracted", { reason: "guardrail", taskId: "llm" }),
+          done({ conversationState: "READY", conversationOutputs: [output("Blocked.")] }),
+        ),
+      ),
+    });
+    const c = await opened(transport);
+    await c.send("x");
+    expect(texts(c)).toEqual(["x", "Blocked."]);
+    expect(texts(c).join()).not.toContain("leaked");
+    expect(c.getSnapshot().messages.slice(-1)[0]?.guardrails).toEqual([{ type: "regex-filter", phase: "output", action: "block" }]);
+  });
+
   it("records a guardrail on the reply it explains", async () => {
     const transport = fakeTransport({
       stream: vi.fn(() =>

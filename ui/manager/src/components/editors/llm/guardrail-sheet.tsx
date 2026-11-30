@@ -18,6 +18,8 @@ import {
   JUDGE_MAX_ISSUES,
   MAX_REPROMPT_RETRIES,
   ON_EXHAUSTED,
+  SAFETY_GUARDRAIL_TYPES,
+  withStreaming,
   actionsForPhase,
   classifierNeedsSafeLabel,
   effectiveAction,
@@ -42,7 +44,12 @@ import {
   type JudgeIssue,
   type JudgeIssuesProblem,
 } from "./guardrails";
-import type { GuardrailActionName, GuardrailConfig, GuardrailOnExhausted } from "@eddi/app-kit/components/editors/llm/types";
+import type {
+  GuardrailActionName,
+  GuardrailConfig,
+  GuardrailOnExhausted,
+  GuardrailStreaming,
+} from "@eddi/app-kit/components/editors/llm/types";
 
 const FIELD =
   "h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60";
@@ -358,6 +365,37 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
                   {t(
                     "llmEditor.grDeliverBestClassifier",
                     "A safety classifier that delivers what it flagged defeats its purpose. Use deliver best for quality checks such as the judge.",
+                  )}
+                </Warning>
+              )}
+            </Field>
+          )}
+
+          {phase === "output" && action !== "warn" && (
+            <Field
+              label={t("llmEditor.grStreaming", "While the answer streams")}
+              htmlFor={id("streaming")}
+              hint={t(
+                "llmEditor.grStreamingHint",
+                "Buffer holds the answer back until this guardrail has screened it. Retract lets it stream and takes it back if this guardrail changes or blocks it: the user will have seen the text. Use retract only for quality, tone or format checks, never for safety, compliance or personal data.",
+              )}
+            >
+              <select
+                id={id("streaming")}
+                value={value.streaming === "retract" ? "retract" : "buffer"}
+                onChange={(e) => onChange(withStreaming(value, e.target.value as GuardrailStreaming))}
+                disabled={readOnly}
+                className={FIELD}
+                data-testid="guardrail-streaming"
+              >
+                <option value="buffer">{t("llmEditor.grStreamingBuffer", "Buffer (default)")}</option>
+                <option value="retract">{t("llmEditor.grStreamingRetract", "Stream, then retract if changed")}</option>
+              </select>
+              {value.streaming === "retract" && SAFETY_GUARDRAIL_TYPES.includes(value.type) && (
+                <Warning testId="guardrail-retract-safety">
+                  {t(
+                    "llmEditor.grRetractSafety",
+                    "This guardrail exists to keep text from the user, and retract shows it first. Use buffer for safety, compliance and personal-data checks.",
                   )}
                 </Warning>
               )}
