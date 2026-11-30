@@ -1,0 +1,87 @@
+## ✨ feat(llm): stream one field of a JSON answer (`streamTextField`) and let output guardrails stream, then retract (2026-11-30)
+
+**Repo:** EDDI (`claude/jolly-tesla-313rru`, to be renamed `feat/stream-text-field` before the first push)
+
+### What changed and why
+
+A `convertToObject` task never streamed its user-facing text: the whole answer
+reached the SSE client in one block at the end, while tool events streamed live.
+A customer's model returns `{"answer": "...", "analysis": {...}, "quickReplies": [...]}`
+and wanted the answer to appear as it is written.
+
+- **`streamTextField`** (task field, next to `nonBlankFields`): EDDI forwards
+  only the decoded string value of that top-level field as `token` events;
+  everything else is held back, and the complete reply still runs through the
+  unchanged parse / validation / `postResponse` flow. New
+  `StreamTextFieldExtractor` (pure, incremental: depth, strings, escapes,
+  `\uXXXX` with surrogate pairs split across chunks, fence and prose before the
+  object) and `LiveAnswerStream` (one per task and turn: the filter, what is on
+  screen, retraction, metrics), hooked into every streaming path — legacy
+  streaming, the tool loop's bridge (`ToolLoopStreamingChatModel` now forwards a
+  JSON-format round as its field), a cascade's live last step, the HITL resume.
+  Save-time validation in `StreamTextFieldValidator` (plain top-level name,
+  `convertToObject`, not `answerMode: "tool"`).
+- **One retraction signal**, the new SSE event **`stream_retracted`**
+  `{reason: retry|guardrail|fallback, taskId}`. A `streamTextField` task that may
+  be re-asked now streams each attempt and retracts it before the re-ask; a
+  fallback after streamed text retracts it too.
+- **`streaming: "buffer" | "retract"` on output guardrails** (scope addition):
+  `retract` lets the answer stream and, if that guardrail then changes or blocks
+  it, sends `stream_retracted` (reason `guardrail`) before the replacement. The
+  task buffers only while some changing output guardrail is not `retract`
+  (`GuardrailService.requiresBuffering`). `retract` on an input guardrail or an
+  unknown value fails the deploy; `retract` on `classifier`, `pii-redaction` or
+  `prompt-injection` logs a deploy warning.
+- **Sink capability.** `ConversationEventSink` / `StreamingResponseHandler` gained
+  `canRetractStreamedText()` (default `false`) and `onStreamRetracted`. Only the
+  EDDI SSE endpoints (`RestAgentEngineStreaming`) can retract; the OpenAI `/v1`
+  adapter and A2A keep getting such answers buffered.
+- **UI.** `@eddi/conversation` clears the streaming bubble on `stream_retracted`
+  (`CLEAR_LAST_AGENT_TEXT`, the turn counts as token-less again so `done`
+  rebuilds it); `@eddi/core` declares the event. The Manager's guardrail sheet
+  gets a "While the answer streams" select (all 11 locales) and the LLM task
+  types `streamTextField` / `streaming`. Platform Operator prompt updated,
+  revision 84.
+- **Metrics.** `eddi.llm.stream.text_field{outcome=streamed|single_chunk|not_found}`
+  and `eddi.llm.stream.retracted{reason, cause}`.
+- Docs: [`langchain.md`](../langchain.md#streaming-one-field-of-a-json-answer-streamtextfield)
+  (new section, guardrail streaming, recovery policies),
+  [`rest-api-reference.md`](../rest-api-reference.md) (SSE table),
+  [`metrics.md`](../metrics.md).
+
+### Design decisions
+
+- **Never raw JSON on the stream.** With `streamTextField` set, the single-chunk
+  fallbacks of every path send nothing; once the reply is parsed, the field is
+  sent once from the parsed (rescued, alias-renamed) object if it did not stream.
+  A field that is absent or not a string sends nothing; `done` carries the answer.
+- **`addToOutput: "false"` does not suppress a field stream**: the streamed text
+  is a live preview the client reconciles with `done`; `postResponse` still owns
+  the output.
+- **Rescue does not force buffering** in field mode (`wrap` / `recoverFields`
+  rewrite the stored reply, not the streamed field).
+- **Retries stream only to a client that can retract**: a client that treats
+  every token as final gets the previous behaviour (buffered). The same rule for
+  `retract` guardrails. A buffering guardrail always wins — streaming never shows
+  text a `buffer` guardrail exists to stop.
+- **Plain-text tasks keep every previous buffering rule** (re-ask policy,
+  rewriting rescue, `addToOutput: "false"`); only a `retract` guardrail is new
+  for them.
+- **A guardrail's replacement is sent as one chunk** (block message, redacted
+  text, reprompt's answer), not re-streamed.
+- One event for all retractions instead of extending `llm_retry`: a guardrail
+  rewrite and a fallback are not re-asks.
+
+### Known limitations / next
+
+- The cascade keeps its own rule: only a last step without a re-ask policy streams
+  live; a live step that fails mid-stream and falls back to an earlier step's
+  answer is not retracted (`done` reconciles).
+- An answer revised by a human (`onRejection: REVISE`) is emitted as before.
+- Open PR #1487 (unified streaming contract) will need a rebase: the hooks are
+  `LiveAnswerStream.liveSink()`, `ToolLoopStreamingChatModel`'s filter and the
+  `emitAnswerChunk` / `emitFinalAnswer` / `finishFieldStream` helpers in `LlmTask`.
+
+```decision-log
+| 2026-11-30 | One `stream_retracted` event for re-asks, guardrail rewrites and fallbacks; streamed text that may be replaced goes only to sinks that declare they can retract | A guardrail retraction is not a re-ask, so `llm_retry` did not fit; the OpenAI `/v1` and A2A clients treat tokens as final | Extending `llm_retry` with a discard flag; streaming to every sink and relying on `done` |
+```

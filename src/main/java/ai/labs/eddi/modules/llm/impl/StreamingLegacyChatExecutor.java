@@ -124,7 +124,7 @@ class StreamingLegacyChatExecutor {
      */
     StreamResult executeCapturing(StreamingChatModel streamingModel, List<ChatMessage> messages, ConversationEventSink eventSink,
                                   LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy) {
-        var result = execute(streamingModel, messages, eventSink, task, false, 1, jsonPolicy);
+        var result = execute(streamingModel, messages, eventSink, task, false, 1, jsonPolicy, null);
         return new StreamResult(result.response(), result.metadata());
     }
 
@@ -156,7 +156,17 @@ class StreamingLegacyChatExecutor {
      */
     StreamingResult execute(StreamingChatModel streamingModel, List<ChatMessage> messages,
                             ConversationEventSink eventSink, LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy) {
-        return execute(streamingModel, messages, eventSink, task, true, resolveMaxAttempts(task), jsonPolicy);
+        return execute(streamingModel, messages, eventSink, task, true, resolveMaxAttempts(task), jsonPolicy, null);
+    }
+
+    /**
+     * As above, with an output-token cap set on the request — the truncation re-ask
+     * of a streamed {@code streamTextField} answer, which raises the cap without
+     * touching the cached model. Null leaves the model's own cap.
+     */
+    StreamingResult execute(StreamingChatModel streamingModel, List<ChatMessage> messages, ConversationEventSink eventSink,
+                            LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy, Integer maxOutputTokens) {
+        return execute(streamingModel, messages, eventSink, task, true, resolveMaxAttempts(task), jsonPolicy, maxOutputTokens);
     }
 
     /**
@@ -296,13 +306,14 @@ class StreamingLegacyChatExecutor {
      */
     private StreamingResult execute(StreamingChatModel streamingModel, List<ChatMessage> messages,
                                     ConversationEventSink eventSink, LlmConfiguration.Task task, boolean salvagePartialOnError, int maxAttempts,
-                                    JsonResponseFormatPolicy jsonPolicy) {
+                                    JsonResponseFormatPolicy jsonPolicy, Integer maxOutputTokens) {
         // This loop retries on its own rather than through executeWithRetry, so it
         // reports its retries to Agent Health itself: they recovered when an attempt
         // produced an answer, and not when the loop ends in a failure or an empty
         // timed-out response.
         try (var modelCall = RetryObserver.modelCall(); var observed = RetryObserver.loop()) {
-            StreamingResult result = executeAttempts(streamingModel, messages, eventSink, task, salvagePartialOnError, maxAttempts, jsonPolicy);
+            StreamingResult result = executeAttempts(streamingModel, messages, eventSink, task, salvagePartialOnError, maxAttempts, jsonPolicy,
+                    maxOutputTokens);
             if (!Boolean.TRUE.equals(result.metadata().get("streamingTimeout")) || result.response() != null && !result.response().isEmpty()) {
                 observed.succeeded();
             }
@@ -312,7 +323,7 @@ class StreamingLegacyChatExecutor {
 
     private StreamingResult executeAttempts(StreamingChatModel streamingModel, List<ChatMessage> messages,
                                             ConversationEventSink eventSink, LlmConfiguration.Task task, boolean salvagePartialOnError,
-                                            int maxAttempts, JsonResponseFormatPolicy jsonPolicy) {
+                                            int maxAttempts, JsonResponseFormatPolicy jsonPolicy, Integer maxOutputTokens) {
 
         ResponseFormat responseFormat = jsonPolicy != null ? jsonPolicy.resolve(false) : null;
 
@@ -351,6 +362,9 @@ class StreamingLegacyChatExecutor {
             var requestBuilder = ChatRequest.builder().messages(messages);
             if (responseFormat != null) {
                 requestBuilder.responseFormat(responseFormat);
+            }
+            if (maxOutputTokens != null) {
+                requestBuilder.maxOutputTokens(maxOutputTokens);
             }
             streamingModel.chat(requestBuilder.build(), call);
 

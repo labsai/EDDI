@@ -300,4 +300,65 @@ class ToolLoopStreamingChatModelTest {
         assertSame(boom, thrown);
         assertTrue(RetryConfiguration.isRetryableError(thrown));
     }
+
+    @Test
+    @DisplayName("streamTextField: a JSON-format round is forwarded as its field's text only")
+    void jsonRoundStreamsItsFieldWithLiveAnswer() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        var bridge = new ToolLoopStreamingChatModel(streaming("{\"answer\": \"Hi", " there\", \"x\": 1}"), eventSink, 30, "openai", answer);
+        var jsonRequest = ChatRequest.builder().messages(List.of(UserMessage.from("hi"))).responseFormat(ResponseFormat.JSON).build();
+
+        bridge.chat(jsonRequest);
+
+        InOrder inOrder = inOrder(eventSink);
+        inOrder.verify(eventSink).onToken("Hi");
+        inOrder.verify(eventSink).onToken(" there");
+        verify(eventSink, never()).onToken("{\"answer\": \"Hi");
+        assertTrue(answer.fieldShown());
+    }
+
+    @Test
+    @DisplayName("streamTextField: commentary of a plain round streams, the final JSON round shows its field after a separator")
+    void commentaryThenFieldRound() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        var rounds = new ArrayDeque<>(List.of(List.of("Let me ", "check."), List.of("{\"answer\":", "\"Sunny\"}")));
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                for (String partial : rounds.poll()) {
+                    handler.onPartialResponse(partial);
+                }
+                handler.onCompleteResponse(COMPLETE);
+            }
+        };
+        var bridge = new ToolLoopStreamingChatModel(model, eventSink, 30, "openai", answer);
+
+        bridge.chat(request());
+        bridge.chat(request());
+
+        InOrder inOrder = inOrder(eventSink);
+        inOrder.verify(eventSink).onToken("Let me ");
+        inOrder.verify(eventSink).onToken("check.");
+        inOrder.verify(eventSink).onToken("\n\nSunny");
+    }
+
+    @Test
+    @DisplayName("streamTextField: a round that failed before any field text was shown is retryable, not partially streamed")
+    void heldBackTextDoesNotCountAsStreamed() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        RuntimeException providerFailure = new RuntimeException("boom");
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                handler.onPartialResponse("{\"analysis\": {\"a\": 1}");
+                handler.onError(providerFailure);
+            }
+        };
+        var bridge = new ToolLoopStreamingChatModel(model, eventSink, 30, "openai", answer);
+
+        var thrown = assertThrows(RuntimeException.class, () -> bridge.chat(request()));
+
+        assertSame(providerFailure, thrown);
+        verify(eventSink, never()).onToken(anyString());
+    }
 }

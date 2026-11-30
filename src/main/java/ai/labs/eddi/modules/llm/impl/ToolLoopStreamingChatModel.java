@@ -105,11 +105,32 @@ class ToolLoopStreamingChatModel implements ChatModel {
      */
     private volatile boolean anyRoundForwarded;
 
+    /**
+     * The task's live answer, or null: then tokens go to the sink unchanged. With
+     * it, every round's raw text goes through {@link LiveAnswerStream#filter} (the
+     * {@code streamTextField} extraction, the inter-round separator, what is on
+     * screen), and a JSON-format round is forwarded too when only a text field of
+     * it is shown.
+     */
+    private final LiveAnswerStream answer;
+
+    /**
+     * Characters the current round put on the client, after the filter. Written by
+     * the round's forwarder under its lock, read after the call ended.
+     */
+    private volatile int roundShownChars;
+
     ToolLoopStreamingChatModel(StreamingChatModel delegate, ConversationEventSink eventSink, long timeoutSeconds, String modelType) {
+        this(delegate, eventSink, timeoutSeconds, modelType, null);
+    }
+
+    ToolLoopStreamingChatModel(StreamingChatModel delegate, ConversationEventSink eventSink, long timeoutSeconds, String modelType,
+            LiveAnswerStream answer) {
         this.delegate = delegate;
         this.eventSink = eventSink;
         this.timeoutSeconds = timeoutSeconds;
         this.modelType = modelType;
+        this.answer = answer;
     }
 
     /**
@@ -125,10 +146,17 @@ class ToolLoopStreamingChatModel implements ChatModel {
     @Override
     public ChatResponse chat(ChatRequest chatRequest) {
         // Partial JSON is not renderable — run over the streaming transport but
-        // do not forward tokens for this round.
-        var call = chatRequest.responseFormat() == null
-                ? AbandonableStreamCall.forwardingTo(this::forwardToken)
-                : AbandonableStreamCall.discardingPartials();
+        // do not forward tokens for this round. Unless only its streamTextField is
+        // shown: the extractor turns the partial JSON into that field's text.
+        boolean jsonRound = chatRequest.responseFormat() != null;
+        roundShownChars = 0;
+        AbandonableStreamCall call;
+        if (answer != null && (!jsonRound || answer.fieldMode())) {
+            answer.startRound(!jsonRound);
+            call = AbandonableStreamCall.forwardingTo(this::forwardFiltered);
+        } else {
+            call = jsonRound ? AbandonableStreamCall.discardingPartials() : AbandonableStreamCall.forwardingTo(this::forwardToken);
+        }
         delegate.chat(chatRequest, call);
 
         boolean completed;
@@ -187,12 +215,32 @@ class ToolLoopStreamingChatModel implements ChatModel {
     }
 
     /**
+     * Forward one raw token of a live round through the task's
+     * {@link LiveAnswerStream}, which decides what of it is shown (and adds the
+     * separator). Runs under the round's lock.
+     */
+    private void forwardFiltered(String token, boolean firstOfRound) {
+        String text = answer.filter(token);
+        if (text.isEmpty()) {
+            return;
+        }
+        roundShownChars += text.length();
+        try {
+            eventSink.onToken(text);
+        } catch (Exception e) {
+            LOGGER.warnf("Error sending token event: %s", e.getMessage());
+        }
+    }
+
+    /**
      * {@code failure} as it should leave this round: unchanged when nothing was
      * forwarded (the retry may run the round again), otherwise a
-     * {@link PartiallyStreamedRoundException} the retry will not repeat.
+     * {@link PartiallyStreamedRoundException} the retry will not repeat. With a
+     * {@link LiveAnswerStream}, what counts is what reached the client, not the raw
+     * text the filter held back.
      */
     private RuntimeException partiallyStreamed(AbandonableStreamCall call, RuntimeException failure) {
-        int forwardedChars = call.forwardedText().length();
+        int forwardedChars = answer != null ? roundShownChars : call.forwardedText().length();
         if (forwardedChars == 0) {
             return failure;
         }

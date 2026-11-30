@@ -115,6 +115,35 @@ public interface ConversationEventSink {
     }
 
     /**
+     * Whether this sink's client can take back text already streamed to it (the
+     * {@code stream_retracted} event): the EDDI SSE endpoints can, the OpenAI
+     * {@code /v1} adapter and A2A cannot — their clients treat every token as
+     * final. An LLM task streams an answer that may still be replaced (a re-ask, a
+     * {@code retract} output guardrail) only to a sink that can retract it; any
+     * other sink gets that answer buffered, as before. Default {@code false}.
+     */
+    default boolean canRetractStreamedText() {
+        return false;
+    }
+
+    /**
+     * The text an LLM task streamed for its current answer is no longer the answer:
+     * the client should clear what it showed of that reply. What replaces it (a
+     * re-ask's answer, a guardrail's rewrite or block message) follows as tokens,
+     * and the turn's final snapshot stays authoritative. Only sent to a sink whose
+     * {@link #canRetractStreamedText()} is {@code true}.
+     *
+     * @param reason
+     *            {@code retry} (the model is asked again), {@code guardrail} (an
+     *            output guardrail changed or blocked the answer) or
+     *            {@code fallback} (the fallback answer replaces it)
+     * @param taskId
+     *            the id of the LLM task whose text is retracted
+     */
+    default void onStreamRetracted(String reason, String taskId) {
+    }
+
+    /**
      * Called when an input or output guardrail of an LLM task fired (WS4). Sent
      * before the turn's answer is delivered; with a {@code block} the answer that
      * follows is the guardrail's block message.

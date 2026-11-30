@@ -285,7 +285,7 @@ class CascadingModelExecutor {
             throws LifecycleException {
         return doExecute(cascade, messages, systemMessage, baseParams, task, memory, agentOrchestrator, templateDataObjects, jsonMode,
                 convertToObject, allowLiveStreaming, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, null,
-                FormatRetryRunner.RemainingBudget.UNBOUNDED, FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(), null);
+                FormatRetryRunner.RemainingBudget.UNBOUNDED, FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(), null, null);
     }
 
     /**
@@ -332,7 +332,7 @@ class CascadingModelExecutor {
         return doExecute(cascade, messages, systemMessage, baseParams, task, memory, agentOrchestrator, templateDataObjects, jsonMode,
                 convertToObject, allowLiveStreaming, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, contextShrinker,
                 turnBudget != null ? turnBudget : FormatRetryRunner.RemainingBudget.UNBOUNDED,
-                spend != null ? spend : FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(), null);
+                spend != null ? spend : FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(), null, null);
     }
 
     /**
@@ -367,7 +367,7 @@ class CascadingModelExecutor {
         return doExecute(cascade, messages, systemMessage, baseParams, task, memory, agentOrchestrator, templateDataObjects, jsonMode,
                 convertToObject, allowLiveStreaming, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, contextShrinker,
                 turnBudget != null ? turnBudget : FormatRetryRunner.RemainingBudget.UNBOUNDED, FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(),
-                stepMessages);
+                stepMessages, null);
     }
 
     /**
@@ -390,10 +390,28 @@ class CascadingModelExecutor {
                           FormatRetryRunner.ContextShrinker contextShrinker, FormatRetryRunner.RemainingBudget turnBudget,
                           FormatRetryRunner.ReaskSpend spend, boolean taskHasTools, StepMessages stepMessages)
             throws LifecycleException {
+        return execute(cascade, messages, systemMessage, baseParams, task, memory, agentOrchestrator, templateDataObjects, jsonMode,
+                convertToObject, allowLiveStreaming, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, contextShrinker, turnBudget, spend,
+                taskHasTools, stepMessages, null);
+    }
+
+    /**
+     * As above, with the task's live answer ({@code streamTextField}, a retracting
+     * output guardrail): a live-streamed last step writes its tokens through
+     * {@link LiveAnswerStream#liveSink()}, so only what that answer shows reaches
+     * the client. Null streams the raw tokens, as before.
+     */
+    CascadeResult execute(ModelCascadeConfig cascade, List<ChatMessage> messages, String systemMessage, Map<String, String> baseParams,
+                          LlmConfiguration.Task task, IConversationMemory memory, IAgentOrchestrator agentOrchestrator,
+                          Map<String, Object> templateDataObjects, boolean jsonMode, boolean convertToObject, boolean allowLiveStreaming,
+                          ToolApprovalsConfig effectiveToolApprovals, int llmTaskIndex, int transcriptMaxBytes,
+                          FormatRetryRunner.ContextShrinker contextShrinker, FormatRetryRunner.RemainingBudget turnBudget,
+                          FormatRetryRunner.ReaskSpend spend, boolean taskHasTools, StepMessages stepMessages, LiveAnswerStream liveAnswer)
+            throws LifecycleException {
         return doExecute(cascade, messages, systemMessage, baseParams, task, memory, agentOrchestrator, templateDataObjects, jsonMode,
                 convertToObject, allowLiveStreaming, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, contextShrinker,
                 turnBudget != null ? turnBudget : FormatRetryRunner.RemainingBudget.UNBOUNDED,
-                spend != null ? spend : FormatRetryRunner.ReaskSpend.NONE, taskHasTools, stepMessages);
+                spend != null ? spend : FormatRetryRunner.ReaskSpend.NONE, taskHasTools, stepMessages, liveAnswer);
     }
 
     /**
@@ -407,7 +425,7 @@ class CascadingModelExecutor {
             throws LifecycleException {
         return doExecute(cascade, messages, systemMessage, baseParams, task, memory, agentOrchestrator, templateDataObjects, jsonMode,
                 convertToObject, allowLiveStreaming, null, -1, PendingToolCallBatch.TRANSCRIPT_MAX_BYTES_DEFAULT, null,
-                FormatRetryRunner.RemainingBudget.UNBOUNDED, FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(), null);
+                FormatRetryRunner.RemainingBudget.UNBOUNDED, FormatRetryRunner.ReaskSpend.NONE, task.isAgentMode(), null, null);
     }
 
     private CascadeResult doExecute(ModelCascadeConfig cascade, List<ChatMessage> messages, String systemMessage, Map<String, String> baseParams,
@@ -415,7 +433,8 @@ class CascadingModelExecutor {
                                     Map<String, Object> templateDataObjects, boolean jsonMode, boolean convertToObject, boolean allowLiveStreaming,
                                     ToolApprovalsConfig effectiveToolApprovals, int llmTaskIndex, int transcriptMaxBytes,
                                     FormatRetryRunner.ContextShrinker contextShrinker, FormatRetryRunner.RemainingBudget turnBudget,
-                                    FormatRetryRunner.ReaskSpend spend, boolean taskHasTools, StepMessages stepMessages)
+                                    FormatRetryRunner.ReaskSpend spend, boolean taskHasTools, StepMessages stepMessages,
+                                    LiveAnswerStream liveAnswer)
             throws LifecycleException {
 
         List<CascadeStep> steps = cascade.getSteps();
@@ -446,6 +465,9 @@ class CascadingModelExecutor {
         }
 
         ConversationEventSink eventSink = memory.getEventSink();
+        // What a live-streamed step writes its tokens to: through the live answer's
+        // filter when there is one (only a streamTextField, the shown-text record).
+        ConversationEventSink stepSink = liveAnswer != null && eventSink != null ? liveAnswer.liveSink() : eventSink;
         increment("eddi.llm.cascade.executions", "agentMode", String.valueOf(useAgentMode));
 
         List<Map<String, Object>> trace = new ArrayList<>();
@@ -623,11 +645,18 @@ class CascadingModelExecutor {
                     // A re-ask of this step is checked with the earlier steps' cost as well.
                     retryPolicy = retryPolicy.withSpend(spend.plus(totals.runCostUsd()));
                 }
-                boolean streamLiveCandidate = allowLiveStreaming && !useAgentMode && retryPolicy == null && !RescueOptions.of(task).rewritesReply()
+                // A streamTextField answer streams only that field, which the rescue rewrites
+                // do not change: a rewriting rescue does not hold it back.
+                boolean fieldStreams = liveAnswer != null && liveAnswer.fieldMode();
+                boolean streamLiveCandidate = allowLiveStreaming && !useAgentMode && retryPolicy == null
+                        && (fieldStreams || !RescueOptions.of(task).rewritesReply())
                         && EvaluationStrategy.fromConfig(effectiveStrategy) != EvaluationStrategy.STRUCTURED_OUTPUT
                         && guaranteedAccept && isLastStep;
                 StreamingChatModel streamingModel = streamLiveCandidate ? registry.getOrCreateStreaming(modelType, mergedParams) : null;
                 stepStreamedLive = streamingModel != null;
+                if (stepStreamedLive && liveAnswer != null) {
+                    liveAnswer.startRound(false);
+                }
 
                 // A live stream is terminal and MUST NOT be cancelled mid-flight: cancelling
                 // the awaiting virtual thread does not stop the provider's callback thread, so
@@ -686,7 +715,7 @@ class CascadingModelExecutor {
 
                 StepResult stepResult;
                 try {
-                    stepResult = executeStepWithTimeout(chatModel, streamingModel, eventSink, stepPrompt, systemMessage, effectiveStrategy, task,
+                    stepResult = executeStepWithTimeout(chatModel, streamingModel, stepSink, stepPrompt, systemMessage, effectiveStrategy, task,
                             memory, agentOrchestrator, useAgentMode, judgeModel, heuristicConfig, stepJsonPolicy, stepTimeout,
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
                 } catch (Exception carriedRejected) {
@@ -708,7 +737,7 @@ class CascadingModelExecutor {
                     toolCostBeforeStep = conversationToolCost(agentOrchestrator, memory);
                     carried = List.of();
                     stepExchange = new ToolExchangeRecorder(stepPrices);
-                    stepResult = executeStepWithTimeout(chatModel, streamingModel, eventSink, stepPrompt, systemMessage, effectiveStrategy, task,
+                    stepResult = executeStepWithTimeout(chatModel, streamingModel, stepSink, stepPrompt, systemMessage, effectiveStrategy, task,
                             memory, agentOrchestrator, useAgentMode, judgeModel, heuristicConfig, stepJsonPolicy, stepTimeout,
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
                 }

@@ -1,0 +1,141 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@DisplayName("LiveAnswerStream — filter, track and retract one task's streamed answer")
+class LiveAnswerStreamTest {
+
+    private ConversationEventSink sink;
+    private SimpleMeterRegistry meters;
+
+    @BeforeEach
+    void setUp() {
+        sink = mock(ConversationEventSink.class);
+        when(sink.canRetractStreamedText()).thenReturn(true);
+        meters = new SimpleMeterRegistry();
+    }
+
+    private double count(String name, String... tags) {
+        var counter = meters.find(name).tags(tags).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    @DisplayName("field mode: only the field's decoded text reaches the sink")
+    void fieldOnly() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        var live = stream.liveSink();
+        live.onToken("{\"analysis\": {\"x\": 1}, \"ans");
+        live.onToken("wer\": \"Hel");
+        live.onToken("lo\\nthere\", \"quickReplies\": [\"a\"]}");
+        verify(sink).onToken("Hel");
+        verify(sink).onToken("lo\nthere");
+        verify(sink, never()).onToken("{\"analysis\": {\"x\": 1}, \"ans");
+        assertTrue(stream.fieldShown());
+        stream.recordFieldOutcome();
+        assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "streamed"));
+    }
+
+    @Test
+    @DisplayName("the sink's other events pass through the live sink unchanged")
+    void delegates() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.liveSink().onLlmRetry("invalid_json", 1);
+        stream.liveSink().onToolCall("weather");
+        verify(sink).onLlmRetry("invalid_json", 1);
+        verify(sink).onToolCall("weather");
+        assertTrue(stream.liveSink().canRetractStreamedText());
+    }
+
+    @Test
+    @DisplayName("retract: stream_retracted once, only after something was shown, then the next attempt starts clean")
+    void retract() {
+        var stream = new LiveAnswerStream(sink, "t1", "answer", true, meters);
+        assertFalse(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
+        verify(sink, never()).onStreamRetracted(anyString(), anyString());
+
+        stream.liveSink().onToken("{\"answer\": \"first");
+        assertTrue(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
+        assertFalse(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
+        verify(sink).onStreamRetracted("retry", "t1");
+        assertEquals(1, count(LiveAnswerStream.METER_RETRACTED, "reason", "retry", "cause", "invalid_json"));
+        assertFalse(stream.shown());
+
+        stream.startRound(false);
+        stream.liveSink().onToken("{\"answer\": \"second\"}");
+        InOrder order = inOrder(sink);
+        order.verify(sink).onToken("first");
+        order.verify(sink).onStreamRetracted("retry", "t1");
+        order.verify(sink).onToken("second");
+    }
+
+    @Test
+    @DisplayName("a sink that cannot retract is never sent stream_retracted")
+    void cannotRetract() {
+        when(sink.canRetractStreamedText()).thenReturn(false);
+        var stream = new LiveAnswerStream(sink, "t", null, false, meters);
+        stream.emitWhole("text");
+        assertFalse(stream.retract(LiveAnswerStream.RETRACT_GUARDRAIL, "regex-filter"));
+        verify(sink, never()).onStreamRetracted(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("plain mode: tokens pass unchanged; a later round is separated from the earlier one")
+    void plainRounds() {
+        var stream = new LiveAnswerStream(sink, "t", null, true, meters);
+        assertEquals("Let me check.", stream.filter("Let me check."));
+        stream.startRound(true);
+        assertEquals(LiveAnswerStream.ROUND_SEPARATOR + "It is sunny", stream.filter("It is sunny"));
+        assertEquals(".", stream.filter("."));
+        assertTrue(stream.shown());
+        assertFalse(stream.fieldMode());
+    }
+
+    @Test
+    @DisplayName("emitFieldOf shows the parsed field once, only when it did not stream, never a non-string")
+    void emitFieldOf() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", false, meters);
+        stream.emitFieldOf("raw string reply");
+        stream.emitFieldOf(Map.of("answer", 3));
+        verify(sink, never()).onToken(anyString());
+        stream.emitFieldOf(Map.of("answer", "parsed text"));
+        stream.emitFieldOf(Map.of("answer", "parsed text"));
+        verify(sink).onToken("parsed text");
+        stream.recordFieldOutcome();
+        stream.recordFieldOutcome();
+        assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "single_chunk"));
+    }
+
+    @Test
+    @DisplayName("a field that never turns up counts as not_found")
+    void notFound() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.liveSink().onToken("{\"other\": \"x\"}");
+        stream.emitFieldOf(Map.of("other", "x"));
+        stream.recordFieldOutcome();
+        verify(sink, never()).onToken(anyString());
+        assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "not_found"));
+    }
+}

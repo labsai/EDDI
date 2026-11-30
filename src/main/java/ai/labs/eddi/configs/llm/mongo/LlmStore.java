@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.modules.llm.impl.RescueOptions;
+import ai.labs.eddi.modules.llm.impl.StreamTextFieldValidator;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfigValidator;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -84,6 +85,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");
                 RescueOptions.validate(task.getResponseValidation(), task.getFieldAliases(), "langchain.task[" + i + "]",
                         convertsToObject(task));
+                StreamTextFieldValidator.validate(task, "langchain.task[" + i + "]", convertsToObject(task));
                 warnStrictModeImplications(task.getToolApprovals(), fieldPath);
                 // answerMode: the terminal reply tool (convertToObject + object-root
                 // responseSchema, no name collision).

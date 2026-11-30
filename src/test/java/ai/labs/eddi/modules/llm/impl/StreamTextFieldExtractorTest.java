@@ -1,0 +1,210 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@DisplayName("StreamTextFieldExtractor — one top-level string field, decoded while the reply streams")
+class StreamTextFieldExtractorTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** Replies whose parsed "answer" field is the expected stream. */
+    private static final List<String> JSON_REPLIES = List.of(
+            "{\"answer\": \"Hello, world!\"}",
+            "{\"answer\":\"say \\\"hi\\\" \\\\ back\\/forth\\b\\f\\n\\r\\t end\"}",
+            "{\"answer\": \"caf\\u00e9 \\u20AC \\ud83d\\ude00 done\"}",
+            "{\"answer\": \"raw emoji 😀 and ü\"}",
+            "{\"analysis\": {\"answer\": \"nested, not me\", \"x\": [1, {\"answer\": \"deep\"}]}, \"answer\": \"the real one\"}",
+            "{\"note\": \"the text \\\"answer\\\": \\\"fake\\\" is inside a string\", \"answer\": \"real\"}",
+            "{\"n\": 12.5e3, \"ok\": true, \"none\": null, \"list\": [\"a\", \"b\"], \"answer\": \"after scalars\", \"quickReplies\": [\"x\"]}",
+            "{\n  \"answer\" :\n  \"spaced out\"\n}",
+            "{\"answer\": \"\"}",
+            "{\"answer\": \"first\", \"answer2\": \"no\"}",
+            "{\"answers\": \"no\", \"answer\": \"yes\"}");
+
+    private static String parsedAnswer(String json) throws Exception {
+        Map<?, ?> map = MAPPER.readValue(json, Map.class);
+        return (String) map.get("answer");
+    }
+
+    private static String feedAll(StreamTextFieldExtractor extractor, List<String> chunks) {
+        StringBuilder out = new StringBuilder();
+        for (String chunk : chunks) {
+            String piece = extractor.feed(chunk);
+            if (!piece.isEmpty()) {
+                // a returned piece never ends on half a surrogate pair
+                assertFalse(Character.isHighSurrogate(piece.charAt(piece.length() - 1)), "piece ends on a high surrogate: " + piece);
+                assertFalse(Character.isLowSurrogate(piece.charAt(0)), "piece starts on a low surrogate: " + piece);
+            }
+            out.append(piece);
+        }
+        return out.toString();
+    }
+
+    private static String extract(List<String> chunks) {
+        return feedAll(new StreamTextFieldExtractor("answer", false), chunks);
+    }
+
+    @Nested
+    @DisplayName("every chunking gives the parsed value")
+    class Chunking {
+
+        @Test
+        @DisplayName("split at every possible single boundary")
+        void everyTwoWaySplit() throws Exception {
+            for (String reply : JSON_REPLIES) {
+                String expected = parsedAnswer(reply);
+                for (int i = 0; i <= reply.length(); i++) {
+                    assertEquals(expected, extract(List.of(reply.substring(0, i), reply.substring(i))), reply + " split at " + i);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("split at every pair of boundaries")
+        void everyThreeWaySplit() throws Exception {
+            for (String reply : JSON_REPLIES) {
+                String expected = parsedAnswer(reply);
+                for (int i = 0; i <= reply.length(); i++) {
+                    for (int j = i; j <= reply.length(); j++) {
+                        var chunks = List.of(reply.substring(0, i), reply.substring(i, j), reply.substring(j));
+                        assertEquals(expected, extract(chunks), reply + " split at " + i + "/" + j);
+                    }
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("one character at a time, and random chunk sizes")
+        void characterByCharacterAndRandom() throws Exception {
+            Random random = new Random(42);
+            for (String reply : JSON_REPLIES) {
+                String expected = parsedAnswer(reply);
+                List<String> single = new ArrayList<>();
+                for (char c : reply.toCharArray()) {
+                    single.add(String.valueOf(c));
+                }
+                assertEquals(expected, extract(single), reply);
+                for (int round = 0; round < 50; round++) {
+                    List<String> chunks = new ArrayList<>();
+                    int at = 0;
+                    while (at < reply.length()) {
+                        int len = 1 + random.nextInt(6);
+                        chunks.add(reply.substring(at, Math.min(reply.length(), at + len)));
+                        at += len;
+                    }
+                    assertEquals(expected, extract(chunks), reply);
+                }
+            }
+        }
+    }
+
+    @Nested
+    @DisplayName("what precedes the object")
+    class Preamble {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"  \n {\"answer\": \"x y\"}", "```json\n{\"answer\": \"x y\"}\n```",
+                "Sure! Here it is: {\"answer\": \"x y\"} Hope it helps.",
+                "```\n{\"answer\": \"x y\"}```"})
+        @DisplayName("whitespace, a fence and prose are skipped")
+        void skipped(String reply) {
+            for (int i = 0; i <= reply.length(); i++) {
+                assertEquals("x y", extract(List.of(reply.substring(0, i), reply.substring(i))));
+            }
+        }
+
+        @Test
+        @DisplayName("in pass mode, prose before the JSON is returned, the JSON only as its field")
+        void passMode() {
+            var extractor = new StreamTextFieldExtractor("answer", true);
+            assertEquals("Let me check. ", feedAll(extractor, List.of("Let me ", "check. ")));
+            assertEquals("ok", feedAll(extractor, List.of("{\"answer\":", " \"ok\"}")));
+        }
+
+        @Test
+        @DisplayName("in pass mode, a fence switches to JSON and its backticks are not shown")
+        void passModeFence() {
+            var extractor = new StreamTextFieldExtractor("answer", true);
+            assertEquals("Result: v", feedAll(extractor, List.of("Result: `", "``json\n{\"answer\":\"v\"}```")));
+            var other = new StreamTextFieldExtractor("answer", true);
+            assertEquals("use `code` here", feedAll(other, List.of("use `co", "de` here")));
+        }
+
+        @Test
+        @DisplayName("in pass mode, a reply that starts with the object shows only the field")
+        void passModeJsonFirst() {
+            var extractor = new StreamTextFieldExtractor("answer", true);
+            assertEquals("only this", feedAll(extractor, List.of("\n{\"a\": 1, \"answer\": \"only this\"}")));
+        }
+    }
+
+    @Nested
+    @DisplayName("nothing to show")
+    class Nothing {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"{\"answer\": null}", "{\"answer\": 42, \"other\": \"x\"}", "{\"answer\": {\"text\": \"nested\"}}",
+                "{\"answer\": [\"a\"]}", "{\"other\": \"answer\"}", "{\"x\": {\"answer\": \"deep\"}}", "plain prose, no JSON", "",
+                "\"{\\\"answer\\\": \\\"double-escaped\\\"}\""})
+        @DisplayName("a non-string value, a missing or nested key, prose")
+        void emitsNothing(String reply) {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            assertEquals("", feedAll(extractor, List.of(reply)));
+            assertFalse(extractor.emittedFieldText());
+        }
+
+        @Test
+        @DisplayName("found, but not a string: done without text")
+        void nonStringIsDone() {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            extractor.feed("{\"answer\": null, \"answer\": \"later\"}");
+            assertTrue(extractor.found());
+            assertTrue(extractor.done());
+        }
+
+        @Test
+        @DisplayName("after the closing quote nothing more is returned")
+        void stopsAtClosingQuote() {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            assertEquals("a", extractor.feed("{\"answer\": \"a\""));
+            assertTrue(extractor.done());
+            assertEquals("", extractor.feed(", \"answer\": \"b\"}"));
+            assertTrue(extractor.emittedFieldText());
+        }
+
+        @Test
+        @DisplayName("a truncated reply shows what arrived")
+        void truncated() {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            assertEquals("partial te", extractor.feed("{\"answer\": \"partial te"));
+            assertFalse(extractor.done());
+        }
+
+        @Test
+        @DisplayName("a lone escape split at the end of the stream is held, not shown raw")
+        void escapeAtEnd() {
+            var extractor = new StreamTextFieldExtractor("answer", false);
+            assertEquals("a", extractor.feed("{\"answer\": \"a\\"));
+            assertEquals("", extractor.feed("u00"));
+            assertEquals("é", extractor.feed("e9"));
+        }
+    }
+}

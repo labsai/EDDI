@@ -1495,6 +1495,16 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
+            public boolean canRetractStreamedText() {
+                return streamingHandler.canRetractStreamedText();
+            }
+
+            @Override
+            public void onStreamRetracted(String reason, String taskId) {
+                streamingHandler.onStreamRetracted(reason, taskId);
+            }
+
+            @Override
             public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
                 streamingHandler.onGuardrailTriggered(type, phase, action, taskId);
             }
@@ -2493,6 +2503,16 @@ public class ConversationService implements IConversationService, UserErasurePar
         @Override
         public void onLlmRetry(String reason, int attempt) {
             delegate.onLlmRetry(reason, attempt);
+        }
+
+        @Override
+        public boolean canRetractStreamedText() {
+            return delegate.canRetractStreamedText();
+        }
+
+        @Override
+        public void onStreamRetracted(String reason, String taskId) {
+            delegate.onStreamRetracted(reason, taskId);
         }
 
         @Override
