@@ -142,6 +142,9 @@ Review round (CodeRabbit on `9782c836`):
   rendered against the raw data. A guarded body the analysis finds no argument in is now rendered
   against the escaped twins too (it reads none, so its output is unchanged), and a body that names
   `this` gets the full check: escaped render, inert render, structure and reference comparison.
+  So does any body containing `data:` (third review of `2f008a71c7`): `{#for v in data:values}` and
+  `{#each data:entrySet}` reach the same map, and `name="1,2"` added array elements, `name="1}"` went
+  out as invalid JSON, both unchecked.
 - **Quote state per branch**: each alternative of an `{#if}`, `{#when}`/`{#switch}` or loop starts at the
   string state of the section's entry, and the state after the section is the one the alternatives agree
   on (an `{#if}` without `{#else}` and a loop include the entry). Where they disagree the state is unknown

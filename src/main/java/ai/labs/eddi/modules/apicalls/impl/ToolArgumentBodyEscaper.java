@@ -797,7 +797,9 @@ public final class ToolArgumentBodyEscaper {
         // `this` at the template root is the data map itself, whose entries include
         // the arguments: a dynamic lookup or an iteration over it never spells a
         // name, so it counts as a read and gets the full check.
-        mentions |= namesAnywhere(body, names) || namesAnywhere(body, THIS);
+        // The data: namespace reaches the same map ({#for v in data:values}), so any
+        // data: counts as well.
+        mentions |= namesAnywhere(body, names) || namesAnywhere(body, THIS) || body.contains("data:");
         return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings));
     }
 

@@ -452,6 +452,26 @@ class ToolArgumentBodyEscaperTest {
     }
 
     @Test
+    void theDataNamespaceOverTheWholeMapGetsTheFullCheck() throws Exception {
+        // Third review of 2f008a71c7: data: reaches the root map without spelling
+        // `this` or a name, so the structure check was skipped: name="1,2" added array
+        // elements and name="1}" went out as invalid JSON.
+        Engine runtime = RuntimeTemplateEngineFactory.build(Engine.builder().addDefaults().build(), RuntimeTemplateEngineFactory.Settings.defaults());
+        List<ToolArgumentBodyEscaper.Renderer> renderers = List.of(RENDER, (template, data) -> runtime.parse(template).data(data).render());
+        for (var renderer : renderers) {
+            for (String body : List.of("{\"m\":[{#for v in data:values}{v},{/for}0]}", "{\"m\":[{#each data:entrySet}{it.value},{/each}0]}")) {
+                for (String value : List.of("1,2", "1}")) {
+                    var guard = guard(body, Set.of("name"));
+                    assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                            () -> guard.renderBody(new LinkedHashMap<>(Map.of("name", value)), renderer), body + " with " + value);
+                }
+                assertEquals("{\"m\":[5,0]}", guard(body, Set.of("name")).renderBody(new LinkedHashMap<>(Map.of("name", 5)), renderer),
+                        "a single token still passes: " + body);
+            }
+        }
+    }
+
+    @Test
     void theRawArgumentIsNotReachableThroughTheDataMapItself() throws Exception {
         // Second review of 099dde0b92: at the root, `this` is the data map, so a
         // dynamic lookup or an iteration reads an argument without spelling its name.
