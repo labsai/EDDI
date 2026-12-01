@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -356,6 +357,43 @@ class HitlEmailNotifierTest {
             assertEquals(State.SUPPRESSED, ledger.all().get(0).state());
             assertEquals(1.0, outbound("suppressed"));
             verify(mailer, times(1)).send(any(), anyList());
+        }
+
+        /**
+         * o31-1: the first read happened before any row existed, and the sweep only
+         * retries rows: a store error at pause time lost the notification for good. A
+         * placeholder row now stands in until the pause can be read.
+         */
+        @Test
+        @DisplayName("a pause that cannot be read at pause time is not lost: a placeholder row is expanded by the sweep")
+        void unreadableAtPauseTime() throws Exception {
+            notifyTo("ops@example.com");
+            var notifier = notifier(6);
+            var snapshot = conversations.loadConversationMemorySnapshot(CONVERSATION);
+            doThrow(new IResourceStore.ResourceStoreException("failover")).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+
+            notifier.notifyPause(CONVERSATION, PAUSE, NOW);
+
+            assertEquals(1, ledger.all().size(), "a placeholder row, not nothing");
+            LedgerEntry placeholder = ledger.all().get(0);
+            assertEquals(HitlEmailNotifier.EXPAND_RECIPIENT, placeholder.recipient());
+            assertEquals(State.PENDING, placeholder.state());
+            assertTrue(sent.isEmpty());
+
+            notifier.notifyPause(CONVERSATION, PAUSE, NOW);
+            assertEquals(1, ledger.all().size(), "a second event for the same pause adds no second placeholder");
+
+            notifier.sweep(placeholder.nextAttemptAt());
+            assertEquals(State.PENDING, ledger.all().get(0).state(), "still unreadable: deferred again");
+            assertTrue(sent.isEmpty());
+
+            doReturn(snapshot).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+            notifier.sweep(ledger.all().get(0).nextAttemptAt());
+
+            assertEquals(1, sent.size(), "the recipient is mailed once the store answers");
+            var byRecipient = ledger.all().stream().collect(Collectors.toMap(LedgerEntry::recipient, LedgerEntry::state));
+            assertEquals(State.SUPPRESSED, byRecipient.get(HitlEmailNotifier.EXPAND_RECIPIENT));
+            assertEquals(State.SENT, byRecipient.get("ops@example.com"));
         }
 
         @Test

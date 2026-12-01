@@ -140,6 +140,25 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   `T[A-Z0-9]+`. Checked per event rather than on save, so a save does not depend on reaching
   slack.com and a rotated token is re-checked.
 
+- **o31-1: a store error at pause time no longer loses the HITL emails.** `HitlEmailNotifier` read
+  the paused conversation before it wrote any ledger row, and the sweep only retries rows, so a
+  transient MongoDB/PostgreSQL error at that moment lost the approval email for good. It now
+  writes one placeholder row (recipient `*`, never mailed) that the sweep expands into the
+  per-recipient rows once the pause can be read (or closes as `PAUSE_RESOLVED`), with the
+  usual backoff and attempt limit. The sender's in-thread pause notice had the same gap: the
+  pause-committed event fires once and swallows errors, and the inbound row was then closed
+  `DONE('awaiting_human')`, out of the stranded sweep's reach. The inbound completion callback
+  now writes the notice itself (`EmailReplySender.ensureFor`, idempotent with the event), and
+  leaves the row `TURN_SUBMITTED` for the stranded sweep when that fails.
+  `EmailMessageLedgerContract` gains a placeholder round trip for both ledgers.
+- **PostgreSQL: a NUL character is refused at admission.** PostgreSQL cannot store U+0000 in
+  text, so a turn whose input or context held one was answered `200 READY` and never stored,
+  and its audit entries were dropped (found in the PostgreSQL replay). The REST turn, start,
+  stream and managed endpoints now answer `400 INVALID_INPUT` / `INVALID_CONTEXT`. A conversation
+  growing past what PostgreSQL rows and the heap can hold over many turns (`OutOfMemoryError` at
+  about 200 MB) is not addressed here: that is the conversation-level size limit of PR #1478, and
+  the entry cap above stops the one-request variant.
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 

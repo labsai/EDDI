@@ -151,6 +151,29 @@ interface EmailMessageLedgerContract {
         return ids;
     }
 
+    /**
+     * o31-1: HitlEmailNotifier writes a placeholder row (recipient "*") when a
+     * pause cannot be read at pause time, created already claimed by its writer.
+     * The store must keep it, hand it to the sweep once its lease ends, and let the
+     * sweep finish it.
+     */
+    @Test
+    @DisplayName("a placeholder notification row (recipient '*', created claimed) is stored, claimed after its lease and finished")
+    default void placeholderRowRoundTrips() {
+        var placeholder = new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY, Direction.OUT,
+                "<eddi." + UUID.randomUUID() + "@example.com>", "conv-1", "pause-1", "notify:placeholder", "*", State.PENDING, 1,
+                NOW.plusSeconds(300), UUID.randomUUID().toString(), null, "UNREADABLE: failover", NOW, NOW, NOW.plus(Duration.ofDays(30)));
+        assertTrue(ledger().insertIfAbsent(placeholder));
+        assertFalse(ledger().insertIfAbsent(placeholder), "one placeholder per pause");
+
+        assertTrue(ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(10), NOW.plusSeconds(400), 10).isEmpty(), "leased by its writer");
+        LedgerEntry claimed = ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(301), NOW.plusSeconds(600), 10).get(0);
+        assertEquals("*", claimed.recipient());
+        assertEquals("pause-1", claimed.sourceRef());
+        assertTrue(ledger().complete(claimed.id(), claimed.claimToken(), State.SUPPRESSED, null, "EXPANDED", NOW.plusSeconds(302)));
+        assertEquals(State.SUPPRESSED, ledger().findById(placeholder.id()).orElseThrow().state());
+    }
+
     @Test
     @DisplayName("a claimed row is leased: not due again until the lease ends, and a stale claim cannot finish it")
     default void leaseAndStaleClaim() {

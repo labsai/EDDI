@@ -217,18 +217,79 @@ public class HitlEmailNotifier {
         if (!mailer.isEnabled() || conversationId == null || pauseId == null) {
             return;
         }
-        Optional<PauseContext> context = loadPause(conversationId, pauseId);
+        Optional<PauseContext> context;
+        try {
+            context = loadPause(conversationId, pauseId);
+        } catch (IllegalStateException e) {
+            // Which recipients the agent names is unknown until the read succeeds, and
+            // the sweep retries rows, it never creates them: without a row of some kind
+            // a transient store error lost this pause's notifications for good (o31-1).
+            // A placeholder row stands in for the recipients; the sweep expands it.
+            deferExpansion(conversationId, pauseId, e, now);
+            return;
+        }
         if (context.isEmpty()) {
             return;
         }
-        List<String> recipients = recipients(context.get().agent());
+        notifyRecipients(conversationId, pauseId, context.get(), now);
+    }
+
+    /**
+     * The recipient of a placeholder row: a pause whose recipients are not known
+     * yet. Not an address, so it can never be mailed.
+     */
+    static final String EXPAND_RECIPIENT = "*";
+
+    /** The terminal note of a placeholder row once its recipients have rows. */
+    static final String EXPANDED = "EXPANDED: the pause's recipients have rows of their own";
+
+    private void deferExpansion(String conversationId, String pauseId, IllegalStateException cause, Instant now) {
+        MailAddress from = mailer.from().orElseThrow();
+        LedgerEntry placeholder = new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY,
+                Direction.OUT, MessageIds.generate(from.domain()), conversationId, pauseId,
+                idempotencyKey(conversationId, pauseId, EXPAND_RECIPIENT), EXPAND_RECIPIENT, State.PENDING, 1, now.plus(LEASE),
+                UUID.randomUUID().toString(), null, "UNREADABLE: " + truncate(cause.getMessage(), 300), now, now, now.plus(retention));
+        if (ledger.insertIfAbsent(placeholder)) {
+            count("retry");
+            LOGGER.warnf("HITL notification for conversation %s deferred: its pause could not be read (%s)", sanitize(conversationId),
+                    cause.getMessage());
+        }
+    }
+
+    /**
+     * A claimed placeholder row: read the pause again and give every recipient its
+     * row, or defer once more with the send backoff.
+     */
+    private void expand(LedgerEntry row, Instant now) {
+        Optional<PauseContext> context;
+        try {
+            context = loadPause(row.conversationId(), row.sourceRef());
+        } catch (IllegalStateException e) {
+            String error = "UNREADABLE: " + truncate(e.getMessage(), 300);
+            retry.deferOrFail(row, error, false, now, () -> {
+                if (ledger.complete(row.id(), row.claimToken(), State.FAILED, null, error, now)) {
+                    count("failed");
+                    LOGGER.warnf("HITL notification for conversation %s FAILED after %d attempt(s): its pause could not be read",
+                            sanitize(row.conversationId()), row.attempts());
+                }
+            }, () -> count("retry"));
+            return;
+        }
+        if (context.isPresent()) {
+            notifyRecipients(row.conversationId(), row.sourceRef(), context.get(), now);
+        }
+        ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, context.isPresent() ? EXPANDED : PAUSE_RESOLVED, now);
+    }
+
+    private void notifyRecipients(String conversationId, String pauseId, PauseContext context, Instant now) {
+        List<String> recipients = recipients(context.agent());
         if (recipients.isEmpty()) {
             return;
         }
         MailAddress from = mailer.from().orElseThrow();
         for (String recipient : recipients) {
             try {
-                notifyRecipient(conversationId, pauseId, recipient, from, context.get(), now);
+                notifyRecipient(conversationId, pauseId, recipient, from, context, now);
             } catch (RuntimeException e) {
                 // One recipient's failure (a store error, say) must not leave the rest
                 // without a row: the sweep retries rows, it never creates them. A row
@@ -388,6 +449,10 @@ public class HitlEmailNotifier {
      * just read it (the first attempt); retries read it again.
      */
     void attempt(LedgerEntry row, PauseContext known, Instant now) {
+        if (EXPAND_RECIPIENT.equals(row.recipient())) {
+            expand(row, now);
+            return;
+        }
         Optional<PauseContext> context;
         try {
             context = known != null ? Optional.of(known) : loadPause(row.conversationId(), row.sourceRef());
