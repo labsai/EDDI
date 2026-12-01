@@ -241,3 +241,13 @@ so the tests were rewritten, not the engine:
 
 - A contested-memory marker is still lifted when the long-term write is handed off, not per key as each upsert
   succeeds; a write that fails halfway leaves the unwritten key owed but no longer marked contested.
+
+## 🧪 test(engine): review follow-up — the diagnostic-read test proves it reached the read (2026-12-01)
+
+Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
+
+- `ConversationServiceTurnNotStoredTest.conditionalStoreMissSurvivesAFailedDiagnosticRead` now verifies the throwing
+  `getConversationState` stub was called, so the test cannot pass on an early `false` that never reaches the failure it
+  is about (CodeRabbit nitpick).
+- Unused Mockito lambda parameters in `ConversationServiceTurnNotStoredTest` and `PausedTurnDeliveryOrderTest` are
+  the unnamed `_` (GitHub Code Quality). Test-only; no behaviour change.

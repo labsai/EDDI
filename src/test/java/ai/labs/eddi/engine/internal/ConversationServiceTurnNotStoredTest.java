@@ -193,7 +193,7 @@ class ConversationServiceTurnNotStoredTest {
         when(agent.continueConversation(any(), any(), any())).thenAnswer(inv -> {
             IConversationMemory memory = inv.getArgument(0);
             IConversationOutputRenderer renderer = inv.getArgument(2);
-            doAnswer(ignored -> {
+            doAnswer(_ -> {
                 memory.setConversationState(ConversationState.READY);
                 memory.getCurrentStep().addConversationOutputString("output", "the answer");
                 pipelineWork.accept(memory);
@@ -426,7 +426,7 @@ class ConversationServiceTurnNotStoredTest {
     @DisplayName("a stored turn is delivered after its write, as READY, and its deferred long-term write runs after the write")
     void storedTurnIsDeliveredAfterTheWrite() throws Exception {
         conversationService.maxConversationDocumentBytes = 14_680_064;
-        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(inv -> {
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(_ -> {
             events.add("stored");
             return CONVERSATION_ID;
         });
@@ -507,6 +507,9 @@ class ConversationServiceTurnNotStoredTest {
 
         assertFalse(conversationService.storeConversationMemoryIfState(memory, ENV, ConversationState.IN_PROGRESS));
 
+        // The throwing diagnostic read was actually reached, so the false above is the
+        // failure path under test, not an early return.
+        verify(conversationMemoryStore).getConversationState(memory.getConversationId());
         assertEquals(conflictsBefore, meterRegistry.counter("eddi_conversation_store_conflict_count").count());
     }
 
@@ -545,13 +548,13 @@ class ConversationServiceTurnNotStoredTest {
     @DisplayName("a turn whose deadline runs out after it was stored, in its long-term write, keeps the READY it stored")
     void timeoutAfterTheWriteDoesNotInterruptAStoredTurn() throws Exception {
         conversationService = service(1);
-        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(inv -> {
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(_ -> {
             events.add("stored");
             return CONVERSATION_ID;
         });
         CountDownLatch release = new CountDownLatch(1);
         // The long-term write outlasts the 1 s agent timeout.
-        when(userMemoryStore.upsert(any())).thenAnswer(inv -> {
+        when(userMemoryStore.upsert(any())).thenAnswer(_ -> {
             release.await(10, TimeUnit.SECONDS);
             return "entry-1";
         });
@@ -592,11 +595,11 @@ class ConversationServiceTurnNotStoredTest {
         when(conversationSetup.computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull())).thenReturn(USER_ID);
         when(conversationSetup.computeAnonymousUserIdIfEmpty(eq(USER_ID), any())).thenReturn(USER_ID);
         when(tenantQuotaService.acquireConversationSlot()).thenReturn(new QuotaCheckResult(true, null));
-        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(inv -> {
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(_ -> {
             events.add("stored");
             return CONVERSATION_ID;
         });
-        when(userMemoryStore.upsert(any())).thenAnswer(inv -> {
+        when(userMemoryStore.upsert(any())).thenAnswer(_ -> {
             events.add("long-term write");
             return "entry-1";
         });

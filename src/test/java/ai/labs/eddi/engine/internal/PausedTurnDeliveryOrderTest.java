@@ -322,7 +322,7 @@ class PausedTurnDeliveryOrderTest {
         @DisplayName("a cancelled turn whose state update did not land is told 'not stored', never answered as a finished READY turn")
         void cancelled_unwrittenTurn_isNotAnsweredAsDone() throws Exception {
             var turn = new SayTurn(ConversationState.READY);
-            doAnswer(inv -> {
+            doAnswer(_ -> {
                 turn.memory.get().setCancelled(true);
                 turn.renderer.get().renderOutput(turn.memory.get());
                 return null;
@@ -465,7 +465,7 @@ class PausedTurnDeliveryOrderTest {
             var turn = new SayTurn(ConversationState.AWAITING_HUMAN);
             doReturn(false).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.READY));
             doReturn(ConversationState.READY).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
-            doAnswer(inv -> {
+            doAnswer(_ -> {
                 turn.memory.get().setConversationState(ConversationState.AWAITING_HUMAN);
                 turn.renderer.get().renderOutput(turn.memory.get());
                 return null;
