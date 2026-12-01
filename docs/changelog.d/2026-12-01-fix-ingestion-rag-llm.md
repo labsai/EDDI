@@ -39,12 +39,17 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   hiding one (`HiddenContentFilter.plausible`, for `display`, `visibility` and `opacity`), and a
   brace, quote or comment opener inside a CSS string (`.x{content:"{"} .a{display:none}`) no longer
   swallows the style rules after it (`HiddenStylesheetRules.skipBlock`, `readRule`).
+  Declarations are split by a scan that honours strings, escapes and parentheses
+  (`display:none;content:';display:block'` is not display:block), at-rule preludes skip strings
+  (`@import "{"`), and rule bodies skip parenthesised parts (`url({)`).
 - **List indentation is bounded and charged.** `HtmlToMarkdownConverter.appendList` wrote four
   spaces per nesting level in front of every item, up to about 198 levels, and charged them to no
   budget: an empty `<li>` cost about 800 output characters, so a few megabytes of nested lists in a
   mail (converted with no character cap), a crawled page or a scraped one built several hundred
   megabytes. The indent is now capped at the eight levels other prefixes use, an item that renders
-  nothing is dropped (its number is kept), and the indent and marker count against the walk budget.
+  nothing is dropped (its number is kept), and the indent and marker of an item that stays count
+  against the walk budget. Also (Low o32-2): a `<dl>` whose terms are grouped in `<div>` keeps its
+  terms and definitions; they were dropped.
 
 ### Attachments
 
@@ -74,6 +79,8 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   500, over an hour), on a parser worker no timeout can stop. Inside `:has()` a nested `:has()`,
   `:contains()`, `:containsWholeText()` and positional pseudos are refused before the fetch, and one
   plain `:has()` is refused on a page with more than 50 million element/descendant pairs.
+  `:has()` left of a combinator is refused too: it is evaluated again for every candidate below it
+  (`*:has(zzz) > p`: 13 s on 20,000 paragraphs).
 - **The tenant cost reservation prices catalog models.** `ModelCallBound` looked the catalog up by
   a bare model name (single model) or none (cascade step, resumed cascade step), so a model priced
   only by the catalog reserved $0. It now uses `<type>/<model>`, as metering does, and a cascade
