@@ -789,6 +789,65 @@ class ConversationContinuationsTest {
             assertEquals(1, withStore.disarm(CONVERSATION_ID), "the retry removed the unhandled record");
             verify(memoryStore, times(2)).clearPendingContinuation(CONVERSATION_ID, null, null);
         }
+
+        private PendingContinuationCandidate storedDecision() {
+            return new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "user-1", ConversationState.READY,
+                    new PendingContinuation(2, 5, "go on", "production", NOW.toEpochMilli(), "decision-2"));
+        }
+
+        @Test
+        @DisplayName("disarm takes the stored decision's row, disabled as withdrawn, before it removes the record")
+        void disarmFencesTheDecisionBeforeTheRecordGoes() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            doReturn(storedDecision()).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+
+            assertEquals(1, withStore.disarm(CONVERSATION_ID));
+
+            var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            var order = inOrder(memoryStore, scheduleStore);
+            order.verify(scheduleStore).createScheduleIfAbsent(captor.capture());
+            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            order.verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
+            ScheduleConfiguration marker = captor.getValue();
+            assertEquals(ConversationContinuations.scheduleId(CONVERSATION_ID, 2, "decision-2"), marker.getId());
+            assertFalse(marker.isEnabled());
+            assertNull(marker.getNextFire());
+            assertEquals(ConversationContinuations.DISABLED_WITHDRAWN, marker.getDisabledReason());
+            assertEquals("user-1", marker.getUserId(), "erasure by user finds it");
+        }
+
+        @Test
+        @DisplayName("when a recovery's row exists already, disarm moves it from arming to withdrawn")
+        void disarmFencesARecoveringRow() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            doReturn(storedDecision()).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            String id = ConversationContinuations.scheduleId(CONVERSATION_ID, 2, "decision-2");
+
+            withStore.disarm(CONVERSATION_ID);
+
+            var order = inOrder(memoryStore, scheduleStore);
+            order.verify(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING,
+                    ConversationContinuations.DISABLED_WITHDRAWN);
+            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+        }
+
+        @Test
+        @DisplayName("a fence the store keeps refusing is reported as a failed withdrawal, but the record and rows still go")
+        void disarmReportsAFailedFence() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+
+            assertEquals(ConversationContinuations.WITHDRAWAL_FAILED, withStore.disarm(CONVERSATION_ID));
+            verify(memoryStore, times(ConversationContinuations.ARM_ATTEMPTS)).readPendingContinuation(CONVERSATION_ID);
+            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
+        }
     }
 
     @Nested
@@ -815,10 +874,28 @@ class ConversationContinuationsTest {
             return counter == null ? 0 : counter.count();
         }
 
+        private final String rowId = ConversationContinuations.scheduleId(CONVERSATION_ID, 2, DECISION);
+
+        /** The stored record still names the candidate's decision. */
+        private void recordStillThere() throws Exception {
+            doReturn(candidate(ConversationState.READY)).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+        }
+
+        /** The row as {@code readSchedule} returns it. */
+        private void row(boolean enabled, String disabledReason) throws Exception {
+            var row = new ScheduleConfiguration();
+            row.setId(rowId);
+            row.setEnabled(enabled);
+            row.setDisabledReason(disabledReason);
+            doReturn(row).when(scheduleStore).readSchedule(rowId);
+        }
+
         @Test
         @DisplayName("a missing schedule is written once under the derived id, for the owner, with the stored input and cap")
         void armsTheMissingSchedule() throws Exception {
             doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
             doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
 
             assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
@@ -826,6 +903,13 @@ class ConversationContinuationsTest {
             var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
             verify(scheduleStore).createScheduleIfAbsent(captor.capture());
             ScheduleConfiguration schedule = captor.getValue();
+            assertFalse(schedule.isEnabled(), "written disabled: nothing fires it before the record is checked");
+            assertEquals(ConversationContinuations.DISABLED_ARMING, schedule.getDisabledReason());
+            var order = inOrder(scheduleStore, memoryStore);
+            order.verify(scheduleStore).createScheduleIfAbsent(any());
+            order.verify(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            order.verify(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            order.verify(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
             assertEquals(ConversationContinuations.scheduleId(CONVERSATION_ID, 2, DECISION), schedule.getId());
             assertEquals(ConversationContinuations.scheduleName(CONVERSATION_ID), schedule.getName());
             assertEquals("user-1", schedule.getUserId(), "the fire runs only for the conversation's owner");
@@ -845,6 +929,8 @@ class ConversationContinuationsTest {
         @DisplayName("an armed continuation is left alone: nothing written, nothing deleted, the record marked handled")
         void alreadyArmed() throws Exception {
             doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            row(true, null);
             doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
 
             assertEquals(ConversationContinuations.Recovery.ALREADY_ARMED, recovering.recover(candidate(ConversationState.READY)));
@@ -867,37 +953,102 @@ class ConversationContinuationsTest {
         }
 
         @Test
-        @DisplayName("a record withdrawn or replaced while the sweep armed (cancel, end, newer turn) takes the sweep's row back")
+        @DisplayName("a record withdrawn or replaced before the check (cancel, end, newer turn) never enables the sweep's row")
         void superseded() throws Exception {
             doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
-            doReturn(false).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+            doReturn(null).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
 
             assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
 
-            verify(scheduleStore).deleteSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 2, DECISION));
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
+            verify(scheduleStore).deleteSchedule(rowId);
+            verify(memoryStore, never()).markPendingContinuationHandled(anyString(), anyInt(), any());
             assertEquals(0.0, recovered());
         }
 
         @Test
-        @DisplayName("withdrawing the sweep's own row is retried: once the record is gone nothing selects the candidate again")
-        void supersededDeleteIsRetried() throws Exception {
+        @DisplayName("a delete of the never-enabled row that fails leaves a row that cannot fire, and is not an error")
+        void supersededDeleteFailureIsHarmless() throws Exception {
             doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
-            doReturn(false).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
-            String id = ConversationContinuations.scheduleId(CONVERSATION_ID, 2, DECISION);
-            doThrow(new IResourceStore.ResourceStoreException("blip")).doNothing().when(scheduleStore).deleteSchedule(id);
+            doReturn(null).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).deleteSchedule(rowId);
 
             assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
-            verify(scheduleStore, times(2)).deleteSchedule(id);
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
         }
 
         @Test
-        @DisplayName("a row the original arm wrote is never withdrawn, even when the record is gone")
+        @DisplayName("a record replaced by another decision of the same number does not let this decision's row fire")
+        void replacedByAnotherDecision() throws Exception {
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "user-1", ConversationState.READY,
+                    new PendingContinuation(2, 5, "go on", "production", NOW.toEpochMilli(), "decision-3"))).when(memoryStore)
+                    .readPendingContinuation(CONVERSATION_ID);
+
+            assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("a cancel that fenced the row between the check and the enable wins: the row stays withdrawn and the record goes")
+        void fencedBetweenCheckAndEnable() throws Exception {
+            doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(false).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            row(false, ConversationContinuations.DISABLED_WITHDRAWN);
+
+            assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
+            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
+            verify(memoryStore, never()).markPendingContinuationHandled(anyString(), anyInt(), any());
+            assertEquals(0.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a row a cancel deleted between the check and the enable is not armed again")
+        void deletedBetweenCheckAndEnable() throws Exception {
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(false).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(scheduleStore).readSchedule(rowId);
+
+            assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
+            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
+        }
+
+        @Test
+        @DisplayName("a disabled row an interrupted recovery left behind is enabled by the next sweep")
+        void finishesAnInterruptedRecovery() throws Exception {
+            doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
+            assertEquals(1.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a row enabled just before a cancel took the record is taken back, with retries")
+        void enabledThenWithdrawnIsDeletedWithRetries() throws Exception {
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(false).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+            doThrow(new IResourceStore.ResourceStoreException("blip")).doNothing().when(scheduleStore).deleteSchedule(rowId);
+
+            assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
+            verify(scheduleStore, times(2)).deleteSchedule(rowId);
+        }
+
+        @Test
+        @DisplayName("a row the original arm wrote is never withdrawn by the sweep, even when the record is gone")
         void neverWithdrawsARowItDidNotWrite() throws Exception {
             doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
-            doReturn(false).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+            doReturn(null).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
 
-            assertEquals(ConversationContinuations.Recovery.ALREADY_ARMED, recovering.recover(candidate(ConversationState.READY)));
+            assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
             verify(scheduleStore, never()).deleteSchedule(anyString());
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
         }
 
         @Test
@@ -919,6 +1070,12 @@ class ConversationContinuationsTest {
                 return null;
             }).when(scheduleStore).deleteSchedule(anyString());
             doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+            recordStillThere();
+            // Enabling is conditional on the arming reason, so only one of the two does it.
+            var enabled = ConcurrentHashMap.<String>newKeySet();
+            doAnswer(inv -> rows.containsKey((String) inv.getArgument(0)) && enabled.add(inv.getArgument(0))).when(scheduleStore)
+                    .transitionDisabledSchedule(anyString(), eq(ConversationContinuations.DISABLED_ARMING), isNull());
+            row(true, null);
 
             var pool = Executors.newFixedThreadPool(2);
             try {
@@ -941,6 +1098,8 @@ class ConversationContinuationsTest {
         @DisplayName("the mark and the removal name the decision, so a later decision of the same number is not touched")
         void matchesTheDecision() throws Exception {
             doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            row(true, null);
             doReturn(true).when(memoryStore).markPendingContinuationHandled(anyString(), anyInt(), any());
 
             recovering.recover(candidate(ConversationState.READY));
@@ -948,7 +1107,7 @@ class ConversationContinuationsTest {
 
             verify(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
             verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
-            verify(scheduleStore, never()).readSchedule(anyString());
+            verify(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
         }
 
         @Test

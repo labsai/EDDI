@@ -94,6 +94,23 @@ public interface IScheduleStore {
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
+     * Moves a schedule that is disabled for exactly {@code expectedReason} on to
+     * {@code newReason}, or enables it when {@code newReason} is {@code null} — one
+     * conditional write, never an insert. Nothing else about the row changes: its
+     * next fire, fire status and fail count stay as they are, unlike
+     * {@link #setScheduleEnabled}, which resets them.
+     * <p>
+     * Self-continuation's crash recovery writes its row disabled and enables it
+     * only through this, and a cancel moves such a row to a withdrawn reason
+     * through it, so whichever of the two writes first decides whether the row can
+     * ever fire.
+     *
+     * @return whether this call changed the row — {@code false} when it is missing,
+     *         enabled, or disabled for another reason
+     */
+    boolean transitionDisabledSchedule(String scheduleId, String expectedReason, String newReason) throws IResourceStore.ResourceStoreException;
+
+    /**
      * Gives a next fire time to a schedule that has none — and only to one that has
      * none.
      *

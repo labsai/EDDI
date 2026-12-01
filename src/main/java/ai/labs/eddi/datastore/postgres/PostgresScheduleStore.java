@@ -332,8 +332,8 @@ public class PostgresScheduleStore implements IScheduleStore {
                     heartbeat_interval_seconds, conversation_strategy, max_cost_per_fire,
                     enabled, next_fire, fire_status, fail_count, metadata, created_at, updated_at,
                     message, one_time_at, time_zone, environment, agent_version,
-                    persistent_conversation_id, created_by, allow_self_scheduling, creator_teams, creator_admin)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    persistent_conversation_id, created_by, allow_self_scheduling, creator_teams, creator_admin, disabled_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         if (ifAbsent) {
             sql = sql.stripTrailing() + " ON CONFLICT (id) DO NOTHING";
@@ -370,6 +370,9 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setBoolean(24, schedule.isAllowSelfScheduling());
             ps.setString(25, serializeTeams(schedule.getCreatorTeams()));
             ps.setBoolean(26, schedule.isCreatorAdmin());
+            // MongoDB stores the whole object, reason included: a row written disabled
+            // (a continuation's crash recovery arms one) must read back the same here.
+            ps.setString(27, schedule.getDisabledReason());
             if (ps.executeUpdate() == 0) {
                 return false;
             }
@@ -520,6 +523,25 @@ public class PostgresScheduleStore implements IScheduleStore {
             throw e;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
+        }
+    }
+
+    @Override
+    public boolean transitionDisabledSchedule(String scheduleId, String expectedReason, String newReason)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        // The precondition is in the WHERE, so the transition and the check are one
+        // atomic UPDATE.
+        String sql = "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=? AND enabled=false AND disabled_reason=?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setBoolean(1, newReason == null);
+            ps.setString(2, newReason);
+            ps.setLong(3, Instant.now().toEpochMilli());
+            ps.setString(4, scheduleId);
+            ps.setString(5, expectedReason);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to change the disabled reason of schedule " + scheduleId, e);
         }
     }
 

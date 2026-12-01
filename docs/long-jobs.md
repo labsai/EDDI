@@ -149,10 +149,10 @@ it fails, so the records behind it can wait one interval. For each one:
 
 | The conversation… | What the sweep does |
 |---|---|
-| is READY and its continuation has no schedule | Writes the schedule, as the turn would have, and marks the record handled. Counted as `eddi_continuation_recovered_total` and logged at WARN. |
+| is READY and its continuation has no schedule | Writes the schedule disabled, reads the record again, enables the schedule, and marks the record handled. Counted as `eddi_continuation_recovered_total` and logged at WARN. |
 | is READY and the schedule exists (the turn armed it) | Writes nothing; marks the record handled, which takes it out of the index. |
 | is not READY — ended, paused for a human, interrupted | Arms nothing — an ended conversation is never revived — and removes the record (the one case where a sweep removes one). |
-| was cancelled or ended, or ran a newer turn, while the sweep worked | Withdraws the schedule the sweep had just written. |
+| was cancelled or ended, or ran a newer turn, while the sweep worked | Never enables the schedule it wrote, and deletes it. |
 
 **Exactly once.** The schedule's id is derived from the conversation, the continuation number and
 the decision id, and both stores write it as an insert-if-absent (MongoDB's unique `_id`,
@@ -163,10 +163,22 @@ paused — gets a schedule of its own instead of taking the earlier one's row fo
 under [Once only](#once-only) still run the number once. For a READY conversation, sweeps only ever
 *mark* a record handled, matching its decision id; only a cancel, an end or a newer turn removes or
 replaces it — so a sweep that finds its decision gone knows the job was stopped or moved on, not
-that another sweep was faster. A cancel removes the record before it deletes the schedules, which
-closes the window between the two. Cancelling a job whose arm was lost therefore answers
-`200 CANCELLED`, as for any job between two turns; if the record itself cannot be removed, the
-cancel answers `500` instead — the conversation is still READY and the sweep could arm the job
+that another sweep was faster.
+
+**A cancelled job is never recovered.** The sweep writes its schedule *disabled* (disabled reason
+`continuation-arming`), then reads the record again, and enables the schedule only from that reason,
+in one conditional write. A cancel, before it removes the record, takes the schedule of the decision
+the record names: it writes it disabled as `continuation-withdrawn`, or moves a sweep's
+`continuation-arming` schedule to that reason, and then deletes the conversation's schedules. So
+whichever comes first wins: a sweep that reads after the cancel never enables its schedule, and one
+that tries to enable after the cancel's first write finds the reason changed. A schedule that a
+failed delete or a stopped node leaves behind stays disabled and never fires; a sweep that stops
+before its enable leaves a disabled schedule the next sweep enables. Only a continuation that was
+already armed when the cancel began can still be claimed by the poller before the cancel's delete
+reaches it, as for any armed continuation. You may see either reason in the schedule list for a
+moment. Cancelling a job whose arm was lost therefore answers
+`200 CANCELLED`, as for any job between two turns; if the record itself cannot be removed, or its
+schedule cannot be taken, the cancel answers `500` instead — the conversation is still READY and the sweep could arm the job
 again — and is safe to repeat.
 
 **What the sweep does not decide again.** `maxContinuations`, the cost ceiling and the group-member

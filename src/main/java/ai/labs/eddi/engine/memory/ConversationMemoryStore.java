@@ -1459,6 +1459,20 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     }
 
     @Override
+    public PendingContinuationCandidate readPendingContinuation(String conversationId) {
+        if (!isStorableId(conversationId)) {
+            return null;
+        }
+        Document document = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+                .projection(Projections.include(KEY_AGENT_ID, KEY_USER_ID, KEY_CONVERSATION_STATE, KEY_PENDING_CONTINUATION)).first();
+        PendingContinuation pending = document != null ? pendingContinuationOf(document.get(KEY_PENDING_CONTINUATION)) : null;
+        return pending != null
+                ? new PendingContinuationCandidate(conversationId, document.getString(KEY_AGENT_ID), document.getString(KEY_USER_ID),
+                        conversationStateOf(document.get(KEY_CONVERSATION_STATE)), pending)
+                : null;
+    }
+
+    @Override
     public boolean markPendingContinuationHandled(String conversationId, int number, String decisionId) {
         if (!isStorableId(conversationId)) {
             return false;

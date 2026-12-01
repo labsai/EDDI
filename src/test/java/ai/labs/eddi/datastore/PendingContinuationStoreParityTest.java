@@ -40,6 +40,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -54,8 +55,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * The self-continuation outbox record (#1180) through the real stores — a real
@@ -266,6 +273,146 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
         } catch (IllegalArgumentException expected) {
             // refused
         }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("scheduleStores")
+    @DisplayName("transitionDisabledSchedule moves only a row disabled for the expected reason, and never inserts")
+    void transitionDisabledSchedule(String backend, Supplier<IScheduleStore> factory) throws Exception {
+        IScheduleStore store = factory.get();
+        String conversationId = UUID.randomUUID().toString();
+        String id = ConversationContinuations.scheduleId(conversationId, 1, "decision-tr");
+
+        assertFalse(store.transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null), backend + ": no row, no write");
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.readSchedule(id), backend + ": and nothing inserted");
+
+        var arming = schedule(id, conversationId);
+        arming.setEnabled(false);
+        arming.setDisabledReason(ConversationContinuations.DISABLED_ARMING);
+        assertTrue(store.createScheduleIfAbsent(arming));
+        assertEquals(ConversationContinuations.DISABLED_ARMING, store.readSchedule(id).getDisabledReason(), backend + ": the reason is stored");
+        assertFalse(store.transitionDisabledSchedule(id, ConversationContinuations.DISABLED_WITHDRAWN, null),
+                backend + ": another expected reason does not match");
+        assertFalse(store.readSchedule(id).isEnabled());
+
+        assertTrue(store.transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null), backend + ": enabled");
+        ScheduleConfiguration enabled = store.readSchedule(id);
+        assertTrue(enabled.isEnabled());
+        assertNull(enabled.getDisabledReason());
+        assertNotNull(enabled.getNextFire(), backend + ": the next fire is kept");
+        assertFalse(store.transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, ConversationContinuations.DISABLED_WITHDRAWN),
+                backend + ": an enabled row is never moved");
+        assertTrue(store.readSchedule(id).isEnabled());
+    }
+
+    static Stream<Arguments> backends() {
+        var conversations = conversationStores().toList();
+        var schedules = scheduleStores().toList();
+        return Stream.of(Arguments.of("mongo", conversations.get(0).get()[1], schedules.get(0).get()[1]),
+                Arguments.of("postgres", conversations.get(1).get()[1], schedules.get(1).get()[1]));
+    }
+
+    private static final Duration LEASE = Duration.ofMinutes(5);
+
+    /** Whether the poller would pick the row up and could claim it. */
+    private static boolean fireable(IScheduleStore store, String scheduleId) throws Exception {
+        Instant later = Instant.now().plusSeconds(60);
+        boolean due = store.findDueSchedules(later, LEASE, 5).stream().anyMatch(s -> scheduleId.equals(s.getId()));
+        return due || store.tryClaim(scheduleId, "node-test", later, LEASE);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a cancel before the recovery inserts its row: the row never fires, even when its compensating delete fails")
+    void cancelBeforeRecoveryInsertNeverFires(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                              Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore memoryStore = conversationFactory.get();
+        IScheduleStore schedules = spy(scheduleFactory.get());
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(schedules).deleteSchedule(anyString());
+        var continuations = new ConversationContinuations(schedules, memoryStore, new SimpleMeterRegistry());
+        String id = storeDecidingTurn(memoryStore);
+        // The sweep reads the record ...
+        PendingContinuationCandidate stale = awaitCandidate(memoryStore, id);
+        assertNotNull(stale, backend);
+        String rowId = ConversationContinuations.scheduleId(id, 1, stale.pending().getDecisionId());
+
+        // ... the user cancels before the sweep writes ...
+        assertNotEquals(ConversationContinuations.WITHDRAWAL_FAILED, continuations.disarm(id), backend);
+        // ... and the sweep goes on with what it read; its compensating delete fails.
+        assertEquals(ConversationContinuations.Recovery.SUPERSEDED, continuations.recover(stale), backend);
+
+        assertEquals(ConversationContinuations.DISABLED_ARMING, schedules.readSchedule(rowId).getDisabledReason(),
+                backend + ": the row the failed delete left behind is the disabled one");
+        assertFalse(fireable(schedules, rowId), backend + ": the poller neither selects nor claims it");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a cancel between the recovery's check and its enable: the row never fires, even when the cancel's delete fails")
+    void cancelBetweenCheckAndEnableNeverFires(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                               Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore realMemory = conversationFactory.get();
+        IScheduleStore realSchedules = scheduleFactory.get();
+        IScheduleStore cancelSchedules = spy(realSchedules);
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(cancelSchedules).deleteSchedulesByName(anyString());
+        var cancelling = new ConversationContinuations(cancelSchedules, realMemory, new SimpleMeterRegistry());
+        String id = storeDecidingTurn(realMemory);
+        PendingContinuationCandidate candidate = awaitCandidate(realMemory, id);
+        assertNotNull(candidate, backend);
+        String rowId = ConversationContinuations.scheduleId(id, 1, candidate.pending().getDecisionId());
+
+        // The recovery reads the record (still there), then the cancel runs in full
+        // before the recovery enables its row.
+        IConversationMemoryStore sweepMemory = spy(realMemory);
+        doAnswer(inv -> {
+            Object stillThere = inv.callRealMethod();
+            cancelling.disarm(id);
+            return stillThere;
+        }).when(sweepMemory).readPendingContinuation(id);
+        // The recovery's own compensating delete fails too: only the fence can stop it.
+        IScheduleStore sweepSchedules = spy(realSchedules);
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(sweepSchedules).deleteSchedule(anyString());
+        var recovering = new ConversationContinuations(sweepSchedules, sweepMemory, new SimpleMeterRegistry());
+
+        ConversationContinuations.Recovery outcome = null;
+        try {
+            outcome = recovering.recover(candidate);
+        } catch (IResourceStore.ResourceStoreException e) {
+            // asserted below: what matters first is whether the row can fire
+        }
+        assertFalse(fireable(realSchedules, rowId), backend + ": the poller neither selects nor claims it");
+        assertEquals(ConversationContinuations.Recovery.SUPERSEDED, outcome, backend);
+        assertEquals(ConversationContinuations.DISABLED_WITHDRAWN, realSchedules.readSchedule(rowId).getDisabledReason(),
+                backend + ": the cancel fenced the row before it removed the record");
+        assertNull(stored(realMemory, id), backend + ": and the record is gone");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a recovery that stopped after its insert leaves a disabled row, which the next sweep enables")
+    void interruptedRecoveryIsFinishedByTheNextSweep(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                                     Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore memoryStore = conversationFactory.get();
+        IScheduleStore schedules = spy(scheduleFactory.get());
+        doThrow(new IResourceStore.ResourceStoreException("node stopped")).doCallRealMethod().when(schedules)
+                .transitionDisabledSchedule(anyString(), any(), any());
+        var continuations = new ConversationContinuations(schedules, memoryStore, new SimpleMeterRegistry());
+        String id = storeDecidingTurn(memoryStore);
+        PendingContinuationCandidate candidate = awaitCandidate(memoryStore, id);
+        assertNotNull(candidate, backend);
+        String rowId = ConversationContinuations.scheduleId(id, 1, candidate.pending().getDecisionId());
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> continuations.recover(candidate));
+        assertFalse(fireable(schedules, rowId), backend + ": nothing fires before the decision was confirmed");
+
+        PendingContinuationCandidate again = awaitCandidate(memoryStore, id);
+        assertNotNull(again, backend + ": the record is still unhandled");
+        assertEquals(ConversationContinuations.Recovery.RECOVERED, continuations.recover(again), backend);
+        assertTrue(fireable(schedules, rowId), backend + ": the recovered continuation is due");
+        assertNull(candidate(memoryStore, id), backend + ": and its record handled");
     }
 
     private static ScheduleConfiguration schedule(String id, String conversationId) {

@@ -99,6 +99,29 @@ sweep** on the existing schedule machinery:
   schedule after `continuation:next` means a stopped job; it explains the sweep
   (operator revision bumped).
 
+### A cancelled job is never recovered (review follow-up, 2026-12-01)
+
+A recovery used to write its schedule enabled and due, then confirm the record and delete the
+row if the record was gone. A cancel that ran before the insert therefore left a window in which
+the poller could run the withdrawn continuation before the delete — and a failed delete or a
+stopped node left the row armed for good. Now:
+
+- `recover` writes the schedule **disabled** (`disabledReason = continuation-arming`), reads the
+  record again (`IConversationMemoryStore.readPendingContinuation`, new, a projection by id) and
+  enables the row only from that reason (`IScheduleStore.transitionDisabledSchedule`, new: one
+  conditional write, never an insert, fire state untouched). A row it could not enable because a
+  cancel took it drops the record. The record is marked handled only after the enable, so a
+  recovery that stops in between leaves a disabled row the next sweep enables.
+- `disarm` takes the row of the decision the record names **before** it removes the record: an
+  insert-if-absent of a disabled `continuation-withdrawn` row, or a move of a recovery's
+  `continuation-arming` row to that reason; the delete by name then removes it. Whichever of the
+  cancel and the recovery writes first decides. A fence the store keeps refusing makes the cancel
+  report `WITHDRAWAL_FAILED`.
+- `PostgresScheduleStore` now persists `disabled_reason` on insert, as MongoDB always did.
+
+Left as before: a continuation already armed when a cancel begins can still be claimed before the
+cancel's delete reaches it, as for any armed continuation.
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
@@ -114,6 +137,12 @@ sweep** on the existing schedule machinery:
   not revived; a cancel of a lost arm stops the job; four concurrent sweeps
   against the real stores write one schedule. The record is read back through
   the real store loaders.
+- `PendingContinuationStoreParityTest` (MongoDB and PostgreSQL) — a cancel between the sweep's
+  read and its insert, with the compensating delete failing: the row is neither selected by
+  `findDueSchedules` nor claimable; a cancel between the recovery's check and its enable, with
+  the cancel's own delete failing: the row stays `continuation-withdrawn` and unclaimable; a
+  recovery stopped before its enable is finished by the next sweep; `transitionDisabledSchedule`
+  preconditions.
 
 **Files:** [`ConversationContinuations.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ConversationContinuations.java),
 [`ContinuationRecoverySweep.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ContinuationRecoverySweep.java),

@@ -359,6 +359,21 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
+    public boolean transitionDisabledSchedule(String scheduleId, String expectedReason, String newReason)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            // The precondition is in the filter, so the transition and the check are one
+            // atomic write.
+            UpdateResult result = scheduleCollection.updateOne(
+                    and(eq(ID, scheduleId), eq(ENABLED, false), eq(DISABLED_REASON, expectedReason)),
+                    combine(set(ENABLED, newReason == null), set(DISABLED_REASON, newReason), set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getModifiedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to change the disabled reason of schedule " + scheduleId, e);
+        }
+    }
+
+    @Override
     public boolean armIfUnarmed(String scheduleId, Instant nextFire) throws IResourceStore.ResourceStoreException {
         try {
             // The nextFire condition lives in the FILTER, not in a read-then-write:

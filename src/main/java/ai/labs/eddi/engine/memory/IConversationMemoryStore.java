@@ -617,6 +617,19 @@ public interface IConversationMemoryStore {
     List<PendingContinuationCandidate> findPendingContinuations(long decidedBefore, int limit) throws IResourceStore.ResourceStoreException;
 
     /**
+     * The conversation's {@link PendingContinuation}, handled or not, with the
+     * conversation's owner, agent and state — a projection by id, never the full
+     * document. A read only: what a cancel withdraws and what a recovery checks
+     * before it lets its schedule fire.
+     *
+     * @return the record, or {@code null} when the conversation carries none (or
+     *         does not exist)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    PendingContinuationCandidate readPendingContinuation(String conversationId) throws IResourceStore.ResourceStoreException;
+
+    /**
      * Marks the conversation's {@link PendingContinuation} as handled — its
      * schedule is known to exist — by removing the record's {@code decidedAt},
      * which takes it out of the sweep's index. The record itself stays until a

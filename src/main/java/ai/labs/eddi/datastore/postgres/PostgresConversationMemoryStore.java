@@ -1558,6 +1558,31 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     }
 
     @Override
+    public PendingContinuationCandidate readPendingContinuation(String conversationId) throws IResourceStore.ResourceStoreException {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        String sql = "SELECT AGENT_ID, conversation_state, data->>'userId' AS user_id, data->'pendingContinuation' AS pending_json"
+                + " FROM conversation_memories WHERE id = ?::uuid AND " + PENDING_CONTINUATION_PRESENT;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                PendingContinuation pending = readPendingContinuation(conversationId, rs.getString("pending_json"));
+                return pending != null && pending.getNumber() != null
+                        ? new PendingContinuationCandidate(conversationId, rs.getString("AGENT_ID"), rs.getString("user_id"),
+                                stateOrNull(rs.getString("conversation_state")), pending)
+                        : null;
+            }
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to read the pending continuation", e);
+        }
+    }
+
+    @Override
     public boolean markPendingContinuationHandled(String conversationId, int number, String decisionId)
             throws IResourceStore.ResourceStoreException {
         if (!PostgresIds.isStorableId(conversationId)) {
