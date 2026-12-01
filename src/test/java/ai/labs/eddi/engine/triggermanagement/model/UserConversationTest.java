@@ -86,6 +86,19 @@ class UserConversationTest {
         var deserialized = new ObjectMapper().readValue(json, UserConversation.class);
 
         assertNull(deserialized.getChannelSigner());
+        assertNull(deserialized.getSilentObserver(), "an earlier mapping is never a silent observer's");
         assertEquals("conv-1", deserialized.getConversationId());
+    }
+
+    @Test
+    void silentObserverRoundTrips() throws Exception {
+        var mapper = new ObjectMapper();
+        var uc = new UserConversation("channel:slack:C1:agent-1:1.1", "slack:T1:U1",
+                Deployment.Environment.production, "agent-1", "conv-123");
+        uc.setSilentObserver(true);
+
+        var deserialized = mapper.readValue(mapper.writeValueAsString(uc), UserConversation.class);
+
+        assertEquals(Boolean.TRUE, deserialized.getSilentObserver());
     }
 }

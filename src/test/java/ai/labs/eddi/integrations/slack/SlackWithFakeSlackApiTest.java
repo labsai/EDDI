@@ -16,7 +16,9 @@ import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
+import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter.ResolvedTarget;
 import ai.labs.eddi.integrations.channels.ObserveGate;
@@ -59,6 +61,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -664,6 +667,7 @@ class SlackWithFakeSlackApiTest {
         // --- M1: an observer that outlives the wait ---
 
         private ChannelTarget observer;
+        private static final String OBSERVER_INTENT = "channel:slack:" + CHANNEL + ":agent-observer:500.1";
         private final AtomicReference<Double> spent = new AtomicReference<>(0.0);
 
         private void observes() {
@@ -714,6 +718,28 @@ class SlackWithFakeSlackApiTest {
             assertEquals("looks like the flaky test", postedTexts().getFirst());
             verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.42, 1e-9));
             verify(router, timeout(3000)).lockThreadTarget("slack", CHANNEL, "500.1", observer);
+            // The mapping was made a silent observer's before the turn ran, and is
+            // confirmed only now that Slack accepted the answer.
+            verify(userConversationStore).createUserConversation(argThat(m -> Boolean.TRUE.equals(m.getSilentObserver())));
+            verify(userConversationStore, timeout(3000)).confirmThreadParticipation(OBSERVER_INTENT, "slack:T1:U0ALICE");
+        }
+
+        @Test
+        @DisplayName("an observer replacing the ended conversation of a thread the bot took part in keeps that part")
+        void observerReplacingAConfirmedMappingKeepsItConfirmed() throws Exception {
+            build(config(5, 1, 10));
+            answersAtOnce("looks like the flaky test");
+            observes();
+            var confirmed = new UserConversation(OBSERVER_INTENT, "slack:T1:U0ALICE", Deployment.Environment.production,
+                    "agent-observer", "conv-old");
+            when(userConversationStore.readUserConversation(OBSERVER_INTENT, "slack:T1:U0ALICE")).thenReturn(confirmed);
+            when(conversationService.getConversationState("conv-old")).thenReturn(ConversationState.ENDED);
+
+            unaddressedMessage("the build is red again");
+
+            verify(userConversationStore, timeout(3000)).deleteUserConversationIfMatches(OBSERVER_INTENT, "slack:T1:U0ALICE",
+                    "conv-old");
+            verify(userConversationStore, timeout(3000)).createUserConversation(argThat(m -> m.getSilentObserver() == null));
         }
 
         @Test
@@ -734,6 +760,7 @@ class SlackWithFakeSlackApiTest {
             verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.42, 1e-9));
             assertEquals(List.of("looks like the flaky test"), postedTexts(), "the one refused answer");
             verify(router, never()).lockThreadTarget(any(), any(), any(), any());
+            verify(userConversationStore, never()).confirmThreadParticipation(any(), any());
         }
 
         @Test
@@ -755,6 +782,8 @@ class SlackWithFakeSlackApiTest {
             Thread.sleep(300);
             assertTrue(postedTexts().isEmpty(), "nothing is posted for a turn nobody asked for: " + postedTexts());
             verify(router, never()).lockThreadTarget(any(), any(), any(), any());
+            verify(userConversationStore).createUserConversation(argThat(m -> Boolean.TRUE.equals(m.getSilentObserver())));
+            verify(userConversationStore, never()).confirmThreadParticipation(any(), any());
             assertEquals(0.0, late("posted") + late("expired") + late("failed"), "observers do not take a late-answer slot");
         }
 
@@ -815,6 +844,9 @@ class SlackWithFakeSlackApiTest {
             verify(observeGate, timeout(3000)).addCost(eq("slack"), eq(CHANNEL), eq(observer), AdditionalMatchers.eq(0.30, 1e-9));
             assertTrue(postedTexts().isEmpty(), "a failed observer turn posts nothing: " + postedTexts());
             verify(router, never()).lockThreadTarget(any(), any(), any(), any());
+            // Both mappings — the first and the fresh one — are a silent observer's.
+            verify(userConversationStore, times(2)).createUserConversation(argThat(m -> Boolean.TRUE.equals(m.getSilentObserver())));
+            verify(userConversationStore, never()).confirmThreadParticipation(any(), any());
         }
     }
 

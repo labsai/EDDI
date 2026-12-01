@@ -746,7 +746,10 @@ public class SlackEventHandler {
             AtomicReference<String> freshConversation = new AtomicReference<>();
             try {
                 String intent = threadIntent(channelId, target.getTargetId(), threadTs);
-                ThreadConversation thread = openThreadConversation(target.getTargetId(), user, intent, resolved);
+                // Not addressed: a mapping this creates is marked as an observer's that
+                // has not spoken, so it alone never makes the thread one the bot takes
+                // part in (see participatesInThread).
+                ThreadConversation thread = openThreadConversation(target.getTargetId(), user, intent, resolved, false);
                 conversationId = thread.conversationId();
                 costBefore = conversationCost(conversationId);
                 // Nobody addressed the bot, so an observer's turn is never deferred: no
@@ -755,7 +758,7 @@ public class SlackEventHandler {
                 // request timeout — so the spend below is read once the turn has ended.
                 Sent sent = sendInThread(resolved, target.getTargetId(), user, intent, thread, channelId, threadTs,
                         message, botToken, LateWait.block(slackConfig.getLateAnswerWindowSeconds() * 1000L),
-                        freshConversation::set);
+                        freshConversation::set, false);
                 String deliveredTo = sent.conversationId();
                 if (!deliveredTo.equals(conversationId)) {
                     // The conversation ended between opening and sending and the
@@ -775,6 +778,10 @@ public class SlackEventHandler {
                 // nothing: the turn ran, but the observer did not speak.
                 if (threadTs != null && sent.delivered()) {
                     channelTargetRouter.lockThreadTarget("slack", channelId, threadTs, target);
+                    // And the durable record of it, which outlives the lock (24h,
+                    // and gone with a single node's restart): the mapping stops
+                    // being a silent observer's.
+                    confirmParticipation(intent, user.eddiUserId());
                 }
             } catch (TurnTimeoutException e) {
                 // Still running after the request timeout and the late-answer window:
@@ -928,7 +935,7 @@ public class SlackEventHandler {
         // (thread replies from resolveThreadTarget have strippedMessage=null)
         String message = resolved.strippedMessage() != null ? resolved.strippedMessage() : originalText;
 
-        ThreadConversation thread = openThreadConversation(agentId, user, intent, resolved);
+        ThreadConversation thread = openThreadConversation(agentId, user, intent, resolved, true);
         sendInThread(resolved, agentId, user, intent, thread, channelId, threadTs, message, botToken);
     }
 
@@ -962,7 +969,7 @@ public class SlackEventHandler {
             throws Exception {
         return sendInThread(resolved, agentId, user, intent, thread, channelId, threadTs, message, botToken, LateWait.DEFER,
                 fresh -> {
-                }).conversationId();
+                }, true).conversationId();
     }
 
     /**
@@ -981,17 +988,21 @@ public class SlackEventHandler {
      *            ended one, before the message is sent to it — so a caller that
      *            accounts for the turn still knows where it ran when the re-send
      *            fails
+     * @param addressed
+     *            {@code false} for an observer's turn, whose fresh conversation —
+     *            should the thread's have ended — is mapped as a silent observer's
      */
     private Sent sendInThread(ResolvedTarget resolved, String agentId, SlackUser user, String intent,
                               ThreadConversation thread, String channelId, String threadTs, String message,
-                              String botToken, LateWait wait, Consumer<String> onFreshConversation)
+                              String botToken, LateWait wait, Consumer<String> onFreshConversation,
+                              boolean addressed)
             throws Exception {
         announceReplacement(thread, channelId, threadTs, botToken);
         String endedId = thread.conversationId();
         EndedRecovery lateRecovery = remainingMillis -> {
             requireTimeLeft(remainingMillis);
             return resendInFreshConversation(resolved, agentId, user, intent, endedId, channelId, threadTs, message,
-                    botToken, LateWait.within(remainingMillis), onFreshConversation).delivered();
+                    botToken, LateWait.within(remainingMillis), onFreshConversation, addressed).delivered();
         };
         try {
             boolean delivered = sendAndDeliver(resolved, endedId, agentId, channelId, threadTs, message, botToken, wait,
@@ -999,7 +1010,7 @@ public class SlackEventHandler {
             return new Sent(endedId, delivered);
         } catch (IConversationService.ConversationEndedException e) {
             return resendInFreshConversation(resolved, agentId, user, intent, endedId, channelId, threadTs, message,
-                    botToken, wait, onFreshConversation);
+                    botToken, wait, onFreshConversation, addressed);
         }
     }
 
@@ -1011,10 +1022,11 @@ public class SlackEventHandler {
      */
     private Sent resendInFreshConversation(ResolvedTarget resolved, String agentId, SlackUser user, String intent,
                                            String endedId, String channelId, String threadTs, String message,
-                                           String botToken, LateWait wait, Consumer<String> onFreshConversation)
+                                           String botToken, LateWait wait, Consumer<String> onFreshConversation,
+                                           boolean addressed)
             throws Exception {
         ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, endedId, endReasonOf(endedId),
-                resolved);
+                resolved, addressed);
         onFreshConversation.accept(fresh.conversationId());
         announceReplacement(fresh, channelId, threadTs, botToken);
         boolean delivered = sendAndDeliver(resolved, fresh.conversationId(), agentId, channelId, threadTs, message, botToken,
@@ -1607,7 +1619,7 @@ public class SlackEventHandler {
     private void sendFollowUp(String agentId, SlackUser user, String intent, ResolvedTarget route, String channelId,
                               String threadTs, String input, String botToken, LateWait wait)
             throws Exception {
-        ThreadConversation thread = openThreadConversation(agentId, user, intent, route);
+        ThreadConversation thread = openThreadConversation(agentId, user, intent, route, true);
         announceReplacement(thread, channelId, threadTs, botToken);
         String endedId = thread.conversationId();
         EndedRecovery lateRecovery = remainingMillis -> {
@@ -1628,7 +1640,8 @@ public class SlackEventHandler {
                                                       String endedId, String channelId, String threadTs, String input,
                                                       String botToken, LateWait wait)
             throws Exception {
-        ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, endedId, endReasonOf(endedId), route);
+        ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, endedId, endReasonOf(endedId), route,
+                true);
         announceReplacement(fresh, channelId, threadTs, botToken);
         return deliverFollowUp(fresh.conversationId(), channelId, threadTs, input, botToken, wait, null);
     }
@@ -1782,7 +1795,7 @@ public class SlackEventHandler {
     // Package-private for unit testing.
     ThreadConversation openThreadConversation(String agentId, SlackUser user, String intent)
             throws Exception {
-        return openThreadConversation(agentId, user, intent, null);
+        return openThreadConversation(agentId, user, intent, null, true);
     }
 
     /**
@@ -1790,20 +1803,31 @@ public class SlackEventHandler {
      * to ({@link ChannelTargetRouter#signerKeyOf}), so an answer posted later
      * without an event — a resumed approval in a DM — uses exactly that app's
      * token.
+     *
+     * @param addressed
+     *            {@code false} for an observer's turn — nobody addressed the bot. A
+     *            mapping it creates is marked as a silent observer's
+     *            ({@link UserConversation#getSilentObserver()}); an addressed turn
+     *            that finds such a mark clears it, since the bot now takes part in
+     *            the thread.
      */
-    private ThreadConversation openThreadConversation(String agentId, SlackUser user, String intent, ResolvedTarget route)
+    private ThreadConversation openThreadConversation(String agentId, SlackUser user, String intent, ResolvedTarget route,
+                                                      boolean addressed)
             throws Exception {
         String eddiUserId = user.eddiUserId();
         // Try existing — readUserConversation returns null when not found,
         // throws ResourceStoreException only on real DB errors (which should propagate)
         UserConversation existing = userConversationStore.readUserConversation(intent, eddiUserId);
         if (existing != null) {
+            if (addressed && isSilentObserver(existing)) {
+                confirmParticipation(intent, eddiUserId);
+            }
             EndedConversation ended = endedConversation(existing.getConversationId());
             if (ended == null) {
                 return ThreadConversation.existing(existing.getConversationId());
             }
             return replaceEndedThreadConversation(agentId, user, intent, existing.getConversationId(), ended.endReason(),
-                    route);
+                    route, addressed);
         }
 
         String legacyUserId = user.slackUserId();
@@ -1823,7 +1847,8 @@ public class SlackEventHandler {
             }
         }
 
-        return ThreadConversation.existing(createThreadConversation(agentId, eddiUserId, intent, route).conversationId());
+        return ThreadConversation.existing(createThreadConversation(agentId, eddiUserId, intent, route, !addressed)
+                .conversationId());
     }
 
     /**
@@ -1841,16 +1866,20 @@ public class SlackEventHandler {
     ThreadConversation replaceEndedThreadConversation(String agentId, SlackUser user, String intent,
                                                       String endedConversationId, String endReason)
             throws Exception {
-        return replaceEndedThreadConversation(agentId, user, intent, endedConversationId, endReason, null);
+        return replaceEndedThreadConversation(agentId, user, intent, endedConversationId, endReason, null, true);
     }
 
     private ThreadConversation replaceEndedThreadConversation(String agentId, SlackUser user, String intent,
                                                               String endedConversationId, String endReason,
-                                                              ResolvedTarget route)
+                                                              ResolvedTarget route, boolean addressed)
             throws Exception {
         String eddiUserId = user.eddiUserId();
+        // An observer replacing a mapping the bot had already taken part through
+        // keeps that: the thread's participation is not the ended conversation's.
+        // Read only on this rare path, and only for an observer.
+        boolean silent = !addressed && !confirmedMapping(intent, eddiUserId);
         userConversationStore.deleteUserConversationIfMatches(intent, eddiUserId, endedConversationId);
-        CreatedConversation created = createThreadConversation(agentId, eddiUserId, intent, route);
+        CreatedConversation created = createThreadConversation(agentId, eddiUserId, intent, route, silent);
         if (created.won()) {
             LOGGER.infof("Replaced ended conversation %s in %s with %s (end reason: %s)",
                     sanitize(endedConversationId), sanitize(intent), sanitize(created.conversationId()),
@@ -1866,8 +1895,14 @@ public class SlackEventHandler {
     private record CreatedConversation(String conversationId, boolean won) {
     }
 
+    /**
+     * @param silentObserver
+     *            mark the mapping as a silent observer's — created by a turn nobody
+     *            addressed — and, when it loses the create race, leave the winner
+     *            as it is; otherwise clear such a mark on the winner
+     */
     private CreatedConversation createThreadConversation(String agentId, String eddiUserId, String intent,
-                                                         ResolvedTarget route)
+                                                         ResolvedTarget route, boolean silentObserver)
             throws Exception {
         var result = conversationService.startConversation(
                 Deployment.Environment.production, agentId, eddiUserId,
@@ -1877,6 +1912,7 @@ public class SlackEventHandler {
         var mapping = new UserConversation(intent, eddiUserId,
                 Deployment.Environment.production, agentId, result.conversationId());
         mapping.setChannelSigner(route != null ? channelTargetRouter.signerKeyOf(route) : null);
+        mapping.setSilentObserver(silentObserver ? Boolean.TRUE : null);
         try {
             userConversationStore.createUserConversation(mapping);
             forgetNonParticipation(intent, eddiUserId);
@@ -1891,6 +1927,10 @@ public class SlackEventHandler {
             if (winner != null && winner.getConversationId() != null) {
                 LOGGER.debugf("Lost the create race for %s/%s — using the stored conversation",
                         sanitize(intent), sanitize(eddiUserId));
+                if (!silentObserver && isSilentObserver(winner)) {
+                    // An observer created it while this addressed turn was on its way.
+                    confirmParticipation(intent, eddiUserId);
+                }
                 endOrphanedConversation(result.conversationId());
                 return new CreatedConversation(winner.getConversationId(), false);
             }
@@ -1955,6 +1995,7 @@ public class SlackEventHandler {
             var rekeyed = new UserConversation(intent, eddiUserId, legacy.getEnvironment(), legacy.getAgentId(),
                     legacy.getConversationId());
             rekeyed.setChannelSigner(legacy.getChannelSigner());
+            rekeyed.setSilentObserver(legacy.getSilentObserver());
             userConversationStore.createUserConversation(rekeyed);
         } catch (IResourceStore.ResourceAlreadyExistsException e) {
             // A concurrent message re-keyed it first; fall through and drop the
@@ -2418,7 +2459,12 @@ public class SlackEventHandler {
      * in it; a colleague who had not must mention the bot once. The lock is written
      * back when a channel-target mapping is found. A channel-target mapping still
      * keyed by the raw Slack id (written before ids were namespaced) counts too, so
-     * a legacy-shaped id costs a second read per target.</li>
+     * a legacy-shaped id costs a second read per target. A mapping an observer
+     * created counts only once the bot has taken part: an observer maps the thread
+     * before its turn runs, so until Slack accepts its answer — or somebody
+     * mentions the bot there — the mapping is marked as a silent observer's
+     * ({@link UserConversation#getSilentObserver()}) and counts for nothing; a turn
+     * that timed out, failed or was refused leaves the thread to its people.</li>
      * </ol>
      * A user found to have none is remembered for {@link #NON_PARTICIPATION_TTL},
      * so the second and every further ignored reply of that user in that thread
@@ -2478,9 +2524,12 @@ public class SlackEventHandler {
                     // a conversation: one without (the Postgres store can persist
                     // it) is never adopted, so the reply would start a conversation
                     // in a thread the bot never joined.
-                    if (userConversationStore.readUserConversation(intent, eddiUserId) != null
+                    // A silent observer's mapping counts for neither: an observer
+                    // creates it before its turn runs, so it proves nothing until
+                    // Slack accepted an answer or somebody mentioned the bot.
+                    if (countsAsParticipation(userConversationStore.readUserConversation(intent, eddiUserId))
                             || (SlackUserIdentity.isLegacySlackUserId(slackUserId)
-                                    && hasConversation(userConversationStore.readUserConversation(intent, slackUserId)))) {
+                                    && countsAsLegacyParticipation(userConversationStore.readUserConversation(intent, slackUserId)))) {
                         channelTargetRouter.lockThreadTarget("slack", channelId, parentTs, target);
                         return Participation.WITHOUT_LOCK;
                     }
@@ -2509,6 +2558,53 @@ public class SlackEventHandler {
     /** A stored mapping that names a conversation — the only kind ever adopted. */
     private static boolean hasConversation(UserConversation mapping) {
         return mapping != null && mapping.getConversationId() != null;
+    }
+
+    /** A thread mapping that shows the bot takes part in its thread. */
+    private static boolean countsAsParticipation(UserConversation mapping) {
+        return mapping != null && !isSilentObserver(mapping);
+    }
+
+    /**
+     * A mapping still keyed by the raw Slack id that shows the bot takes part: one
+     * that names a conversation, the only kind ever adopted.
+     */
+    private static boolean countsAsLegacyParticipation(UserConversation mapping) {
+        return hasConversation(mapping) && countsAsParticipation(mapping);
+    }
+
+    private static boolean isSilentObserver(UserConversation mapping) {
+        return Boolean.TRUE.equals(mapping.getSilentObserver());
+    }
+
+    /**
+     * Whether the stored mapping records that the bot takes part in its thread. One
+     * that cannot be read counts as not — the safe side: at worst a later reply
+     * needs a mention.
+     */
+    private boolean confirmedMapping(String intent, String eddiUserId) {
+        try {
+            UserConversation mapping = userConversationStore.readUserConversation(intent, eddiUserId);
+            return mapping != null && !isSilentObserver(mapping);
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the thread mapping %s: %s", sanitize(intent), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Record durably that the bot takes part in the thread {@code intent} names:
+     * clear a silent observer's mark on the user's mapping. Best-effort — the turn
+     * has happened either way, and the thread lock still says so for its lifetime.
+     */
+    private void confirmParticipation(String intent, String eddiUserId) {
+        try {
+            if (userConversationStore.confirmThreadParticipation(intent, eddiUserId)) {
+                forgetNonParticipation(intent, eddiUserId);
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Could not record the bot's part in thread mapping %s: %s", sanitize(intent), e.getMessage());
+        }
     }
 
     /** How long "this user has no part in this thread" is remembered. */

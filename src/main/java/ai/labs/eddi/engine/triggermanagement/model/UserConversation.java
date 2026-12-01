@@ -14,6 +14,7 @@ public class UserConversation {
     private String agentId;
     private String conversationId;
     private String channelSigner;
+    private Boolean silentObserver;
 
     public UserConversation() {
     }
@@ -82,5 +83,24 @@ public class UserConversation {
 
     public void setChannelSigner(String channelSigner) {
         this.channelSigner = channelSigner;
+    }
+
+    /**
+     * {@code true} only on a thread mapping a Slack observer created — a turn
+     * nobody addressed — while the bot has not yet been seen to take part in the
+     * thread: no answer of it was accepted by Slack and nobody has mentioned it
+     * there since. Such a mapping keeps the thread's conversation but is no
+     * evidence that the bot takes part in the thread, so an unmentioned reply there
+     * is not answered on its strength. Cleared by
+     * {@code IUserConversationStore#confirmThreadParticipation} once the bot does
+     * take part. {@code null} for every other mapping, including every one an
+     * earlier release stored.
+     */
+    public Boolean getSilentObserver() {
+        return silentObserver;
+    }
+
+    public void setSilentObserver(Boolean silentObserver) {
+        this.silentObserver = silentObserver;
     }
 }

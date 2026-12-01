@@ -176,6 +176,18 @@ class RestUserConversationStoreTest {
             verify(userConversationStore).createUserConversation(argThat(stored -> stored.getChannelSigner() == null));
         }
 
+        @Test
+        @DisplayName("a mapping written over REST is never a silent observer's: only the Slack adapter marks one")
+        void silentObserverIsNotAcceptedOverRest() throws Exception {
+            UserConversation uc = new UserConversation("intent1", "user1",
+                    Deployment.Environment.production, "agent1", "conv1");
+            uc.setSilentObserver(true);
+
+            restStore.createUserConversation("intent1", "user1", uc);
+
+            verify(userConversationStore).createUserConversation(argThat(stored -> stored.getSilentObserver() == null));
+        }
+
         /**
          * The ownership guard authorises the PATH userId, but it is the BODY that gets
          * persisted. Without this check a caller authorised for their own path could

@@ -80,6 +80,16 @@ public interface IUserConversationStore {
     boolean deleteUserConversationIfMatches(String intent, String userId, String conversationId)
             throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Clear the {@link UserConversation#getSilentObserver() silentObserver} marker
+     * of the (intent, userId) mapping, as one atomic update that leaves every other
+     * field alone — so a concurrent reader never sees the mapping missing. A
+     * mapping without the marker, or no mapping, is left as it is.
+     *
+     * @return {@code true} if a marked mapping was cleared
+     */
+    boolean confirmThreadParticipation(String intent, String userId) throws IResourceStore.ResourceStoreException;
+
     // === GDPR ===
 
     /**

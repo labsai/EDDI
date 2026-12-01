@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeastOnce;
@@ -185,6 +186,12 @@ class SlackThreadParticipationTest {
 
         verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("100.1"), anyString());
         verify(router, timeout(2000).atLeastOnce()).lockThreadTarget(eq("slack"), eq(CHANNEL), eq("100.1"), any(ChannelTarget.class));
+        // The legacy conversation is reused, not replaced, and re-keyed under the
+        // namespaced id with the same conversation.
+        verify(conversationService).say(eq("conv-1"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(userConversationStore).createUserConversation(argThat(m -> intent.equals(m.getIntent())
+                && "slack:T1:U0ALICE".equals(m.getUserId()) && "conv-1".equals(m.getConversationId())));
         assertEquals(0.0, meters.counter("eddi.slack.thread.replies.ignored").count());
     }
 
@@ -201,6 +208,39 @@ class SlackThreadParticipationTest {
         verify(router, after(500).never()).lockThreadTarget(any(), any(), any(), any());
         verify(conversationService, never()).startConversation(any(), any(), any(), any());
         assertEquals(1.0, meters.counter("eddi.slack.thread.replies.ignored").count());
+    }
+
+    @Test
+    @DisplayName("a silent observer's mapping (its turn timed out, failed or still runs) is no participation: ignored, no lock")
+    void silentObserverMapping_doesNotCount() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        var mapping = new UserConversation(intent, "slack:T1:U0ALICE", Deployment.Environment.production, AGENT, "conv-1");
+        mapping.setSilentObserver(true);
+        when(userConversationStore.readUserConversation(intent, "slack:T1:U0ALICE")).thenReturn(mapping);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "thanks, anyone else seen this?"), BOT, origin());
+
+        verify(userConversationStore, timeout(2000)).readUserConversation(intent, "slack:T1:U0ALICE");
+        verify(router, after(500).never()).lockThreadTarget(any(), any(), any(), any());
+        verify(conversationService, never()).say(any(), any(), any(), any(), any(), anyBoolean(), any());
+        assertEquals(1.0, meters.counter("eddi.slack.thread.replies.ignored").count());
+    }
+
+    @Test
+    @DisplayName("a mention that reuses a silent observer's mapping records the bot's part in the thread durably")
+    void mentionReusingASilentObserverMapping_confirmsIt() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        var mapping = new UserConversation(intent, "slack:T1:U0ALICE", Deployment.Environment.production, AGENT, "conv-1");
+        mapping.setSilentObserver(true);
+        when(userConversationStore.readUserConversation(intent, "slack:T1:U0ALICE")).thenReturn(mapping);
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString())).thenReturn(locked());
+
+        handler.handleEventAsync(id(), mentionEvent("100.1", "100.5", "<@UBOT> what did you find?"), BOT, origin());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("100.1"), anyString());
+        verify(userConversationStore).confirmThreadParticipation(intent, "slack:T1:U0ALICE");
+        // The observer's conversation is kept, not replaced.
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
     }
 
     @Test

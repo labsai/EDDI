@@ -212,3 +212,31 @@ and a reply that opened with another person's mention was dropped.
   as it exists, and the observer charges it from zero on that path too.
 - Not changed, answered on the PR: continuing stored follow-ups on legacy-only channels. `main` does not
   continue them either.
+
+### Review follow-ups (CodeRabbit, 2026-12-01): a silent observer is no participant
+
+- **An observer's mapping proves nothing until the bot has spoken.** An observer maps the thread to a
+  conversation before its turn runs. If that turn timed out, failed, was refused by Slack — or was still
+  running — the mapping alone used to make the original sender's next unmentioned reply count as thread
+  participation: it wrote a 24-hour thread lock and sent the reply to the agent, although the bot had
+  said nothing. (The previous round left this open; this replaces that answer.)
+- `UserConversation.silentObserver` (nullable; absent on every mapping an earlier release stored, which
+  therefore keep counting) marks a mapping an observer created. `participatesInThread` ignores a marked
+  mapping, for the namespaced and the raw-id lookup alike. The marker is cleared by the new
+  `IUserConversationStore.confirmThreadParticipation(intent, userId)` — one atomic update in both stores
+  (MongoDB `$unset`, PostgreSQL `data - 'silentObserver'`), never delete-and-recreate, so a concurrent
+  reader never finds the thread unmapped — once Slack accepted the observer's answer (next to the thread
+  lock it already wrote), or when an addressed turn (a mention, or an unmentioned reply the lock admitted)
+  opens the marked mapping, including when it loses the create race to the observer. The mapping, and
+  with it the conversation, is kept either way, so recovery after a restart still works for a thread the
+  observer did answer in.
+- An observer that replaces the ended conversation of a thread the bot had already taken part in keeps
+  the mapping unmarked; the participation is the thread's, not the ended conversation's.
+- A mapping written over REST is never marked (the field is reset, like `channelSigner`).
+- Tests: `SlackThreadParticipationTest` (a marked mapping is ignored and takes no lock; a mention that
+  reuses one confirms it), `SlackWithFakeSlackApiTest` (the observer marks its mapping; a delivered
+  answer confirms it; a refused, expired or failed turn never does; a replaced confirmed mapping stays
+  unmarked), both store unit tests, the PostgreSQL Testcontainers test, `UserConversationTest`,
+  `RestUserConversationStoreTest`.
+- Review-body nitpick (2026-11-28): the legacy raw-id test now checks that the turn goes to `conv-1` and
+  that the re-keyed mapping keeps `conv-1` under the namespaced id.

@@ -97,6 +97,8 @@ public class RestUserConversationStore implements IRestUserConversationStore {
         // conversation; a mapping written over REST names none, so it can never
         // steer a later post to another app's bot token.
         userConversation.setChannelSigner(null);
+        // Nor is a REST mapping an observer's: the marker is the Slack adapter's own.
+        userConversation.setSilentObserver(null);
         try {
             userConversationStore.createUserConversation(userConversation);
             userConversationCache.put(calculateCacheKey(intent, userId), userConversation);
