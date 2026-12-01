@@ -886,8 +886,9 @@ public class RestScheduleStore implements IRestScheduleStore {
      * will hold; the store is what guarantees it.
      * <p>
      * Recovering a FAILED or DEAD_LETTERED schedule is therefore deliberately NOT a
-     * side effect of editing it: {@code POST /schedules/{id}/enable} and
-     * {@code POST /schedules/{id}/retry} both clear the failure state explicitly.
+     * side effect of editing it: {@code POST /schedulestore/schedules/{id}/enable}
+     * and {@code POST /schedulestore/schedules/{id}/retry} both clear the failure
+     * state explicitly.
      * <p>
      * Three EDITABLE fields are carried over too, but only when the body omits
      * them: {@code metadata}, {@code tenantId} and {@code allowSelfScheduling}.
@@ -1043,17 +1044,6 @@ public class RestScheduleStore implements IRestScheduleStore {
     }
 
     /**
-     * G3: refuses a create/update whose request BODY declares the schedule as a
-     * HITL approval timeout. These schedules are only ever minted internally (they
-     * bypass REST), so no REST caller — admin or editor — has a legitimate reason
-     * to forge one; letting them would hand an attacker a way to force-resume/abort
-     * another user's pending approval with a system actor and no authorization
-     * check.
-     *
-     * @return a 400 {@link Response} to short-circuit the caller when the body is a
-     *         HITL timeout schedule; {@code null} when the operation may proceed
-     */
-    /**
      * Refuses a schedule body that claims to be a RAG ingestion schedule.
      *
      * <p>
@@ -1164,13 +1154,24 @@ public class RestScheduleStore implements IRestScheduleStore {
                 || HitlAutonomySchedules.isSystem(schedule));
     }
 
+    /**
+     * G3: refuses a create/update whose request BODY declares the schedule as a
+     * HITL approval timeout. These schedules are only ever minted internally (they
+     * bypass REST), so no REST caller — admin or editor — has a legitimate reason
+     * to forge one; letting them would hand an attacker a way to force-resume/abort
+     * another user's pending approval with a system actor and no authorization
+     * check.
+     *
+     * @return a 400 {@link Response} to short-circuit the caller when the body is a
+     *         HITL timeout schedule; {@code null} when the operation may proceed
+     */
     private Response rejectHitlTimeoutBody(ScheduleConfiguration schedule, String operation) {
-        if (isHitlSchedule(schedule)) {
-            LOGGER.warnf("Refused %s of a schedule whose body declares hitlType=%s — "
+        if (isHitlSchedule(schedule) || (schedule != null && HitlSchedules.isReservedTimeoutName(schedule.getName()))) {
+            LOGGER.warnf("Refused %s of a schedule whose body declares hitlType=%s or a reserved hitl-timeout-* name — "
                     + "HITL timeout schedules are minted internally only", operation, HITL_TYPE_TIMEOUT);
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity("Schedules marked as human-in-the-loop approval timeouts (metadata hitlType="
-                            + HITL_TYPE_TIMEOUT + ") cannot be created or updated via this API. "
+                            + HITL_TYPE_TIMEOUT + ", or a name starting with hitl-timeout-) cannot be created or updated via this API. "
                             + "They are managed automatically by the HITL framework. "
                             + "Resolve a pending approval via POST /agents/{conversationId}/resume or .../cancel.")
                     .build();
@@ -1650,7 +1651,7 @@ public class RestScheduleStore implements IRestScheduleStore {
 
     /**
      * The instant a schedule should next fire when it is being (re-)armed — on
-     * create, on update, and on {@code POST /schedules/{id}/enable}.
+     * create, on update, and on {@code POST /schedulestore/schedules/{id}/enable}.
      * <p>
      * Unlike {@link #computeNextFireForSchedule} this handles a one-shot
      * ({@code oneTimeAt}) schedule, and that is the whole point. Enabling used to

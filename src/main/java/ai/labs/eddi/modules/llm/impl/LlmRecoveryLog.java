@@ -17,8 +17,8 @@ import java.util.function.Consumer;
  * durationMs} so an operator can follow one conversation or count one action.
  * <p>
  * The values are engine-generated identifiers and labels, never model output or
- * user input; they are stripped of whitespace and control characters anyway so
- * a crafted id cannot split the line.
+ * user input; whitespace and control characters are replaced with {@code _}
+ * anyway so a crafted id cannot split the line.
  */
 final class LlmRecoveryLog {
 
@@ -28,6 +28,10 @@ final class LlmRecoveryLog {
     static final String REPAIR = "repair";
     /** A plain-text reply wrapped into the configured JSON object. */
     static final String WRAP = "wrap";
+    /**
+     * String fields lifted out of a broken JSON reply ({@code recoverFields}).
+     */
+    static final String RECOVER_FIELDS = "recover_fields";
     static final String RETRY = "retry";
     static final String ESCALATE = "escalate";
     static final String CIRCUIT_SKIP = "circuit_skip";

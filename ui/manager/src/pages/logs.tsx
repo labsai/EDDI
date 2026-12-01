@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import { useDebounce } from "@/hooks/use-debounce";
+import { useDebounce } from "@eddi/app-kit/hooks/use-debounce";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
@@ -28,11 +28,11 @@ import {
 } from "lucide-react";
 import { StreamBadge } from "@/components/ui/stream-badge";
 import { useLogStream, useHistoryLogs, useInstanceId } from "@/hooks/use-logs";
-import { historyEntryKey, keyedOldestFirst, logEntryKey } from "@/lib/log-entries";
-import type { LogEntry, DatabaseLogEntry } from "@/lib/api/logs";
-import type { HistoryFilters } from "@/lib/api/logs";
-import { useDeployedAgents } from "@/hooks/use-chat";
-import { getConversationDescriptors, parseConversationUri } from "@/lib/api/conversations";
+import { historyEntryKey, keyedOldestFirst, logEntryKey } from "@eddi/app-kit/lib/log-entries";
+import type { LogEntry, DatabaseLogEntry } from "@eddi/app-kit/lib/api/logs";
+import type { HistoryFilters } from "@eddi/app-kit/lib/api/logs";
+import { useDeployedAgents } from "@eddi/app-kit/hooks/use-chat";
+import { getConversationDescriptors, parseConversationUri } from "@eddi/app-kit/lib/api/conversations";
 import { useQuery } from "@tanstack/react-query";
 import { useAgentNames } from "@/hooks/use-agent-names";
 import { toIsoWithOffset, formatDateTimeWithZone } from "@/lib/date-format";
@@ -134,8 +134,9 @@ function formatTimestamp(ts: number | string | undefined, withDate = false): str
 }
 
 /** Plain-text line used by export and per-row copy: unambiguous date + zone. */
-function logLine(entry: { timestamp?: number | string; level?: string; message?: string }): string {
-  return `[${toIsoWithOffset(entry.timestamp)}] [${entry.level}] ${entry.message}`;
+function logLine(entry: { timestamp?: number | string; level?: string; message?: string; exception?: string }): string {
+  const line = `[${toIsoWithOffset(entry.timestamp)}] [${entry.level}] ${entry.message}`;
+  return entry.exception ? `${line}\n${entry.exception}` : line;
 }
 
 // ==================== Tab type ====================
@@ -254,7 +255,8 @@ function LiveTab() {
     return entries.filter(
       (e) =>
         (e.message ?? "").toLowerCase().includes(q) ||
-        (e.loggerName ?? "").toLowerCase().includes(q)
+        (e.loggerName ?? "").toLowerCase().includes(q) ||
+        (e.exception ?? "").toLowerCase().includes(q)
     );
   }, [entries, textSearch]);
 
@@ -616,7 +618,8 @@ function HistoryTab() {
       result = result.filter(
         (e) =>
           (e.message ?? "").toLowerCase().includes(q) ||
-          (e.loggerName ?? "").toLowerCase().includes(q)
+          (e.loggerName ?? "").toLowerCase().includes(q) ||
+          (e.exception ?? "").toLowerCase().includes(q)
       );
     }
     return result;
@@ -862,11 +865,16 @@ function LogRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const { t } = useTranslation();
-  const isStacktrace = entry.message ? hasStacktrace(entry.message) : false;
-  const { main, frames } = isStacktrace
-    ? splitStacktrace(entry.message ?? "")
-    : { main: entry.message, frames: "" };
-  const frameCount = isStacktrace ? countFrames(frames) : 0;
+  // The server's own exception field wins; a stacktrace embedded in the
+  // message (older entries, other loggers) is still split out as before.
+  const exception = entry.exception;
+  const isStacktrace = exception ? true : entry.message ? hasStacktrace(entry.message) : false;
+  const { main, frames } = exception
+    ? { main: entry.message, frames: exception }
+    : isStacktrace
+      ? splitStacktrace(entry.message ?? "")
+      : { main: entry.message, frames: "" };
+  const frameCount = isStacktrace ? countFrames(`\n${frames}`) : 0;
 
   const handleCopy = useCallback(() => {
     const failed = () => toast.error(t("common.copyFailed", "Failed to copy to clipboard"));

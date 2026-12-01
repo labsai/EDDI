@@ -25,6 +25,7 @@ import org.jboss.logging.Logger;
 import jakarta.enterprise.inject.Instance;
 import javax.sql.DataSource;
 import java.sql.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,7 +44,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * the original, wedged fire can still commit, so fire targets must be
  * idempotent.
  * <p>
- * Activated via {@code @DefaultBean}.
+ * Selected at runtime by {@code DataStoreProducers} when
+ * {@code eddi.datastore.type=postgres}; the bean itself is
+ * {@code @DefaultBean}.
  *
  * @author ginccc
  * @since 6.0.0
@@ -134,7 +137,9 @@ public class PostgresScheduleStore implements IScheduleStore {
      * same upgrade pattern as {@link #ADD_METADATA_COLUMN} and
      * {@link #ADD_USER_ID_COLUMN}, so existing installs pick them up on the next
      * start. Values for rows written before the upgrade stay null — there is
-     * nothing to backfill from.
+     * nothing to backfill from. The array also carries the later
+     * {@code disabled_reason}, {@code creator_teams} and {@code creator_admin}
+     * columns.
      */
     private static final String[] ADD_PAYLOAD_COLUMNS = {
             "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS agent_version INTEGER",
@@ -549,6 +554,51 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     @Override
+    public List<ScheduleConfiguration> readSchedulesByName(String name, int limit) throws IResourceStore.ResourceStoreException {
+        if (limit <= 0) {
+            return new ArrayList<>(); // at most `limit` rows; PostgreSQL rejects a negative LIMIT
+        }
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT * FROM eddi_schedules WHERE name = ? LIMIT ?")) {
+            int rawLimit = (int) Math.min((long) limit + UNDECODABLE_ALLOWANCE, Integer.MAX_VALUE);
+            ps.setString(1, name);
+            ps.setInt(2, rawLimit);
+            List<ScheduleConfiguration> result = new ArrayList<>();
+            int scanned = 0;
+            try (ResultSet rs = ps.executeQuery()) {
+                while (result.size() < limit && rs.next()) {
+                    scanned++;
+                    try {
+                        result.add(fromResultSet(rs));
+                    } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                        // One undecodable row (unreadable metadata, say) must not hide its
+                        // readable siblings (see the interface): it is left in place, and
+                        // named so it can be removed.
+                        LOGGER.warnf("Schedule %s named '%s' cannot be decoded — skipped: %s", sanitize(rs.getString("id")),
+                                sanitize(name), sanitize(e.getMessage()));
+                    }
+                }
+            }
+            if (result.size() < limit && scanned >= rawLimit) {
+                // Fewer than `limit` decodable rows, but the scan stopped at its cap: rows
+                // may remain unseen, so a short result would falsely look complete.
+                throw new IResourceStore.ResourceStoreException("Too many undecodable schedules under one name to read them completely");
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to read schedules by name: " + name, e);
+        }
+    }
+
+    /**
+     * How many undecodable rows {@link #readSchedulesByName} reads past before it
+     * gives up: it keeps reading until it has {@code limit} decodable rows, so a
+     * result shorter than {@code limit} is complete, and fails beyond this.
+     */
+    private static final int UNDECODABLE_ALLOWANCE = 100;
+
+    @Override
     public int countPendingSchedulesByName(String name) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         try (Connection conn = dataSourceInstance.get().getConnection();
@@ -880,63 +930,88 @@ public class PostgresScheduleStore implements IScheduleStore {
 
     // ========================= Polling & Claiming =========================
 
+    /**
+     * The database's clock in epoch milliseconds, the unit {@code claimed_at} is
+     * stored in. A claim writes {@code claimed_at} with it and every lease check
+     * compares against it, so the instances' own clocks never meet in one
+     * comparison — see {@link IScheduleStore#tryClaim}.
+     */
+    private static final String DB_NOW_MS = "(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000)::bigint";
+
     @Override
-    public List<ScheduleConfiguration> findDueSchedules(Instant now, Instant leaseExpiry, int maxRetries)
+    public List<ScheduleConfiguration> findDueSchedules(Instant now, Duration lease, int maxRetries)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // Most overdue first (id breaks ties): an unordered LIMIT returns an
         // arbitrary subset once more rows are due than one poll batch holds.
         long nowMs = now.toEpochMilli();
-        long leaseMs = leaseExpiry.toEpochMilli();
 
         String sql = """
                 SELECT * FROM eddi_schedules
                 WHERE enabled = true AND next_fire <= ?
                 AND (
                     fire_status = 'PENDING'
-                    OR (fire_status = 'CLAIMED' AND claimed_at <= ?)
+                    OR (fire_status = 'CLAIMED' AND claimed_at <= %s - ?)
                     OR (fire_status = 'FAILED' AND next_retry_at <= ? AND fail_count < ?)
                 )
                 ORDER BY next_fire ASC, id ASC
                 LIMIT ?
-                """;
+                """.formatted(DB_NOW_MS);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nowMs);
-            ps.setLong(2, leaseMs);
+            ps.setLong(2, lease.toMillis());
             ps.setLong(3, nowMs);
             ps.setInt(4, maxRetries);
-            ps.setInt(5, pollBatchSize);
-            return readScheduleList(ps);
+            int rawLimit = (int) Math.min((long) pollBatchSize + UNDECODABLE_ALLOWANCE, Integer.MAX_VALUE);
+            ps.setInt(5, rawLimit);
+            return readDueScheduleList(ps, pollBatchSize, rawLimit);
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to find due schedules", e);
         }
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Instant leaseExpiry) throws IResourceStore.ResourceStoreException {
+    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, true);
+    }
+
+    @Override
+    public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, false);
+    }
+
+    /**
+     * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
+     * {@link #tryClaimAnyTime}.
+     */
+    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = now.toEpochMilli();
-        long leaseMs = leaseExpiry.toEpochMilli();
         String fireId = IScheduleStore.fireIdOf(scheduleId, now);
 
         // The CLAIMED+lease-expired clause steals a crashed/wedged instance's claim
         // and MUST mirror findDueSchedules, else expired CLAIMED rows are returned
-        // every poll but never re-fired.
+        // every poll but never re-fired. The due term re-checks what the poll read:
+        // a row another instance fired and re-armed since then must not fire again.
         String sql = """
                 UPDATE eddi_schedules
-                SET fire_status = 'CLAIMED', claimed_by = ?, claimed_at = ?, fire_id = ?, updated_at = ?
+                SET fire_status = 'CLAIMED', claimed_by = ?, claimed_at = %1$s, fire_id = ?, updated_at = ?
                 WHERE id = ? AND enabled = TRUE AND (fire_status = 'PENDING'
                     OR (fire_status = 'FAILED' AND next_retry_at <= ?)
-                    OR (fire_status = 'CLAIMED' AND claimed_at <= ?))
-                """;
+                    OR (fire_status = 'CLAIMED' AND claimed_at <= %1$s - ?))
+                """.formatted(DB_NOW_MS) + (dueOnly ? " AND next_fire <= ?" : "");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, instanceId);
-            ps.setLong(2, nowMs);
-            ps.setString(3, fireId);
-            ps.setLong(4, nowMs);
-            ps.setString(5, scheduleId);
-            ps.setLong(6, nowMs);
-            ps.setLong(7, leaseMs);
+            ps.setString(2, fireId);
+            ps.setLong(3, nowMs);
+            ps.setString(4, scheduleId);
+            ps.setLong(5, nowMs);
+            ps.setLong(6, lease.toMillis());
+            if (dueOnly) {
+                ps.setLong(7, nowMs);
+            }
             int rows = ps.executeUpdate();
             if (rows > 0) {
                 LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
@@ -1221,6 +1296,37 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     // ========================= Helpers =========================
+
+    /**
+     * Like {@link #readScheduleList}, but one undecodable row is skipped (and
+     * named) instead of failing the read: the poll must not be starved of its
+     * readable rows — a HITL timeout among them — by a row it could not fire
+     * anyway. A failing query still fails the read. A skipped row stays due and
+     * keeps its place at the head of the poll order, so the query fetches
+     * {@code rawLimit} rows ({@link #UNDECODABLE_ALLOWANCE} beyond the batch) and
+     * this stops at {@code batchSize} decoded ones: undecodable rows cannot fill
+     * every poll's batch and starve the readable rows behind them.
+     */
+    private List<ScheduleConfiguration> readDueScheduleList(PreparedStatement ps, int batchSize, int rawLimit) throws SQLException {
+        List<ScheduleConfiguration> result = new ArrayList<>();
+        int scanned = 0;
+        try (ResultSet rs = ps.executeQuery()) {
+            while (result.size() < batchSize && rs.next()) {
+                scanned++;
+                try {
+                    result.add(fromResultSet(rs));
+                } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                    LOGGER.warnf("Due schedule %s cannot be decoded — skipped: %s", sanitize(rs.getString("id")),
+                            sanitize(e.getMessage()));
+                }
+            }
+        }
+        if (result.size() < batchSize && scanned >= rawLimit) {
+            LOGGER.errorf("%d undecodable due schedules at the head of the poll order — due rows behind them wait until "
+                    + "they are removed", scanned - result.size());
+        }
+        return result;
+    }
 
     private List<ScheduleConfiguration> readScheduleList(PreparedStatement ps) throws SQLException, IResourceStore.ResourceStoreException {
         List<ScheduleConfiguration> result = new ArrayList<>();

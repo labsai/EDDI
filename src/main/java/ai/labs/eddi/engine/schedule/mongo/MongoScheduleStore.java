@@ -29,6 +29,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -47,7 +48,8 @@ import static com.mongodb.client.model.Updates.*;
  * This Javadoc used to claim exactly-once, which is precisely the assumption
  * that stops someone writing that idempotency.
  * <p>
- * Annotated {@code @DefaultBean} so PostgreSQL can override.
+ * {@code DataStoreProducers} picks this store or the PostgreSQL one by
+ * {@code eddi.datastore.type}.
  * <p>
  * All {@link Instant} values are stored as epoch-millisecond {@code Long} for
  * consistent BSON comparison in filter queries.
@@ -482,6 +484,52 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
+    public List<ScheduleConfiguration> readSchedulesByName(String name, int limit) throws IResourceStore.ResourceStoreException {
+        if (limit <= 0) {
+            return new ArrayList<>(); // Mongo's limit(0) means "no limit"; PostgreSQL returns nothing
+        }
+        // The primary: the HITL recovery sweep deletes and re-creates rows on what this
+        // returns, and a lagging secondary that misses the armed row (or shows a stale
+        // enabled flag) would have it treated as missing.
+        int rawLimit = rawRowsToScan(limit);
+        List<ScheduleConfiguration> result = new ArrayList<>();
+        int scanned = 0;
+        try (var cursor = schedulePrimaryReadCollection.find(eq(NAME, name)).limit(rawLimit).iterator()) {
+            while (result.size() < limit && cursor.hasNext()) {
+                Document doc = cursor.next();
+                scanned++;
+                try {
+                    result.add(fromDocument(doc));
+                } catch (Exception e) {
+                    // One undecodable row must not hide its readable siblings (see the
+                    // interface): it is left in place, and named so it can be removed.
+                    LOGGER.warnf("Schedule %s named '%s' cannot be decoded — skipped: %s", sanitize(String.valueOf(doc.get(ID))),
+                            sanitize(name), sanitize(e.getMessage()));
+                }
+            }
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to read schedules by name", e);
+        }
+        if (result.size() < limit && scanned >= rawLimit) {
+            // Fewer than `limit` decodable rows, but the scan stopped at its cap: rows
+            // may remain unseen, so a short result would falsely look complete.
+            throw new IResourceStore.ResourceStoreException("Too many undecodable schedules under one name to read them completely");
+        }
+        return result;
+    }
+
+    /**
+     * How many undecodable rows {@link #readSchedulesByName} reads past before it
+     * gives up: it keeps reading until it has {@code limit} decodable rows, so a
+     * result shorter than {@code limit} is complete, and fails beyond this.
+     */
+    private static final int UNDECODABLE_ALLOWANCE = 100;
+
+    private static int rawRowsToScan(int limit) {
+        return (int) Math.min((long) limit + UNDECODABLE_ALLOWANCE, Integer.MAX_VALUE);
+    }
+
+    @Override
     public List<ScheduleConfiguration> readAllSchedules(int limit) throws IResourceStore.ResourceStoreException {
         // Fix #12: bounded result set
         return readSchedulesWithFilter(new Document(), limit);
@@ -557,18 +605,43 @@ public class MongoScheduleStore implements IScheduleStore {
 
     // ========================= Polling & Claiming =========================
 
+    /**
+     * The database's clock in epoch milliseconds, the unit {@code claimedAt} is
+     * stored in. A claim writes {@code claimedAt} with it and every lease check
+     * compares against it, so the instances' own clocks never meet in one
+     * comparison — see {@link IScheduleStore#tryClaim}.
+     */
+    private static Document dbNowMs() {
+        return new Document("$toLong", "$$NOW");
+    }
+
+    /**
+     * A CLAIMED row's lease has run out: {@code claimedAt <= dbNow - lease}. The
+     * one definition {@link #findDueSchedules} and the claim share — they MUST
+     * agree, else expired CLAIMED rows are returned every poll but never re-fired.
+     * <p>
+     * {@code $expr} orders a null or missing {@code claimedAt} below every number,
+     * so a CLAIMED row without one counts as expired and is reclaimed rather than
+     * left stuck. Every claim writes the field; such a row comes only from
+     * {@link #createSchedule}, which stores the caller's {@code fireStatus} as
+     * given (PostgreSQL's always inserts PENDING, so it never holds one).
+     */
+    private static Bson leaseExpired(Duration lease) {
+        return and(eq(FIRE_STATUS, FireStatus.CLAIMED.name()),
+                expr(new Document("$lte", List.of("$" + CLAIMED_AT, new Document("$subtract", List.of(dbNowMs(), lease.toMillis()))))));
+    }
+
     @Override
-    public List<ScheduleConfiguration> findDueSchedules(Instant now, Instant leaseExpiry, int maxRetries)
+    public List<ScheduleConfiguration> findDueSchedules(Instant now, Duration lease, int maxRetries)
             throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(now);
-            long leaseMs = epochMillis(leaseExpiry);
 
             // Due = enabled AND nextFire <= now AND
             // (PENDING OR (CLAIMED + lease expired) OR (FAILED + retry due + under max
             // retries))
             Bson pendingFilter = eq(FIRE_STATUS, FireStatus.PENDING.name());
-            Bson leaseExpiredFilter = and(eq(FIRE_STATUS, FireStatus.CLAIMED.name()), lte(CLAIMED_AT, leaseMs));
+            Bson leaseExpiredFilter = leaseExpired(lease);
             Bson retryDueFilter = and(eq(FIRE_STATUS, FireStatus.FAILED.name()), lte(NEXT_RETRY_AT, nowMs), lt(FAIL_COUNT, maxRetries));
 
             Bson filter = and(eq(ENABLED, true), lte(NEXT_FIRE, nowMs), or(pendingFilter, leaseExpiredFilter, retryDueFilter));
@@ -578,9 +651,32 @@ public class MongoScheduleStore implements IScheduleStore {
             // meets first — the same subset every poll — so the rest wait for that
             // subset to drain regardless of how long they have been due. The
             // (enabled, nextFire, fireStatus) index serves this sort.
+            //
+            // An undecodable row is skipped but stays due, so it keeps its place at the
+            // head of that order: the scan reads past such rows (up to the same allowance
+            // readSchedulesByName uses) until it has a full batch of decodable ones, or
+            // they would fill every poll's batch and starve the readable rows behind them.
+            int rawLimit = rawRowsToScan(pollBatchSize);
             List<ScheduleConfiguration> result = new ArrayList<>();
-            for (var doc : scheduleCollection.find(filter).sort(new Document(NEXT_FIRE, 1).append(ID, 1)).limit(pollBatchSize)) {
-                result.add(fromDocument(doc));
+            int skipped = 0;
+            try (var cursor = scheduleCollection.find(filter).sort(new Document(NEXT_FIRE, 1).append(ID, 1)).limit(rawLimit)
+                    .iterator()) {
+                while (result.size() < pollBatchSize && cursor.hasNext()) {
+                    Document doc = cursor.next();
+                    try {
+                        result.add(fromDocument(doc));
+                    } catch (Exception e) {
+                        // It cannot be fired either way, so it is left in place and named so
+                        // it can be removed.
+                        skipped++;
+                        LOGGER.warnf("Due schedule %s cannot be decoded — skipped: %s", sanitize(String.valueOf(doc.get(ID))),
+                                sanitize(e.getMessage()));
+                    }
+                }
+            }
+            if (result.size() < pollBatchSize && result.size() + skipped >= rawLimit) {
+                LOGGER.errorf("%d undecodable due schedules at the head of the poll order — due rows behind them wait until "
+                        + "they are removed", skipped);
             }
             return result;
         } catch (Exception e) {
@@ -589,28 +685,49 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Instant leaseExpiry) throws IResourceStore.ResourceStoreException {
+    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, true);
+    }
+
+    @Override
+    public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, false);
+    }
+
+    /**
+     * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
+     * {@link #tryClaimAnyTime}.
+     */
+    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly)
+            throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(now);
-            long leaseMs = epochMillis(leaseExpiry);
 
             // Atomic CAS with complete guards. Claim if PENDING, FAILED with retry
-            // due, OR a CLAIMED row whose lease expired (claimedAt <= leaseExpiry) —
-            // the last clause steals a crashed/wedged instance's claim and MUST mirror
-            // findDueSchedules' leaseExpiredFilter, else expired CLAIMED rows are
-            // returned every poll but never re-fired.
+            // due, OR a CLAIMED row whose lease expired — the last clause steals a
+            // crashed/wedged instance's claim.
             // enabled is re-checked here, not only in findDueSchedules: a schedule
-            // disabled between the poll's read and this claim was fired anyway.
-            Bson filter = and(eq(ID, scheduleId), eq(ENABLED, true),
+            // disabled between the poll's read and this claim was fired anyway. The
+            // due term likewise: a schedule another instance fired and re-armed in
+            // that window is PENDING again, with a future nextFire.
+            Bson claimable = and(eq(ID, scheduleId), eq(ENABLED, true),
                     or(eq(FIRE_STATUS, FireStatus.PENDING.name()),
                             and(eq(FIRE_STATUS, FireStatus.FAILED.name()), lte(NEXT_RETRY_AT, nowMs)),
                             // Note: maxRetries guard is in findDueSchedules —
                             // we trust the poller already filtered, but adding
                             // the retryAt guard prevents premature claiming
-                            and(eq(FIRE_STATUS, FireStatus.CLAIMED.name()), lte(CLAIMED_AT, leaseMs))));
+                            leaseExpired(lease)));
+            Bson filter = dueOnly ? and(claimable, lte(NEXT_FIRE, nowMs)) : claimable;
 
-            Bson update = combine(set(FIRE_STATUS, FireStatus.CLAIMED.name()), set(CLAIMED_BY, instanceId), set(CLAIMED_AT, nowMs),
-                    set(FIRE_ID, IScheduleStore.fireIdOf(scheduleId, now)), set(UPDATED_AT, nowMs));
+            // A pipeline update, so that claimedAt comes from the database's clock.
+            // $literal keeps a string value that starts with '$' from being read as
+            // a field path.
+            List<Bson> update = List.of(new Document("$set",
+                    new Document(FIRE_STATUS, FireStatus.CLAIMED.name()).append(CLAIMED_BY, new Document("$literal", instanceId))
+                            .append(CLAIMED_AT, dbNowMs())
+                            .append(FIRE_ID, new Document("$literal", IScheduleStore.fireIdOf(scheduleId, now)))
+                            .append(UPDATED_AT, nowMs)));
 
             Document result = scheduleCollection.findOneAndUpdate(filter, update);
             if (result != null) {
@@ -852,10 +969,10 @@ public class MongoScheduleStore implements IScheduleStore {
     // ========================= Helpers =========================
 
     private List<ScheduleConfiguration> readSchedulesWithFilter(Bson filter, int limit) throws IResourceStore.ResourceStoreException {
-        try {
+        try (var cursor = scheduleCollection.find(filter).limit(limit).iterator()) {
             List<ScheduleConfiguration> result = new ArrayList<>();
-            for (var doc : scheduleCollection.find(filter).limit(limit)) {
-                result.add(fromDocument(doc));
+            while (cursor.hasNext()) {
+                result.add(fromDocument(cursor.next()));
             }
             return result;
         } catch (Exception e) {

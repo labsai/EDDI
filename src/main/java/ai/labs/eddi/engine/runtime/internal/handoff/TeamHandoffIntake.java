@@ -38,8 +38,9 @@ import java.util.UUID;
  * handoff sits in {@code handoffs.inbox}, in no task list, so no cadence can
  * pull it; accepting it here copies it onto the backlog as a PENDING task and
  * stamps its origin. Authorization (EDIT on the receiving group) is the
- * caller's: the REST resource, and later the MCP tools, check it before calling
- * these methods, which is why they are public and free of any web types.
+ * caller's: the REST resource ({@code RestTeamHandoffs}, which the MCP tools
+ * also go through) checks it before calling these methods, which is why they
+ * are public and free of any web types.
  * <p>
  * Every decision writes an audit entry with the shared HITL vocabulary
  * ({@code approvalCategory = team_handoff_intake}, outcome
@@ -246,8 +247,8 @@ public class TeamHandoffIntake {
                 if (task == null) {
                     return new Result(Status.NOT_FOUND, "No backlog task with that id.", null, null);
                 }
-                if (!GroupWorkspace.NO_RUNNING_DISCUSSION.equals(workspace.getRunningDiscussionId())
-                        && workspace.getPulledTaskIds().contains(taskId)) {
+                // A parked (paused) run holds its tasks too — hitlConfig.maxPausedCadenceRuns.
+                if (workspace.isHeldByRun(taskId)) {
                     return new Result(Status.CONFLICT,
                             "A cadence discussion is working this task right now — delete it after the discussion finishes.", null,
                             null);
