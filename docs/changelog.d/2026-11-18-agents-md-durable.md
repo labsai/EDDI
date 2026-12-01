@@ -31,10 +31,11 @@ This pass removes that class of content (66 KB → 61 KB) and writes down what m
 - **§2 rule 8 (changelog) is the rule plus a pointer** to [`README.md`](../changelog.d/README.md);
   the collator's mechanics, the CI job's matching rules and the size thresholds are in that
   README, in `ci.yml` and in the skill, and were a third copy here.
-- **§2 rule 4's merge rules are three short rules**; the procedure that satisfies them (the
-  `gh` commands, the up-to-date check, the merge queue) moved to a new §7 "Merging" in
-  [`.claude/skills/ship-pr/SKILL.md`](../../.claude/skills/ship-pr/SKILL.md). The rules
-  themselves are unchanged, and the incident that motivated them stays in the changelog.
+- **§2 rule 4's merge rules are not shortened.** This branch first cut them to three short
+  rules and moved the procedure to a new §7 "Merging" in the `ship-pr` skill; `main` meanwhile
+  (#1545) rewrote both the rule and that skill's §7 for the merge queue ("Queueing — only when
+  the user says so"). Merging `main` in kept `main`'s rule 4 merge text and `main`'s §7 as they
+  are; only the shortened pre-push-hook line from this branch remains.
 - **"Trivy CVE Remediation" is a heading again.** `EddiImageDockerfileTest` and a `ci.yml`
   comment cite it by that name, and it had become a bold lead-in.
 
@@ -72,10 +73,8 @@ Drift fixed in the other agent-instruction files:
 - `AGENTS.md` §2 rule 4: the green-`main` prerequisite applies to every merge *other than*
   the one PR that fixes or reverts the breakage, so the documented recovery can proceed.
 - `ship-pr`: the `Changelog Discipline` note describes what the check detects instead of
-  calling hand edits to `docs/changelog.md` fine; step 3 of the merge sequence fetches
-  `origin/main` before merging it into the branch, and pushes the merge commit (with
-  approval) before waiting for CI, since a local merge starts no run; step 4 re-reads the
-  `main` SHA right before `gh pr merge` and returns to step 2 if it moved.
+  calling hand edits to `docs/changelog.md` fine. (The merge-sequence fixes this branch made
+  to its own §7 went with it when `main`'s queue-based §7 replaced it.)
 
 ### What's next
 

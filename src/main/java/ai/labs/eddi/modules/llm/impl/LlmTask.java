@@ -120,6 +120,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     private static final String KEY_PROMPT = "prompt";
     private static final String KEY_LOG_SIZE_LIMIT = "logSizeLimit";
     private static final String KEY_INCLUDE_FIRST_AGENT_MESSAGE = "includeFirstAgentMessage";
+    private static final String KEY_EMPTY_INPUT_PROMPT = "emptyInputPrompt";
     private static final String KEY_CONVERT_TO_OBJECT = "convertToObject";
     /** Step key prefix for the convertToObject parse outcome (task id appended). */
     static final String KEY_OUTPUT_OUTCOME = "llm:output:outcome:";
@@ -690,11 +691,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             String resolvedModelName = resolveModelNameOf(processedParams, resolvedType);
             var estimator = tokenCounterFactory.getEstimator(resolvedType, resolvedModelName);
             messages = conversationHistoryBuilder.buildTokenAwareMessages(memory, systemMessage, processedParams.get(KEY_PROMPT), maxContextTokens,
-                    anchorFirstSteps, includeFirstAgentMessage, estimator, summaryPrefix, skipSteps);
+                    anchorFirstSteps, includeFirstAgentMessage, estimator, summaryPrefix, skipSteps,
+                    processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         } else {
             // Legacy step-count windowing
             messages = conversationHistoryBuilder.buildMessages(memory, systemMessage, processedParams.get(KEY_PROMPT), logSizeLimit,
-                    includeFirstAgentMessage, summaryPrefix, skipSteps);
+                    includeFirstAgentMessage, summaryPrefix, skipSteps,
+                    processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         }
 
         // Where the user's typed text sits in the current message, taken before the
@@ -777,7 +780,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // already streamed cannot be taken back. A warn-only guardrail streams.
         boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
         boolean guardrailBuffering = outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails());
-        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).wraps() || guardrailBuffering;
+        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply() || guardrailBuffering;
         // How an output guardrail's reprompt asks the model again — set by the branch
         // that produced the answer, so the reprompt runs on the same model and never
         // re-runs a tool. Null leaves a reprompt nothing to do but block.
@@ -1551,7 +1554,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             }
             var estimator = tokenCounterFactory.getEstimator(resolvedType, resolveModelNameOf(processedParams, resolvedType));
             smaller = conversationHistoryBuilder.buildTokenAwareMessages(memory, systemMessage, prompt, half, anchorFirstSteps,
-                    includeFirstAgentMessage, estimator, summaryPrefix, skipSteps);
+                    includeFirstAgentMessage, estimator, summaryPrefix, skipSteps,
+                    processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         } else {
             if (logSizeLimit == 0) {
                 return null; // the prompt carried no history: nothing to halve
@@ -1562,7 +1566,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 return null;
             }
             smaller = conversationHistoryBuilder.buildMessages(memory, systemMessage, prompt, half, includeFirstAgentMessage, summaryPrefix,
-                    skipSteps);
+                    skipSteps, processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         }
         forwardAttachments(smaller, memory, task, resolvedType, processedParams, true);
         return smaller;
@@ -2012,8 +2016,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // 6. Invalid JSON (convertToObject only): after the parser's own local repair.
         // "retry" was already acted on by the executors; reaching it here means the
         // re-asks (and every cascade step) are spent, so fallbackAction applies.
-        if (convertObject && (responseContent == null || responseContent.isBlank()) && "retry".equalsIgnoreCase(validation.getOnInvalidJson())) {
-            // retry was spent on a blank reply (see FormatRetryRunner): out of recoveries
+        boolean blank = responseContent == null || responseContent.isBlank();
+        boolean unwrappableRetried = RescueOptions.WRAP.equalsIgnoreCase(validation.getOnInvalidJson())
+                && RescueOptions.ON_UNWRAPPABLE_RETRY.equalsIgnoreCase(validation.getOnUnwrappable());
+        if (convertObject && blank && ("retry".equalsIgnoreCase(validation.getOnInvalidJson()) || unwrappableRetried)) {
+            // retry was spent on a blank reply (see FormatRetryRunner): out of recoveries.
+            // Under wrap + onUnwrappable "retry" the action is "wrap", which applies
+            // fallbackAction exactly as after spent retries (a malformed first reply
+            // followed by an empty re-ask must not end without it)
             var step = applyValidationAction(validation.getOnInvalidJson(), "invalid_json", "LLM response is empty", responseContent, task,
                     currentStep, templateDataObjects, memory, convertObject);
             if (step.fallback() != null) {
@@ -2134,7 +2144,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 if (unwrappable == null || "retry".equalsIgnoreCase(unwrappable) || "wrap".equalsIgnoreCase(unwrappable)) {
                     unwrappable = "fallback";
                 }
-                LOGGER.warnf("[ResponseValidation] %s — the reply cannot be wrapped, applying fallbackAction '%s' (task=%s)", validationType,
+                LOGGER.warnf("[ResponseValidation] %s — the reply can be neither wrapped nor recovered, applying fallbackAction '%s' (task=%s)",
+                        validationType,
                         unwrappable, task.getId());
                 if (meterRegistry != null) {
                     meterRegistry.counter("eddi.llm.recovery", "action", LlmRecoveryLog.WRAP, "outcome", "not_wrappable", "trigger", validationType)
@@ -2237,6 +2248,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (outcome.wrapped() && outcome.kind() == ModelOutputParser.Kind.VALID) {
             recordRecovery(memory, LlmRecoveryLog.WRAP, "recovered", "invalid_json", (System.nanoTime() - started) / 1_000_000L);
         }
+        if (outcome.recovered() && outcome.kind() == ModelOutputParser.Kind.VALID) {
+            recordRecovery(memory, LlmRecoveryLog.RECOVER_FIELDS, "recovered", "invalid_json", (System.nanoTime() - started) / 1_000_000L);
+        }
         switch (outcome.kind()) {
             case SCHEMA_MISMATCH -> LOGGER.warnf("convertToObject=true but the response of task '%s' does not match the expected shape (%s)",
                     taskId, outcome.reason());
@@ -2244,7 +2258,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     outcome.reason());
             case EMPTY -> LOGGER.warnf("convertToObject=true but the response of task '%s' is empty, storing as string", taskId);
             default -> {
-                if (outcome.repaired() && !outcome.wrapped()) {
+                if (outcome.repaired() && !outcome.wrapped() && !outcome.recovered()) {
                     recordRecovery(memory, LlmRecoveryLog.REPAIR, "recovered", "invalid_json", (System.nanoTime() - started) / 1_000_000L);
                 }
             }
@@ -2385,7 +2399,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // tokens of an attempt that is then retried cannot be taken back.
         // WS4: an output guardrail that can change the answer buffers it the same way.
         boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
-        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).wraps()
+        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply()
                 || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()));
         var resumeBridge = bufferOutput
                 ? null
@@ -3179,7 +3193,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * vault, so conversation data in them may carry anything — including the
      * characters of a vault reference — without releasing a secret.
      */
-    static final Set<String> PROMPT_PARAMS = Set.of(KEY_SYSTEM_MESSAGE, KEY_PROMPT);
+    static final Set<String> PROMPT_PARAMS = Set.of(KEY_SYSTEM_MESSAGE, KEY_PROMPT, KEY_EMPTY_INPUT_PROMPT);
 
     /**
      * Render the task parameters, refusing a credential reference that came from
