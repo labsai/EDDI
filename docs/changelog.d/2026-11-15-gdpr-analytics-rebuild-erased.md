@@ -27,6 +27,7 @@ HITL approval analytics (`approval_decisions`) are a projection of the audit led
 
 - The ledger entry itself still names the approver in another user's `hitl.approval` row; that is now listed under "What erasure and export do not reach".
 - Group outcome events (`groupOutcomes`) have no ledger rebuild and need no change.
+- The residual window of a settlement is accepted and documented, not closed: a failure or crash between the identity write-back and the confirming check, after the erasure's own pass, leaves the raw owner or decider id at rest in that pending (hidden) row until `reconcilePending` reverts it. It is a row of "What erasure and export do not reach" in [`gdpr-compliance.md`](../gdpr-compliance.md); closing it needs a transaction spanning the decision store and `gdpr_erased_subjects`.
 
 ```decision-log
 | 2026-11-15 | GDPR erasure records erased people in `gdpr_erased_subjects` (keyed token + erasure time); ledger-derived projections consult it so a rebuild cannot re-insert an erased identity | The ledger names deciders in entries filed under other users, which erasure does not rewrite; no durable, cluster-wide per-person record existed | Deriving it from the ledger's `GDPR_ERASURE` compliance entries (written last and async, absent when the ledger is off, keyed by a rotating pseudonym); `ErasureTombstones` (per conversation, 7-day TTL) |
