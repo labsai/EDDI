@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.a2a.A2ATaskHandler.StreamEvent;
 import ai.labs.eddi.engine.a2a.A2ATaskHandler.TaskEvent;
 import ai.labs.eddi.engine.a2a.A2AWireFormat.SendRequest;
 import ai.labs.eddi.engine.internal.SseStreams;
+import ai.labs.eddi.engine.internal.SseStreamsTestSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -693,6 +694,34 @@ class RestA2AEndpointTest {
     }
 
     // ==================== streaming ====================
+
+    @Test
+    void stream_whoseSlotExpiredBeforeItsBodyRan_writesNothing() throws Exception {
+        endpoint = createEndpoint(true, false);
+        var guards = SseStreamsTestSupport.guardList();
+        endpoint.sseStreams = SseStreamsTestSupport.withManualGuards(guards);
+        when(taskHandler.taskTimeoutSeconds()).thenReturn(5);
+        var working = new A2ATask("t1", "c1", new TaskStatus(TaskState.working, null, Instant.now()), null, null);
+        doAnswer(invocation -> {
+            Consumer<StreamEvent> sink = invocation.getArgument(2);
+            sink.accept(new TaskEvent(working));
+            sink.accept(new FinalEvent(completedTask("t1")));
+            return null;
+        }).when(taskHandler).stream(eq(AGENT_ID), any(), any());
+        Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("text", "Hello"))));
+
+        Response response = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-x"));
+        // The body did not start within the grace: the slot frees itself, and its
+        // capacity may already be another stream's.
+        guards.forEach(Runnable::run);
+        assertEquals(0, SseStreamsTestSupport.totalActive(endpoint.sseStreams));
+
+        var out = new ByteArrayOutputStream();
+        ((StreamingOutput) response.getEntity()).write(out);
+
+        assertEquals(0, out.size(), "a body that lost to expiry writes nothing; the task settled on its own");
+        assertEquals(0, SseStreamsTestSupport.totalActive(endpoint.sseStreams));
+    }
 
     @Test
     @SuppressWarnings("unchecked")

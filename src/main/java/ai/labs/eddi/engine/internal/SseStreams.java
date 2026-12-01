@@ -260,11 +260,10 @@ public class SseStreams {
      * queue full is dropped and counted
      * ({@code eddi.streaming.disconnect_dropped}): the turn's in-memory cancel flag
      * was already raised before the queue, so the turn still stops and settles its
-     * own state; what is lost is the store-side compare-and-set a cancelled resume
-     * leaves to its canceller (the conversation stays {@code IN_PROGRESS} until the
-     * stale-turn recovery or the next cancel finds it) and the withdrawal of queued
-     * self-continuations. Never run on the caller instead: that is a provider
-     * callback or the shared ticker. Replaceable in tests.
+     * own state (a say turn and a resume alike); what is lost is the withdrawal of
+     * self-continuations an earlier turn had queued. Never run on the caller
+     * instead: that is a provider callback or the shared ticker. Replaceable in
+     * tests.
      */
     Executor clientGoneExecutor;
 

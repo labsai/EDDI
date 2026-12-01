@@ -90,11 +90,11 @@ The agent turn stream, its resume and the group discussion streams now write thr
   `{"code":"streams_at_capacity","retryable":true}` before its turn starts and before its access check reads the
   store. `/v1/chat/completions` with `stream: true` and A2A `message/stream` take a slot of the same cap
   (`kind` `openai` / `a2a`); the user-event and admin streams do not.
-- **A node-wide buffer budget**, `eddi.streaming.max-pending-bytes-total` (268,435,456 characters): when it is spent,
+- **A node-wide buffer budget**, `eddi.streaming.max-pending-bytes-total` (268,435,456 bytes): when it is spent,
   the stream holding the most unsent data is closed (`backpressure`) without cancelling its turn, and the write that
   hit the limit goes through — soft by the writes in flight. Keep-alive frames are reserved in the budget like every
   other write (they were released without being reserved, so the counter drifted below zero). "Bytes" in the
-  streaming settings are characters of event data, not UTF-8 bytes. `/v1` and A2A streams hold a thread each while
+  streaming settings are bytes on the wire (UTF-8 plus SSE framing; see the third review round below). `/v1` and A2A streams hold a thread each while
   they run and are outside the buffer bounds; they count against the stream cap.
 - **Certain cleanup.** Every terminal path releases the registry slot, the tick and the sink exactly once.
 - **Meters:** `eddi.streaming.active{kind}`, `eddi.streaming.closed{kind,reason}`, `eddi.streaming.refused{kind}`,
@@ -206,7 +206,6 @@ through the bounded pool in `RestAgentEngineStreamingContractTest`. Adjusted whe
   - **Bytes on the wire.** `max-pending-bytes` and `max-pending-bytes-total` count each event at its UTF-8 size plus
     its SSE framing (`SseChannel.frameBytes`, an upper bound), not its `String` length: 400,000 CJK characters are
     1.2 MB on the wire and no longer pass a 1 MiB stream bound. Keep-alive comments are counted the same way.
-    Operators' configured values now measure wire bytes, so a non-ASCII stream reaches them sooner.
   - **One atomic reservation.** The per-stream byte check and the reservation are one compare-and-set
     (`SseChannel.reserve`), after the node budget, so two concurrent writes cannot both pass against the same count,
     and keep-alive frames take the per-stream limit too (a stalled silent stream is closed at its byte bound).
@@ -220,13 +219,15 @@ through the bounded pool in `RestAgentEngineStreamingContractTest`. Adjusted whe
     turn's conversation; an A2A task was already submitted and settles itself).
   - **A bounded disconnect queue.** `eddi.streaming.disconnect-queue-capacity` (10,000) bounds the queued store work
     behind `disconnect-concurrency`. A cancel that finds it full is dropped and counted
-    (`eddi.streaming.disconnect_dropped`); its turn's cancel flag was already raised, so the turn still stops. Never
-    run on the caller, which is a provider callback or the shared ticker.
+    (`eddi.streaming.disconnect_dropped`); its turn's cancel flag was already raised, so the turn still stops and
+    settles its own state. Never run on the caller, which is a provider callback or the shared ticker.
   - **The disconnect cancel is bound to its turn.** The service reports each streamed turn's memory to its stream
     (`onTurnBound`, also on a resume); the immediate signal (`signalLocalTurn`) and the queued store work
     (`cancelLocalTurn`) act on that turn only and do nothing once it no longer runs, so a cancel that waited in the
-    queue can no longer stop the conversation's next turn or take its pause. A stream with no bound turn cancels
-    nothing.
+    queue can no longer stop the conversation's next turn or take its pause. The queued part writes no conversation
+    state at all: a flag-cancelled resume now settles its own `IN_PROGRESS` to `EXECUTION_INTERRUPTED` by
+    compare-and-set, as a say turn already did, instead of leaving it to its canceller. A stream with no bound turn
+    cancels nothing.
   - **A duplicate learns its turn was cancelled.** The idempotency outcome carries `cancelRequested`, so a request
     waiting on the same key as a cancelled turn gets `cancelled`, like the owner, not a retryable `turn_timeout`.
     The plain (non-streaming) owner reports it too.

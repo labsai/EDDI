@@ -132,18 +132,18 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
-    @DisplayName("a turn-bound cancel whose turn still runs signals it and settles IN_PROGRESS, but never takes a pause")
+    @DisplayName("a turn-bound cancel whose turn still runs signals it and withdraws continuations, but writes no state")
     void turnBoundCancelActsOnItsOwnTurnOnly() throws Exception {
-        when(store.getConversationState(ID)).thenReturn(ConversationState.IN_PROGRESS);
-        when(store.compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(true);
         IConversationMemory running = mock(IConversationMemory.class);
         inFlight.put(ID, running);
 
         assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, running, "client"));
 
         verify(running).setCancelled(true);
-        verify(store, never()).compareAndSetState(ID, ConversationState.AWAITING_HUMAN, ConversationState.EXECUTION_INTERRUPTED);
-        verify(store).compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+        verify(conversationService).disarmContinuations(ID);
+        // The flagged turn settles its own state as it unwinds; nothing a later turn or
+        // pause could own is written here.
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
         verify(conversationService, never()).signalRemoteInFlight(anyString());
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.openai;
 
+import ai.labs.eddi.engine.internal.SseStreamsTestSupport;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +27,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -193,5 +196,36 @@ class RestOpenAiAdapterTest {
         verify(bridge, never()).stream(eq(second), any());
         verify(bridge).abandon(second);
         verify(bridge, never()).abandon(first);
+    }
+
+    @Test
+    void streamWhoseSlotExpiredBeforeItsBodyRan_writesNothingAndAbandonsTheTurn() throws Exception {
+        var resolver = mock(AgentModelResolver.class);
+        var bridge = mock(OpenAiConversationBridge.class);
+        var adapter = new RestOpenAiAdapter(resolver, bridge, OpenAiTestFixtures.config(b -> {
+        }), objectMapper);
+        var guards = SseStreamsTestSupport.guardList();
+        adapter.sseStreams = SseStreamsTestSupport.withManualGuards(guards);
+        when(resolver.resolve(any())).thenReturn(stateless);
+        var turn = new OpenAiConversationBridge.PreparedTurn("66c0ffee0000000000000003", null, true);
+        when(bridge.prepare(any(), any(), any(), any())).thenReturn(turn);
+        var requestContext = mock(ContainerRequestContext.class);
+        when(requestContext.getProperty(OpenAiAuthFilter.PROP_USER_ID)).thenReturn("u_812");
+        var request = parse("""
+                {"model":"support-a3f9c1:stateless","messages":[{"role":"user","content":"Hi"}],"stream":true}""");
+
+        var body = (StreamingOutput) adapter.chatCompletions(request, mock(HttpHeaders.class), requestContext).getEntity();
+        // The body did not start within the grace: the slot frees itself.
+        guards.forEach(Runnable::run);
+        assertEquals(0, SseStreamsTestSupport.totalActive(adapter.sseStreams), "the expired slot's capacity is free");
+        verify(bridge, timeout(5_000)).abandon(turn);
+
+        var out = new ByteArrayOutputStream();
+        body.write(out);
+
+        assertEquals(0, out.size(), "a body that lost to expiry writes nothing");
+        verify(bridge, never()).stream(any(), any());
+        verify(bridge, times(1)).abandon(turn);
+        assertEquals(0, SseStreamsTestSupport.totalActive(adapter.sseStreams));
     }
 }
