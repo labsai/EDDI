@@ -79,12 +79,6 @@ export interface AgentTransport {
   /** `local`: the quick replies a scripted turn ends with. */
   quickRepliesAfter?(text: string): QuickReply[];
   /**
-   * Whether the API is on another origin than the page. A request that failed
-   * without any answer there (a refused preflight, an unreachable host) cannot
-   * have reached the agent, so its message was not sent.
-   */
-  crossOrigin?(): boolean;
-  /**
    * Whether a turn's Idempotency-Key is actually sent (on another origin only
    * after an opt-in). Default: yes. A turn sent without one cannot be told apart
    * from a new message, so its notices never promise that resending is safe.
@@ -145,7 +139,6 @@ export function createConversationTransport(
   return {
     mode: "conversation",
     ...common(calls),
-    crossOrigin: () => !defaultHttp.isSameOrigin(),
     sendsIdempotencyKeys: () => defaultHttp.sendsIdempotencyKeys(),
     start: () => calls().startConversation(target.environment, target.agentId, target.userId),
     stream: (id, text, { context, signal, idempotencyKey }) =>
@@ -163,7 +156,6 @@ export function createManagedTransport(
   return {
     mode: "managed",
     ...common(calls),
-    crossOrigin: () => !defaultHttp.isSameOrigin(),
     sendsIdempotencyKeys: () => defaultHttp.sendsIdempotencyKeys(),
     openManaged: async (fresh) => {
       if (fresh) await calls().endManagedConversation(target.intent, target.userId);

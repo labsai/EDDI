@@ -243,16 +243,24 @@ describe("a failure without a status", () => {
     expect(texts(c)).not.toContain("hello");
   });
 
-  it("cross-origin with no answer at all (a refused preflight): not sent", async () => {
-    const { transport } = fail(new TypeError("Failed to fetch"), { crossOrigin: () => true });
+  it("went offline after the send: outcome unknown, the message stays", async () => {
+    const nav = { onLine: true };
+    vi.stubGlobal("navigator", nav);
+    const { transport } = setup([
+      () => {
+        nav.onLine = false;
+        return throwing(new TypeError("Failed to fetch"));
+      },
+    ]);
     const c = await opened(transport);
     const result = await c.send("hello");
-    expect(result.outcome).toBe("refused");
-    expect(c.getSnapshot().restoreDraft).toBe("hello");
+    expect(result.outcome).not.toBe("refused");
+    expect(c.getSnapshot().restoreDraft).toBeFalsy();
+    expect(texts(c)).toContain("hello");
   });
 
-  it("same-origin network failure while online: outcome unknown, the message stays", async () => {
-    const { transport } = fail(new TypeError("Failed to fetch"), { crossOrigin: () => false });
+  it("network failure while online, cross-origin or not: outcome unknown, the message stays", async () => {
+    const { transport } = fail(new TypeError("Failed to fetch"));
     const c = await opened(transport);
     await c.send("hello");
     expect(texts(c)).toContain("hello");

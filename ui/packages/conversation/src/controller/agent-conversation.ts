@@ -319,6 +319,18 @@ interface TurnContext {
    * matches every later read and nothing is proven, which errs on the safe side.
    */
   baselineRead: Promise<void> | null;
+  /**
+   * The browser reported no network when this turn was sent. Together with
+   * still being offline when it failed, that is the one case in which a failure
+   * without any answer establishes that the request never left — a refused
+   * preflight, a failed CORS check on the response and a connection dropped
+   * after the request went out all reject with the same network error.
+   */
+  offlineAtSend: boolean;
+}
+
+function isOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
 function newTurn(stateBeforeSend: ConversationState | null, userMessageId: string | null = null): TurnContext {
@@ -337,6 +349,7 @@ function newTurn(stateBeforeSend: ConversationState | null, userMessageId: strin
     keyed: true,
     baseline: null,
     baselineRead: null,
+    offlineAtSend: isOffline(),
   };
 }
 
@@ -1620,7 +1633,7 @@ export class AgentConversation {
     // stored); any other code leaves the status to classify, as before.
     const body = errorBodyOf(err);
     const code = mappedCode(body.code);
-    const reach: Reach | undefined = status === null || status === 0 ? this.reachOf(err, partial) : undefined;
+    const reach: Reach | undefined = status === null || status === 0 ? this.reachOf(err, partial, turn.offlineAtSend) : undefined;
     let cls = classifyTurnFailure({ status, code, partial, reach, reason: body.reason });
     const build = (): TurnFailure => ({
       class: cls,
@@ -1779,14 +1792,17 @@ export class AgentConversation {
   }
 
   /** Could a request that failed without a status have reached the server? */
-  private reachOf(err: unknown, partial: boolean): Reach {
+  private reachOf(err: unknown, partial: boolean, offlineAtSend: boolean): Reach {
     // A stream that ended or broke with part of the reply on screen was answered.
     if (err instanceof StreamEndedError || partial) return "maybeReached";
     // A plain Error thrown by client code is a bug, not "the agent is still working".
     if (!isNetworkError(err)) return "bug";
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return "notReached";
-    // Cross-origin with no answer at all: a refused preflight or an unreachable host.
-    if (this.transport.crossOrigin?.()) return "notReached";
+    // Not sent only when that is established: offline when it was sent and still
+    // offline now. Going offline after the send, a refused cross-origin preflight,
+    // a response that failed its CORS check and a connection dropped after the
+    // request went out all reject alike, and the turn may be running: the message
+    // stays and the outcome is unknown, so a resend cannot run it twice unseen.
+    if (offlineAtSend && isOffline()) return "notReached";
     return "maybeReached";
   }
 

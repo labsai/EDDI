@@ -174,8 +174,8 @@ export function classifyTurnFailure({ status, code, partial, reach, reason }: Fa
     return "failed";
   }
   if (status === null || status === 0) {
-    // Nothing can have reached the server (offline, a refused cross-origin
-    // preflight): not sent. A bug in client code is not "still working" either.
+    // Established that nothing reached the server (offline when sent and when
+    // it failed): not sent. A bug in client code is not "still working" either.
     if (reach === "notReached") return "notAccepted";
     if (reach === "bug") return "failed";
     return "unknownOutcome";

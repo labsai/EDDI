@@ -136,10 +136,20 @@ Code review wave 2, section Q (shared client code of the Manager, Workforce and 
   while the generation the undo started in is current: a late answer after a resume must not take the new
   generation's pending key.
 
+### Review round: a failure without an answer is "not sent" only when that is established
+
+- `reachOf` no longer calls a response-less cross-origin failure `notReached`. A refused preflight, a response that
+  failed its CORS check and a connection dropped after the request went out reject with the same network error, so
+  such a turn may be running: it is now `unknownOutcome` (the message stays, and the notice says the agent may still
+  be working) instead of being withdrawn and handed back to the composer, where a resend without an Idempotency-Key
+  could run it twice. The `crossOrigin()` transport hook that rule read is gone.
+- Offline is `notReached` only when the browser was offline when the turn was sent (`TurnContext.offlineAtSend`) and
+  still is when it failed; going offline after the send is `unknownOutcome` too.
+- Trade-off: an embed whose API host is unreachable or whose CORS is misconfigured now keeps the message with the
+  "may still be working" notice rather than returning the draft as not sent.
+
 ### Not done
 
-- A response-less cross-origin failure is still classified `notAccepted` (`reachOf`); whether it should be
-  `unknownOutcome` is open on the PR.
 - `Last-Event-ID` for `BearerEventSource` (named in I10): the log and cluster streams do not send event ids.
 - The group board's streams (`GroupDiscussion`) have no leave guard or grace of their own.
 - Q7 beyond the `localStorage` item (phone chat list, board session scoping, ENDED display in the thread, …).
