@@ -192,10 +192,10 @@ describe("TaskGuardrailsSection", () => {
       fireEvent.change(screen.getByTestId("guardrail-type"), { target: { value: "regex-filter" } });
       expect(retractOption().disabled).toBe(false);
       fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "retract" } });
-      expect(last(spy).outputGuardrails[0]).toMatchObject({ type: "regex-filter", streaming: "retract" });
+      expect(last(spy).outputGuardrails?.[0]).toMatchObject({ type: "regex-filter", streaming: "retract" });
       expect(screen.queryByTestId("guardrail-retract-safety")).toBeNull();
       fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "buffer" } });
-      expect(last(spy).outputGuardrails[0].streaming).toBeUndefined();
+      expect(last(spy).outputGuardrails?.[0]?.streaming).toBeUndefined();
       fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "warn" } });
       expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
     });
@@ -210,12 +210,12 @@ describe("TaskGuardrailsSection", () => {
       // Still carrying retract, so still shown even for warn.
       expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
       fireEvent.change(screen.getByTestId("guardrail-type"), { target: { value: "pii-redaction" } });
-      expect(last(spy).outputGuardrails[0]).toMatchObject({ type: "pii-redaction", streaming: "retract" });
+      expect(last(spy).outputGuardrails?.[0]).toMatchObject({ type: "pii-redaction", streaming: "retract" });
       // The deploy refuses retract on a safety type whatever the action: shown with its warning.
       expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
       expect(screen.getByTestId("guardrail-retract-safety")).toBeInTheDocument();
       fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "buffer" } });
-      expect(last(spy).outputGuardrails[0].streaming).toBeUndefined();
+      expect(last(spy).outputGuardrails?.[0]?.streaming).toBeUndefined();
       expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
     });
 
