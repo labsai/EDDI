@@ -101,7 +101,11 @@ export interface SuiteCase {
   passRate?: number;
   turns?: SuiteTurn[];
   approval?: ApprovalSpec;
-  /** Sent as secret context with every turn, and again when a pause is resumed. */
+  /**
+   * Sent as secret context with every turn, and again when a pause is resumed.
+   * Each value is a `${vault:...}` reference (resolved server-side for the agent
+   * under test) or a fixture marker such as `fixture-test-token` — never a credential.
+   */
   secretContext?: Record<string, string>;
 }
 

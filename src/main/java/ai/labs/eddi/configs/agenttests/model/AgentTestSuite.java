@@ -189,10 +189,12 @@ public record AgentTestSuite(String name, String description, Defaults defaults,
      *            how a pause of this case is decided when the turn names no
      *            decision; overrides {@link Defaults#approval}
      * @param secretContext
-     *            string context values sent as <em>secret</em> context with every
-     *            turn, and sent again when a pause is resumed (the engine replaces
-     *            secret context with a placeholder when a turn pauses). Stored in
-     *            the suite like any other value: use test credentials only
+     *            values sent as <em>secret</em> context with every turn, and sent
+     *            again when a pause is resumed (the engine replaces secret context
+     *            with a placeholder when a turn pauses). Each value is a
+     *            {@code ${vault:...}} reference, resolved in memory for the agent
+     *            under test when it is sent, or a fixture marker
+     *            ({@code fixture-…}) sent as it is — never a stored credential
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record TestCase(String name, Map<String, Object> context, Integer repetitions, Double passRate, List<Turn> turns, Approval approval,

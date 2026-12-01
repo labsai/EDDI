@@ -138,6 +138,11 @@ public class AgentTestRunner {
      * {@code TIMEOUT} decision calls it directly. Null in tests that need none.
      */
     private final HitlTimeoutHandler hitlTimeoutHandler;
+    /**
+     * Turns a case's {@code secretContext} into the values to send, in memory, per
+     * start, turn and resume. Null in tests that need none.
+     */
+    private final AgentTestSecrets secrets;
     private final int maxParallelCases;
     private final int maxRunsPerAgent;
     private final long heartbeatIntervalMs;
@@ -147,34 +152,43 @@ public class AgentTestRunner {
     @Inject
     public AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
             AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, HitlTimeoutHandler hitlTimeoutHandler,
+            AgentTestSecrets secrets,
             @ConfigProperty(name = "eddi.agent-tests.max-parallel-cases", defaultValue = "4") int maxParallelCases,
             @ConfigProperty(name = "eddi.agent-tests.max-runs-per-agent", defaultValue = "50") int maxRunsPerAgent) {
-        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, hitlTimeoutHandler, maxParallelCases,
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, hitlTimeoutHandler, secrets, maxParallelCases,
                 maxRunsPerAgent, HEARTBEAT_INTERVAL_MS);
     }
 
     AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
+            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, HitlTimeoutHandler hitlTimeoutHandler, int maxParallelCases,
+            int maxRunsPerAgent, long heartbeatIntervalMs) {
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, hitlTimeoutHandler, null, maxParallelCases,
+                maxRunsPerAgent, heartbeatIntervalMs);
+    }
+
+    AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
             AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, int maxParallelCases, int maxRunsPerAgent) {
-        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, null, maxParallelCases, maxRunsPerAgent,
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, null, null, maxParallelCases, maxRunsPerAgent,
                 HEARTBEAT_INTERVAL_MS);
     }
 
     AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
             AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, int maxParallelCases, int maxRunsPerAgent,
             long heartbeatIntervalMs) {
-        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, null, maxParallelCases, maxRunsPerAgent,
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, null, null, maxParallelCases, maxRunsPerAgent,
                 heartbeatIntervalMs);
     }
 
     AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
-            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, HitlTimeoutHandler hitlTimeoutHandler, int maxParallelCases,
-            int maxRunsPerAgent, long heartbeatIntervalMs) {
+            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, HitlTimeoutHandler hitlTimeoutHandler, AgentTestSecrets secrets,
+            int maxParallelCases, int maxRunsPerAgent, long heartbeatIntervalMs) {
         this.conversationService = conversationService;
         this.runStore = runStore;
         this.purgeService = purgeService;
         this.auditLedgerService = auditLedgerService;
         this.meterRegistry = meterRegistry;
         this.hitlTimeoutHandler = hitlTimeoutHandler;
+        this.secrets = secrets;
         this.maxParallelCases = Math.max(1, maxParallelCases);
         this.maxRunsPerAgent = Math.max(1, maxRunsPerAgent);
         this.heartbeatIntervalMs = Math.max(1, heartbeatIntervalMs);
@@ -567,8 +581,14 @@ public class AgentTestRunner {
                         "Not run: the run's cost ceiling of $" + ctx.maxCost() + " was reached.");
             }
 
+            Map<String, String> startSecrets;
+            try {
+                startSecrets = secretsOf(run.agentId(), testCase);
+            } catch (AgentTestSecrets.UnavailableSecretException e) {
+                return new AttemptResult(repetition, null, false, 0.0, 0, null, List.of(), List.of(), "Not run: " + e.getMessage());
+            }
             var start = conversationService.startConversation(Environment.test, run.agentId(), userId,
-                    toContext(testCase.context(), null, testCase.secretContext()));
+                    toContext(testCase.context(), null, startSecrets));
             conversationId = start.conversationId();
 
             // The start turn (CONVERSATION_START) is paid for like any other.
@@ -647,7 +667,6 @@ public class AgentTestRunner {
         long startNanos = System.nanoTime();
         int timeoutSeconds = ctx.defaults().turnTimeoutSeconds();
         long deadline = startNanos + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-        var inputData = new InputData(turn.input(), toContext(testCase.context(), turn.context(), testCase.secretContext()));
         Approval approval = approvalFor(ctx, testCase, turn);
         boolean observeApprovals = approval != null || expectsApprovals(turn.expect());
         var approvals = new ArrayList<ApprovalRecord>();
@@ -657,6 +676,9 @@ public class AgentTestRunner {
         var outcome = new AtomicReference<CompletableFuture<SimpleConversationMemorySnapshot>>(new CompletableFuture<>());
         TurnObservation observed;
         try {
+            // Resolved for this call only; never kept beyond it, never recorded.
+            var inputData = new InputData(turn.input(),
+                    toContext(testCase.context(), turn.context(), secretsOf(ctx.run().agentId(), testCase)));
             // Detailed and current step only: the record of the turn itself, with the
             // non-public audit:* keys. Not a re-read of the store, which the completion
             // can precede.
@@ -699,7 +721,7 @@ public class AgentTestRunner {
                     observed = timedOut.observation();
                     continue;
                 }
-                HitlDecision decision = decisionFor(approval, paused, pending, testCase, userId);
+                HitlDecision decision = decisionFor(approval, paused, pending, secretsOf(ctx.run().agentId(), testCase), userId);
                 outcome.set(new CompletableFuture<>());
                 try {
                     // The resume REST /agents/{conversationId}/resume calls, with the
@@ -766,6 +788,21 @@ public class AgentTestRunner {
 
     static final String HITL_PAUSE_TOOL_CALL = "TOOL_CALL";
 
+    /**
+     * The case's {@code secretContext} as values to send now, resolved in memory
+     * for the agent under test — at the start, for every turn and for every resume,
+     * and held only for that call. Empty without a {@code secretContext}.
+     */
+    private Map<String, String> secretsOf(String agentId, TestCase testCase) throws AgentTestSecrets.UnavailableSecretException {
+        if (testCase.secretContext() == null || testCase.secretContext().isEmpty()) {
+            return Map.of();
+        }
+        if (secrets == null) {
+            throw new AgentTestSecrets.UnavailableSecretException("secretContext cannot be resolved: no secret resolver is available");
+        }
+        return secrets.resolve(testCase.secretContext(), agentId);
+    }
+
     /** The turn's decision, else the case's, else the suite's; null for none. */
     private static Approval approvalFor(RunContext ctx, TestCase testCase, Turn turn) {
         if (turn.approval() != null) {
@@ -822,7 +859,7 @@ public class AgentTestRunner {
      * sent again.
      */
     static HitlDecision decisionFor(Approval approval, ConversationMemorySnapshot paused, List<PendingToolCallBatch.PendingToolCall> pending,
-                                    TestCase testCase, String userId) {
+                                    Map<String, String> secretValues, String userId) {
         var decision = new HitlDecision();
         decision.setVerdict(HitlDecision.HitlVerdict.fromString(approval.decision()));
         decision.setNote(approval.note());
@@ -848,9 +885,9 @@ public class AgentTestRunner {
                 decision.setToolDecisions(toolDecisions);
             }
         }
-        if (testCase.secretContext() != null && !testCase.secretContext().isEmpty()) {
+        if (secretValues != null && !secretValues.isEmpty()) {
             var context = new LinkedHashMap<String, Context>();
-            testCase.secretContext().forEach((key, value) -> context.put(key, secretContext(value)));
+            secretValues.forEach((key, value) -> context.put(key, secretContext(value)));
             decision.setContext(context);
         }
         return decision;

@@ -56,7 +56,8 @@ class AgentTestSuiteValidatorHitlTest {
                 Map.of("createdId", new Capture("post_courses", "$.body.data.course.id")));
         var next = new Turn("sessions", null, calling("post_sessions", Map.of("courseId", "${createdId}")), new Approval("TIMEOUT", null, null),
                 null);
-        var testCase = new TestCase("c", null, null, null, List.of(create, next), new Approval("REJECTED", null, null), Map.of("token", "t"));
+        var testCase = new TestCase("c", null, null, null, List.of(create, next), new Approval("REJECTED", null, null),
+                Map.of("token", "fixture-test-token", "apiKey", "${vault:crm-test-key}"));
         assertDoesNotThrow(() -> AgentTestSuiteValidator.validate(
                 suite(new Defaults(null, null, null, null, null, new Approval("APPROVED", null, null), 5_000), testCase)));
     }
@@ -137,8 +138,26 @@ class AgentTestSuiteValidatorHitlTest {
     @Test
     @DisplayName("secretContext: no blank names, no clash with plain context")
     void secretContextRules() {
-        var clash = new TestCase("c", Map.of("token", "plain"), null, null, List.of(decided(null)), null, Map.of("token", "secret"));
+        var clash = new TestCase("c", Map.of("token", "plain"), null, null, List.of(decided(null)), null, Map.of("token", "fixture-token"));
         assertTrue(message(suite(null, clash)).contains("secretContext.token"));
+    }
+
+    @Test
+    @DisplayName("secretContext refuses a plaintext value, without echoing it, and accepts vault references and fixture markers")
+    void secretContextValues() {
+        for (String plain : List.of("sk-live-0123456789abcdef", "Hunter2-plain", "fixture-!bad", "fixtureX9", "${vault:a} and more", "")) {
+            var testCase = new TestCase("c", null, null, null, List.of(decided(null)), null, Map.of("token", plain));
+            String message = message(suite(null, testCase));
+            assertTrue(message.contains("cases[0].secretContext.token"), message);
+            assertTrue(message.contains("${vault:...}") && message.contains("fixture"), message);
+            if (!plain.isEmpty()) {
+                assertFalse(message.contains(plain), "the value is never echoed: " + message);
+            }
+        }
+        for (String accepted : List.of("${vault:crm-test-key}", "${vault:acme/crm-test-key}", "fixture-test-token", "fixture_abc.1")) {
+            var testCase = new TestCase("c", null, null, null, List.of(decided(null)), null, Map.of("token", accepted));
+            assertDoesNotThrow(() -> AgentTestSuiteValidator.validate(suite(null, testCase)), accepted);
+        }
     }
 
     @Test
@@ -147,7 +166,7 @@ class AgentTestSuiteValidatorHitlTest {
         var mapper = new ObjectMapper();
         String json = """
                 {"defaults":{"approval":{"decision":"APPROVED"},"maxOutputChars":4000},
-                 "cases":[{"name":"c","secretContext":{"token":"t"},"approval":{"decision":"REJECTED","note":"no"},
+                 "cases":[{"name":"c","secretContext":{"token":"fixture-t"},"approval":{"decision":"REJECTED","note":"no"},
                    "turns":[{"input":"create","approval":{"decision":"APPROVED","perCall":{"post_mail":{"decision":"REJECTED"}}},
                              "capture":{"createdId":{"tool":"post_courses","path":"$.body.id"}},
                              "expect":{"approvalRequested":[{"tool":"post_courses","argsSubset":{"seats":{"gte":21}}}]}},

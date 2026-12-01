@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.TestCase;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.ToolCallExpectation;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.ToolMock;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Turn;
+import ai.labs.eddi.engine.agenttests.AgentTestSecrets;
 import ai.labs.eddi.engine.agenttests.BoundedRegex;
 import ai.labs.eddi.engine.agenttests.CapturedValues;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -226,6 +227,14 @@ public final class AgentTestSuiteValidator {
         for (var entry : secrets.entrySet()) {
             if (isBlank(entry.getKey()) || entry.getValue() == null) {
                 throw new IllegalArgumentException(where + ".secretContext needs a name and a value for every entry.");
+            }
+            // A stored suite never holds a credential: a vault reference (resolved for
+            // the agent under test at run time) or a value that is a test token by
+            // construction. Messages never echo the value: it may be a real secret.
+            if (!AgentTestSecrets.isVaultReference(entry.getValue()) && !AgentTestSecrets.isFixture(entry.getValue())) {
+                throw new IllegalArgumentException(where + ".secretContext." + entry.getKey()
+                        + " must be a ${vault:...} reference or a fixture marker such as \"fixture-test-token\" "
+                        + "(fixture- or fixture_ followed by letters, digits, '.', '_' or '-'); a credential is never stored in a suite.");
             }
             if (testCase.context() != null && testCase.context().containsKey(entry.getKey())) {
                 throw new IllegalArgumentException(where + ".secretContext." + entry.getKey() + " is also a plain context value.");

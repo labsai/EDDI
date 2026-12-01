@@ -24,6 +24,10 @@ import ai.labs.eddi.engine.internal.HitlTimeoutHandlers;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantChecker;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -35,8 +39,10 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -80,9 +86,27 @@ class AgentTestRunnerHitlTest {
     }
 
     private static AgentTestRunner runner(ScriptedEngine engine) {
+        return runner(engine, null);
+    }
+
+    private static AgentTestRunner runner(ScriptedEngine engine, AgentTestSecrets secrets) {
         return new AgentTestRunner(engine.service, mock(IAgentTestRunStore.class), mock(ConversationPurgeService.class),
                 mock(AuditLedgerService.class), new SimpleMeterRegistry(),
-                HitlTimeoutHandlers.of(engine.service, new SimpleMeterRegistry()), 1, 50, 30_000);
+                HitlTimeoutHandlers.of(engine.service, new SimpleMeterRegistry()), secrets, 1, 50, 30_000);
+    }
+
+    private static final String VAULT_REF = "${vault:crm-test-key}";
+    private static final String PLAINTEXT = "Pl4intext-0nly-1n-memory";
+
+    /**
+     * Secrets backed by a vault holding {@link #VAULT_REF}, granted to
+     * {@code allowedAgents}.
+     */
+    private static AgentTestSecrets vault(SecretResolver resolver, List<String> allowedAgents) {
+        var checker = mock(VaultGrantChecker.class);
+        when(checker.metadataOf(any())).thenReturn(new SecretMetadata("default", "crm-test-key", null, null, null, null, null, allowedAgents));
+        when(resolver.resolveValue(VAULT_REF)).thenReturn(PLAINTEXT);
+        return new AgentTestSecrets(resolver, checker);
     }
 
     private static AgentTestRun started() {
@@ -246,19 +270,77 @@ class AgentTestRunnerHitlTest {
     }
 
     @Test
-    @DisplayName("secret context is sent as secret on every turn and again with the decision")
+    @DisplayName("a fixture marker is sent as secret context on every turn and again with the decision, unresolved")
     void secretContextIsSentAgainOnResume() throws Exception {
         var engine = engine();
+        var resolver = mock(SecretResolver.class);
         var create = new Turn("create the onboarding program", null, null, new Approval("APPROVED", null, null), null);
-        var testCase = new TestCase("secret", null, null, null, List.of(create), null, Map.of("userToken", "test-token"));
+        var testCase = new TestCase("secret", null, null, null, List.of(create), null, Map.of("userToken", "fixture-test-token"));
 
-        runner(engine).run(started(), suite(null, testCase));
+        runner(engine, vault(resolver, List.of("*"))).run(started(), suite(null, testCase));
 
         var sent = engine.contexts.getFirst().get("userToken");
         assertEquals(Boolean.TRUE, sent.getSecret());
+        assertEquals("fixture-test-token", sent.getValue());
         var resent = engine.decisions.getFirst().getContext().get("userToken");
-        assertEquals("test-token", resent.getValue());
+        assertEquals("fixture-test-token", resent.getValue());
         assertEquals(Boolean.TRUE, resent.getSecret());
+        verify(resolver, never()).resolveValue(anyString());
+    }
+
+    @Test
+    @DisplayName("a vault reference is resolved in memory for the agent, sent, re-sent on resume, and never reaches the run record")
+    void vaultReferenceIsResolvedButNeverRecorded() throws Exception {
+        var engine = engine();
+        var resolver = mock(SecretResolver.class);
+        var create = new Turn("create the onboarding program", null, null, new Approval("APPROVED", null, null), null);
+        var testCase = new TestCase("vault", null, null, null, List.of(create, new Turn("add sessions", null, null)), null,
+                Map.of("userToken", VAULT_REF));
+
+        AgentTestRun run = runner(engine, vault(resolver, List.of(AGENT_ID))).run(started(), suite(null, testCase));
+
+        assertEquals(AgentTestRun.Status.PASSED, run.status(), () -> String.valueOf(run.cases()));
+        // Both turns and the resume send the resolved value; the start does too
+        // (resolved each time).
+        assertTrue(engine.contexts.stream().allMatch(c -> PLAINTEXT.equals(c.get("userToken").getValue())));
+        assertEquals(PLAINTEXT, engine.decisions.getFirst().getContext().get("userToken").getValue());
+        verify(resolver, atLeast(3)).resolveValue(VAULT_REF);
+        String record = new ObjectMapper().writeValueAsString(run);
+        assertFalse(record.contains(PLAINTEXT), "the run record never holds the resolved value");
+    }
+
+    @Test
+    @DisplayName("a vault reference not granted to the agent under test fails the case clearly, and nothing is sent")
+    void ungrantedVaultReferenceFailsTheCase() throws Exception {
+        var engine = engine();
+        var resolver = mock(SecretResolver.class);
+        var testCase = new TestCase("ungranted", null, null, null, List.of(new Turn("hello", null, null)), null,
+                Map.of("userToken", VAULT_REF));
+
+        AgentTestRun run = runner(engine, vault(resolver, List.of("another-agent"))).run(started(), suite(null, testCase));
+
+        assertEquals(AgentTestRun.Status.FAILED, run.status());
+        String error = run.cases().getFirst().attempts().getFirst().error();
+        assertTrue(error.contains("secretContext.userToken") && error.contains("not granted"), error);
+        verify(resolver, never()).resolveValue(anyString());
+        verify(engine.service, never()).startConversation(any(), anyString(), anyString(), any());
+        assertFalse(new ObjectMapper().writeValueAsString(run).contains(PLAINTEXT));
+    }
+
+    @Test
+    @DisplayName("a vault reference that does not resolve is never sent as its literal text")
+    void unresolvedVaultReferenceIsNotSentLiterally() throws Exception {
+        var engine = engine();
+        var resolver = mock(SecretResolver.class);
+        var secrets = vault(resolver, List.of("*"));
+        when(resolver.resolveValue(VAULT_REF)).thenReturn(VAULT_REF); // the resolver's pass-through
+        var testCase = new TestCase("missing", null, null, null, List.of(new Turn("hello", null, null)), null,
+                Map.of("userToken", VAULT_REF));
+
+        AgentTestRun run = runner(engine, secrets).run(started(), suite(null, testCase));
+
+        assertTrue(run.cases().getFirst().attempts().getFirst().error().contains("could not be resolved"));
+        verify(engine.service, never()).startConversation(any(), anyString(), anyString(), any());
     }
 
     @Test

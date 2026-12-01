@@ -126,11 +126,30 @@ regexes are there too, as the secondary signal.
 A case may override `repetitions` and `passRate`, and set `approval` for its turns.
 `context` on a case is sent with every turn; `context` on a turn is applied on top.
 A string becomes a `string` context, an object an `object` context, a list an
-`array` context. `secretContext` on a case (string values only) is sent as
-**secret** context with every turn — and sent again when a pause is resumed, since
-the engine replaces secret context with a placeholder when a turn pauses (see
-[HITL → Secret context on resume](hitl.md#secret-context-on-resume)). It is stored
-in the suite like any other value: use test credentials only.
+`array` context. `secretContext` on a case is sent as **secret** context with
+every turn — and sent again when a pause is resumed, since the engine replaces
+secret context with a placeholder when a turn pauses (see
+[HITL → Secret context on resume](hitl.md#secret-context-on-resume)).
+
+A suite never stores a credential, so each `secretContext` value is one of:
+
+- **a vault reference**, `"${vault:crm-test-key}"` (or `${vault:tenant/key}`). It
+  is resolved in memory, for the agent under test, each time it is sent — at the
+  start, on every turn and on every resume — and is never written to the run
+  record, a turn result or a log. The secret must exist and be granted to the agent
+  under test (an empty or `*` grant counts); otherwise the case fails before the
+  conversation starts, naming the key and the reason, and the reference is never
+  sent as its literal text;
+- **a fixture marker**, `"fixture-test-token"`: `fixture-` or `fixture_` followed
+  by letters, digits, `.`, `_` or `-`. It is unmistakably a test value and is sent
+  as it is — for a mocked or test endpoint that accepts any token.
+
+Anything else is refused when the suite is saved (400), and the message names the
+key, never the value.
+
+```json
+"secretContext": { "userToken": "${vault:crm-test-key}", "sessionId": "fixture-session-1" }
+```
 
 ### Expectations (`expect`)
 
@@ -193,8 +212,9 @@ Also: `maxCostPerRun` between 0 and 100 (USD), at most 20,000 characters per tur
 `input`, `turnTimeoutSeconds` between 1 and 900, `maxOutputChars` between 0 and
 20,000 with turns × `maxOutputChars` at most 4,000,000, an `approval` whose
 `decision` is `APPROVED`, `REJECTED` or `TIMEOUT` (notes up to the engine's limits),
-a `capture` with an identifier name and a JSONPath-lite path, and a `${name}` only
-where an earlier turn of the same case captures `name`.
+a `capture` with an identifier name and a JSONPath-lite path, a `${name}` only
+where an earlier turn of the same case captures `name`, and `secretContext` values
+that are vault references or fixture markers.
 
 ## Testing human approvals
 
@@ -276,6 +296,7 @@ captured is refused when the suite is saved, and fails the expectation at run ti
   ],
   "cases": [ {
     "name": "create a program, then add sessions to it",
+    "secretContext": { "userToken": "${vault:course-api-test-token}" },
     "turns": [
       { "input": "Create the Onboarding program",
         "approval": { "decision": "APPROVED" },
