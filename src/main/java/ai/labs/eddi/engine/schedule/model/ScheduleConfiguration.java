@@ -221,7 +221,8 @@ public class ScheduleConfiguration {
      * ({@code ScheduleFireExecutor.runIdOf}). A retry of the same occurrence
      * continues that conversation instead of starting another, so the occurrence's
      * idempotency key — which is scoped to one conversation — finds a turn that
-     * committed late. Written by the fire path alone
+     * committed late. A manual fire records its own run here whatever its strategy,
+     * so a polled retry of it keeps that run's key. Written by the fire path alone
      * ({@link ai.labs.eddi.engine.schedule.IScheduleStore#recordOccurrenceConversation});
      * never read from or written to JSON, so a client can neither see nor set it.
      * Absent on rows written before it existed, which reads as "none".

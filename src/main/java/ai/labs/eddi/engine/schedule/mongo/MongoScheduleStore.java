@@ -313,11 +313,13 @@ public class MongoScheduleStore implements IScheduleStore {
      * a row that has no such field yet (written before it existed).
      */
     @Override
-    public boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId)
+    public boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId,
+                                                String expectedFireId)
             throws IResourceStore.ResourceStoreException {
         try {
             UpdateResult result = scheduleCollection.updateOne(
-                    and(eq(ID, scheduleId), or(ne(OCCURRENCE_RUN_ID, runId), eq(OCCURRENCE_CONVERSATION_ID, replacedConversationId))),
+                    and(claimedBy(scheduleId, expectedFireId),
+                            or(ne(OCCURRENCE_RUN_ID, runId), eq(OCCURRENCE_CONVERSATION_ID, replacedConversationId))),
                     combine(set(OCCURRENCE_RUN_ID, runId), set(OCCURRENCE_CONVERSATION_ID, conversationId),
                             set(UPDATED_AT, epochMillis(Instant.now()))));
             return result.getMatchedCount() == 1;
@@ -811,6 +813,10 @@ public class MongoScheduleStore implements IScheduleStore {
             updates.add(set(FIRE_ID, null));
             updates.add(set(NEXT_RETRY_AT, null));
             updates.add(set(UPDATED_AT, nowMs));
+            // The occurrence is over: its record must not reach the next one (see
+            // IScheduleStore#recordOccurrenceConversation).
+            updates.add(set(OCCURRENCE_RUN_ID, null));
+            updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
 
             // Fix #5: If nextFire is null (one-shot), disable the schedule
             if (nextFire != null) {
@@ -853,7 +859,8 @@ public class MongoScheduleStore implements IScheduleStore {
         try {
             long nowMs = epochMillis(Instant.now());
             Bson update = combine(set(FIRE_STATUS, FireStatus.PENDING.name()), set(NEXT_FIRE, epochMillis(nextFire)), set(CLAIMED_BY, null),
-                    set(CLAIMED_AT, null), set(FIRE_ID, null), set(UPDATED_AT, nowMs));
+                    set(CLAIMED_AT, null), set(FIRE_ID, null), set(OCCURRENCE_RUN_ID, null), set(OCCURRENCE_CONVERSATION_ID, null),
+                    set(UPDATED_AT, nowMs));
             scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId), update);
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark skipped: " + scheduleId, e);
@@ -880,7 +887,7 @@ public class MongoScheduleStore implements IScheduleStore {
             Bson filter = and(eq(ID, scheduleId), eq(FIRE_STATUS, FireStatus.DEAD_LETTERED.name()));
             Bson update = combine(set(FIRE_STATUS, FireStatus.PENDING.name()), set(FAIL_COUNT, 0), set(NEXT_RETRY_AT, null), set(CLAIMED_BY, null),
                     set(CLAIMED_AT, null), set(NEXT_FIRE, nowMs), // fire immediately on next poll
-                    set(UPDATED_AT, nowMs));
+                    set(OCCURRENCE_RUN_ID, null), set(OCCURRENCE_CONVERSATION_ID, null), set(UPDATED_AT, nowMs));
             UpdateResult result = scheduleCollection.updateOne(filter, update);
             if (result.getMatchedCount() == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
@@ -906,6 +913,8 @@ public class MongoScheduleStore implements IScheduleStore {
             updates.add(set(CLAIMED_AT, null));
             updates.add(set(FIRE_ID, null));
             updates.add(set(NEXT_RETRY_AT, null));
+            updates.add(set(OCCURRENCE_RUN_ID, null));
+            updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
             updates.add(set(UPDATED_AT, nowMs));
             if (nextFire != null) {
                 updates.add(set(NEXT_FIRE, epochMillis(nextFire)));

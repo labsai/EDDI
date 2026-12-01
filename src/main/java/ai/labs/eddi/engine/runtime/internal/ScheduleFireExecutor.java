@@ -353,6 +353,25 @@ public class ScheduleFireExecutor {
             ResolvedConversation resolved = resolveConversation(schedule, env, runId);
             conversationId = resolved.id();
             ownsConversation = resolved.owned();
+            if (resolved.alreadyRan()) {
+                // An earlier attempt of this occurrence stored its turn here (it committed
+                // after its fire timed out, or its node died after the commit). Decided
+                // from the stored step, not by admission: admission's key lookup ends with
+                // eddi.turns.idempotency.ttl-seconds, and a retry can come later than that
+                // (a long outage, a lease longer than the TTL), when sending the turn would
+                // run the message a second time.
+                LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s): an earlier attempt's turn is already stored in conversation %s",
+                        schedule.getName(), schedule.getId(), conversationId);
+                announceFire(schedule, conversationId, ScheduleConfiguration.FireStatus.COMPLETED.name(), UserEvent.JOB_SCHEDULE);
+                return recordFire(fireLogId, schedule, startedAt, ScheduleConfiguration.FireStatus.COMPLETED.name(), instanceId,
+                        conversationId, null, attemptNumber, 0.0, "conversation", false);
+            }
+            if (schedule.isManualFire() && !ownsConversation) {
+                // A manual fire's run id is its own (see runIdOf); a polled retry of it finds
+                // that id on the row only if it is recorded before the turn is sent. The
+                // conversationStrategy=new path records it together with its conversation.
+                recordManualRun(schedule, runId, conversationId);
+            }
 
             // The fire log's cost column was hard-wired to 0.0 on this path, so the
             // number operators (and Dream) read for a scheduled agent was meaningless.
@@ -1189,7 +1208,11 @@ public class ScheduleFireExecutor {
      * belongs to this occurrence alone ({@code conversationStrategy=new}), so that
      * giving up on the fire may cancel the conversation as a whole.
      */
-    record ResolvedConversation(String id, boolean created, boolean owned) {
+    record ResolvedConversation(String id, boolean created, boolean owned, boolean alreadyRan) {
+
+        ResolvedConversation(String id, boolean created, boolean owned) {
+            this(id, created, owned, false);
+        }
     }
 
     private ResolvedConversation resolveConversation(ScheduleConfiguration schedule, Environment env, String runId) throws Exception {
@@ -1226,23 +1249,30 @@ public class ScheduleFireExecutor {
      */
     private ResolvedConversation resolveOccurrenceConversation(ScheduleConfiguration schedule, Environment env, String runId)
             throws Exception {
+        // Before the reuse path below, which continues a recorded conversation without
+        // ever starting one (and so without reaching the check in scheduleUserId).
+        requireUnreservedUserId(schedule);
         String recorded = runId.equals(schedule.getOccurrenceRunId()) ? schedule.getOccurrenceConversationId() : null;
         if (recorded != null && !recorded.isBlank()) {
-            if (canContinueOccurrence(schedule, recorded, runId)) {
+            ConversationMemorySnapshot existing = loadPersistentConversation(schedule, recorded);
+            if (canContinueOccurrence(schedule, existing, runId)) {
                 LOGGER.infof("[SCHEDULE] Fire of schedule %s continues conversation %s, which an earlier attempt of this occurrence started",
                         sanitize(schedule.getId()), sanitize(recorded));
-                return new ResolvedConversation(recorded, false, true);
+                return new ResolvedConversation(recorded, false, true, occurrenceRecordedIn(existing, runId));
             }
         } else {
             recorded = null;
         }
         String conversationId = createNewConversation(schedule, env, runId);
-        if (scheduleStore.recordOccurrenceConversation(schedule.getId(), runId, conversationId, recorded)) {
+        if (scheduleStore.recordOccurrenceConversation(schedule.getId(), runId, conversationId, recorded, schedule.getFireId())) {
             return new ResolvedConversation(conversationId, true, true);
         }
         // Another attempt of this occurrence recorded its conversation first (a stolen
         // lease): the occurrence keeps that one, and this attempt's new conversation —
-        // which has run only its startup — is left unused.
+        // which has run only its startup — is left unused. The write is also refused
+        // once this attempt's claim has been taken over; the row then names either the
+        // conversation of this same occurrence (adopted below) or another run's, and
+        // this attempt fails without sending anything.
         ScheduleConfiguration stored = scheduleStore.readSchedule(schedule.getId());
         String winner = stored != null && runId.equals(stored.getOccurrenceRunId()) ? stored.getOccurrenceConversationId() : null;
         if (winner == null || winner.isBlank()) {
@@ -1256,18 +1286,42 @@ public class ScheduleFireExecutor {
     /**
      * Whether the conversation an earlier attempt of this occurrence recorded can
      * take the turn: it exists, belongs to the schedule's agent and user, and is
-     * not ended — unless it ended after storing this occurrence's turn, which
-     * admission then answers with. A store that cannot answer propagates (the
-     * attempt fails and is retried) rather than starting a second conversation.
+     * not ended — unless it ended after storing this occurrence's turn, which then
+     * completes the retry. A store that cannot answer propagates (the attempt fails
+     * and is retried) rather than starting a second conversation.
      */
-    private boolean canContinueOccurrence(ScheduleConfiguration schedule, String conversationId, String runId)
-            throws IResourceStore.ResourceStoreException {
-        ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
+    private boolean canContinueOccurrence(ScheduleConfiguration schedule, ConversationMemorySnapshot existing, String runId) {
         if (existing == null || ownedByAnotherUser(existing, schedule)) {
             return false;
         }
-        return existing.getConversationState() != ConversationState.ENDED
-                || (turnIdempotency != null && turnIdempotency.isRecordedIn(existing, idempotencyKeyOf(runId)));
+        return existing.getConversationState() != ConversationState.ENDED || occurrenceRecordedIn(existing, runId);
+    }
+
+    /**
+     * Whether a turn of this occurrence is stored in the conversation, however long
+     * ago it committed. Unlike admission's lookup this has no TTL: an occurrence's
+     * key names that occurrence alone (see {@link #runIdOf}), so a stored step with
+     * it means the occurrence ran, however late its retry comes.
+     */
+    private boolean occurrenceRecordedIn(ConversationMemorySnapshot conversation, String runId) {
+        return turnIdempotency != null && conversation != null && turnIdempotency.isRecordedAtAnyTime(conversation, idempotencyKeyOf(runId));
+    }
+
+    /**
+     * Records the run id of a manual fire on the schedule row before its turn is
+     * sent, fenced to its claim: a polled retry of a failed manual fire reads it
+     * there ({@link #runIdOf}) and so keeps its key. A record that cannot be
+     * written fails the attempt before anything is sent, as on the
+     * {@code conversationStrategy=new} path.
+     */
+    private void recordManualRun(ScheduleConfiguration schedule, String runId, String conversationId)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        if (!scheduleStore.recordOccurrenceConversation(schedule.getId(), runId, conversationId, null, schedule.getFireId())) {
+            ScheduleConfiguration stored = scheduleStore.readSchedule(schedule.getId());
+            if (stored == null || !runId.equals(stored.getOccurrenceRunId())) {
+                throw new IllegalStateException("Could not record the run of this manual fire of schedule " + schedule.getId());
+            }
+        }
     }
 
     /**
@@ -1391,12 +1445,12 @@ public class ScheduleFireExecutor {
                 // check it explicitly. Nothing of that conversation is carried over.
                 LOGGER.warnf("[SCHEDULE] Persistent conversation %s is owned by another user than schedule %s — "
                         + "ignoring it and creating a fresh conversation", conversationId, schedule.getId());
-            } else if (existing != null && turnIdempotency != null && turnIdempotency.isRecordedIn(existing, idempotencyKeyOf(runId))) {
+            } else if (existing != null && occurrenceRecordedIn(existing, runId)) {
                 // A retry of an occurrence whose keyed turn is already stored here — the
                 // turn that ended the conversation, or that took it to the rollover limit.
-                // Kept, neither replaced nor rolled over: admission answers the retry with
-                // that turn, where a new conversation would run the input a second time.
-                return new ResolvedConversation(conversationId, false, false);
+                // Kept, neither replaced nor rolled over, and the turn is not sent again:
+                // a new conversation would run the input a second time.
+                return new ResolvedConversation(conversationId, false, false, true);
             } else if (existing != null) {
                 if (existing.getConversationState() == ConversationState.ENDED) {
                     // Every fire into an ended conversation was refused with "conversation
@@ -1430,11 +1484,12 @@ public class ScheduleFireExecutor {
             carryProperties(schedule, newConversationId, carriedProperties);
         }
         schedule.setPersistentConversationId(newConversationId);
-        try {
-            scheduleStore.setPersistentConversationId(schedule.getId(), newConversationId);
-        } catch (Exception e) {
-            LOGGER.warnf(e, "[SCHEDULE] Failed to update persistent conversation ID on schedule %s", schedule.getId());
-        }
+        // A failed write fails the attempt before its turn is sent. Swallowed, the turn
+        // went out in a conversation the row did not name: a turn that committed after
+        // a timeout was then invisible to the retry, which started yet another
+        // conversation, where the occurrence's key (scoped to one conversation) could
+        // not stop the message from running twice.
+        scheduleStore.setPersistentConversationId(schedule.getId(), newConversationId);
         // Shared with humans and other channels from now on, so never this fire's
         // alone.
         return new ResolvedConversation(newConversationId, true, false);
@@ -1622,7 +1677,23 @@ public class ScheduleFireExecutor {
         String run = schedule.getId() + "@" + (due == null ? "none" : Long.toString(due.toEpochMilli()));
         // A manual "fire now" is one click, not a retry of anything: its claim id is
         // unique.
-        return schedule.isManualFire() && schedule.getFireId() != null ? run + "#" + schedule.getFireId() : run;
+        if (schedule.isManualFire()) {
+            return schedule.getFireId() != null ? run + "#" + schedule.getFireId() : run;
+        }
+        // A polled retry of a failed manual fire (or the takeover of its expired claim)
+        // belongs to that click's run, not to the regular occurrence: it keeps the id
+        // the manual attempt recorded on the row before sending its turn, so it finds
+        // that turn's key and conversation. Only a retry does: a PENDING row is a new
+        // occurrence even when its due time did not move (a cron fired manually keeps
+        // its next regular fire), and a record of another due time is another
+        // occurrence's. The status is the one read before the claim.
+        String recorded = schedule.getOccurrenceRunId();
+        ScheduleConfiguration.FireStatus before = schedule.getFireStatus();
+        if ((before == ScheduleConfiguration.FireStatus.FAILED || before == ScheduleConfiguration.FireStatus.CLAIMED) && recorded != null
+                && recorded.startsWith(run + "#")) {
+            return recorded;
+        }
+        return run;
     }
 
     /**
@@ -1636,7 +1707,7 @@ public class ScheduleFireExecutor {
         }
         try {
             ConversationMemorySnapshot snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
-            return snapshot != null && turnIdempotency.isRecordedIn(snapshot, key);
+            return snapshot != null && turnIdempotency.isRecordedAtAnyTime(snapshot, key);
         } catch (Exception e) {
             return false;
         }

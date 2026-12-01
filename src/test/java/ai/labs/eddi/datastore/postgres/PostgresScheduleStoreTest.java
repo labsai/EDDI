@@ -404,6 +404,62 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         }
 
         @Test
+        @DisplayName("recordOccurrenceConversation is fenced to the attempt's claim")
+        void recordOccurrenceConversationIsFencedToTheClaim() throws Exception {
+            var config = createCronSchedule("Fence", "a", "t");
+            config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
+            String id = store.createSchedule(config);
+
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            String staleFireId = store.readSchedule(id).getFireId();
+            Thread.sleep(5); // the fire id is keyed on the claim time
+            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO));
+            String currentFireId = store.readSchedule(id).getFireId();
+            assertNotEquals(staleFireId, currentFireId);
+
+            assertTrue(store.recordOccurrenceConversation(id, id + "@2000", "conv-later", null, currentFireId));
+            assertFalse(store.recordOccurrenceConversation(id, id + "@1000", "conv-stale", null, staleFireId),
+                    "an attempt whose claim was taken over must not replace the record");
+            var found = store.readSchedule(id);
+            assertEquals(id + "@2000", found.getOccurrenceRunId());
+            assertEquals("conv-later", found.getOccurrenceConversationId());
+
+            assertTrue(store.recordOccurrenceConversation(id, id + "@3000", "conv-next", null, currentFireId),
+                    "the claim holder still records a new run");
+            assertEquals("conv-next", store.readSchedule(id).getOccurrenceConversationId());
+        }
+
+        @Test
+        @DisplayName("a completed or skipped occurrence clears its record; a failed one keeps it")
+        void endingAnOccurrenceClearsItsRecord() throws Exception {
+            var config = createCronSchedule("Clear", "a", "t");
+            config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
+            String id = store.createSchedule(config);
+
+            Instant claimTime = Instant.now();
+            assertTrue(store.tryClaim(id, "node-1", claimTime, Duration.ofMinutes(5)));
+            String fireId = IScheduleStore.fireIdOf(id, claimTime);
+            assertTrue(store.recordOccurrenceConversation(id, id + "@1000#manual", "conv-m", null, fireId));
+            store.markFailed(id, fireId, Instant.now().minusSeconds(1));
+            assertEquals(id + "@1000#manual", store.readSchedule(id).getOccurrenceRunId(), "a retry needs it");
+
+            Instant retryTime = Instant.now().plusMillis(5);
+            assertTrue(store.tryClaim(id, "node-1", retryTime, Duration.ofMinutes(5)));
+            store.markSkipped(id, IScheduleStore.fireIdOf(id, retryTime), Instant.now().plusSeconds(3600));
+            var skipped = store.readSchedule(id);
+            assertNull(skipped.getOccurrenceRunId(), "the next occurrence must not inherit it");
+            assertNull(skipped.getOccurrenceConversationId());
+
+            store.markCompleted(id, null, Instant.now().minusSeconds(1));
+            Instant thirdTime = Instant.now().plusMillis(10);
+            assertTrue(store.tryClaim(id, "node-1", thirdTime, Duration.ofMinutes(5)));
+            String thirdFireId = IScheduleStore.fireIdOf(id, thirdTime);
+            assertTrue(store.recordOccurrenceConversation(id, id + "@2000", "conv-2", null, thirdFireId));
+            store.markCompleted(id, thirdFireId, Instant.now().plusSeconds(3600));
+            assertNull(store.readSchedule(id).getOccurrenceRunId());
+        }
+
+        @Test
         @DisplayName("tryClaim does NOT steal a CLAIMED schedule whose lease is still valid")
         void claimDoesNotStealValidLease() throws Exception {
             var config = createCronSchedule("NoSteal", "a", "t");

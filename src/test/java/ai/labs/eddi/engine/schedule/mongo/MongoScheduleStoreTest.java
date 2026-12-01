@@ -184,7 +184,8 @@ class MongoScheduleStoreTest {
         FindIterable<Document> iterable = mock(FindIterable.class);
         when(scheduleCollection.find(any(Bson.class))).thenReturn(iterable);
         ArgumentCaptor<Document> built = ArgumentCaptor.forClass(Document.class);
-        when(documentBuilder.build(built.capture(), eq(ScheduleConfiguration.class))).thenAnswer(inv -> new ScheduleConfiguration());
+        when(documentBuilder.build(built.capture(), eq(ScheduleConfiguration.class))).thenReturn(new ScheduleConfiguration(),
+                new ScheduleConfiguration());
 
         when(iterable.first()).thenReturn(new Document("_id", "sched-1").append("occurrenceRunId", "sched-1@5000")
                 .append("occurrenceConversationId", "conv-7"));
@@ -208,8 +209,8 @@ class MongoScheduleStoreTest {
         when(missed.getMatchedCount()).thenReturn(0L);
         when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(matched, missed);
 
-        assertTrue(store.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-a", null));
-        assertFalse(store.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-b", null));
+        assertTrue(store.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-a", null, null));
+        assertFalse(store.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-b", null, "sched-1_fire-b"));
 
         ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
@@ -217,6 +218,9 @@ class MongoScheduleStoreTest {
         String where = filter.getAllValues().get(0).toString();
         assertTrue(where.contains("occurrenceRunId") && where.contains("$ne") && where.contains("sched-1@5000"), where);
         assertTrue(where.contains("occurrenceConversationId"), "a replaced conversation may be overwritten: " + where);
+        assertFalse(where.contains("fireId"), "no claim, no fence: " + where);
+        String fenced = filter.getAllValues().get(1).toString();
+        assertTrue(fenced.contains("fireId") && fenced.contains("sched-1_fire-b"), "fenced to the attempt's claim: " + fenced);
         String set = update.getAllValues().get(0).toString();
         assertTrue(set.contains("conv-a") && set.contains("occurrenceRunId"), set);
         assertFalse(set.contains("fireStatus") || set.contains("nextFire") || set.contains("enabled"), "nothing but the record: " + set);

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -45,6 +46,7 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -78,7 +80,7 @@ class ScheduleFireExecutorTest {
         scheduleStore = mock(IScheduleStore.class);
         // A conversationStrategy=new fire records its conversation before it sends the
         // turn; by default the record succeeds.
-        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any(), any())).thenReturn(true);
         hitlTimeoutHandler = mock(HitlTimeoutHandler.class);
         dreamService = mock(DreamService.class);
         teamCadenceService = mock(TeamCadenceService.class);
@@ -456,6 +458,25 @@ class ScheduleFireExecutorTest {
      * The next poll then claimed it again and pushed a second concurrent turn into
      * this very same persistent conversation.
      */
+    /**
+     * A new persistent conversation the row does not name could not be found by a
+     * retry, which would start yet another one and run the message again there: a
+     * failed write fails the attempt before its turn is sent.
+     */
+    @Test
+    void fire_persistentStrategy_aConversationIdThatCannotBeRecorded_sendsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-persist-fail", "persistent");
+        schedule.setPersistentConversationId(null);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-unrecorded", null));
+        doThrow(new IResourceStore.ResourceStoreException("store down")).when(scheduleStore).setPersistentConversationId(any(), any());
+        sayCompletes("conv-unrecorded");
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
     @Test
     void fire_persistentStrategy_recordsConversationWithoutRewritingTheWholeSchedule() throws Exception {
         var schedule = makeCronSchedule("sched-persist", "persistent");
@@ -604,7 +625,7 @@ class ScheduleFireExecutorTest {
             when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
                     .thenReturn(new IConversationService.ConversationResult("conv-i", null));
             var dispatched = new CountDownLatch(1);
-            doAnswer(inv -> {
+            doAnswer(_ -> {
                 dispatched.countDown();
                 return null;
             }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
@@ -636,7 +657,9 @@ class ScheduleFireExecutorTest {
         var schedule = makeCronSchedule("sched-late", "persistent");
         schedule.setPersistentConversationId("conv-late");
         storedConversation("conv-late", ConversationState.READY, 3);
-        when(idempotency.isRecordedIn(any(), anyString())).thenReturn(true);
+        // nothing stored when the retry resolves its conversation; the first attempt's
+        // turn commits while the retry is queued, and the skip then finds it
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false, true);
         var keys = new ArrayList<String>();
         doAnswer(inv -> {
             keys.add(((InputData) inv.getArgument(6)).getIdempotencyKey());
@@ -652,7 +675,7 @@ class ScheduleFireExecutorTest {
         // the poller advanced nextFire (markCompleted): the next regular fire is a new
         // occurrence
         schedule.setNextFire(schedule.getNextFire().plusSeconds(86_400));
-        when(idempotency.isRecordedIn(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
         assertEquals(FireStatus.SKIPPED.name(), executor.fire(schedule, "instance-1", 1).status(),
                 "a genuine skip (busy conversation) stays SKIPPED");
         assertEquals(2, keys.size());
@@ -675,6 +698,124 @@ class ScheduleFireExecutorTest {
         String click1 = ScheduleFireExecutor.runIdOf(s);
         s.setFireId("sched-r_11");
         assertNotEquals(click1, ScheduleFireExecutor.runIdOf(s));
+    }
+
+    /**
+     * A polled retry of a failed manual fire is that click's run: it keeps the run
+     * id the manual attempt recorded, so it finds that attempt's key. A takeover of
+     * the manual fire's expired claim does too. A fresh occurrence does not, even
+     * at the same due time, and neither does a record of another due time.
+     */
+    @Test
+    void runId_ofAPolledRetryOfAManualFire_isTheManualRun() {
+        var s = makeCronSchedule("sched-m", "persistent");
+        s.setNextFire(Instant.ofEpochMilli(5_000));
+        s.setManualFire(true);
+        s.setFireId("sched-m_manual");
+        String manualRun = ScheduleFireExecutor.runIdOf(s);
+        String ordinary = "sched-m@5000";
+        assertNotEquals(ordinary, manualRun);
+
+        // the row as the poller reads it for the retry: FAILED, with the manual record
+        var retry = makeCronSchedule("sched-m", "persistent");
+        retry.setNextFire(Instant.ofEpochMilli(5_000));
+        retry.setFireId("sched-m_retry");
+        retry.setOccurrenceRunId(manualRun);
+        retry.setFireStatus(FireStatus.FAILED);
+        assertEquals(manualRun, ScheduleFireExecutor.runIdOf(retry));
+        retry.setFireStatus(FireStatus.CLAIMED); // its expired claim taken over
+        assertEquals(manualRun, ScheduleFireExecutor.runIdOf(retry));
+
+        retry.setFireStatus(FireStatus.PENDING); // a new occurrence at the same due time
+        assertEquals(ordinary, ScheduleFireExecutor.runIdOf(retry));
+        retry.setFireStatus(FireStatus.FAILED);
+        retry.setNextFire(Instant.ofEpochMilli(9_000)); // another occurrence
+        assertEquals("sched-m@9000", ScheduleFireExecutor.runIdOf(retry));
+        retry.setNextFire(Instant.ofEpochMilli(5_000));
+        retry.setOccurrenceRunId(ordinary); // an ordinary retry stays ordinary
+        assertEquals(ordinary, ScheduleFireExecutor.runIdOf(retry));
+    }
+
+    /**
+     * A manual fire records its run on the row, fenced to its claim, before its
+     * turn is sent — also on a persistent conversation, which has no occurrence
+     * record of its own. A record that cannot be written sends nothing.
+     */
+    @Test
+    void fire_manualFire_recordsItsRunBeforeSendingTheTurn() throws Exception {
+        var schedule = makeCronSchedule("sched-mrec", "persistent");
+        schedule.setPersistentConversationId("conv-m");
+        storedConversation("conv-m", ConversationState.READY, 1);
+        schedule.setManualFire(true);
+        schedule.setFireId("sched-mrec_click");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        sayCompletes("conv-m");
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 1).status());
+        var order = inOrder(scheduleStore, conversationService);
+        order.verify(scheduleStore).recordOccurrenceConversation("sched-mrec", runId, "conv-m", null, "sched-mrec_click");
+        order.verify(conversationService).say(any(), any(), eq("conv-m"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        reset(conversationService);
+        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any(), any())).thenReturn(false);
+        when(scheduleStore.readSchedule("sched-mrec")).thenReturn(makeCronSchedule("sched-mrec", "persistent"));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * The occurrence's key expires from admission after
+     * eddi.turns.idempotency.ttl-seconds, and a retry can come later than that. A
+     * turn of the occurrence that is stored in its conversation still completes the
+     * retry, without sending the input again.
+     */
+    @Test
+    void fire_retryAfterTheIdempotencyTtl_doesNotRunAStoredTurnAgain() throws Exception {
+        setField(executor, "turnIdempotency", new TurnIdempotencyService(600, 60, null));
+        var schedule = makeCronSchedule("sched-ttl", "persistent");
+        schedule.setPersistentConversationId("conv-ttl");
+        String key = ScheduleFireExecutor.idempotencyKeyOf(ScheduleFireExecutor.runIdOf(schedule));
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationId("conv-ttl");
+        snapshot.setAgentId("agent-1");
+        snapshot.setConversationState(ConversationState.READY);
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        // committed an hour ago: long past the 600 s TTL
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(TurnIdempotencyService.STEP_KEY, key, null,
+                new Date(System.currentTimeMillis() - 3_600_000L), null, false));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        when(conversationMemoryStore.loadConversationMemorySnapshot("conv-ttl")).thenReturn(snapshot);
+        sayCompletes("conv-ttl");
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
+
+        assertEquals(FireStatus.COMPLETED.name(), result.status());
+        assertEquals("conv-ttl", result.conversationId());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * A retry continues the conversation an earlier attempt recorded without ever
+     * starting one, so the reserved-user check that guards a new conversation is
+     * not on its path: it is refused before the record is even looked at.
+     */
+    @Test
+    void fire_newStrategy_aReservedUserIdIsRefusedBeforeTheRecordedConversationIsReused() throws Exception {
+        var schedule = makeCronSchedule("sched-reserved", "new");
+        schedule.setUserId(AgentTestConversations.USER_ID_PREFIX + "run-1");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        schedule.setOccurrenceRunId(runId);
+        schedule.setOccurrenceConversationId("conv-recorded");
+        storedConversation("conv-recorded", ConversationState.READY, 1);
+        sayCompletes("conv-recorded");
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(conversationMemoryStore, never()).loadConversationMemorySnapshot("conv-recorded");
     }
 
     // ---- conversationStrategy=new: one conversation per occurrence, across
@@ -713,7 +854,7 @@ class ScheduleFireExecutorTest {
 
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
         String runId = ScheduleFireExecutor.runIdOf(schedule);
-        verify(scheduleStore).recordOccurrenceConversation("sched-occ", runId, "conv-first", null);
+        verify(scheduleStore).recordOccurrenceConversation("sched-occ", runId, "conv-first", null, null);
 
         // The retry reads the row again: it carries the record of attempt 1.
         schedule.setOccurrenceRunId(runId);
@@ -739,7 +880,7 @@ class ScheduleFireExecutorTest {
 
         assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 1).status());
 
-        verify(scheduleStore).recordOccurrenceConversation("sched-next", ScheduleFireExecutor.runIdOf(schedule), "conv-today", null);
+        verify(scheduleStore).recordOccurrenceConversation("sched-next", ScheduleFireExecutor.runIdOf(schedule), "conv-today", null, null);
         verify(conversationMemoryStore, never()).loadConversationMemorySnapshot("conv-yesterday");
     }
 
@@ -756,19 +897,20 @@ class ScheduleFireExecutorTest {
         schedule.setOccurrenceRunId(runId);
         schedule.setOccurrenceConversationId("conv-ended");
         storedConversation("conv-ended", ConversationState.ENDED, 1);
-        when(idempotency.isRecordedIn(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
         when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
                 .thenReturn(new IConversationService.ConversationResult("conv-fresh", null));
         sayCompletes("conv-fresh");
 
         assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
 
-        verify(scheduleStore).recordOccurrenceConversation("sched-ended", runId, "conv-fresh", "conv-ended");
+        verify(scheduleStore).recordOccurrenceConversation("sched-ended", runId, "conv-fresh", "conv-ended", null);
     }
 
     /**
      * Ended AFTER storing the turn (the agent ended the conversation in that very
-     * turn): it is continued, and admission answers the retry with that turn.
+     * turn): the occurrence ran, so the retry completes it without sending the turn
+     * again.
      */
     @Test
     void fire_newStrategy_aRecordedConversationThatEndedAfterStoringTheTurn_isContinued() throws Exception {
@@ -779,13 +921,16 @@ class ScheduleFireExecutorTest {
         schedule.setOccurrenceRunId(runId);
         schedule.setOccurrenceConversationId("conv-done");
         storedConversation("conv-done", ConversationState.ENDED, 2);
-        when(idempotency.isRecordedIn(any(), eq(ScheduleFireExecutor.idempotencyKeyOf(runId)))).thenReturn(true);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf(runId)))).thenReturn(true);
         sayCompletes("conv-done");
 
-        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
 
+        assertEquals(FireStatus.COMPLETED.name(), result.status());
+        assertEquals("conv-done", result.conversationId());
         verify(conversationService, never()).startConversation(any(), any(), any(), any());
-        verify(scheduleStore, never()).recordOccurrenceConversation(any(), any(), any(), any());
+        verify(scheduleStore, never()).recordOccurrenceConversation(any(), any(), any(), any(), any());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 
     /**
@@ -798,7 +943,7 @@ class ScheduleFireExecutorTest {
         String runId = ScheduleFireExecutor.runIdOf(schedule);
         when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
                 .thenReturn(new IConversationService.ConversationResult("conv-loser", null));
-        when(scheduleStore.recordOccurrenceConversation("sched-race", runId, "conv-loser", null)).thenReturn(false);
+        when(scheduleStore.recordOccurrenceConversation("sched-race", runId, "conv-loser", null, null)).thenReturn(false);
         var stored = makeCronSchedule("sched-race", "new");
         stored.setOccurrenceRunId(runId);
         stored.setOccurrenceConversationId("conv-winner");
@@ -811,6 +956,29 @@ class ScheduleFireExecutorTest {
     }
 
     /**
+     * The record is fenced to the attempt's claim. An attempt whose claim was taken
+     * over, and whose row now records another run, fails without sending its turn.
+     */
+    @Test
+    void fire_newStrategy_aRecordRefusedBecauseTheClaimMovedOn_sendsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-fenced", "new");
+        schedule.setFireId("sched-fenced_stale");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-stale", null));
+        when(scheduleStore.recordOccurrenceConversation("sched-fenced", runId, "conv-stale", null, "sched-fenced_stale")).thenReturn(false);
+        var stored = makeCronSchedule("sched-fenced", "new");
+        stored.setOccurrenceRunId("sched-fenced@999999");
+        stored.setOccurrenceConversationId("conv-later");
+        when(scheduleStore.readSchedule("sched-fenced")).thenReturn(stored);
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(scheduleStore).recordOccurrenceConversation("sched-fenced", runId, "conv-stale", null, "sched-fenced_stale");
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
      * A conversation a retry could not find again must not receive the turn: when
      * the record cannot be written, the attempt fails before sending anything.
      */
@@ -819,7 +987,7 @@ class ScheduleFireExecutorTest {
         var schedule = makeCronSchedule("sched-norecord", "new");
         when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
                 .thenReturn(new IConversationService.ConversationResult("conv-x", null));
-        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any()))
+        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any(), any()))
                 .thenThrow(new IResourceStore.ResourceStoreException("store down"));
 
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
@@ -1226,7 +1394,7 @@ class ScheduleFireExecutorTest {
         var schedule = makeHeartbeatSchedule("hb-ended-keyed", "persistent");
         schedule.setPersistentConversationId("ended-keyed");
         storedConversation("ended-keyed", ConversationState.ENDED, 2);
-        when(idempotency.isRecordedIn(any(), anyString())).thenReturn(true);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(true);
         sayCompletes("ended-keyed");
 
         ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
@@ -1246,7 +1414,7 @@ class ScheduleFireExecutorTest {
         schedule.setPersistentConversationId("full-keyed");
         setField(executor, "persistentConversationMaxSteps", 3);
         storedConversation("full-keyed", ConversationState.READY, 5);
-        when(idempotency.isRecordedIn(any(), anyString())).thenReturn(true);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(true);
         sayCompletes("full-keyed");
 
         ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);

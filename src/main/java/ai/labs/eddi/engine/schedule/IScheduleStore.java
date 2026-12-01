@@ -133,6 +133,15 @@ public interface IScheduleStore {
      * when two attempts of one occurrence race (a stolen lease), the first record
      * wins, and the loser adopts it rather than running the turn in a second
      * conversation.
+     * <p>
+     * Fenced to the attempt's claim, like the outcome writes: an attempt still
+     * starting up after its lease was taken over must not replace the record of the
+     * attempt (or later occurrence) that holds the claim now. A manual fire records
+     * its run here whatever its strategy, so that a polled retry of it keeps that
+     * run ({@code ScheduleFireExecutor.runIdOf}). An occurrence that ends —
+     * {@link #markCompleted}, {@link #markSkipped}, a requeued or dismissed dead
+     * letter — clears the record, so it never reaches the next occurrence; a failed
+     * attempt keeps it for its retry.
      *
      * @param runId
      *            the occurrence ({@code ScheduleFireExecutor.runIdOf})
@@ -141,10 +150,15 @@ public interface IScheduleStore {
      * @param replacedConversationId
      *            the conversation recorded for {@code runId} that this attempt
      *            found unusable and replaces; {@code null} when it found none
+     * @param expectedFireId
+     *            the attempt's claim ({@link #fireIdOf}); the write is a no-op
+     *            unless the row still holds it. {@code null} does not fence.
      * @return whether this call recorded it; {@code false} when the row records
-     *         another conversation for {@code runId} (or no longer exists)
+     *         another conversation for {@code runId}, no longer holds the attempt's
+     *         claim, or no longer exists
      */
-    boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId)
+    boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId,
+                                         String expectedFireId)
             throws IResourceStore.ResourceStoreException;
 
     void deleteSchedule(String scheduleId) throws IResourceStore.ResourceStoreException;

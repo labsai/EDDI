@@ -1478,6 +1478,7 @@ class PostgresScheduleStoreUnitTest {
         when(resultSet.next()).thenReturn(false);
 
         sut.findDueSchedules(Instant.now(), Duration.ofMinutes(30), 3);
+        verify(resultSet).close();
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
@@ -1874,16 +1875,20 @@ class PostgresScheduleStoreUnitTest {
     void recordOccurrenceConversation_isConditionalOnTheRun_andReportsWhetherItWrote() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1, 0);
 
-        assertTrue(sut.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-a", null));
-        assertFalse(sut.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-b", "conv-old"));
+        assertTrue(sut.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-a", null, null));
+        assertFalse(sut.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-b", "conv-old", "sched-1_fire-a"));
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, times(2)).prepareStatement(sql.capture());
+        String unfenced = sql.getAllValues().get(0);
+        assertFalse(unfenced.contains("fire_id"), "no claim, no fence: " + unfenced);
         String q = sql.getValue();
         assertTrue(q.startsWith("UPDATE eddi_schedules SET occurrence_run_id=?, occurrence_conversation_id=?, updated_at=?"), q);
         assertTrue(q.contains("occurrence_run_id IS DISTINCT FROM ?") && q.contains("occurrence_conversation_id IS NOT DISTINCT FROM ?"), q);
+        assertTrue(q.endsWith(" AND fire_id=?"), "fenced to the attempt's claim: " + q);
         assertFalse(q.contains("fire_status") || q.contains("enabled"), "nothing but the record: " + q);
         verify(preparedStatement).setString(6, "conv-old");
+        verify(preparedStatement).setString(7, "sched-1_fire-a");
     }
 
     @Test

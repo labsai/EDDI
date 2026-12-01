@@ -668,13 +668,22 @@ fire was recorded `FAILED`. That is why a retry never runs it again:
   `schedule:<scheduleId>@<due time of the occurrence>`. A failed attempt keeps its due time,
   so its retries share the key. Completed, skipped, dismissed and dead-lettered-then-requeued
   occurrences get a new due time, so the next one always runs. A manual "fire now" has a key
-  of its own per click. The same run id scopes `window: "RUN"` tool quotas.
+  of its own per click, recorded on the schedule before its turn is sent, and the polled
+  retries of a failed manual fire keep that key (a fresh occurrence at the same due time does
+  not; completing or skipping an occurrence clears the record). A failed manual fire of a
+  schedule that is not due yet is retried only once it is due: if the manual turn committed
+  after all, that retry completes without sending, so the due fire's message is the manual
+  one. The same run id scopes `window: "RUN"` tool quotas.
 - Every attempt of an occurrence sends its turn to the **same conversation**. For
   `persistent` that is the schedule's conversation. For `new`, the conversation the first
   attempt started is recorded on the schedule before its turn is sent, and each retry of
   that occurrence continues it instead of starting another (a recorded conversation that is
   gone, belongs to someone else, or has ended without the turn is replaced). If the record
-  cannot be written, the attempt fails before sending anything.
+  cannot be written — or the attempt's claim has meanwhile been taken over — the attempt fails
+  before sending anything; the same holds when a new `persistent` conversation cannot be
+  recorded on the schedule.
+- A retry that finds a turn of its occurrence **stored** in that conversation completes
+  without sending anything, however long ago the turn committed.
 - The turn is admitted like any request carrying an `Idempotency-Key`: a retry that finds the
   key stored in the conversation is completed with that turn's answer (the message was
   delivered); one that finds the turn still running on the same node waits for it; one
@@ -682,9 +691,12 @@ fire was recorded `FAILED`. That is why a retry never runs it again:
   and the fire is completed. A retry whose own conversation (`new`) is still busy with an
   earlier attempt is recorded `FAILED` and tried again later, never skipped past.
 
-The key is kept for `eddi.turns.idempotency.ttl-seconds` (default 600) and among the
-conversation's last 50 steps; setting the TTL to `0` switches idempotent turns off, and with
-them this protection.
+Admission keeps a key for `eddi.turns.idempotency.ttl-seconds` (default 600) and among the
+conversation's last 50 steps. The scheduler's own check before sending a retry has neither
+limit: an occurrence's key names that occurrence alone, so a stored turn with it means the
+occurrence ran. Setting the TTL to `0` switches admission's idempotency off; a settled
+scheduled turn still stores its key, so the scheduler's check before sending a retry keeps
+working.
 
 ### Observability
 

@@ -468,19 +468,22 @@ public class PostgresScheduleStore implements IScheduleStore {
      * treats a NULL column (a row written before it existed) as "not this run".
      */
     @Override
-    public boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId)
+    public boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId,
+                                                String expectedFireId)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement("""
                         UPDATE eddi_schedules SET occurrence_run_id=?, occurrence_conversation_id=?, updated_at=?
-                        WHERE id=? AND (occurrence_run_id IS DISTINCT FROM ? OR occurrence_conversation_id IS NOT DISTINCT FROM ?)""")) {
+                        WHERE id=? AND (occurrence_run_id IS DISTINCT FROM ? OR occurrence_conversation_id IS NOT DISTINCT FROM ?)"""
+                        + fenceOn(expectedFireId))) {
             ps.setString(1, runId);
             ps.setString(2, conversationId);
             ps.setLong(3, Instant.now().toEpochMilli());
             ps.setString(4, scheduleId);
             ps.setString(5, runId);
             ps.setString(6, replacedConversationId);
+            bindFence(ps, 7, expectedFireId);
             return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to record the occurrence conversation of " + scheduleId, e);
@@ -1106,9 +1109,11 @@ public class PostgresScheduleStore implements IScheduleStore {
         String sql = (nextFire != null ? """
                 UPDATE eddi_schedules SET fire_status='PENDING', last_fired=?, fail_count=0,
                     claimed_by=NULL, claimed_at=NULL, fire_id=NULL, next_retry_at=NULL,
+                    occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     next_fire=?, updated_at=? WHERE id=?""" : """
                 UPDATE eddi_schedules SET fire_status='PENDING', last_fired=?, fail_count=0,
                     claimed_by=NULL, claimed_at=NULL, fire_id=NULL, next_retry_at=NULL,
+                    occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     enabled=false, next_fire=NULL, %supdated_at=? WHERE id=?""".formatted(withReason ? "disabled_reason=?, " : ""))
                 + fenceOn(expectedFireId);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1145,7 +1150,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         long nowMs = Instant.now().toEpochMilli();
         String sql = """
                 UPDATE eddi_schedules SET fire_status='PENDING', claimed_by=NULL, claimed_at=NULL,
-                    fire_id=NULL, next_fire=?, updated_at=? WHERE id=?""" + fenceOn(expectedFireId);
+                    fire_id=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    next_fire=?, updated_at=? WHERE id=?""" + fenceOn(expectedFireId);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nextFire.toEpochMilli());
             ps.setLong(2, nowMs);
@@ -1201,7 +1207,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         long nowMs = Instant.now().toEpochMilli();
         String sql = """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, next_retry_at=NULL,
-                    claimed_by=NULL, claimed_at=NULL, next_fire=?, updated_at=?
+                    claimed_by=NULL, claimed_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    next_fire=?, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1228,11 +1235,13 @@ public class PostgresScheduleStore implements IScheduleStore {
         // Conditional on DEAD_LETTERED — see IScheduleStore#dismissDeadLetter.
         String sql = nextFire != null ? """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, claimed_by=NULL, claimed_at=NULL,
-                    fire_id=NULL, next_retry_at=NULL, next_fire=?, updated_at=?
+                    fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    next_fire=?, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'
                 """ : """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, claimed_by=NULL, claimed_at=NULL,
-                    fire_id=NULL, next_retry_at=NULL, enabled=false, next_fire=NULL, updated_at=?
+                    fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    enabled=false, next_fire=NULL, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {

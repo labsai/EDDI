@@ -280,6 +280,62 @@ class MongoScheduleStoreTest extends MongoTestBase {
         }
 
         @Test
+        @DisplayName("recordOccurrenceConversation is fenced to the attempt's claim")
+        void recordOccurrenceConversationIsFencedToTheClaim() throws Exception {
+            var cfg = newSchedule("Fence", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            cfg.setFireStatus(FireStatus.PENDING);
+            String id = store.createSchedule(cfg);
+
+            Instant first = Instant.now();
+            assertTrue(store.tryClaim(id, "node-1", first, Duration.ofMinutes(5)));
+            Instant second = first.plusMillis(5);
+            assertTrue(store.tryClaim(id, "node-2", second, Duration.ZERO));
+            String staleFireId = IScheduleStore.fireIdOf(id, first);
+            String currentFireId = IScheduleStore.fireIdOf(id, second);
+
+            assertTrue(store.recordOccurrenceConversation(id, id + "@2000", "conv-later", null, currentFireId));
+            assertFalse(store.recordOccurrenceConversation(id, id + "@1000", "conv-stale", null, staleFireId),
+                    "an attempt whose claim was taken over must not replace the record");
+            var read = store.readSchedule(id);
+            assertEquals(id + "@2000", read.getOccurrenceRunId());
+            assertEquals("conv-later", read.getOccurrenceConversationId());
+        }
+
+        @Test
+        @DisplayName("a completed or skipped occurrence clears its record; a failed one keeps it")
+        void endingAnOccurrenceClearsItsRecord() throws Exception {
+            var cfg = newSchedule("Clear", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            cfg.setFireStatus(FireStatus.PENDING);
+            String id = store.createSchedule(cfg);
+
+            Instant claimTime = Instant.now();
+            assertTrue(store.tryClaim(id, "node-1", claimTime, Duration.ofMinutes(5)));
+            String fireId = IScheduleStore.fireIdOf(id, claimTime);
+            assertTrue(store.recordOccurrenceConversation(id, id + "@1000#manual", "conv-m", null, fireId));
+            store.markFailed(id, fireId, Instant.now().minusSeconds(1));
+            assertEquals(id + "@1000#manual", store.readSchedule(id).getOccurrenceRunId(), "a retry needs it");
+
+            Instant retryTime = Instant.now().plusMillis(5);
+            assertTrue(store.tryClaim(id, "node-1", retryTime, Duration.ofMinutes(5)));
+            store.markSkipped(id, IScheduleStore.fireIdOf(id, retryTime), Instant.now().plusSeconds(3600));
+            var skipped = store.readSchedule(id);
+            assertNull(skipped.getOccurrenceRunId(), "the next occurrence must not inherit it");
+            assertNull(skipped.getOccurrenceConversationId());
+
+            store.markCompleted(id, null, Instant.now().minusSeconds(1));
+            Instant thirdTime = Instant.now().plusMillis(10);
+            assertTrue(store.tryClaim(id, "node-1", thirdTime, Duration.ofMinutes(5)));
+            String thirdFireId = IScheduleStore.fireIdOf(id, thirdTime);
+            assertTrue(store.recordOccurrenceConversation(id, id + "@2000", "conv-2", null, thirdFireId));
+            store.markCompleted(id, thirdFireId, Instant.now().plusSeconds(3600));
+            assertNull(store.readSchedule(id).getOccurrenceRunId());
+        }
+
+        @Test
         @DisplayName("double-claim — second claim fails")
         void doubleClaim() throws Exception {
             var cfg = newSchedule("Claimable", "a");

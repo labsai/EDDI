@@ -435,6 +435,27 @@ public class TurnIdempotencyService {
     }
 
     /**
+     * Whether any step of {@code snapshot} recorded {@code key}, however long ago
+     * and however many turns back. Only for a caller whose keys name one unit of
+     * work for good and are never reused — a scheduled occurrence
+     * ({@code ScheduleFireExecutor}), whose retry can come after the TTL has
+     * passed. Request keys, which a client may reuse once the TTL is over, go
+     * through {@link #isRecordedIn}.
+     */
+    public boolean isRecordedAtAnyTime(ConversationMemorySnapshot snapshot, String key) {
+        List<ConversationStepSnapshot> steps = snapshot == null ? null : snapshot.getConversationSteps();
+        if (key == null || steps == null) {
+            return false;
+        }
+        for (int i = steps.size() - 1; i >= 0; i--) {
+            if (recordedAt(steps.get(i), key) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * A queued turn found, once it held the conversation's lease, that a turn with
      * its own {@code Idempotency-Key} committed while it waited: it is a duplicate
      * and is not run.
