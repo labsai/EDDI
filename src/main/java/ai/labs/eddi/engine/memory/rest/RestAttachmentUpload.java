@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.memory.rest;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
@@ -193,7 +194,10 @@ public class RestAttachmentUpload {
                 String safeTenantId = sanitizeTenantId(tenantId);
 
                 String fileName = file.fileName();
-                String mimeType = file.contentType() != null ? file.contentType() : "application/octet-stream";
+                // Null for a part without a type or with the generic one: the store then
+                // records the type it detects, instead of refusing a PNG sent as
+                // application/octet-stream as a mislabelled file.
+                String mimeType = MimeValidator.declaredOrNull(file.contentType());
 
                 // Early size guard — reject before reading into memory
                 long fileSize = Files.size(file.uploadedFile());

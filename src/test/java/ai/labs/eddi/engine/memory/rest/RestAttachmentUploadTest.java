@@ -171,7 +171,7 @@ class RestAttachmentUploadTest {
             // A pre-v5.1.6 descriptor records no owner; the guard resolves it from memory.
             when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("legacy-owner");
             var attachment = new Attachment("ref-789", "data.bin", "application/octet-stream", 10, "conv-1");
-            when(attachmentStore.store(any(byte[].class), anyString(), anyString(), eq("conv-1"), any(), any())).thenReturn(attachment);
+            when(attachmentStore.store(any(byte[].class), isNull(), anyString(), eq("conv-1"), any(), any())).thenReturn(attachment);
             Path tempFile = Files.createTempFile("test-upload", ".bin");
             Files.write(tempFile, new byte[10]);
             FileUpload file = mock(FileUpload.class);
@@ -181,17 +181,21 @@ class RestAttachmentUploadTest {
             Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
 
             assertEquals(201, response.getStatus());
-            verify(attachmentStore).store(any(byte[].class), anyString(), anyString(), eq("conv-1"), any(), eq("legacy-owner"));
+            verify(attachmentStore).store(any(byte[].class), isNull(), anyString(), eq("conv-1"), any(), eq("legacy-owner"));
             Files.deleteIfExists(tempFile);
         }
 
         @Test
-        void shouldDefaultMimeTypeToOctetStream() throws Exception {
+        void shouldPassNoDeclaredTypeForAPartWithoutOne() throws Exception {
+            // A part without a Content-Type used to be handed on as
+            // application/octet-stream, which the store compared with the detected type
+            // like any specific one: a PNG was refused as a "MIME type mismatch".
+            // Null lets the store record the type it detects.
             var attachment = new Attachment(
                     "ref-456", "data.bin",
-                    "application/octet-stream", 10, "conv-1");
+                    "image/png", 10, "conv-1");
             when(attachmentStore.store(any(byte[].class),
-                    eq("application/octet-stream"), eq("data.bin"),
+                    isNull(), eq("data.bin"),
                     eq("conv-1"), isNull(), any()))
                     .thenReturn(attachment);
 
@@ -207,8 +211,30 @@ class RestAttachmentUploadTest {
 
             assertEquals(201, response.getStatus());
             verify(attachmentStore).store(any(byte[].class),
-                    eq("application/octet-stream"), eq("data.bin"),
+                    isNull(), eq("data.bin"),
                     eq("conv-1"), isNull(), any());
+
+            Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void shouldPassNoDeclaredTypeForTheGenericOne() throws Exception {
+            var attachment = new Attachment("ref-457", "photo.png", "image/png", 10, "conv-1");
+            when(attachmentStore.store(any(byte[].class), isNull(), eq("photo.png"), eq("conv-1"), isNull(), any()))
+                    .thenReturn(attachment);
+
+            Path tempFile = Files.createTempFile("test-upload", ".png");
+            Files.write(tempFile, new byte[10]);
+
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("photo.png");
+            when(file.contentType()).thenReturn("Application/Octet-Stream; name=photo.png");
+            when(file.uploadedFile()).thenReturn(tempFile);
+
+            Response response = captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+
+            assertEquals(201, response.getStatus());
+            verify(attachmentStore).store(any(byte[].class), isNull(), eq("photo.png"), eq("conv-1"), isNull(), any());
 
             Files.deleteIfExists(tempFile);
         }
