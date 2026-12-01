@@ -53,6 +53,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -212,8 +213,14 @@ class PgVectorVectorSpaceIT {
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(ones(5))));
         EmbeddingModelFactory models = mock(EmbeddingModelFactory.class);
         when(models.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        // No other re-embed holds A: the claim is granted, so what is tested is the
+        // size
+        // check under it, not the exclusion in front of it.
+        VectorSpaceGuard vectorSpaceGuard = mock(VectorSpaceGuard.class);
+        when(vectorSpaceGuard.claimReembed(a)).thenReturn(Optional.of("kb-claim"));
+        when(vectorSpaceGuard.holdsReembed(a, "kb-claim")).thenReturn(true);
         var service = new KnowledgeBaseReembedService(pipeline, mock(RagSourceIngestionService.class), stateStore, factory,
-                mock(VectorSpaceGuard.class), storageGuard, models);
+                vectorSpaceGuard, storageGuard, models);
 
         // A is now configured for another size.
         var refused = assertThrows(KnowledgeBaseReembedService.ReembedRefusedException.class,
@@ -221,6 +228,7 @@ class PgVectorVectorSpaceIT {
 
         assertEquals(KnowledgeBaseReembedService.CODE_SHARED_TABLE_SIZE, refused.code());
         assertEquals(2, rowCount("shared_resize"), "nothing was removed");
+        verify(vectorSpaceGuard).releaseReembed(a, "kb-claim");
     }
 
     @Test
@@ -347,6 +355,8 @@ class PgVectorVectorSpaceIT {
         RagConfiguration config = kb("whole", "m", 3, null);
         addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
         addRow(factory.getOrCreateForIngestion(id, config), id, 3f, 2f, 1f);
+        // Cached before the drop, so the null below proves the drop forgot it.
+        assertEquals(3, factory.pgVectorColumnDimension(id, config));
 
         assertEquals(EmbeddingStoreFactory.RemovalOutcome.TABLE_DROPPED, factory.dropKnowledgeBaseTable(id, config));
 

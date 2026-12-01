@@ -260,3 +260,15 @@ this branch.
   alone, the counted maintenance flag, and the direct-ingest claim read. `IngestionStateStoreContract` gains the takeover property,
   which MongoDB and PostgreSQL run through Testcontainers. `RestRagIngestionInspectionTest` covers the VIEW filter for both codes,
   and `RagIngestionServiceTest` covers the write stopped by a claim taken while the document is embedded.
+
+**Integration Tests round (2026-12-01):**
+
+- **`PgVectorVectorSpaceIT.sizeChangeOnASharedTableIsRefused` got `REEMBED_IN_PROGRESS` instead of `SHARED_TABLE_SIZE`.** The
+  cause was the test, not the order of the checks and not state left by another test (each test builds its own service and
+  mocks). Since the claim above, `reembed` asks `VectorSpaceGuard.claimReembed` first, and this IT passed a bare
+  `mock(VectorSpaceGuard.class)`, whose `Optional` answer is empty, which means another re-embed holds the knowledge base. The
+  production order stays: the claim is what makes the size check meaningful, because it reads the table and the sharers while no
+  other re-embed of the knowledge base can be changing them, so a concurrent re-embed must be refused before any of that is read.
+  The IT now grants the claim, as `KnowledgeBaseReembedServiceTest` does, and checks it is released after the refusal.
+- **`ownTableIsDroppedWhole` reads the column size before the drop**, so its `null` after the drop proves the drop forgot the
+  cached size rather than that it was never cached (CodeRabbit nitpick on 8fbbbef).
