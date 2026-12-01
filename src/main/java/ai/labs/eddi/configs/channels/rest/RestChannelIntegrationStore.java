@@ -598,6 +598,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         if (channelCredentials != null) {
             List<String> connectionErrors = channelCredentials.validateForSave(descriptor, config.getPlatformConfig());
+            if (connectionErrors.isEmpty() && isEmail(config)) {
+                // Email is not connection-backed, but its mailbox login is the named
+                // connection's: naming one is using it.
+                connectionErrors = channelCredentials.requireUsableConnection(config.getPlatformConfig());
+            }
             if (!connectionErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", connectionErrors));
             }

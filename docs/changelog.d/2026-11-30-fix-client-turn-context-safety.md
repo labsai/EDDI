@@ -120,6 +120,15 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   `authMechanismProperties` is refused. Checked when the store is built (the saved string is
   usually a vault reference, so a save-time check could not see it).
 
+- **o30-1: an email integration may name only a connection its editor may use.** Email is not a
+  connection-backed channel type, so the save-time USE check that type gets
+  (`ChannelConnectionCredentials`) never ran for it: an editor could point an integration at an
+  administrator's mail connection. `RestChannelIntegrationStore` now runs
+  `requireUsableConnection` for email (same uniform "no usable connection" answer). The
+  one-mailbox rule also compared only the free-text `address`; for a `BASIC` connection, which logs
+  in as its own user name, the same connection on the same host is now the same mailbox too. OAuth
+  connections keep the address rule (one app may serve several mailboxes).
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 

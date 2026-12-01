@@ -176,6 +176,23 @@ public class ChannelConnectionCredentials {
     }
 
     /**
+     * The USE check alone, for a type that names a connection in
+     * {@code platformConfig.connection} without being connection-backed: email,
+     * whose IMAP/SMTP login is that connection's. Naming a connection is using it,
+     * so a save may only name one the caller may use (o30-1). Empty when the caller
+     * may, or when nothing parseable is named (the type's own validation reports
+     * that); otherwise the uniform refusal.
+     */
+    public List<String> requireUsableConnection(Map<String, String> platformConfig) {
+        Optional<ConnectionReference> parsed = connectionOf(platformConfig);
+        if (parsed.isEmpty()) {
+            return List.of();
+        }
+        UseCheck usable = requireMayUse(parsed.get());
+        return usable.refusal() == null ? List.of() : List.of(usable.refusal());
+    }
+
+    /**
      * The outcome of {@link #requireMayUse}: the connection's id when the caller
      * may use it, else the refusal.
      */
