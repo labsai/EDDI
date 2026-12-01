@@ -3131,9 +3131,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * configuration did not write. Httpcall templating does not pass through this
      * method and keeps failing loudly, exactly as that security decision requires.
      * <p>
-     * Known limit: a mention already inside a {@code {|raw|}} section would be
-     * double-wrapped and render its markers. Prompts do not write Qute raw
-     * sections; accepting that beats parsing Qute here.
+     * A mention already inside an unparsed section ({@code {|...|}}) is left as it
+     * is. Wrapping it again put a {@code |}} inside the section, which closes it at
+     * that point, so everything after the mention was parsed and evaluated as a
+     * live template. EDDI wraps text it does not trust in exactly such a section —
+     * the system prompt a model writes for {@code create_sub_agent}, an OpenAPI
+     * operation summary ({@code TemplateEscaping.unparsedBlock}) — so the rewrite
+     * on every turn turned that text back into code (injection-1).
      * <p>
      * A forward scan, not {@code CONFIG_REF_MENTION.replaceAll}: the regex retried
      * {@code [^}]*} to the end of the value from every opener that has no closing
@@ -3155,6 +3159,17 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             int open = value.indexOf('{', from);
             if (open < 0) {
                 break;
+            }
+            if (value.startsWith("{|", open)) {
+                // Already literal: copy the section through untouched. Qute ends it at
+                // the first |}, so that is where the scan resumes; an unclosed section
+                // runs to the end of the value.
+                int sectionEnd = value.indexOf("|}", open + 2);
+                if (sectionEnd < 0) {
+                    break;
+                }
+                from = sectionEnd + 2;
+                continue;
             }
             int bodyStart = openerEnd(value, open + 1);
             if (bodyStart < 0) {

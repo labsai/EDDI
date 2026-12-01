@@ -96,6 +96,15 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   line for its unusable parts; client file names and ids are quoted sanitized and cut at 80
   characters.
 
+- **injection-1: generated prompts stay literal.** EDDI stores a prompt it does not trust (the
+  one a model writes through `create_sub_agent`, an OpenAPI operation summary) inside one Qute
+  unparsed section. On every turn `LlmTask.escapeConfigReferenceMentions` wrapped each
+  `{vars:..}` / `{vault:..}` / `{connection:..}` / `{caller:..}` mention in a section of its own,
+  also inside that one; its `|}` closed the outer section, so the rest of the text ran as a live
+  template with the turn's data (global variables, snippets, properties). The scan now copies an
+  existing section through untouched. `CreateSubAgentToolPromptEscapingTest` renders the stored
+  prompt after the rewrite, which the old test skipped.
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 
