@@ -82,12 +82,26 @@ was partly mitigated and is hardened, and one was already fully mitigated.
   goes back (the latest wall-clock reading it has seen), so an expired message stays expired. Signing
   keeps the wall clock. Trade-off: a node whose clock ran ahead and is corrected back by more than the
   window refuses its peers' messages as expired until its clock catches up, or it restarts.
+- **A cluster event refused at nonce capacity resyncs.** `JetStreamEventBus.receive` advances the
+  stream sequence before it verifies, so a genuine event refused with `NONCE_CAPACITY` left no gap
+  to repair it: a node could keep a stale cache, or miss a connection revocation, until restart.
+  That rejection now triggers the existing coalesced resync; a forged or replayed event is still
+  dropped without one (`JetStreamEventBusHardeningTest`).
+- **A batch sync preview shares one read budget.** Each mapping of `previewSyncBatch` had its own
+  `eddi.backup.sync.max-total-response-bytes`, while every preview keeps its source documents until
+  the batch answers, so a batch held mappings times the budget. The mappings now draw from one
+  `RemoteApiResourceSource.ResponseBudget`; once it is spent, the remaining mappings answer with an
+  error row instead of being read.
+- **A first-time sync's archive download is held to the budget too.** The archive was capped only
+  at 256 MiB; it is now capped at the lower of that and `max-total-response-bytes`. The budget's
+  documentation now says UTF-8 response-body bytes, which is what is counted.
 
 ### Upgrade notes
 
 A fifth concurrent import or sync on a node gets `429` (the default limit is 4). A very busy signed cluster that sees more than 500,000 signed messages
 inside one event-retention window now refuses some messages instead of silently weakening replay
-protection. Tool results over 262,144 characters are no longer cached. The envelope text the model
+protection. A batch sync preview now shares one `max-total-response-bytes` budget across its mappings, and a
+first-time sync's archive is capped at the lower of that budget and 256 MiB. Tool results over 262,144 characters are no longer cached. The envelope text the model
 sees for retrieved context changed shape.
 
 **Files:** [`RemoteApiResourceSource.java`](../../src/main/java/ai/labs/eddi/backup/impl/RemoteApiResourceSource.java), [`BackupConcurrencyGate.java`](../../src/main/java/ai/labs/eddi/backup/impl/BackupConcurrencyGate.java), [`BackupConcurrencyInterceptor.java`](../../src/main/java/ai/labs/eddi/backup/impl/BackupConcurrencyInterceptor.java), [`BackupConcurrencyLimited.java`](../../src/main/java/ai/labs/eddi/backup/impl/BackupConcurrencyLimited.java), [`RestImportService.java`](../../src/main/java/ai/labs/eddi/backup/impl/RestImportService.java), [`ClusterMessageSigner.java`](../../src/main/java/ai/labs/eddi/engine/cluster/ClusterMessageSigner.java), [`ClusterSigningConfig.java`](../../src/main/java/ai/labs/eddi/engine/cluster/ClusterSigningConfig.java), [`ToolResultProvenance.java`](../../src/main/java/ai/labs/eddi/modules/llm/governance/ToolResultProvenance.java), [`CacheFactory.java`](../../src/main/java/ai/labs/eddi/engine/caching/CacheFactory.java), [`IWeighedValue.java`](../../src/main/java/ai/labs/eddi/engine/caching/IWeighedValue.java), [`ToolCacheService.java`](../../src/main/java/ai/labs/eddi/modules/llm/tools/ToolCacheService.java); docs: [`configuration-reference.md`](../configuration-reference.md), [`agent-sync-guide.md`](../agent-sync-guide.md), [`import-export-an-agent.md`](../import-export-an-agent.md), [`clustering.md`](../clustering.md), [`langchain.md`](../langchain.md), [`rag.md`](../rag.md), [`upgrading-from-6.5.md`](../upgrading-from-6.5.md).

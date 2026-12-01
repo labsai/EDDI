@@ -571,7 +571,17 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         String signedSubject = subject != null ? subject : subjects.event(event.type());
         // An event is legitimately up to the stream retention old when a node replays
         // what it missed while disconnected; a replayed copy is refused by its nonce.
-        if (!signer.verify("event", signedSubject, headers, data, maxAge.plus(signer.maxAge()), true).accepted()) {
+        ClusterMessageSigner.Verdict verdict = signer.verify("event", signedSubject, headers, data, maxAge.plus(signer.maxAge()), true);
+        if (!verdict.accepted()) {
+            if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY) {
+                // A genuine, correctly signed event refused only because this node's
+                // replay cache is full. Its stream sequence is already counted, so no
+                // gap will repair it: resync instead, or this node keeps whatever
+                // the event would have invalidated. A forged or replayed event is
+                // still dropped without one.
+                resync("a signed event was refused because the nonce replay cache is full "
+                        + "(eddi.cluster.signing.max-remembered-nonces): events were dropped");
+            }
             return;
         }
         if (event.v() > ClusterEvent.VERSION && newerVersionWarned.compareAndSet(false, true)) {

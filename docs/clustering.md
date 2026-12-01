@@ -297,7 +297,9 @@ SHA-256 of the body. A receiving node:
   replayed. Each nonce is remembered exactly until its message expires and never forgotten
   earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
   (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
-  than evict one whose message could still be replayed. Freshness and nonce expiry are
+  than evict one whose message could still be replayed. A cluster event refused for that
+  reason was genuine, so the node also runs a full cache resync, as it does for a gap in the
+  event stream, instead of keeping whatever the event would have invalidated. Freshness and nonce expiry are
   judged on a clock that never goes back (the latest wall-clock reading the node has seen),
   so a correction of the node's clock cannot make an expired message fresh again after its
   nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more

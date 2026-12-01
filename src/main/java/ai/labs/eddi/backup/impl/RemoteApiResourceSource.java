@@ -338,25 +338,73 @@ public class RemoteApiResourceSource implements IResourceSource {
     private int requestsSent;
 
     /**
-     * The most response characters one sync reads from its source, all requests
-     * together: {@value #MAX_TOTAL_RESPONSE_BYTES_PROPERTY}, default
+     * The most UTF-8 response-body bytes one sync reads from its source, all
+     * requests together, error bodies included:
+     * {@value #MAX_TOTAL_RESPONSE_BYTES_PROPERTY}, default
      * {@value #DEFAULT_MAX_TOTAL_RESPONSE_BYTES}. Every document read is kept for
      * the rest of the sync ({@link #documentsByPath}), so the per-response cap
      * times the request budget — 16 MiB times 10,000 — was the only bound on the
      * heap one sync could take, and a source serving many large documents decided
-     * it. Counted in characters of the decoded body, which for the ASCII JSON a
-     * source serves is one per byte.
+     * it. Counted as the UTF-8 length of each body, so a non-ASCII character costs
+     * up to three bytes of it, not one.
      */
     static final String MAX_TOTAL_RESPONSE_BYTES_PROPERTY = "eddi.backup.sync.max-total-response-bytes";
     static final long DEFAULT_MAX_TOTAL_RESPONSE_BYTES = 256L * 1024 * 1024;
 
-    private long maxTotalResponseBytes = maxTotalResponseBytes();
-    private long responseBytesRead;
+    private ResponseBudget responseBudget = ResponseBudget.configured();
 
     /** For tests: the total budget, so it can be crossed without megabytes. */
     RemoteApiResourceSource withMaxTotalResponseBytes(long maxBytes) {
-        this.maxTotalResponseBytes = maxBytes;
+        this.responseBudget = new ResponseBudget(maxBytes);
         return this;
+    }
+
+    /**
+     * Draws this source's reads from {@code budget} instead of a budget of its own.
+     * A batch preview opens one source per mapping and keeps every preview, with
+     * the source documents in it, until the batch ends, so a budget per source
+     * bounded each mapping but not what the batch holds.
+     */
+    RemoteApiResourceSource sharing(ResponseBudget budget) {
+        this.responseBudget = Objects.requireNonNull(budget, "budget");
+        return this;
+    }
+
+    /**
+     * The response bytes one sync, or one batch of sync previews, may read. Not
+     * thread-safe: the sources sharing one read one after another.
+     */
+    static final class ResponseBudget {
+        private final long maxBytes;
+        private long bytesRead;
+
+        ResponseBudget(long maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        /** A budget of {@code eddi.backup.sync.max-total-response-bytes}. */
+        static ResponseBudget configured() {
+            return new ResponseBudget(maxTotalResponseBytes());
+        }
+
+        /** Whether every byte of it has been read. */
+        boolean exhausted() {
+            return bytesRead >= maxBytes;
+        }
+
+        long maxBytes() {
+            return maxBytes;
+        }
+
+        long bytesRead() {
+            return bytesRead;
+        }
+
+        /** Counts {@code bytes} as read; whether the budget is now exceeded. */
+        boolean charge(long bytes) {
+            bytesRead += bytes;
+            return bytesRead > maxBytes;
+        }
     }
 
     static long maxTotalResponseBytes() {
@@ -699,13 +747,19 @@ public class RemoteApiResourceSource implements IResourceSource {
             // The archive is capped as it is read: a declared Content-Length over the
             // cap is refused before anything is read, and a body without one, or
             // longer than it claimed, stops one byte past the cap.
+            // The archive is all a first-time sync reads, so it is held to the sync's
+            // total response budget as well as to the archive cap: an operator who
+            // lowered the budget to bound the heap one sync takes gets that bound
+            // here too.
+            long archiveCap = Math.min(MAX_ARCHIVE_BYTES, maxTotalResponseBytes());
             OutboundResponse<byte[]> download;
             try {
                 // codeql[java/ssrf] False Positive: same approved base URL as above
-                download = http.send(downloadRequest, BodyMode.bytes(MAX_ARCHIVE_BYTES, BodyMode.OnOverflow.FAIL));
+                download = http.send(downloadRequest, BodyMode.bytes(archiveCap, BodyMode.OnOverflow.FAIL));
             } catch (BodyTooLargeException e) {
-                throw new RemoteReadException("The exported archive for agent " + agentId
-                        + " is more than this instance will import (" + MAX_ARCHIVE_BYTES + " bytes)", e);
+                throw new RemoteReadException("The exported archive for agent " + agentId + " is more than this instance will import ("
+                        + archiveCap + " bytes: the archive cap of " + MAX_ARCHIVE_BYTES + " or " + MAX_TOTAL_RESPONSE_BYTES_PROPERTY
+                        + ", whichever is lower)", e);
             }
 
             if (download.status() != 200) {
@@ -1031,14 +1085,14 @@ public class RemoteApiResourceSource implements IResourceSource {
             // Bytes as they came over the wire, not decoded characters: a body of
             // non-ASCII text is up to three times its length in UTF-8.
             String body = response.body();
-            responseBytesRead += utf8Length(body);
+            boolean overBudget = responseBudget.charge(utf8Length(body));
             if (response.status() != 200) {
-                if (responseBytesRead > maxTotalResponseBytes) {
+                if (overBudget) {
                     throw totalBudgetExceeded();
                 }
                 throw new RemoteReadException("Remote " + baseUrl + path + " returned status " + response.status());
             }
-            if (responseBytesRead > maxTotalResponseBytes) {
+            if (overBudget) {
                 // Fails the whole sync like the request budget: skipping this one
                 // document would let the upgrade read the rest as removed.
                 throw totalBudgetExceeded();
@@ -1060,7 +1114,7 @@ public class RemoteApiResourceSource implements IResourceSource {
 
     /** The total read budget ran out; see {@link #maxTotalResponseBytes}. */
     private RequestBudgetExceededException totalBudgetExceeded() {
-        return new RequestBudgetExceededException("The sync stopped after reading more than " + maxTotalResponseBytes + " bytes from "
+        return new RequestBudgetExceededException("The sync stopped after reading more than " + responseBudget.maxBytes() + " bytes from "
                 + baseUrl + " (" + MAX_TOTAL_RESPONSE_BYTES_PROPERTY + "): the source serves more than this instance reads for one sync");
     }
 

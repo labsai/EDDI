@@ -205,6 +205,24 @@ class SourceRepeatedReferencesTest {
         }
 
         @Test
+        @DisplayName("sources sharing one budget (a batch preview) stop together: each alone fits, the batch does not")
+        void sharedBudgetBoundsTheBatch() {
+            bodyByPath.put("/agentstore/agents/" + AGENT_ID, workflowRefs(1));
+            bodyByPath.put("/workflowstore/workflows/" + WORKFLOW_ID, llmSteps(LLM_ID, 1));
+            bodyByPath.put("/llmstore/llms/" + LLM_ID, "{\"tasks\":[],\"description\":\"" + "x".repeat(3_000) + "\"}");
+            var probe = new RemoteApiResourceSource.ResponseBudget(Long.MAX_VALUE);
+            source().sharing(probe).readWorkflows();
+            long oneSource = probe.bytesRead();
+            var budget = new RemoteApiResourceSource.ResponseBudget(oneSource + oneSource / 2);
+
+            source().sharing(budget).readWorkflows();
+            var failure = assertThrows(RemoteApiResourceSource.RemoteReadException.class, () -> source().sharing(budget).readWorkflows());
+
+            assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_TOTAL_RESPONSE_BYTES_PROPERTY), failure.getMessage());
+            assertTrue(budget.exhausted(), "the batch stops previewing further mappings");
+        }
+
+        @Test
         @DisplayName("error bodies count against the total response budget too: a source failing every reference still runs out")
         void errorBodiesCountAgainstTheBudget() {
             int distinct = 50;
