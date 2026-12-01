@@ -513,9 +513,16 @@ another integration's workspace and act as its users. EDDI asks Slack
 to, and honours the declared `teamId` only when the two agree. Otherwise the event
 is rejected with HTTP 403 (and a WARN naming the declared workspace). The answer is
 cached per token for an hour, a refusal for five minutes. If Slack cannot be reached
-the event is answered 503, and Slack delivers it again. So a `teamId` needs the
-integration's own bot token from that workspace, and `teamId` must look like a
-Slack workspace id (`T` and upper-case letters or digits). An integration that declares no
+the event is answered 503, and Slack delivers it again. `teamId` must look like a
+Slack workspace id (`T` and upper-case letters or digits).
+
+The bot token is a vault reference the editor writes, and a reference is just a
+name, so the check alone would accept another integration's token reference. A
+save is therefore refused (400) when it declares a `teamId` or uses a `botToken`
+vault reference that another Slack integration already declares or uses, unless
+the saver may edit that other integration. A team running several channel
+integrations of one Slack app edits all of them and is not affected; an
+administrator never is. An integration that declares no
 `teamId` gets team-less ids (`slack:<user_id>`) for its users, in owned channels
 and DMs alike. Team-less ids never equal a `slack:<team_id>:<user_id>`, but every
 team-less integration on the instance shares that one namespace — **declare
