@@ -74,10 +74,21 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   restarts at the output task without re-running httpcalls, so dropping it would drop
   legitimate replies. A client cannot create such a step any more.
 
-Not changed, noted in security.md: `MemoryItemConverter` flattens context onto the template
-root, so a client's `vars` / `snippets` entry shadows the deployment's for that turn (and
-`properties` / `memory` when the conversation has none yet). Reserving those names would break
-clients that send them (`userInfo` especially). Also not size-capped by this change: the
+**More untrusted-input findings of the 2026-11-30 review (2026-12-01).**
+
+- **llm-prompt-guardrails-1: client context no longer stands in for engine names.**
+  `MemoryItemConverter` copied every context entry to the top level of the template data and
+  then added `vars` / `snippets` only if absent, so a client entry named `vars` replaced the
+  deployment's global variables for the turn (reproduced: `Call {vars.hotline}` answered 666
+  instead of 111), and `properties` while a conversation had none. Now `vars`, `snippets`,
+  `properties`, `memory`, `conversationLog` and `context` are never taken from context (one
+  WARN per process names the ignored entry); the client's value stays readable as
+  `{context.vars}`. A client `userInfo` / `conversationInfo` object is kept as a copy with the
+  engine's ids written over it, and a non-object one is ignored instead of blanking them. This
+  reverses the deliberate "context wins" rule (`MemoryItemConverterNamespacesTest` pinned it):
+  a config that read client data as `{vars.x}` must read `{context.vars.x}`.
+
+Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 
 ```decision-log

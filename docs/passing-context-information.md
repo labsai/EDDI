@@ -189,6 +189,17 @@ eddi.conversation.client-context.max-entries=100
 
 `0` or a negative value turns a limit off.
 
+### Names the Engine Fills
+
+Templates read a context entry as `{context.<key>}` and, for short, as `{<key>}`. The short
+form is not available for names the engine fills itself: `vars`, `snippets`, `properties`,
+`memory`, `conversationLog` and `context`. A client entry named `vars` is readable only as
+`{context.vars}`; `{vars.x}` is always the deployment's [global variable](global-variables.md),
+so a value an agent designer takes from it cannot be replaced by a caller. For `userInfo` and
+`conversationInfo`, an object you send is kept and the engine adds the real `userId`,
+`conversationId`, `agentId` and `agentVersion` to it (`{userInfo.name}` from your context,
+`{userInfo.userId}` always the conversation's user).
+
 ### How Context is Used
 
 Once passed to EDDI, context can be:
