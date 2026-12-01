@@ -88,6 +88,14 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   reverses the deliberate "context wins" rule (`MemoryItemConverterNamespacesTest` pinned it):
   a config that read client data as `{vars.x}` must read `{context.vars.x}`.
 
+- **m09-1: /v1 content parts cannot flood the log.** `OpenAiMessageMapper` counted only parts
+  that produced an attachment against `eddi.attachments.max-per-turn`, and wrote one WARN for
+  every unusable part (a `file` part without `file_data`, a `data:` URI without its payload):
+  about a million per 25 MB request, enough to overwrite the admin log ring buffer. Every image,
+  audio and file part now counts against the cap, usable or not, and a message logs one summary
+  line for its unusable parts; client file names and ids are quoted sanitized and cut at 80
+  characters.
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 

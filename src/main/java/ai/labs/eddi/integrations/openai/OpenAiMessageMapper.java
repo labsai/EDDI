@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import ai.labs.eddi.integrations.openai.model.ChatMessage;
 import ai.labs.eddi.integrations.openai.model.ContentPart;
+import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -178,7 +179,10 @@ public class OpenAiMessageMapper {
     private String appendAttachments(ChatMessage message, Map<String, Context> contexts) {
         List<String> texts = new ArrayList<>();
         int index = 0;
+        int considered = 0;
         int skipped = 0;
+        int unusable = 0;
+        String[] firstUnusable = new String[1];
 
         for (ContentPart part : message.contentParts(objectMapper)) {
             if (part.isText()) {
@@ -190,13 +194,18 @@ public class OpenAiMessageMapper {
             if (!part.isImageUrl() && !part.isInputAudio() && !part.isFile()) {
                 continue; // an unknown part type — ignore rather than fail the turn
             }
-            if (maxAttachmentsPerTurn > 0 && index >= maxAttachmentsPerTurn) {
+            // Every image, audio and file part counts against the cap, usable or not: a
+            // part that yields nothing used to be free, so one request could carry a
+            // million of them, each written to the log.
+            if (maxAttachmentsPerTurn > 0 && considered >= maxAttachmentsPerTurn) {
                 skipped++;
                 continue;
             }
+            considered++;
 
-            Map<String, Object> attachment = toAttachment(part, index);
+            Map<String, Object> attachment = toAttachment(part, index, firstUnusable);
             if (attachment == null) {
+                unusable++;
                 continue;
             }
             contexts.put(AttachmentContextExtractor.ATTACHMENT_PREFIX + index,
@@ -204,6 +213,10 @@ public class OpenAiMessageMapper {
             index++;
         }
 
+        if (unusable > 0) {
+            // One line per message, not one per part.
+            LOGGER.warnf("Skipped %d attachment part(s) that carried nothing usable; the first: %s", unusable, firstUnusable[0]);
+        }
         if (skipped > 0) {
             LOGGER.warnf("Dropped %d attachment(s) beyond the per-turn cap of %d", skipped, maxAttachmentsPerTurn);
         }
@@ -214,19 +227,38 @@ public class OpenAiMessageMapper {
      * Build one attachment map in the shape {@link AttachmentContextExtractor}
      * expects, or {@code null} when the part carries nothing usable.
      */
-    private Map<String, Object> toAttachment(ContentPart part, int index) {
+    private Map<String, Object> toAttachment(ContentPart part, int index, String[] firstUnusable) {
         if (part.isImageUrl()) {
-            return fromImageUrl(part.imageUrl().url(), index);
+            return fromImageUrl(part.imageUrl().url(), index, firstUnusable);
         }
         if (part.isInputAudio()) {
             return fromInputAudio(part.inputAudio(), index);
         }
-        return fromFile(part.file(), index);
+        return fromFile(part.file(), index, firstUnusable);
     }
 
-    private Map<String, Object> fromImageUrl(String url, int index) {
+    /** Longest client-supplied name or id quoted in a log line. */
+    private static final int MAX_LOGGED_NAME = 80;
+
+    /**
+     * Records why a part was unusable, once per message (the first reason). The
+     * client's file name and id are quoted sanitized and cut short: they are
+     * unbounded strings from the request body.
+     */
+    private static void unusable(String[] firstUnusable, String reason) {
+        if (firstUnusable[0] == null) {
+            firstUnusable[0] = reason;
+        }
+    }
+
+    private static String quoted(String clientValue) {
+        String value = clientValue.length() > MAX_LOGGED_NAME ? clientValue.substring(0, MAX_LOGGED_NAME) + "…" : clientValue;
+        return "'" + LogSanitizer.sanitize(value) + "'";
+    }
+
+    private Map<String, Object> fromImageUrl(String url, int index, String[] firstUnusable) {
         if (url.regionMatches(true, 0, DATA_URI_PREFIX, 0, DATA_URI_PREFIX.length())) {
-            return fromDataUri(url, DEFAULT_IMAGE_MIME, "openai-attachment-" + index, index);
+            return fromDataUri(url, DEFAULT_IMAGE_MIME, "openai-attachment-" + index, index, firstUnusable);
         }
         Map<String, Object> attachment = newAttachment("openai-attachment-" + index);
         attachment.put("mimeType", mimeFromUrl(url));
@@ -262,18 +294,17 @@ public class OpenAiMessageMapper {
      * API, which EDDI does not implement — so it is skipped with a warning rather
      * than silently producing an empty attachment.
      */
-    private Map<String, Object> fromFile(ContentPart.FilePart file, int index) {
+    private Map<String, Object> fromFile(ContentPart.FilePart file, int index, String[] firstUnusable) {
         String fileName = file.filename() != null && !file.filename().isBlank()
                 ? file.filename().trim()
                 : "openai-attachment-" + index;
 
         if (file.fileData() == null || file.fileData().isBlank()) {
             if (file.fileId() != null && !file.fileId().isBlank()) {
-                LOGGER.warnf("Skipping file part '%s' at index %d: it references file_id '%s', "
-                        + "and EDDI does not implement the OpenAI Files API. Send file_data inline instead.",
-                        fileName, index, file.fileId());
+                unusable(firstUnusable, "file part " + quoted(fileName) + " references file_id " + quoted(file.fileId())
+                        + ", and EDDI does not implement the OpenAI Files API. Send file_data inline instead.");
             } else {
-                LOGGER.warnf("Skipping file part '%s' at index %d: no file_data.", fileName, index);
+                unusable(firstUnusable, "file part " + quoted(fileName) + " has no file_data.");
             }
             return null;
         }
@@ -282,20 +313,20 @@ public class OpenAiMessageMapper {
         // "application/octet-stream" data URI plus "report.pdf" should still
         // reach the PDF path.
         String fallbackMime = mimeFromFileName(fileName, DEFAULT_FILE_MIME);
-        return fromDataUri(file.fileData(), fallbackMime, fileName, index);
+        return fromDataUri(file.fileData(), fallbackMime, fileName, index, firstUnusable);
     }
 
     /**
      * Parse {@code data:<mime>[;base64],<payload>} into an attachment map. Returns
      * {@code null} when the URI has no payload separator.
      */
-    private Map<String, Object> fromDataUri(String uri, String fallbackMime, String fileName, int index) {
+    private Map<String, Object> fromDataUri(String uri, String fallbackMime, String fileName, int index, String[] firstUnusable) {
         int comma = uri.indexOf(',');
         if (comma < 0) {
             // "data:application/pdf;base64" with no payload separator. Deriving the
             // MIME by scanning to ';' would throw on this malformed but reachable
             // input, so bail out instead.
-            LOGGER.warnf("Skipping malformed data URI at attachment index %d (no ',' separator)", index);
+            unusable(firstUnusable, "a malformed data URI " + quoted(fileName) + " (no ',' separator).");
             return null;
         }
         String metadata = uri.substring(DATA_URI_PREFIX.length(), comma);
