@@ -290,7 +290,14 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   character that can form JSON structure (no quote, backslash, brace, bracket,
   comma, colon, `$` or control character — `express delivery` qualifies) is
   kept as it is in the second render, so a condition such as
-  `{#if mode == 'express delivery'}` takes the same branch in both.
+  `{#if mode == 'express delivery'}` takes the same branch in both. The
+  converse is a known limit: a value — or a key of a map argument — that does
+  hold such a character is replaced in the second render, so a condition that
+  compares it with a literal holding one (`{#if mode == 'a:b'}`), or a lookup by
+  such a literal key (`{meta['sku:retail'] ?: 'unknown'}`), can take a different
+  path in the two renders, and the call is then refused (`reason=structure`)
+  although it was safe. It fails closed; set `escapeToolArguments: false` on a
+  call that needs such a lookup, which turns off the argument guards for it.
 - **Every body rendered this way must be valid JSON** once the arguments are in;
   one that is not — or that renders **empty**, for example because an argument
   switched off the section holding the whole document — is refused rather than
@@ -314,8 +321,9 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   first key is read the way the selector reads it, so `order-items` is one
   key). An item that is refused refuses the whole call before any item is sent.
 - **Retries**: each attempt is rendered from the live template data. A typed
-  argument's validated value is used only while its binding is unchanged — a
-  response saved under the argument's name, or a value a `scope: "secret"`
+  argument's validated value (and with it the JSON type the schema declared) is
+  used only while the live binding still equals it — a response saved under the
+  argument's name with different text, or a value a `scope: "secret"`
   instruction vaulted and scrubbed, is what the retry renders. A retry refused
   here is not sent; the tool result is the attempt that was, with a
   `retryNotSent` entry saying so.

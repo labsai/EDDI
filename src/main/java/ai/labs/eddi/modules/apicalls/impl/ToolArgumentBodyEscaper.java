@@ -334,10 +334,13 @@ public final class ToolArgumentBodyEscaper {
         }
 
         /**
-         * The validated JSON of a typed argument while its live binding is still the
-         * value that was validated; {@code null} once a property instruction, a saved
-         * response or a scrub replaced it — the live value then decides, so a retry
-         * sends what it renders and a vaulted plaintext is not put back.
+         * The validated JSON of a typed argument while its live binding still equals
+         * the value that was validated; {@code null} once a property instruction, a
+         * saved response or a scrub replaced it with a different value — the live value
+         * then decides, so a retry sends what it renders and a vaulted plaintext is not
+         * put back. Equality, not identity, on purpose: a replacement with the same
+         * text renders the same value, and keeps the JSON type the schema declared
+         * rather than the untyped heuristic's guess.
          */
         private JsonNode typedFor(String name, Object live) {
             JsonNode node = typed.get(name);

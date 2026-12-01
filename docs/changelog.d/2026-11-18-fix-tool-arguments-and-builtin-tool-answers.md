@@ -175,3 +175,16 @@ warning for its argument expressions again. Rule path unchanged.
 | 2026-11-18 | Argument-written `${…}` references are found by comparing the sent body with the inert render, not by escaping `$` | One check covers every emission route, `{json:…}` included, and keeps author-written references and auto-vaulted properties working | Escaping `$` as `$` in the escaped twin (misses the raw `json:` path) |
 | 2026-11-29 | Supersedes the row above: an argument's opening brace is JSON-escaped in strings and bare slots, `json:` reads that could form a reference are refused up front, and the count comparison is only the backstop | Counting references across two renders cannot prove where one came from once an argument-dependent condition sends the renders down different branches (CodeRabbit PRRT_kwDOBDh3Hs69G3JD) | Escaping `$` too (a condition comparing an argument with a `$` literal would silently take the other branch); a branch-aware comparison (refuse whenever a condition reads an argument whose inert stand-in differs, which also refuses valid calls) |
 ```
+
+## 📝 docs(httpcalls): two limits of the tool-argument guard written down (2026-12-01)
+
+Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. Docs and Javadoc only.
+
+- `docs/httpcalls.md` now states the known limit CodeRabbit found: a condition comparing an argument with a literal that
+  holds a JSON structure character, or a lookup into a map argument by such a literal key
+  (`{meta['sku:retail'] ?: 'unknown'}`), can take a different path in the inert render, and the safe call is refused
+  (`reason=structure`). It fails closed; the workaround is `escapeToolArguments: false` on that call. Answering lookups
+  by the original key in the inert map is deferred to a follow-up.
+- The retry bullet and the `Guard.typedFor` Javadoc say what the code does: a typed argument's validated value (and its
+  declared JSON type) is reused while the live binding still *equals* it, so a replacement with the same text keeps the
+  schema's type.
