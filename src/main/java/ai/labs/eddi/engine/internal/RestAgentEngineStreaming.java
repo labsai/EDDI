@@ -29,7 +29,6 @@ import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.model.ConversationState;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
@@ -348,9 +347,9 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             conversationService.sayStreaming(conversationId, returnDetailed, returnCurrentStepOnly, returningFields, inputData,
                     turnHandler(stream, safeConversationId, false));
         } catch (Throwable e) {
-            // Throwable, not Exception: an Error here must not leak the slot either.
+            // Throwable, not Exception: an Error here must not leak the slot either. A
+            // path that already claimed the terminal frame closes the stream itself.
             if (!stream.tryMarkTerminal()) {
-                stream.close(SseChannel.CloseReason.FAILED);
                 return;
             }
             try {
@@ -447,6 +446,11 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             }
 
             @Override
+            public void onTurnBound(Object turn) {
+                stream.turn = turn;
+            }
+
+            @Override
             public void onCancelRequested() {
                 stream.cancelRequested = true;
             }
@@ -505,7 +509,6 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                 // the plain /resume answers 410/409 for this; a stream that is already
                 // open says so as a typed error, with the codes the say stream uses.
                 if (!stream.tryMarkTerminal()) {
-                    stream.close(SseChannel.CloseReason.FAILED);
                     return;
                 }
                 try {
@@ -569,13 +572,15 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             @Override
             public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                 // One terminal event per stream: the backstop or a shutdown may have
-                // claimed it first; then this only closes.
+                // claimed it first; that path writes its frame and closes the stream, and
+                // this one must not cut it off. The claimant's close sits in a finally
+                // that starts right at the claim.
                 if (!stream.tryMarkTerminal()) {
-                    stream.close(closeReasonOf(snapshot.getConversationState()));
                     return;
                 }
-                SseChannel.CloseReason closeReason = closeReasonOf(snapshot.getConversationState());
+                SseChannel.CloseReason closeReason = SseChannel.CloseReason.FAILED;
                 try {
+                    closeReason = closeReasonOf(snapshot.getConversationState());
                     if (snapshot.getConversationState() == ConversationState.EXECUTION_INTERRUPTED) {
                         if (!stream.cancelRequested) {
                             closeReason = SseChannel.CloseReason.FAILED;
@@ -611,7 +616,6 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             @Override
             public void onError(Throwable error) {
                 if (!stream.tryMarkTerminal()) {
-                    stream.close(SseChannel.CloseReason.FAILED);
                     return;
                 }
                 try {
@@ -937,8 +941,20 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                     + "read the conversation to see whether it was stored before sending it again", TURN_TIMEOUT_CODE, false));
         }
 
-        /** Set by {@link #onClientGoneNow} when the queued part must cancel. */
-        private volatile boolean cancelQueued;
+        /**
+         * The turn this stream follows, as the service reported it
+         * ({@code onTurnBound}); {@code null} until the turn is about to run. The
+         * disconnect cancel is bound to it: it never reaches a later turn of the same
+         * conversation.
+         */
+        private volatile Object turn;
+
+        /**
+         * The turn {@link #onClientGoneNow} decided to cancel: the queued store part
+         * acts on that turn only, and only while it still runs. {@code null}: nothing
+         * to do.
+         */
+        private volatile Object cancelledTurn;
 
         /**
          * The client is no longer reading this stream (or could not keep up). Decides —
@@ -968,29 +984,41 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                         + "(cancel on client disconnect is disabled for this stream)", safeConversationId);
                 return;
             }
+            Object followed = turn;
+            if (followed == null) {
+                // No turn has been bound to this stream yet: there is nothing of its own to
+                // cancel, and cancelling "whatever runs in the conversation" could stop an
+                // earlier turn this one is queued behind.
+                LOGGER.infof("SSE client disconnected from conversation %s before its turn started — nothing to cancel",
+                        safeConversationId);
+                return;
+            }
             LOGGER.infof("SSE client disconnected from conversation %s — cancelling the in-flight turn; "
                     + "its output is discarded and the conversation settles on EXECUTION_INTERRUPTED",
                     safeConversationId);
-            cancelQueued = true;
+            cancelledTurn = followed;
             try {
-                conversationService.signalLocalInFlight(conversationId);
+                conversationService.signalLocalTurn(conversationId, followed);
             } catch (RuntimeException e) {
                 LOGGER.debugf("Raising the cancel flag of conversation %s failed: %s", safeConversationId, e.getMessage());
             }
         }
 
         /**
-         * The store part of a disconnect cancel — the compare-and-set and its audit,
-         * and the cluster hand-off when the turn runs on another node. Runs on the
-         * transport's bounded disconnect executor.
+         * The store part of a disconnect cancel (the compare-and-set a cancelled resume
+         * leaves to its canceller, the withdrawal of queued continuations). Runs on the
+         * transport's bounded disconnect executor, possibly long after the disconnect:
+         * it is bound to the turn {@link #onClientGoneNow} decided to cancel, and does
+         * nothing once that turn no longer runs, so it can never reach a turn or a
+         * pause that started after it.
          */
         private void onClientGone() {
-            if (!cancelQueued) {
+            Object target = cancelledTurn;
+            if (target == null) {
                 return;
             }
             try {
-                conversationService.cancelConversation(conversationId, ControlSignal.CANCEL_GRACEFUL,
-                        CANCELLED_BY_CLIENT_DISCONNECT);
+                conversationService.cancelLocalTurn(conversationId, target, CANCELLED_BY_CLIENT_DISCONNECT);
             } catch (Exception e) {
                 LOGGER.warnf("Failed to cancel conversation %s after client disconnect: %s",
                         safeConversationId, e.getMessage());

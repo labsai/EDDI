@@ -98,8 +98,20 @@ public class TurnIdempotencyService {
     private static final int MAX_TRACKED = 10_000;
     private static final int MAX_RECENT = 500;
 
-    /** What a finished turn handed its caller. */
-    public record Outcome(SimpleConversationMemorySnapshot snapshot, boolean skipped) {
+    /**
+     * What a finished turn handed its caller.
+     *
+     * @param cancelRequested
+     *            somebody asked the turn to stop ({@code /cancel}, a cancelling
+     *            disconnect): an interrupted turn then ended because it was
+     *            cancelled, not because it timed out. Handed to the requests
+     *            waiting on the same key, so they are told what the owner is told.
+     *            In memory only, like the rest of this registry.
+     */
+    public record Outcome(SimpleConversationMemorySnapshot snapshot, boolean skipped, boolean cancelRequested) {
+        public Outcome(SimpleConversationMemorySnapshot snapshot, boolean skipped) {
+            this(snapshot, skipped, false);
+        }
     }
 
     /** How a request relates to turns already seen with its key. */
@@ -207,6 +219,15 @@ public class TurnIdempotencyService {
     public interface SnapshotSink {
         void done(SimpleConversationMemorySnapshot snapshot);
 
+        /**
+         * {@link #done(SimpleConversationMemorySnapshot)}, saying whether the turn had
+         * been asked to stop ({@link Outcome#cancelRequested()}): a sink that tells a
+         * cancelled turn from a timed-out one overrides this.
+         */
+        default void done(SimpleConversationMemorySnapshot snapshot, boolean cancelRequested) {
+            done(snapshot);
+        }
+
         /** The turn was dropped without consuming the input (409 on REST). */
         void skipped(SimpleConversationMemorySnapshot snapshot);
     }
@@ -288,7 +309,7 @@ public class TurnIdempotencyService {
         if (outcome.skipped()) {
             sink.skipped(outcome.snapshot());
         } else {
-            sink.done(outcome.snapshot());
+            sink.done(outcome.snapshot(), outcome.cancelRequested());
         }
     }
 

@@ -115,6 +115,49 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("a turn-bound cancel applied late is a no-op once a later turn owns the conversation")
+    void turnBoundCancelNeverReachesALaterTurn() throws Exception {
+        IConversationMemory earlier = mock(IConversationMemory.class);
+        IConversationMemory later = mock(IConversationMemory.class);
+        inFlight.put(ID, later);
+
+        assertEquals(IConversationService.CancelOutcome.NOTHING_TO_CANCEL, service.cancelLocalTurn(ID, earlier, "client"));
+
+        verify(later, never()).setCancelled(true);
+        verify(earlier, never()).setCancelled(true);
+        verify(conversationService, never()).signalRemoteInFlight(anyString());
+        verify(conversationService, never()).disarmContinuations(anyString());
+        verify(store, never()).getConversationState(anyString());
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel whose turn still runs signals it and settles IN_PROGRESS, but never takes a pause")
+    void turnBoundCancelActsOnItsOwnTurnOnly() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.IN_PROGRESS);
+        when(store.compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(true);
+        IConversationMemory running = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, running, "client"));
+
+        verify(running).setCancelled(true);
+        verify(store, never()).compareAndSetState(ID, ConversationState.AWAITING_HUMAN, ConversationState.EXECUTION_INTERRUPTED);
+        verify(store).compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+        verify(conversationService, never()).signalRemoteInFlight(anyString());
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel without a turn cancels nothing")
+    void turnBoundCancelWithoutATurn() throws Exception {
+        inFlight.put(ID, mock(IConversationMemory.class));
+
+        assertEquals(IConversationService.CancelOutcome.NOTHING_TO_CANCEL, service.cancelLocalTurn(ID, null, "client"));
+
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
+    }
+
+    @Test
     @DisplayName("cancelling a self-continuing job between two turns withdraws its next turn and reports CANCELLED")
     void cancelBetweenContinuationTurns() throws Exception {
         when(store.getConversationState(ID)).thenReturn(ConversationState.READY);

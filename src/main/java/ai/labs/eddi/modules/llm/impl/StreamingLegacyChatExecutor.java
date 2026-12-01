@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -153,12 +154,26 @@ class StreamingLegacyChatExecutor {
                             ConversationEventSink eventSink, LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy,
                             IConversationMemory memory)
             throws LifecycleException {
-        StreamPolicy policy = streamPolicy(task, memory);
+        return execute(streamingModel, messages, eventSink, task, jsonPolicy, memory, null, null);
+    }
+
+    /**
+     * As above, for a stream built from {@code effectiveType} and
+     * {@code effectiveParams} — the provider type resolved through global variables
+     * and the templated parameters the streaming model was created with. The
+     * finish-reason default and the endpoint label follow them rather than the
+     * task's raw values; {@code null} falls back to the task's.
+     */
+    StreamingResult execute(StreamingChatModel streamingModel, List<ChatMessage> messages,
+                            ConversationEventSink eventSink, LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy,
+                            IConversationMemory memory, String effectiveType, Map<String, String> effectiveParams)
+            throws LifecycleException {
+        StreamPolicy policy = streamPolicy(task, effectiveType, effectiveParams, memory);
         // JSON-formatted answers are forwarded token by token too, as before 6.7: the
         // only re-ask that could make that unsafe (responseValidation "retry") buffers
         // the task and never reaches this path, and the JSON-format fallback only runs
         // after a refusal that arrives before any token.
-        var bridge = new ToolLoopStreamingChatModel(streamingModel, eventSink, policy, modelType(task), PATH_LEGACY, meterRegistry)
+        var bridge = new ToolLoopStreamingChatModel(streamingModel, eventSink, policy, modelType(task, effectiveType), PATH_LEGACY, meterRegistry)
                 .forwardingJsonRounds();
         LegacyChatExecutor.ChatResult result;
         try {
@@ -224,8 +239,27 @@ class StreamingLegacyChatExecutor {
      */
     StreamResult executeCapturing(StreamingChatModel streamingModel, List<ChatMessage> messages, ConversationEventSink eventSink,
                                   LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy, IConversationMemory memory) {
-        StreamPolicy policy = streamPolicy(task, memory);
-        var bridge = new ToolLoopStreamingChatModel(streamingModel, eventSink, policy, modelType(task), PATH_LEGACY, meterRegistry)
+        return executeCapturing(streamingModel, messages, eventSink, task, jsonPolicy, memory, null, null);
+    }
+
+    /**
+     * As above for a cascade step whose stream was built from its own
+     * {@code effectiveType} and merged {@code effectiveParams}: the finish-reason
+     * default and the endpoint label follow the step, not the task ({@code null}
+     * falls back to the task's values).
+     */
+    StreamResult executeCapturing(StreamingChatModel streamingModel, List<ChatMessage> messages, ConversationEventSink eventSink,
+                                  LlmConfiguration.Task task, JsonResponseFormatPolicy jsonPolicy, IConversationMemory memory,
+                                  String effectiveType, Map<String, String> effectiveParams) {
+        StreamPolicy policy = streamPolicy(task, effectiveType, effectiveParams, memory);
+        // The turn's deadline bounds this stream too, minus the reserve kept for the
+        // fallback answer: past it the stream is abandoned and stopped like at its own
+        // backstop, rather than running on after the turn's budget is gone.
+        TurnDeadline deadline = memory != null ? memory.getTurnDeadline() : null;
+        if (deadline != null) {
+            policy = policy.withBackstopAtMostMillis(deadline.remainingAfterReserveMs());
+        }
+        var bridge = new ToolLoopStreamingChatModel(streamingModel, eventSink, policy, modelType(task, effectiveType), PATH_LEGACY, meterRegistry)
                 .forwardingJsonRounds();
         ResponseFormat responseFormat = jsonPolicy != null ? jsonPolicy.resolve(false) : null;
         var requestBuilder = ChatRequest.builder().messages(messages);
@@ -252,7 +286,17 @@ class StreamingLegacyChatExecutor {
      * what the tool loop's streaming bridge is built with.
      */
     StreamPolicy streamPolicy(LlmConfiguration.Task task, IConversationMemory memory) {
-        return StreamPolicy.forTask(task, backstopSeconds(task), memory);
+        return streamPolicy(task, null, null, memory);
+    }
+
+    /**
+     * The streaming contract for a stream built from {@code effectiveType} and
+     * {@code effectiveParams} (the resolved provider type and the templated, merged
+     * parameters); {@code null} uses the task's own.
+     */
+    StreamPolicy streamPolicy(LlmConfiguration.Task task, String effectiveType, Map<String, String> effectiveParams,
+                              IConversationMemory memory) {
+        return StreamPolicy.forTask(task, effectiveType, effectiveParams, backstopSeconds(task), memory);
     }
 
     /**
@@ -481,7 +525,10 @@ class StreamingLegacyChatExecutor {
         return null;
     }
 
-    private static String modelType(LlmConfiguration.Task task) {
+    private static String modelType(LlmConfiguration.Task task, String effectiveType) {
+        if (effectiveType != null && !effectiveType.isBlank()) {
+            return effectiveType;
+        }
         return task != null && task.getType() != null ? task.getType() : "streaming";
     }
 

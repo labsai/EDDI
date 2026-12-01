@@ -208,6 +208,16 @@ public interface ConversationEventSink {
     }
 
     /**
+     * The turn is about to run; {@code turn} is an opaque handle of it, so a
+     * disconnect cancel decided for this turn can never reach a later one of the
+     * same conversation. The latest call counts.
+     *
+     * @since 6.7.0
+     */
+    default void onTurnBound(Object turn) {
+    }
+
+    /**
      * The turn was asked to cancel ({@code /cancel}, a cancelling disconnect, an
      * end). Lets a stream tell a real cancel from a turn that was abandoned for
      * other reasons.

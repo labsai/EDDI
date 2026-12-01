@@ -15,6 +15,8 @@ import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.PartialResponse;
 import dev.langchain4j.model.chat.response.PartialResponseContext;
+import dev.langchain4j.model.chat.response.PartialThinking;
+import dev.langchain4j.model.chat.response.PartialThinkingContext;
 import dev.langchain4j.model.chat.response.PartialToolCall;
 import dev.langchain4j.model.chat.response.PartialToolCallContext;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
@@ -366,5 +368,55 @@ class ObservableStreamingChatModelTest {
 
         assertEquals(List.of(handle), handles);
         assertNotNull(toolCallDeltas.get());
+    }
+
+    /**
+     * Either non-text callback may be the one that brings the handle a cancel
+     * needs: a round of tool-call deltas only, or thinking only, carries no text
+     * callback at all.
+     */
+    @Test
+    @DisplayName("with response logging on, a tool-only or thinking-only round still hands over the original stream handle")
+    void wrapped_logResponses_forwardsHandleWithoutText() {
+        StreamingHandle handle = mock(StreamingHandle.class);
+        StreamingChatModel provider = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                handler.onPartialToolCall(PartialToolCall.builder().index(0).id("c1").name("f").partialArguments("{").build(),
+                        new PartialToolCallContext(handle));
+                handler.onPartialThinking(new PartialThinking("considering"), new PartialThinkingContext(handle));
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("")).build());
+            }
+        };
+        var wrapped = ObservableStreamingChatModel.wrap(provider, "openai", "false", "true", null);
+
+        var toolCallHandle = new AtomicReference<StreamingHandle>();
+        var thinkingHandle = new AtomicReference<StreamingHandle>();
+        wrapped.chat(request(), new StreamingChatResponseHandler() {
+            @Override
+            public void onPartialResponse(String partialResponse) {
+            }
+
+            @Override
+            public void onPartialToolCall(PartialToolCall partialToolCall, PartialToolCallContext context) {
+                toolCallHandle.set(context.streamingHandle());
+            }
+
+            @Override
+            public void onPartialThinking(PartialThinking partialThinking, PartialThinkingContext context) {
+                thinkingHandle.set(context.streamingHandle());
+            }
+
+            @Override
+            public void onCompleteResponse(ChatResponse completeResponse) {
+            }
+
+            @Override
+            public void onError(Throwable error) {
+            }
+        });
+
+        assertSame(handle, toolCallHandle.get(), "the tool-call delta brings the original handle");
+        assertSame(handle, thinkingHandle.get(), "the thinking delta brings the original handle");
     }
 }

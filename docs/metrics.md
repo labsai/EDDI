@@ -749,6 +749,7 @@ eddi_streaming_active                       # Gauge: SSE streams open on this no
 eddi_streaming_closed_total                 # Native SSE streams ended; tags: kind, reason (completed|failed|cancelled|client_gone|idle_timeout|backpressure|refused)
 eddi_streaming_refused_total                # Streams refused because the node was at eddi.streaming.max-concurrent-streams; tag: kind
 eddi_streaming_first_token_seconds          # Timer: from opening a stream to its first token; tag: kind
+eddi_streaming_disconnect_dropped_total     # Disconnect cancels whose store part was dropped because eddi.streaming.disconnect-queue-capacity was full (the turn's cancel flag was raised regardless)
 eddi_llm_stream_idle_timeouts_total         # A stream went silent for streaming.idleTimeoutSeconds after its first event; tag: path (legacy|tool_loop)
 eddi_llm_stream_incomplete_total            # A stream ended without a finish reason (a connection that closed mid-answer) and was failed; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)

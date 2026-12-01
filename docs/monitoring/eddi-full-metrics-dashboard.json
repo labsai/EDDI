@@ -20917,7 +20917,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_streaming_active` — conversation event streams open on this node, by `kind` (`agent`, `group`, `openai`, `a2a`). A plateau at `eddi.streaming.max-concurrent-streams` means new streams are being refused (see the refused panel).",
+          "description": "`eddi_streaming_active` — conversation event streams open, by `kind` (`agent`, `group`, `openai`, `a2a`), summed over every node of the deployment; the `all kinds` series are per node, the number `eddi.streaming.max-concurrent-streams` caps. A node plateauing at that cap means new streams are being refused there (see the refused panel).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -20934,7 +20934,18 @@
               },
               "editorMode": "code",
               "range": true,
-              "legendFormat": "{{kind}}"
+              "legendFormat": "{{kind}} (deployment total)"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (instance) (eddi_streaming_active{job=~\"$job\"})",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{instance}} (all kinds)"
             }
           ],
           "fieldConfig": {

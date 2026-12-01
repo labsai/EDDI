@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -339,6 +340,8 @@ class SseChannelLoadTest {
         var done = open(finished, null);
         done.markTerminal();
         done.send("done", "{}");
+        // The claimant of the terminal frame closes its own stream.
+        done.close(SseChannel.CloseReason.COMPLETED);
         var groupSink = new FakeSse.Sink(false);
         streams.open(SseStreams.Kind.GROUP, "group", groupSink, sse, KEEPALIVE_SECONDS, 0, null, null).send("group_start", "{}");
 
@@ -371,9 +374,15 @@ class SseChannelLoadTest {
 
         assertTrue(channel.tryMarkTerminal());
         assertFalse(channel.tryMarkTerminal());
-        // A shutdown that comes second adds no second terminal event; it only closes.
+        // A shutdown that comes second adds no second terminal event, and does not
+        // close either: the claimant is between its claim and its frame.
         streams.shutdown();
         assertEquals(0, sink.count("error"));
+        assertFalse(channel.isReleased(), "the claimant owns the close");
+
+        assertTrue(channel.send("done", "{}"), "the claimant's terminal frame still goes out");
+        channel.close(SseChannel.CloseReason.COMPLETED);
+        assertEquals(1, sink.count("done"));
         assertTrue(channel.isReleased());
     }
 
@@ -440,7 +449,7 @@ class SseChannelLoadTest {
     @Test
     @DisplayName("S6: a spent node budget sheds the stream holding the most, without cancelling its turn; the writer goes on")
     void nodeBudgetShedsTheLargestHolder() {
-        var budgeted = new SseStreams(100, 1_000, 1_000_000L, 300L, 1, null);
+        var budgeted = new SseStreams(100, 1_000, 1_000_000L, 600L, 1, null);
         budgeted.shutdown();
         budgeted.scheduler = streams.scheduler;
         budgeted.clientGoneExecutor = goneTasks::add;
@@ -450,11 +459,13 @@ class SseChannelLoadTest {
         var hog = budgeted.open(SseStreams.Kind.AGENT, "hog", hogSink, sse, 0, 0, hogGone::incrementAndGet, null);
         var writerSink = new FakeSse.Sink(false);
         var writer = budgeted.open(SseStreams.Kind.AGENT, "writer", writerSink, sse, 0, 0, writerGone::incrementAndGet, null);
-        // 18 x 15 = 270 of the 300 the node may hold, none of it read by its client.
+        // 18 frames of 32 bytes on the wire (UTF-8 plus SSE framing) = 576 of the 600
+        // the
+        // node may hold, none of it read by its client.
         for (int i = 0; i < 18; i++) {
             hog.send("token", "0123456789");
         }
-        assertEquals(270L, budgeted.pendingBytesTotal());
+        assertEquals(576L, budgeted.pendingBytesTotal());
 
         assertTrue(writer.send("token", "0123456789abcdefghij0123456789abcdefghij0123456789"), "the healthy writer is not the one kicked");
         goneTasks.forEach(Runnable::run);
@@ -507,26 +518,33 @@ class SseChannelLoadTest {
                 channels.add(open(sink, null));
             }
             var start = new CountDownLatch(1);
+            // A sender that throws must fail the test, not die silently on its thread;
+            // the simulated connection failures complete stages, they never throw here.
+            var senderFailure = new AtomicReference<Throwable>();
             List<Thread> threads = new ArrayList<>();
             for (int s = 0; s < senders; s++) {
                 int offset = s;
                 threads.add(Thread.ofPlatform().start(() -> {
                     try {
                         start.await();
-                    } catch (InterruptedException e) {
-                        return;
-                    }
-                    for (int t = 0; t < tokens; t++) {
-                        for (int i = offset; i < streamCount; i += senders) {
-                            channels.get(i).send("token", "t" + t);
+                        for (int t = 0; t < tokens; t++) {
+                            for (int i = offset; i < streamCount; i += senders) {
+                                channels.get(i).send("token", "t" + t);
+                            }
                         }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } catch (Throwable t) {
+                        senderFailure.compareAndSet(null, t);
                     }
                 }));
             }
             start.countDown();
             for (Thread thread : threads) {
                 thread.join(TimeUnit.SECONDS.toMillis(60));
+                assertFalse(thread.isAlive(), "a sender did not finish");
             }
+            assertNull(senderFailure.get(), () -> "a sender threw: " + senderFailure.get());
             completer.shutdown();
             assertTrue(completer.awaitTermination(60, TimeUnit.SECONDS));
 

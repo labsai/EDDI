@@ -7,7 +7,6 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -104,10 +103,15 @@ class RestAgentEngineResumeStreamTest {
      * Opens a resume stream whose admission accepts, and returns the handler the
      * service would drive.
      */
+    /** The handle the service reports for the turn a stream follows. */
+    private static final Object TURN = new Object();
+
     private StreamingResponseHandler accepted(RestAgentEngineStreaming streaming) {
         var handler = ArgumentCaptor.forClass(StreamingResponseHandler.class);
         when(restAgentEngine.resumeStreaming(eq(CONVERSATION_ID), any(), handler.capture(), any(), any(), any())).thenReturn(null);
         streaming.resumeStreaming(CONVERSATION_ID, approved(), false, true, List.of(), eventSink, sse);
+        // As ConversationHitlService does once the resume is registered.
+        handler.getValue().onTurnBound(TURN);
         return handler.getValue();
     }
 
@@ -352,7 +356,7 @@ class RestAgentEngineResumeStreamTest {
 
         handler.onToken("lost");
 
-        verify(conversationService).cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn(CONVERSATION_ID, TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
     }
 
@@ -364,7 +368,7 @@ class RestAgentEngineResumeStreamTest {
 
         handler.onToken("lost");
 
-        verify(conversationService, never()).cancelConversation(any(), any(), any());
+        verify(conversationService, never()).cancelLocalTurn(any(), any(), any());
     }
 
     @Test
@@ -382,7 +386,7 @@ class RestAgentEngineResumeStreamTest {
 
         handler.onToken("lost");
 
-        verify(conversationService, never()).cancelConversation(any(), any(), any());
+        verify(conversationService, never()).cancelLocalTurn(any(), any(), any());
     }
 
     @Test
@@ -394,9 +398,10 @@ class RestAgentEngineResumeStreamTest {
         verify(conversationService).sayStreaming(eq(CONVERSATION_ID), any(), any(), any(), any(), handler.capture());
         when(eventSink.isClosed()).thenReturn(true);
 
+        handler.getValue().onTurnBound(TURN);
         handler.getValue().onToken("lost");
 
-        verify(conversationService).cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn(CONVERSATION_ID, TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
     }
 

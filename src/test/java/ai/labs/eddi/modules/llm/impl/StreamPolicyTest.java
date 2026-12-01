@@ -82,6 +82,63 @@ class StreamPolicyTest {
     }
 
     @Test
+    @DisplayName("the default follows the provider and endpoint the stream really uses, not the raw task")
+    void effectiveProviderDecides() {
+        StreamingSettings.override(UNSET);
+        try {
+            // A ${vars.} type that resolves to a strict provider is strict, like the
+            // literal.
+            var variableTask = task("{vars.provider}", Map.of());
+            assertFalse(StreamPolicy.forTask(variableTask, 60, null).requireFinishReason(), "the raw reference names no strict provider");
+            assertTrue(StreamPolicy.forTask(variableTask, "openai", Map.of(), 60, null).requireFinishReason(), "resolved to openai");
+
+            // A cascade step on a lenient endpoint under a strict task: lenient.
+            var strictTask = task("openai", Map.of());
+            assertFalse(StreamPolicy.forTask(strictTask, "openai", Map.of("baseUrl", "http://vllm.internal:8000/v1"), 60, null)
+                    .requireFinishReason(), "the step's custom baseUrl");
+            assertFalse(StreamPolicy.forTask(strictTask, LlmModule.LLM_TYPE_OLLAMA, Map.of(), 60, null).requireFinishReason(),
+                    "the step's lenient type");
+
+            // A strict step under a lenient task: strict.
+            var lenientTask = task(LlmModule.LLM_TYPE_OLLAMA, Map.of());
+            assertTrue(StreamPolicy.forTask(lenientTask, "anthropic", Map.of(), 60, null).requireFinishReason());
+
+            // The endpoint label names the step's provider and host too.
+            String endpoint = StreamPolicy.forTask(strictTask, LlmModule.LLM_TYPE_OPENAI_COMPATIBLE,
+                    Map.of("baseUrl", "https://gw.example/v1", "modelName", "m"), 60, null).endpoint();
+            assertEquals(LlmModule.LLM_TYPE_OPENAI_COMPATIBLE + "@https://gw.example/m", endpoint);
+        } finally {
+            StreamingSettings.override(null);
+        }
+    }
+
+    @Test
+    @DisplayName("the turn deadline can only shorten a stream's wall-clock bound, never lengthen it")
+    void deadlineShortensTheBackstop() {
+        var policy = new StreamPolicy(120, 30, true, null, null, false);
+
+        assertEquals(5, policy.withBackstopAtMostMillis(4_200).backstopSeconds(), "rounded up to whole seconds");
+        assertEquals(1, policy.withBackstopAtMostMillis(-50).backstopSeconds(), "a spent budget still gets the shortest bound");
+        assertEquals(120, policy.withBackstopAtMostMillis(600_000).backstopSeconds(), "a later deadline changes nothing");
+        assertTrue(policy.withBackstopAtMostMillis(4_200).requireFinishReason(), "the rest of the contract is kept");
+    }
+
+    @Test
+    @DisplayName("an explicit streaming.requireFinishReason still beats the effective provider's default")
+    void explicitSettingBeatsTheEffectiveProvider() {
+        StreamingSettings.override(UNSET);
+        try {
+            var lenientConfig = new StreamingConfig();
+            lenientConfig.setRequireFinishReason(false);
+            var task = task("{vars.provider}", Map.of());
+            task.setStreaming(lenientConfig);
+            assertFalse(StreamPolicy.forTask(task, "openai", Map.of(), 60, null).requireFinishReason());
+        } finally {
+            StreamingSettings.override(null);
+        }
+    }
+
+    @Test
     @DisplayName("the endpoint named in the lenient warning never carries a base URL's credentials or query")
     void endpointHidesCredentials() {
         String endpoint = StreamPolicy.endpointOf(task(LlmModule.LLM_TYPE_OPENAI_COMPATIBLE,

@@ -26,11 +26,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -70,6 +71,7 @@ public class SseStreams {
     static final long DEFAULT_MAX_PENDING_BYTES = 1_048_576L;
     static final long DEFAULT_MAX_PENDING_BYTES_TOTAL = 268_435_456L;
     static final int DEFAULT_DISCONNECT_CONCURRENCY = 16;
+    static final int DEFAULT_DISCONNECT_QUEUE_CAPACITY = 10_000;
     /** {@code Retry-After} of a stream refused for capacity: 3 to 8 seconds. */
     static final int RETRY_AFTER_MIN_SECONDS = 3;
     static final int RETRY_AFTER_SPREAD_SECONDS = 6;
@@ -110,24 +112,79 @@ public class SseStreams {
      * leak guard after its maximum lifetime, for a body that never ran.
      */
     public final class Slot {
+        /** Taken; its body has not started. */
+        private static final int PENDING = 0;
+        /** Its body started and releases it. */
+        private static final int STARTED = 1;
+        /** Released, by its owner or by expiry. */
+        private static final int RELEASED = 2;
+
         private final Kind kind;
-        private final AtomicBoolean released = new AtomicBoolean();
+        private final AtomicInteger state = new AtomicInteger(PENDING);
+        private final AtomicBoolean expiryHandled = new AtomicBoolean();
         private volatile ScheduledFuture<?> leakGuard;
+        private volatile boolean expired;
+        private volatile Runnable onExpired;
 
         private Slot(Kind kind) {
             this.kind = kind;
         }
 
         /**
-         * The body that owns this slot is running and releases it in its own
-         * {@code finally}: the leak guard, which only covers a body that never ran, is
-         * no longer needed — and must not free the slot of a long stream early.
+         * The response body that owns this slot starts. Body start and expiry are
+         * competing transitions of one state: {@code true} — the body owns the slot
+         * from now on and releases it in its own {@code finally}, and the leak guard
+         * can no longer free it early; {@code false} — the slot already expired (or was
+         * released), so the body must not write anything: its capacity may already be
+         * someone else's, and {@link #onExpired} settles what the endpoint had set up.
          */
-        public void bodyStarted() {
+        public boolean bodyStarted() {
+            if (!state.compareAndSet(PENDING, STARTED)) {
+                return false;
+            }
             ScheduledFuture<?> guard = leakGuard;
             if (guard != null) {
                 guard.cancel(false);
             }
+            return true;
+        }
+
+        /**
+         * What settles the endpoint's work when the slot expires before its body starts
+         * (a {@code /v1} stateless turn's conversation, say). Run once, off the shared
+         * ticker thread; never when the body started.
+         */
+        public void onExpired(Runnable cleanup) {
+            this.onExpired = cleanup;
+            if (expired) {
+                runExpiryCleanup();
+            }
+        }
+
+        /** The leak guard fired: frees the slot of a body that never started. */
+        void expire() {
+            if (!state.compareAndSet(PENDING, RELEASED)) {
+                return;
+            }
+            expired = true;
+            releaseSlot(kind, SseChannel.CloseReason.FAILED);
+            runExpiryCleanup();
+        }
+
+        private void runExpiryCleanup() {
+            Runnable cleanup = onExpired;
+            if (cleanup == null || !expiryHandled.compareAndSet(false, true)) {
+                return;
+            }
+            // Never on the ticker every stream shares: the cleanup may touch the store. At
+            // most one per slot, and slots are bounded by the capacity cap.
+            Thread.ofVirtual().name("eddi-sse-slot-expiry").start(() -> {
+                try {
+                    cleanup.run();
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Cleanup of an expired %s stream slot failed: %s", kind.tag, e.getMessage());
+                }
+            });
         }
 
         /** The stream ended normally. */
@@ -146,8 +203,14 @@ public class SseStreams {
         }
 
         void release(SseChannel.CloseReason reason) {
-            if (!released.compareAndSet(false, true)) {
-                return;
+            while (true) {
+                int current = state.get();
+                if (current == RELEASED) {
+                    return;
+                }
+                if (state.compareAndSet(current, RELEASED)) {
+                    break;
+                }
             }
             ScheduledFuture<?> guard = leakGuard;
             if (guard != null) {
@@ -157,7 +220,12 @@ public class SseStreams {
         }
 
         boolean isReleased() {
-            return released.get();
+            return state.get() == RELEASED;
+        }
+
+        /** Whether the slot was freed because its body never started in time. */
+        boolean isExpired() {
+            return expired;
         }
     }
 
@@ -183,12 +251,25 @@ public class SseStreams {
     volatile ScheduledExecutorService scheduler;
 
     /**
-     * Runs disconnect handling (a cancel's store compare-and-set). Bounded: a proxy
-     * restart that drops thousands of streams at once queues their cancels behind
-     * {@code eddi.streaming.disconnect-concurrency} workers instead of hitting the
-     * datastore with all of them together. Replaceable in tests.
+     * Runs disconnect handling (a cancel's store compare-and-set). Bounded twice: a
+     * proxy restart that drops thousands of streams at once queues their cancels
+     * behind {@code eddi.streaming.disconnect-concurrency} workers instead of
+     * hitting the datastore with all of them together, and the queue holds at most
+     * {@code eddi.streaming.disconnect-queue-capacity} of them — a slow store must
+     * not let closed streams pile up work without end. A cancel that finds the
+     * queue full is dropped and counted
+     * ({@code eddi.streaming.disconnect_dropped}): the turn's in-memory cancel flag
+     * was already raised before the queue, so the turn still stops and settles its
+     * own state; what is lost is the store-side compare-and-set a cancelled resume
+     * leaves to its canceller (the conversation stays {@code IN_PROGRESS} until the
+     * stale-turn recovery or the next cancel finds it) and the withdrawal of queued
+     * self-continuations. Never run on the caller instead: that is a provider
+     * callback or the shared ticker. Replaceable in tests.
      */
     Executor clientGoneExecutor;
+
+    /** Disconnect cancels dropped because the queue was full. */
+    private final AtomicLong disconnectDropped = new AtomicLong();
 
     /** The bounded pool behind {@link #clientGoneExecutor}; stopped on shutdown. */
     private final ExecutorService disconnectPool;
@@ -204,12 +285,21 @@ public class SseStreams {
                             defaultValue = "" + DEFAULT_MAX_PENDING_BYTES_TOTAL) long maxPendingBytesTotal,
             @ConfigProperty(name = "eddi.streaming.disconnect-concurrency",
                             defaultValue = "" + DEFAULT_DISCONNECT_CONCURRENCY) int disconnectConcurrency,
+            @ConfigProperty(name = "eddi.streaming.disconnect-queue-capacity",
+                            defaultValue = "" + DEFAULT_DISCONNECT_QUEUE_CAPACITY) int disconnectQueueCapacity,
             MeterRegistry meterRegistry) {
         this.maxConcurrent = Math.max(0, maxConcurrent);
         this.limits = new Limits(Math.max(1, maxPendingEvents), Math.max(1L, maxPendingBytes));
         this.maxPendingBytesTotal = Math.max(1L, maxPendingBytesTotal);
-        this.disconnectPool = Executors.newFixedThreadPool(Math.max(1, disconnectConcurrency),
-                Thread.ofVirtual().name("eddi-sse-client-gone-", 0).factory());
+        int workers = Math.max(1, disconnectConcurrency);
+        Counter dropped = meterRegistry == null
+                ? null
+                : Counter.builder("eddi.streaming.disconnect_dropped")
+                        .description("Disconnect cancels whose store part was dropped because eddi.streaming.disconnect-queue-capacity was full")
+                        .register(meterRegistry);
+        this.disconnectPool = new ThreadPoolExecutor(workers, workers, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(Math.max(1, disconnectQueueCapacity)), Thread.ofVirtual().name("eddi-sse-client-gone-", 0).factory(),
+                (task, pool) -> dropDisconnectWork(dropped, pool));
         this.clientGoneExecutor = disconnectPool;
         for (Kind kind : Kind.values()) {
             AtomicInteger count = new AtomicInteger();
@@ -234,7 +324,38 @@ public class SseStreams {
     /** As the injected constructor, with the default total budget and executor. */
     SseStreams(int maxConcurrent, int maxPendingEvents, long maxPendingBytes, MeterRegistry meterRegistry) {
         this(maxConcurrent, maxPendingEvents, maxPendingBytes, DEFAULT_MAX_PENDING_BYTES_TOTAL, DEFAULT_DISCONNECT_CONCURRENCY,
+                DEFAULT_DISCONNECT_QUEUE_CAPACITY, meterRegistry);
+    }
+
+    /** As the injected constructor, with the default disconnect queue capacity. */
+    SseStreams(int maxConcurrent, int maxPendingEvents, long maxPendingBytes, long maxPendingBytesTotal, int disconnectConcurrency,
+            MeterRegistry meterRegistry) {
+        this(maxConcurrent, maxPendingEvents, maxPendingBytes, maxPendingBytesTotal, disconnectConcurrency, DEFAULT_DISCONNECT_QUEUE_CAPACITY,
                 meterRegistry);
+    }
+
+    /**
+     * The disconnect queue is full: the store part of this cancel is dropped (see
+     * {@link #clientGoneExecutor}). Logged at the first drop and every thousandth
+     * after, so a mass disconnect does not flood the log.
+     */
+    private void dropDisconnectWork(Counter counter, ThreadPoolExecutor pool) {
+        if (pool.isShutdown()) {
+            return;
+        }
+        long count = disconnectDropped.incrementAndGet();
+        if (counter != null) {
+            counter.increment();
+        }
+        if (count % 1_000 == 1) {
+            LOGGER.warnf("The SSE disconnect queue is full (eddi.streaming.disconnect-queue-capacity): dropped the store part of a "
+                    + "disconnect cancel (%d so far); the turn's cancel flag was already raised", count);
+        }
+    }
+
+    /** Disconnect cancels dropped so far because the queue was full. */
+    long disconnectDropped() {
+        return disconnectDropped.get();
     }
 
     /**
@@ -342,8 +463,9 @@ public class SseStreams {
      *
      * @param maxLifetimeMillis
      *            when the slot is released even if its owner never does (a response
-     *            body that never ran) — unless {@link Slot#bodyStarted()} was
-     *            called first; {@code 0} = no guard
+     *            body that never ran) — unless {@link Slot#bodyStarted()} won
+     *            first; a body that starts later finds it expired and must not
+     *            write ({@link Slot#onExpired}); {@code 0} = no guard
      */
     public Slot acquireSlot(Kind kind, long maxLifetimeMillis) {
         takeCapacity(kind);
@@ -351,8 +473,7 @@ public class SseStreams {
         Slot slot = new Slot(kind);
         if (maxLifetimeMillis > 0) {
             try {
-                slot.leakGuard = scheduler().schedule(() -> slot.release(SseChannel.CloseReason.FAILED), maxLifetimeMillis,
-                        TimeUnit.MILLISECONDS);
+                slot.leakGuard = scheduler().schedule(slot::expire, maxLifetimeMillis, TimeUnit.MILLISECONDS);
             } catch (RuntimeException e) {
                 LOGGER.debugf("SSE slot leak guard not scheduled: %s", e.getMessage());
             }

@@ -6,7 +6,6 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.TaskId;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
@@ -85,12 +84,17 @@ class RestAgentEngineStreamingKeepAliveTest {
         return streaming;
     }
 
+    /** The handle the service reports for the turn a stream follows. */
+    private static final Object TURN = new Object();
+
     private IConversationService.StreamingResponseHandler startTurn(RestAgentEngineStreaming streaming) throws Exception {
         var input = new InputData();
         input.setInput("Hello");
         streaming.sayStreaming("conv-1", false, false, List.of(), input, eventSink, sse);
         var handler = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
         verify(conversationService).sayStreaming(eq("conv-1"), any(), any(), any(), any(), handler.capture());
+        // As ConversationService does before the turn runs.
+        handler.getValue().onTurnBound(TURN);
         return handler.getValue();
     }
 
@@ -161,11 +165,11 @@ class RestAgentEngineStreamingKeepAliveTest {
 
         // The tick only hands the cancel off: the store work must not run on the
         // one thread that ticks every stream.
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         assertEquals(1, clientGone.size());
         clientGone.forEach(Runnable::run);
 
-        verify(conversationService).cancelConversation("conv-1", ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn("conv-1", TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
         verify(future, atLeastOnce()).cancel(false);
         verify(eventBuilder, never()).comment(anyString());
@@ -184,7 +188,7 @@ class RestAgentEngineStreamingKeepAliveTest {
         // No event of this turn was written yet: it may be queued, and a
         // conversation-wide cancel would hit the turn that is running.
         assertEquals(0, clientGone.size());
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         verify(future, atLeastOnce()).cancel(false);
 
         // When this turn starts, its first event finds the sink closed and cancels it —
@@ -192,7 +196,7 @@ class RestAgentEngineStreamingKeepAliveTest {
         handler.onTaskStart(new TaskId("ai.labs.llm"), "llm", 0);
         assertEquals(1, clientGone.size());
         clientGone.forEach(Runnable::run);
-        verify(conversationService).cancelConversation("conv-1", ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn("conv-1", TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
     }
 
@@ -208,7 +212,7 @@ class RestAgentEngineStreamingKeepAliveTest {
         tick.run();
         clientGone.forEach(Runnable::run);
 
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         verify(future, atLeastOnce()).cancel(false);
     }
 
@@ -269,7 +273,7 @@ class RestAgentEngineStreamingKeepAliveTest {
         verify(eventSink).close();
         verify(future, atLeastOnce()).cancel(false);
         // The watchdog already abandoned the turn: the backstop only ends the stream.
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
 
         // A terminal frame of the turn that arrives after that writes nothing more.
         when(eventSink.isClosed()).thenReturn(true);
@@ -329,7 +333,7 @@ class RestAgentEngineStreamingKeepAliveTest {
         now.addAndGet(INTERVAL_MS);
         tick.run();
 
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         verify(future, never()).cancel(anyBoolean());
     }
 }

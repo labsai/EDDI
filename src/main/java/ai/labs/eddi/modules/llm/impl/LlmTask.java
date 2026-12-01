@@ -1079,7 +1079,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // holds for an output guardrail that can change the answer (WS4).
                     var streamingModel = bufferOutput ? null : chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams);
                     if (streamingModel != null) {
-                        var streamingResult = streamingLegacyChatExecutor.execute(streamingModel, messages, eventSink, task, jsonPolicy, memory);
+                        // The resolved type and templated params the stream was built with
+                        // decide its finish-reason default, not the raw task (a ${vars.}
+                        // type, a templated baseUrl).
+                        var streamingResult = streamingLegacyChatExecutor.execute(streamingModel, messages, eventSink, task, jsonPolicy, memory,
+                                resolvedType, processedParams);
                         responseContent = streamingResult.response();
                         responseMetadata.putAll(streamingResult.metadata());
                     } else {
@@ -3869,7 +3873,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (streamingModel == null) {
             return null;
         }
-        return new ToolLoopStreamingChatModel(streamingModel, eventSink, streamingLegacyChatExecutor.streamPolicy(task, memory), resolvedType,
+        // The policy follows the provider and endpoint this bridge streams from: on a
+        // resume, the paused cascade step's, not the task's.
+        return new ToolLoopStreamingChatModel(streamingModel, eventSink,
+                streamingLegacyChatExecutor.streamPolicy(task, resolvedType, processedParams, memory), resolvedType,
                 ToolLoopStreamingChatModel.PATH_TOOL_LOOP);
     }
 

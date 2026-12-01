@@ -232,10 +232,18 @@ public class RestOpenAiAdapter {
     private Response streamingResponse(OpenAiConversationBridge.PreparedTurn turn,
                                        String completionId, String model, long created, boolean includeUsage,
                                        SseStreams.Slot slot) {
+        // A body that never starts in time: the slot frees itself and a stateless
+        // turn's
+        // throwaway conversation, which only bridge.stream would otherwise have ended,
+        // is ended here.
+        slot.onExpired(() -> bridge.abandon(turn));
         StreamingOutput body = out -> {
-            // The body owns the stream slot from here and frees it in the finally; the
-            // slot frees itself only if this body never runs.
-            slot.bodyStarted();
+            // The body owns the stream slot from here and frees it in the finally. Start
+            // and expiry compete: a body that lost writes nothing, since the slot's
+            // capacity may already be another stream's (onExpired settled the turn).
+            if (!slot.bodyStarted()) {
+                return;
+            }
             boolean completed = false;
             try {
                 var writer = new OpenAiSseWriter(out, objectMapper, completionId, model, created, includeUsage);
@@ -246,8 +254,10 @@ public class RestOpenAiAdapter {
                     return;
                 }
                 try {
-                    bridge.stream(turn, writer);
-                    completed = true;
+                    // Completed only when the turn ended with its answer or pause: a
+                    // timeout, error or vanished client is a failed stream in the slot
+                    // metrics (its in-band error and [DONE] are written either way).
+                    completed = bridge.stream(turn, writer);
                 } finally {
                     inFlight.release();
                 }

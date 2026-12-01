@@ -169,7 +169,26 @@ class ConversationHitlService {
                                                                  ControlSignal mode,
                                                                  String cancelledBy)
             throws ResourceStoreException {
-        return cancel(conversationId, mode, cancelledBy, false, null);
+        return cancel(conversationId, mode, cancelledBy, false, null, null);
+    }
+
+    /**
+     * The store part of a cancel decided for one turn and applied later (a stream's
+     * disconnect cancel, which waits in a bounded queue): it runs only while
+     * {@code turn} is still the turn of the conversation on this node — otherwise
+     * {@link IConversationService.CancelOutcome#NOTHING_TO_CANCEL} — and touches
+     * nothing a later turn could own: no pending approval (no
+     * {@code AWAITING_HUMAN} compare-and-set), no other node. What remains is the
+     * {@code IN_PROGRESS} compare-and-set a cancelled resume leaves to its
+     * canceller; a say turn is still {@code READY} in the store and settles its own
+     * {@code EXECUTION_INTERRUPTED}.
+     */
+    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy)
+            throws ResourceStoreException {
+        if (turn == null) {
+            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
+        return cancel(conversationId, ControlSignal.CANCEL_GRACEFUL, cancelledBy, false, null, turn);
     }
 
     /**
@@ -181,7 +200,7 @@ class ConversationHitlService {
      */
     public IConversationService.CancelOutcome cancelPausedConversation(String conversationId, String cancelledBy)
             throws ResourceStoreException {
-        return cancel(conversationId, ControlSignal.CANCEL_GRACEFUL, cancelledBy, true, null);
+        return cancel(conversationId, ControlSignal.CANCEL_GRACEFUL, cancelledBy, true, null, null);
     }
 
     /**
@@ -201,12 +220,17 @@ class ConversationHitlService {
      */
     public IConversationService.CancelOutcome cancelPausedConversation(String conversationId, String cancelledBy, String pauseId)
             throws ResourceStoreException {
-        return cancel(conversationId, ControlSignal.CANCEL_GRACEFUL, cancelledBy, true, isNullOrEmpty(pauseId) ? null : pauseId.trim());
+        return cancel(conversationId, ControlSignal.CANCEL_GRACEFUL, cancelledBy, true, isNullOrEmpty(pauseId) ? null : pauseId.trim(), null);
     }
 
     private IConversationService.CancelOutcome cancel(String conversationId, ControlSignal mode, String cancelledBy, boolean pausedOnly,
-                                                      String expectedPauseId)
+                                                      String expectedPauseId, Object expectedTurn)
             throws ResourceStoreException {
+        // A turn-bound cancel (cancelLocalTurn) applies only while its turn still runs
+        // here: checked before anything else, so a late one costs no store read.
+        if (expectedTurn != null && inFlightConversations.get(conversationId) != expectedTurn) {
+            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
         ConversationState currentState = conversationMemoryStore.getConversationState(conversationId);
         if (currentState == null) {
             return IConversationService.CancelOutcome.NOT_FOUND;
@@ -217,20 +241,28 @@ class ConversationHitlService {
         // CANCEL_IMMEDIATE currently degrades to graceful semantics on the
         // regular surface (no per-conversation future handle to interrupt).
         // A paused-only cancel never signals: an executing turn is not its to stop.
+        // A turn-bound one signals its own turn only, never a newer registration.
         var inFlightMemory = pausedOnly ? null : inFlightConversations.get(conversationId);
+        if (expectedTurn != null && inFlightMemory != expectedTurn) {
+            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
         if (inFlightMemory != null) {
             inFlightMemory.setCancelled(true);
             LOGGER.infof("Signalled in-flight cancellation (%s) for conversation %s", mode, conversationId);
         }
         // Cluster mode: the turn may be running on another node (the lease holder) —
-        // ask that node to signal it. Always false on a single node.
-        boolean remoteSignalled = !pausedOnly && inFlightMemory == null && conversationService.signalRemoteInFlight(conversationId);
+        // ask that node to signal it. Always false on a single node. Never for a
+        // turn-bound cancel: its turn runs here.
+        boolean remoteSignalled = expectedTurn == null && !pausedOnly && inFlightMemory == null
+                && conversationService.signalRemoteInFlight(conversationId);
 
         if (expectedPauseId != null && currentState == ConversationState.AWAITING_HUMAN && !isCurrentPause(conversationId, expectedPauseId)) {
             // Paused, but on another pause than the one this cancel was decided for.
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
-        boolean pauseCancelled = conversationMemoryStore.compareAndSetState(conversationId,
+        // A turn-bound cancel never takes a pending approval: a running turn has none,
+        // and a pause in the store belongs to a later one.
+        boolean pauseCancelled = expectedTurn == null && conversationMemoryStore.compareAndSetState(conversationId,
                 ConversationState.AWAITING_HUMAN, ConversationState.EXECUTION_INTERRUPTED);
         if (pauseCancelled && expectedPauseId != null) {
             boolean samePause;
@@ -718,6 +750,9 @@ class ConversationHitlService {
             // streamed say installs, so task, tool and token events reach the client.
             if (streaming != null) {
                 memory.setEventSink(ConversationService.eventSinkFor(streaming));
+                // The handle a disconnect cancel of this resume is bound to: registered
+                // above, so a cancel decided for it can never reach a later turn.
+                streaming.onTurnBound(memory);
             }
 
             // Ordering contract (same as the say path, see ConversationService

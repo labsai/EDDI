@@ -7,7 +7,6 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.TaskId;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
@@ -79,12 +78,17 @@ class RestAgentEngineStreamingContractTest {
         streaming.sseStreams.shutdown();
     }
 
+    /** The handle the service reports for the turn a stream follows. */
+    private static final Object TURN = new Object();
+
     private IConversationService.StreamingResponseHandler start() throws Exception {
         var input = new InputData();
         input.setInput("Hello");
         streaming.sayStreaming("conv-1", false, false, List.of(), input, sink, sse);
         var handler = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
         verify(conversationService).sayStreaming(eq("conv-1"), any(), any(), any(), any(), handler.capture());
+        // As ConversationService does before the turn runs.
+        handler.getValue().onTurnBound(TURN);
         return handler.getValue();
     }
 
@@ -172,7 +176,7 @@ class RestAgentEngineStreamingContractTest {
         sink.close();
         handler.onToken("b");
         assertEquals(0, streaming.sseStreams.totalActive());
-        verify(conversationService).cancelConversation("conv-1", ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn("conv-1", TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
     }
 
@@ -201,7 +205,7 @@ class RestAgentEngineStreamingContractTest {
         sink.close();
         handler.onToken("b");
 
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         verify(conversationService, never()).getConversationMemoryTail(anyString());
         assertEquals(0, streaming.sseStreams.totalActive());
     }
@@ -214,7 +218,7 @@ class RestAgentEngineStreamingContractTest {
         sink.close();
         handler.onToken("b");
 
-        verify(conversationService).cancelConversation("conv-1", ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn("conv-1", TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
         verify(conversationService, never()).getConversationMemoryTail(anyString());
     }
@@ -238,7 +242,7 @@ class RestAgentEngineStreamingContractTest {
         sink.close();
         handler.onTaskComplete(new TaskId("t"), "llm", 1, Map.of());
 
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         assertEquals(0, streaming.sseStreams.totalActive(), "the vanished client's stream is still released");
     }
 
@@ -325,16 +329,16 @@ class RestAgentEngineStreamingContractTest {
             running.decrementAndGet();
             cancels.countDown();
             return null;
-        }).when(conversationService).cancelConversation(anyString(), any(), anyString());
-        // The in-memory part, as ConversationService does it: the live turn's flag.
+        }).when(conversationService).cancelLocalTurn(anyString(), any(), anyString());
+        // The in-memory part, as ConversationService does it: the bound turn's flag.
         Map<String, ConversationMemory> live = new ConcurrentHashMap<>();
         for (int i = 0; i < streams; i++) {
             live.put("conv-" + i, new ConversationMemory("conv-" + i, 0));
         }
         doAnswer(invocation -> {
-            live.get(invocation.<String>getArgument(0)).setCancelled(true);
+            ((ConversationMemory) invocation.getArgument(1)).setCancelled(true);
             return true;
-        }).when(conversationService).signalLocalInFlight(anyString());
+        }).when(conversationService).signalLocalTurn(anyString(), any());
 
         var handlers = new ArrayList<IConversationService.StreamingResponseHandler>();
         var sinks = new ArrayList<FakeSse.Sink>();
@@ -351,6 +355,7 @@ class RestAgentEngineStreamingContractTest {
         handlers.addAll(captor.getAllValues());
         for (int i = 0; i < streams; i++) {
             handlers.get(i).onTurnStarted(null);
+            handlers.get(i).onTurnBound(live.get("conv-" + i));
             sinks.get(i).close();
             handlers.get(i).onToken("x");
         }
@@ -408,11 +413,53 @@ class RestAgentEngineStreamingContractTest {
         sink.close();
         handler.onToken("x");
 
-        verify(conversationService).signalLocalInFlight("conv-1");
-        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        verify(conversationService).signalLocalTurn("conv-1", TURN);
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         queued.forEach(Runnable::run);
-        verify(conversationService).cancelConversation("conv-1", ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn("conv-1", TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+    }
+
+    @Test
+    @DisplayName("the disconnect cancel is bound to the turn the stream followed; it never names the conversation alone")
+    void disconnectCancelIsBoundToItsTurn() throws Exception {
+        var queued = new ArrayList<Runnable>();
+        streaming.sseStreams.clientGoneExecutor = queued::add;
+        var handler = start();
+        handler.onTurnStarted(null);
+        sink.close();
+        handler.onToken("x");
+        // The turn unwinds and a later turn of the conversation starts before the
+        // queued
+        // store work runs: the queued cancel still carries the first turn's handle.
+        handler.onTurnBound(new Object());
+        queued.forEach(Runnable::run);
+
+        verify(conversationService).cancelLocalTurn("conv-1", TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+        verify(conversationService, never()).signalLocalInFlight(anyString());
+        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a client that leaves before its turn was bound cancels nothing")
+    void disconnectBeforeTheTurnIsBoundCancelsNothing() throws Exception {
+        var queued = new ArrayList<Runnable>();
+        streaming.sseStreams.clientGoneExecutor = queued::add;
+        var input = new InputData();
+        input.setInput("Hello");
+        streaming.sayStreaming("conv-1", false, false, List.of(), input, sink, sse);
+        var captor = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
+        verify(conversationService).sayStreaming(eq("conv-1"), any(), any(), any(), any(), captor.capture());
+        var handler = captor.getValue();
+        sink.close();
+        handler.onToken("x");
+        queued.forEach(Runnable::run);
+
+        verify(conversationService, never()).signalLocalTurn(anyString(), any());
+        verify(conversationService, never()).signalLocalInFlight(anyString());
+        verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
+        verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+        assertEquals(0, streaming.sseStreams.totalActive());
     }
 
     @Test

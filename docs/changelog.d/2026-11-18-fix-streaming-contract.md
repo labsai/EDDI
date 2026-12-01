@@ -202,6 +202,44 @@ through the bounded pool in `RestAgentEngineStreamingContractTest`. Adjusted whe
   cancel instead of being handed to `onStreamingTimeout` as an empty timeout; a stream closed at its pending-event
   bound by stalled keep-alives before its first event signals the disconnect on its turn's first send, as a client
   gone before the first event already did.
+- **Third round (2026-12-01).** The review findings the earlier rounds had left open:
+  - **Bytes on the wire.** `max-pending-bytes` and `max-pending-bytes-total` count each event at its UTF-8 size plus
+    its SSE framing (`SseChannel.frameBytes`, an upper bound), not its `String` length: 400,000 CJK characters are
+    1.2 MB on the wire and no longer pass a 1 MiB stream bound. Keep-alive comments are counted the same way.
+    Operators' configured values now measure wire bytes, so a non-ASCII stream reaches them sooner.
+  - **One atomic reservation.** The per-stream byte check and the reservation are one compare-and-set
+    (`SseChannel.reserve`), after the node budget, so two concurrent writes cannot both pass against the same count,
+    and keep-alive frames take the per-stream limit too (a stalled silent stream is closed at its byte bound).
+  - **The terminal claimant owns the close.** A path that loses `tryMarkTerminal` (shutdown, the silence backstop,
+    a completion or error that came second) neither writes nor closes, so it can no longer cut off the claimant
+    between its claim and its frame; every claimant closes in a `finally` that starts at the claim. A transport
+    failure still closes an unusable sink.
+  - **Slot start and expiry compete.** `SseStreams.Slot.bodyStarted()` is a compare-and-set against the leak
+    guard's expiry: a `/v1` or A2A body that starts after its slot expired writes nothing, and the endpoint's
+    `onExpired` cleanup runs once, off the shared ticker (`/v1` abandons the prepared turn, ending a stateless
+    turn's conversation; an A2A task was already submitted and settles itself).
+  - **A bounded disconnect queue.** `eddi.streaming.disconnect-queue-capacity` (10,000) bounds the queued store work
+    behind `disconnect-concurrency`. A cancel that finds it full is dropped and counted
+    (`eddi.streaming.disconnect_dropped`); its turn's cancel flag was already raised, so the turn still stops. Never
+    run on the caller, which is a provider callback or the shared ticker.
+  - **The disconnect cancel is bound to its turn.** The service reports each streamed turn's memory to its stream
+    (`onTurnBound`, also on a resume); the immediate signal (`signalLocalTurn`) and the queued store work
+    (`cancelLocalTurn`) act on that turn only and do nothing once it no longer runs, so a cancel that waited in the
+    queue can no longer stop the conversation's next turn or take its pause. A stream with no bound turn cancels
+    nothing.
+  - **A duplicate learns its turn was cancelled.** The idempotency outcome carries `cancelRequested`, so a request
+    waiting on the same key as a cancelled turn gets `cancelled`, like the owner, not a retryable `turn_timeout`.
+    The plain (non-streaming) owner reports it too.
+  - **The effective provider decides the finish-reason default.** `StreamPolicy` takes the provider type after
+    global-variable resolution and the templated parameters the stream was built with: the no-tools path, the tool
+    loop's bridge, a cascade's live final step and a resumed cascade step. An explicit `requireFinishReason` still
+    wins.
+  - **A live final cascade step that fails after text fails the turn.** The earlier step's answer used to be
+    returned instead, but a `/v1` client had already appended the failed step's deltas and gets no snapshot, so it
+    saw one answer and the conversation stored another. A failure before any text still falls back.
+  - Also: the cascade's live stream is bounded by the turn deadline minus its reserve; `/v1` slots are released as
+    failed unless the turn ended with its answer or pause; the Full Metrics dashboard shows per-node stream totals
+    next to the per-kind deployment totals; four test-hygiene nitpicks.
 
 ### Left open
 

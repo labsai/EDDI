@@ -18,6 +18,7 @@ import dev.langchain4j.model.chat.response.PartialResponseContext;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.chat.response.StreamingHandle;
 import dev.langchain4j.model.output.FinishReason;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -443,12 +444,16 @@ class ToolLoopStreamingChatModelTest {
                 handler.onPartialResponse("partial answer before the hang ");
             }
         };
+        var meters = new SimpleMeterRegistry();
         var bridge = new ToolLoopStreamingChatModel(stalls, eventSink, new StreamPolicy(30, 1, true, null, null, false), "openai",
-                ToolLoopStreamingChatModel.PATH_TOOL_LOOP);
+                ToolLoopStreamingChatModel.PATH_TOOL_LOOP, meters);
 
         var thrown = assertThrows(ToolLoopStreamingChatModel.PartiallyStreamedRoundException.class, () -> bridge.chat(request()));
 
         assertTrue(thrown.timedOut());
         assertInstanceOf(TimeoutException.class, thrown.getSuppressed()[0].getCause());
+        // It was the idle timer that ended it, not the 30 s backstop.
+        assertEquals(1.0, meters.counter("eddi.llm.stream.idle_timeouts", "path", ToolLoopStreamingChatModel.PATH_TOOL_LOOP).count());
+        assertEquals(0.0, meters.counter("eddi.llm.stream.timeouts", "path", ToolLoopStreamingChatModel.PATH_TOOL_LOOP).count());
     }
 }

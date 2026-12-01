@@ -695,7 +695,8 @@ class CascadingModelExecutor {
 
                 StepResult stepResult;
                 try {
-                    stepResult = executeStepWithTimeout(chatModel, streamingModel, eventSink, stepPrompt, systemMessage, effectiveStrategy, task,
+                    stepResult = executeStepWithTimeout(chatModel, streamingModel, new StepModel(modelType, mergedParams), eventSink, stepPrompt,
+                            systemMessage, effectiveStrategy, task,
                             memory, agentOrchestrator, useAgentMode, judgeModel, heuristicConfig, stepJsonPolicy, stepTimeout,
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
                 } catch (Exception carriedRejected) {
@@ -717,7 +718,8 @@ class CascadingModelExecutor {
                     toolCostBeforeStep = conversationToolCost(agentOrchestrator, memory);
                     carried = List.of();
                     stepExchange = new ToolExchangeRecorder(stepPrices);
-                    stepResult = executeStepWithTimeout(chatModel, streamingModel, eventSink, stepPrompt, systemMessage, effectiveStrategy, task,
+                    stepResult = executeStepWithTimeout(chatModel, streamingModel, new StepModel(modelType, mergedParams), eventSink, stepPrompt,
+                            systemMessage, effectiveStrategy, task,
                             memory, agentOrchestrator, useAgentMode, judgeModel, heuristicConfig, stepJsonPolicy, stepTimeout,
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
                 }
@@ -988,7 +990,12 @@ class CascadingModelExecutor {
                 stepTrace.put("status", errorType);
                 stepTrace.put("error", failureDescription);
                 stepTrace.put("durationMs", durationMs);
-                recordFailure(stepTrace, failure, modelName, memory, isLastStep && bestSoFar == null);
+                // The live final step failed after part of its answer reached the client:
+                // an earlier step's answer cannot replace it there (an OpenAI-compatible
+                // client has already appended those deltas and gets no snapshot), so the
+                // turn fails like any stream that broke off after text.
+                boolean textReachedClient = isLastStep && stepStreamedLive && forwardedText(e);
+                recordFailure(stepTrace, failure, modelName, memory, isLastStep && (bestSoFar == null || textReachedClient));
                 trace.add(stepTrace);
                 errors.add(String.format("Step %d (%s): %s", i, modelName, failureDescription));
                 increment("eddi.llm.cascade.escalations", "reason", errorType);
@@ -1005,13 +1012,18 @@ class CascadingModelExecutor {
                 }
 
                 if (isLastStep) {
+                    if (textReachedClient) {
+                        LOGGER.warn("The live final cascade step failed after streaming part of its answer; failing the turn rather "
+                                + "than substituting an earlier step's answer the client has not seen");
+                        throw UnrecordedSpend.attach(new LifecycleException("Model cascade failed: the final step failed after part of "
+                                + "its answer was streamed. Errors: " + String.join("; ", errors), e),
+                                totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                    }
                     if (bestSoFar != null) {
                         LOGGER.warn("All cascade steps exhausted (last failed), returning best response");
-                        // If the failed last step was streamed live, the client may already
-                        // have received partial tokens — mark the fallback streamedLive so
-                        // LlmTask does not re-emit best's (different) text as a duplicate token
-                        // stream. The correct full response still reaches the client via the
-                        // final snapshot ("done") event.
+                        // A live last step that failed before sending any text: nothing of it
+                        // reached the client. Still marked streamedLive, so LlmTask leaves the
+                        // answer to the final snapshot as before.
                         return withRun(bestSoFar, totals, trace, bestSoFar.streamedLive() || stepStreamedLive);
                     }
                     throw UnrecordedSpend.attach(
@@ -1337,7 +1349,8 @@ class CascadingModelExecutor {
     /**
      * Execute a single cascade step with timeout.
      */
-    private StepResult executeStepWithTimeout(ChatModel chatModel, StreamingChatModel streamingModel, ConversationEventSink eventSink,
+    private StepResult executeStepWithTimeout(ChatModel chatModel, StreamingChatModel streamingModel, StepModel stepModel,
+                                              ConversationEventSink eventSink,
                                               List<ChatMessage> messages, String systemMessage, String evaluationStrategy,
                                               LlmConfiguration.Task task, IConversationMemory memory,
                                               IAgentOrchestrator agentOrchestrator, boolean useAgentMode, ChatModel judgeModel,
@@ -1364,7 +1377,8 @@ class CascadingModelExecutor {
                             heuristicConfig, jsonPolicy, effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carriedToolExchange, stepExchange,
                             recovery);
                 } else {
-                    return executeLegacyModeStep(chatModel, streamingModel, eventSink, messages, systemMessage, evaluationStrategy, task, judgeModel,
+                    return executeLegacyModeStep(chatModel, streamingModel, stepModel, eventSink, messages, systemMessage, evaluationStrategy, task,
+                            judgeModel,
                             heuristicConfig, jsonPolicy, recovery, memory != null ? memory.getTurnDeadline() : null, memory);
                 }
             } finally {
@@ -1413,7 +1427,8 @@ class CascadingModelExecutor {
     /**
      * Execute a step in legacy (non-agent) mode.
      */
-    private StepResult executeLegacyModeStep(ChatModel chatModel, StreamingChatModel streamingModel, ConversationEventSink eventSink,
+    private StepResult executeLegacyModeStep(ChatModel chatModel, StreamingChatModel streamingModel, StepModel stepModel,
+                                             ConversationEventSink eventSink,
                                              List<ChatMessage> originalMessages, String systemMessage, String evaluationStrategy,
                                              LlmConfiguration.Task task, ChatModel judgeModel, HeuristicConfig heuristicConfig,
                                              JsonResponseFormatPolicy jsonPolicy, StepRecovery recovery, TurnDeadline turnDeadline,
@@ -1457,7 +1472,8 @@ class CascadingModelExecutor {
             reasks = outcome.reasks();
         } else if (streamingModel != null && eventSink != null) {
             // Stream the always-accepted final step live — tokens emitted via the sink.
-            var streamResult = streamingLegacyChatExecutor.executeCapturing(streamingModel, messages, eventSink, task, jsonPolicy, memory);
+            var streamResult = streamingLegacyChatExecutor.executeCapturing(streamingModel, messages, eventSink, task, jsonPolicy, memory,
+                    stepModel != null ? stepModel.modelType() : null, stepModel != null ? stepModel.params() : null);
             responseText = streamResult.response() != null ? streamResult.response() : "";
             responseMetadata = streamResult.responseMetadata();
             tokenUsage = extractTokenUsage(responseMetadata);
@@ -1546,7 +1562,8 @@ class CascadingModelExecutor {
 
         // Agent mode returned null (no tools enabled) — fall back to legacy (no live
         // stream).
-        return executeLegacyModeStep(chatModel, null, null, originalMessages, systemMessage, evaluationStrategy, task, judgeModel, heuristicConfig,
+        return executeLegacyModeStep(chatModel, null, null, null, originalMessages, systemMessage, evaluationStrategy, task, judgeModel,
+                heuristicConfig,
                 jsonPolicy, recovery, memory != null ? memory.getTurnDeadline() : null, memory);
     }
 
@@ -1833,6 +1850,22 @@ class CascadingModelExecutor {
      * class is counted as {@code eddi.llm.failure{class,model}}. The trace's
      * existing {@code status}/{@code error} fields are unchanged.
      */
+    /**
+     * Whether a streamed step's failure came after some of its text was forwarded
+     * to the client (the bridge reports that as a
+     * {@link ToolLoopStreamingChatModel.PartiallyStreamedRoundException}).
+     */
+    static boolean forwardedText(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 16; depth++) {
+            if (current instanceof ToolLoopStreamingChatModel.PartiallyStreamedRoundException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
     private void recordFailure(Map<String, Object> stepTrace, LlmFailure failure, String modelName, IConversationMemory memory,
                                boolean endsCascade) {
         // Agent Health: escalated (or an earlier answer served) is recovered by the

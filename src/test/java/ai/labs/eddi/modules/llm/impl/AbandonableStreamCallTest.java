@@ -288,14 +288,18 @@ class AbandonableStreamCallTest {
         var handle = new RecordingHandle();
         call.onPartialResponse(new PartialResponse("token "), new PartialResponseContext(handle));
         List<Runnable> listeners = new CopyOnWriteArrayList<>();
+        var subscribed = new CountDownLatch(1);
         var policy = new StreamPolicy(300, 0, true, () -> false, null, false, listener -> {
             listeners.add(listener);
+            subscribed.countDown();
             return () -> listeners.remove(listener);
         }, "test");
 
+        // The cancel fires only once the wait has subscribed to it: the order is
+        // synchronised, not left to a sleep.
         var canceller = new Thread(() -> {
             try {
-                Thread.sleep(100);
+                subscribed.await();
             } catch (InterruptedException e) {
                 return;
             }

@@ -401,17 +401,102 @@ class CascadingModelExecutorEnterpriseTest {
         var executor = new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
                 new CallerIdentityContext(null, null));
 
+        // The last (streamed) step failed after its partial text reached the client. An
+        // earlier step's answer cannot replace that text there (an OpenAI-compatible
+        // client keeps the deltas it got and receives no snapshot), so the turn fails
+        // like
+        // any stream that broke off after text, instead of storing an answer the client
+        // never saw.
+        var failure = assertThrows(LifecycleException.class,
+                () -> executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory, mock(AgentOrchestrator.class),
+                        Map.of(), false, false, /* allowLiveStreaming */ true));
+        assertTrue(failure.getMessage().contains("after part of its answer was streamed"), failure.getMessage());
+    }
+
+    @Test
+    @DisplayName("a live final step that fails before sending any text still falls back to the best earlier answer")
+    void streamingFinalStepFailsBeforeText_fallsBackToBest() throws Exception {
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("heuristic");
+        var step0 = new CascadeStep();
+        step0.setType("cheap");
+        step0.setConfidenceThreshold(0.9);
+        var step1 = new CascadeStep();
+        step1.setType("expensive");
+        cascade.setSteps(List.of(step0, step1));
+
+        ChatModel cheap = modelReturning("I'm not sure, I don't know.");
+        StreamingChatModel expensiveStream = mock(StreamingChatModel.class);
+        doAnswer(inv -> {
+            StreamingChatResponseHandler h = inv.getArgument(1);
+            h.onError(new RuntimeException("provider refused before streaming"));
+            return null;
+        }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
+        ChatModel unusedBuffered = modelReturning("unused-buffered");
+        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(unusedBuffered);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStream);
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.getEventSink()).thenReturn(mock(ConversationEventSink.class));
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var executor = new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+
         var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory, mock(AgentOrchestrator.class),
                 Map.of(), false, false, /* allowLiveStreaming */ true);
 
-        // The last (streamed) step failed after emitting a partial token; the best is
-        // step0
-        // (buffered). The fix marks the fallback streamedLive=true so LlmTask does not
-        // re-emit
-        // step0's (different) text as a duplicate token stream after the
-        // already-emitted partial.
-        assertEquals(0, result.stepUsed(), "best (step0) must be returned");
-        assertTrue(result.streamedLive(), "a fallback after a failed live-streamed step must be marked streamedLive");
+        assertEquals(0, result.stepUsed(), "nothing of the failed step reached the client: the earlier answer stands");
+        assertEquals("I'm not sure, I don't know.", result.response());
+    }
+
+    @Test
+    @DisplayName("the live final step's finish-reason default follows the step's provider, not the task's")
+    void liveFinalStepUsesTheStepsProvider() throws Exception {
+        StreamingSettings.override(new StreamingSettings(null, 30));
+        try {
+            var cascade = new ModelCascadeConfig();
+            cascade.setEnabled(true);
+            cascade.setEvaluationStrategy("heuristic");
+            var step0 = new CascadeStep();
+            step0.setType("cheap");
+            step0.setConfidenceThreshold(0.9);
+            var step1 = new CascadeStep();
+            // A lenient provider under a strict task ("openai"): its streams may end
+            // without a finish reason.
+            step1.setType("ollama");
+            cascade.setSteps(List.of(step0, step1));
+
+            ChatModel cheap = modelReturning("I'm not sure, I don't know.");
+            StreamingChatModel lenientStream = mock(StreamingChatModel.class);
+            doAnswer(inv -> {
+                StreamingChatResponseHandler h = inv.getArgument(1);
+                h.onPartialResponse("The answer is 42.");
+                h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("The answer is 42.")).build());
+                return null;
+            }).when(lenientStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+            ChatModelRegistry registry = mock(ChatModelRegistry.class);
+            when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
+            ChatModel unusedBuffered = modelReturning("unused-buffered");
+            when(registry.getOrCreate(eq("ollama"), anyMap())).thenReturn(unusedBuffered);
+            when(registry.getOrCreateStreaming(eq("ollama"), anyMap())).thenReturn(lenientStream);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            when(memory.getEventSink()).thenReturn(mock(ConversationEventSink.class));
+            GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+            when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+            var executor = new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(),
+                    null, new CallerIdentityContext(null, null));
+
+            var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory, mock(AgentOrchestrator.class),
+                    Map.of(), false, false, /* allowLiveStreaming */ true);
+
+            assertEquals(1, result.stepUsed(), "a complete lenient-provider stream is the step's answer, not a broken stream");
+            assertEquals("The answer is 42.", result.response());
+        } finally {
+            StreamingSettings.override(null);
+        }
     }
 
     @Test

@@ -522,7 +522,13 @@ public class RestA2AEndpoint {
         Object rpcId = request.id();
 
         StreamingOutput body = out -> {
-            slot.bodyStarted();
+            // Start and expiry compete: a body that lost writes nothing, since the slot's
+            // capacity may already be another stream's. The task needs no settling: it
+            // was submitted above, runs and stores its outcome on its own, and the peer
+            // reads it with tasks/get as after any dropped stream.
+            if (!slot.bodyStarted()) {
+                return;
+            }
             boolean completed = false;
             try {
                 // Completed only when the turn's final event was relayed: a stream that

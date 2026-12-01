@@ -38,7 +38,20 @@ import java.util.concurrent.locks.ReentrantLock;
  * its stage completes; past {@link SseStreams.Limits#maxPendingEvents()} events
  * or {@link SseStreams.Limits#maxPendingBytes()} bytes in flight the stream is
  * closed as {@link CloseReason#BACKPRESSURE} and treated as a vanished client
- * (the endpoint's disconnect policy applies), instead of buffering more.
+ * (the endpoint's disconnect policy applies), instead of buffering more. A
+ * write is counted at what it puts on the wire ({@link #frameBytes}): its UTF-8
+ * size plus the SSE framing, an upper bound, never its {@code String} length,
+ * which under-counts anything outside ASCII up to threefold. Data events and
+ * keep-alive comments take the same reservation ({@link #reserve}): one
+ * compare-and-set against the per-stream limit, after the node budget.
+ * <p>
+ * <strong>One terminal frame, written by whoever claims it.</strong>
+ * {@link #tryMarkTerminal()} decides which path (completion, error, the
+ * backstop, shutdown) ends the stream; that path writes its terminal event and
+ * closes. A path that loses the claim neither writes nor closes, so it can
+ * never cut the winner off between its claim and its frame. Only a transport
+ * failure (a sink that closed or throws) closes a stream regardless: there is
+ * nothing left to write to.
  * <p>
  * <strong>No head-of-line coupling.</strong> The write lock is held only for
  * the non-blocking hand-over to the sink, never across a wait; the shared
@@ -150,8 +163,9 @@ final class SseChannel {
     /**
      * Claims the stream's one terminal event: {@code true} for the first caller
      * only. Every path that writes a terminal frame (completion, error, the
-     * backstop, shutdown) claims it first, so a stream never ends with two; a loser
-     * only closes.
+     * backstop, shutdown) claims it first, so a stream never ends with two. The
+     * claimant writes its frame and closes the stream in a {@code finally}; a loser
+     * does neither, since closing would cut the claimant's frame off.
      */
     boolean tryMarkTerminal() {
         return terminal.compareAndSet(false, true);
@@ -199,17 +213,88 @@ final class SseChannel {
      */
     private static final long CLOSED_MARK = Long.MIN_VALUE / 2;
 
-    /** Counts {@code bytes} as unsent; {@code false} once the stream is closed. */
-    private boolean addPending(long bytes) {
+    /** What {@link #reserve} did. */
+    private enum Reservation {
+        RESERVED, OVER_LIMIT, CLOSED
+    }
+
+    /**
+     * Counts {@code bytes} as unsent in one compare-and-set against the per-stream
+     * limit, so two concurrent writes cannot both pass a check made against the
+     * same count. Called only with {@code bytes} already reserved in the node
+     * budget: every byte this stream counts is in the budget, so returning the
+     * count at close is exact.
+     */
+    private Reservation reserve(long bytes) {
+        long limit = streams.limits().maxPendingBytes();
         while (true) {
             long current = pendingBytes.get();
             if (current < 0) {
-                return false;
+                return Reservation.CLOSED;
+            }
+            if (current + bytes > limit) {
+                return Reservation.OVER_LIMIT;
             }
             if (pendingBytes.compareAndSet(current, current + bytes)) {
-                return true;
+                return Reservation.RESERVED;
             }
         }
+    }
+
+    /** {@code "event: "} and its line break, plus the blank line ending a frame. */
+    private static final int EVENT_FIELD_OVERHEAD = 9;
+    /** {@code "data: "} and its line break, per data line. */
+    private static final int DATA_LINE_OVERHEAD = 7;
+    /** {@code ": "}, its line break and the blank line ending the frame. */
+    private static final int COMMENT_OVERHEAD = 4;
+
+    /**
+     * An upper bound of the bytes one event puts on the wire: the UTF-8 size of its
+     * name and of its (already padded) data, plus the SSE field names and line
+     * breaks the serializer adds, one {@code data:} line per line of the payload.
+     */
+    static long frameBytes(String eventName, String paddedData) {
+        String data = paddedData != null ? paddedData : "";
+        long lines = 1;
+        for (int i = 0, n = data.length(); i < n; i++) {
+            if (data.charAt(i) == '\n') {
+                lines++;
+            }
+        }
+        // The line breaks are counted twice (in the payload and as line ends): an upper
+        // bound, by one byte per line.
+        return EVENT_FIELD_OVERHEAD + utf8Length(eventName) + utf8Length(data) + lines * DATA_LINE_OVERHEAD;
+    }
+
+    /** The wire size of a comment frame ({@code : text}). */
+    static long commentBytes(String comment) {
+        return COMMENT_OVERHEAD + utf8Length(comment);
+    }
+
+    /**
+     * The UTF-8 size of {@code text}, without encoding it: one byte per ASCII char,
+     * two below U+0800, four per surrogate pair, three otherwise. A lone surrogate,
+     * written as a one-byte replacement, is over-counted, which keeps it a bound.
+     */
+    static long utf8Length(String text) {
+        if (text == null) {
+            return 0;
+        }
+        long bytes = 0;
+        for (int i = 0, n = text.length(); i < n; i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                bytes++;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < n && Character.isLowSurrogate(text.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        }
+        return bytes;
     }
 
     /**
@@ -263,15 +348,16 @@ final class SseChannel {
             clientGone();
             return false;
         }
-        long bytes = data != null ? data.length() + eventName.length() : eventName.length();
+        String padded = RestAgentEngineStreaming.padDataLines(data);
+        long bytes = frameBytes(eventName, padded);
         int events = pendingEvents.incrementAndGet();
-        long held = pendingBytes();
         SseStreams.Limits limits = streams.limits();
-        if (events > limits.maxPendingEvents() || held + bytes > limits.maxPendingBytes()) {
+        // The per-stream limits first, so a write this stream must refuse anyway never
+        // sheds another stream from the node budget. The byte check here is only a
+        // pre-check: reserve() below enforces the limit atomically.
+        if (events > limits.maxPendingEvents() || pendingBytes() + bytes > limits.maxPendingBytes()) {
             pendingEvents.decrementAndGet();
-            LOGGER.infof("SSE %s: the client fell behind (%d events / %d bytes unsent) — closing the stream instead of buffering more", name,
-                    events - 1, held);
-            overflow();
+            fellBehind(events - 1);
             return false;
         }
         // The node budget first, then this stream's count: every byte the stream counts
@@ -283,18 +369,21 @@ final class SseChannel {
             shedForNodeBudget();
             return false;
         }
-        if (!addPending(bytes)) {
-            // Closed meanwhile.
+        Reservation reservation = reserve(bytes);
+        if (reservation != Reservation.RESERVED) {
             pendingEvents.decrementAndGet();
             streams.releasePendingBytes(bytes);
+            if (reservation == Reservation.OVER_LIMIT) {
+                // A concurrent write took the room the pre-check saw.
+                fellBehind(events - 1);
+            }
             return false;
         }
         boolean written = false;
         CompletionStage<?> stage = null;
         writeLock.lock();
         try {
-            OutboundSseEvent event = sse.newEventBuilder().name(eventName).data(String.class, RestAgentEngineStreaming.padDataLines(data))
-                    .build();
+            OutboundSseEvent event = sse.newEventBuilder().name(eventName).data(String.class, padded).build();
             stage = sink.send(event);
             written = true;
             long now = clock.millis();
@@ -365,6 +454,12 @@ final class SseChannel {
         if (takePending(bytes)) {
             streams.releasePendingBytes(bytes);
         }
+    }
+
+    private void fellBehind(int events) {
+        LOGGER.infof("SSE %s: the client fell behind (%d events / %d bytes unsent) — closing the stream instead of buffering more", name,
+                events, pendingBytes());
+        overflow();
     }
 
     private void overflow() {
@@ -442,14 +537,18 @@ final class SseChannel {
      * already delivered its terminal frame.
      */
     void shutdown(String eventName, String errorEventData) {
-        if (terminal.compareAndSet(false, true)) {
-            try {
-                send(eventName, errorEventData);
-            } catch (Throwable t) {
-                LOGGER.debugf("Shutdown event of %s failed: %s", name, t.getMessage());
-            }
+        if (!terminal.compareAndSet(false, true)) {
+            // Another path claimed the terminal frame and closes the stream once it has
+            // written it; closing here could cut that frame off.
+            return;
         }
-        close(CloseReason.FAILED);
+        try {
+            send(eventName, errorEventData);
+        } catch (Throwable t) {
+            LOGGER.debugf("Shutdown event of %s failed: %s", name, t.getMessage());
+        } finally {
+            close(CloseReason.FAILED);
+        }
     }
 
     void keepAliveTick() {
@@ -467,11 +566,15 @@ final class SseChannel {
             if (!writeLock.tryLock()) {
                 return;
             }
+            boolean claimed = false;
             try {
                 if (now - lastEventMillis <= backstopMillis) {
                     return;
                 }
-                if (terminal.compareAndSet(false, true) && onBackstop != null) {
+                // A path that already claimed the terminal frame writes it and closes; the
+                // backstop then leaves the stream alone.
+                claimed = terminal.compareAndSet(false, true);
+                if (claimed && onBackstop != null) {
                     try {
                         onBackstop.run();
                     } catch (RuntimeException e) {
@@ -480,8 +583,10 @@ final class SseChannel {
                 }
             } finally {
                 writeLock.unlock();
+                if (claimed) {
+                    close(CloseReason.IDLE_TIMEOUT);
+                }
             }
-            close(CloseReason.IDLE_TIMEOUT);
             return;
         }
         if (now - lastWriteMillis < keepAliveMillis) {
@@ -507,13 +612,14 @@ final class SseChannel {
             return;
         }
         CompletionStage<?> stage = null;
-        long bytes = KEEPALIVE_COMMENT.length();
+        long bytes = commentBytes(KEEPALIVE_COMMENT);
         boolean counted = false;
         boolean stalled = false;
         try {
-            if (pendingEvents.get() >= streams.limits().maxPendingEvents()) {
+            if (pendingEvents.incrementAndGet() > streams.limits().maxPendingEvents()) {
                 // A silent stream whose client stopped reading: no send() will ever find
                 // it over the bound, so the tick ends it at the bound.
+                pendingEvents.decrementAndGet();
                 stalled = true;
                 return;
             }
@@ -521,13 +627,18 @@ final class SseChannel {
                 // The node budget is spent: skip this heartbeat (the next tick retries).
                 // A keep-alive frame is released from the budget when it settles, so it
                 // must be reserved in it too.
+                pendingEvents.decrementAndGet();
                 return;
             }
-            if (!addPending(bytes)) {
+            // The same reservation as a data event: a heartbeat never takes a stream past
+            // its own byte limit either.
+            Reservation reservation = reserve(bytes);
+            if (reservation != Reservation.RESERVED) {
+                pendingEvents.decrementAndGet();
                 streams.releasePendingBytes(bytes);
+                stalled = reservation == Reservation.OVER_LIMIT;
                 return;
             }
-            pendingEvents.incrementAndGet();
             counted = true;
             stage = sink.send(sse.newEventBuilder().comment(KEEPALIVE_COMMENT).build());
             lastWriteMillis = clock.millis();

@@ -102,6 +102,20 @@ record StreamPolicy(long backstopSeconds, long idleTimeoutSeconds, boolean requi
     }
 
     /**
+     * This policy with its wall-clock bound cut to {@code millis} (rounded up to
+     * whole seconds, at least one) when that is shorter: for a call that must end
+     * within what is left of the turn's deadline.
+     */
+    StreamPolicy withBackstopAtMostMillis(long millis) {
+        long seconds = Math.max(1L, (Math.max(0L, millis) + 999L) / 1000L);
+        if (backstopSeconds > 0 && seconds >= backstopSeconds) {
+            return this;
+        }
+        return new StreamPolicy(seconds, idleTimeoutSeconds, requireFinishReason, cancelled, partialTextSink, keepPartialText,
+                cancelSubscription, endpoint);
+    }
+
+    /**
      * Only a wall-clock bound: the deployment defaults otherwise (strict when the
      * deployment sets nothing), no cancel flag.
      */
@@ -116,9 +130,26 @@ record StreamPolicy(long backstopSeconds, long idleTimeoutSeconds, boolean requi
      * be {@code null}: no cancel flag, no place for error detail).
      */
     static StreamPolicy forTask(LlmConfiguration.Task task, long backstopSeconds, IConversationMemory memory) {
+        return forTask(task, null, null, backstopSeconds, memory);
+    }
+
+    /**
+     * {@link #forTask(LlmConfiguration.Task, long, IConversationMemory)} for a
+     * stream built from {@code effectiveType} and {@code effectiveParams}: the
+     * provider type after global-variable resolution, and the templated parameters
+     * (a cascade step's merged over the task's) the streaming model was created
+     * with. The provider's finish-reason default and the endpoint label follow
+     * them, since a step or a {@code ${vars.…}} type can name another provider or
+     * endpoint than the raw task; an explicit {@code streaming.requireFinishReason}
+     * (task, then deployment) still wins. {@code null} uses the task's own value.
+     */
+    static StreamPolicy forTask(LlmConfiguration.Task task, String effectiveType, Map<String, String> effectiveParams, long backstopSeconds,
+                                IConversationMemory memory) {
         StreamingSettings settings = StreamingSettings.global();
         StreamingConfig config = task != null ? task.getStreaming() : null;
-        boolean requireFinishReason = requireFinishReason(task, config, settings);
+        String type = effectiveType != null ? effectiveType : task != null ? task.getType() : null;
+        Map<String, String> parameters = effectiveParams != null ? effectiveParams : task != null ? task.getParameters() : null;
+        boolean requireFinishReason = requireFinishReason(type, parameters, config, settings);
         long idle = config != null && config.getIdleTimeoutSeconds() != null
                 ? config.getIdleTimeoutSeconds()
                 : settings.idleTimeoutSeconds();
@@ -126,7 +157,8 @@ record StreamPolicy(long backstopSeconds, long idleTimeoutSeconds, boolean requi
         BooleanSupplier cancelled = memory != null ? memory::isCancelled : null;
         Consumer<String> sink = memory != null ? text -> recordPartialText(memory, task, text) : null;
         Function<Runnable, AutoCloseable> subscription = memory != null ? memory::onCancel : null;
-        return new StreamPolicy(backstopSeconds, idle, requireFinishReason, cancelled, sink, keepPartial, subscription, endpointOf(task));
+        return new StreamPolicy(backstopSeconds, idle, requireFinishReason, cancelled, sink, keepPartial, subscription,
+                task == null && effectiveType == null ? null : endpointOf(type, parameters));
     }
 
     /**
@@ -136,36 +168,60 @@ record StreamPolicy(long backstopSeconds, long idleTimeoutSeconds, boolean requi
      * directions.
      */
     static boolean requireFinishReason(LlmConfiguration.Task task, StreamingConfig config, StreamingSettings settings) {
+        return requireFinishReason(task != null ? task.getType() : null, task != null ? task.getParameters() : null, config, settings);
+    }
+
+    /**
+     * As
+     * {@link #requireFinishReason(LlmConfiguration.Task, StreamingConfig, StreamingSettings)}
+     * for the provider {@code type} and {@code parameters} the stream really uses.
+     */
+    static boolean requireFinishReason(String type, Map<String, String> parameters, StreamingConfig config, StreamingSettings settings) {
         if (config != null && config.getRequireFinishReason() != null) {
             return config.getRequireFinishReason();
         }
         if (settings.requireFinishReason() != null) {
             return settings.requireFinishReason();
         }
-        return providerAlwaysReportsFinishReason(task);
+        return providerAlwaysReportsFinishReason(type, parameters);
     }
 
     static boolean providerAlwaysReportsFinishReason(LlmConfiguration.Task task) {
-        if (task == null || task.getType() == null) {
+        return providerAlwaysReportsFinishReason(task != null ? task.getType() : null, task != null ? task.getParameters() : null);
+    }
+
+    /**
+     * Strict for {@link #STRICT_FINISH_REASON_TYPES} without a custom
+     * {@code baseUrl}; a missing type is strict, as an unconfigured task always
+     * was.
+     */
+    static boolean providerAlwaysReportsFinishReason(String type, Map<String, String> parameters) {
+        if (type == null) {
             return true;
         }
-        Map<String, String> parameters = task.getParameters();
         String baseUrl = parameters != null ? parameters.get("baseUrl") : null;
         if (baseUrl != null && !baseUrl.isBlank()) {
             return false;
         }
-        return STRICT_FINISH_REASON_TYPES.contains(task.getType().trim().toLowerCase(Locale.ROOT));
+        return STRICT_FINISH_REASON_TYPES.contains(type.trim().toLowerCase(Locale.ROOT));
     }
 
     static String endpointOf(LlmConfiguration.Task task) {
         if (task == null) {
             return null;
         }
-        Map<String, String> parameters = task.getParameters();
+        return endpointOf(task.getType(), task.getParameters());
+    }
+
+    /**
+     * The endpoint label of a stream of provider {@code type} with
+     * {@code parameters}.
+     */
+    static String endpointOf(String type, Map<String, String> parameters) {
         String baseUrl = parameters != null ? parameters.get("baseUrl") : null;
         String model = parameters != null ? parameters.getOrDefault("modelName", parameters.get("model")) : null;
         String host = baseUrl != null && !baseUrl.isBlank() ? hostOf(baseUrl) : null;
-        return task.getType() + (host != null ? "@" + host : "") + (model != null ? "/" + model : "");
+        return type + (host != null ? "@" + host : "") + (model != null ? "/" + model : "");
     }
 
     /**

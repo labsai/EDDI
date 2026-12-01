@@ -10,7 +10,6 @@ import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.TaskId;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -491,6 +490,9 @@ class RestAgentEngineStreamingTest {
 
         private SseEventSink eventSink;
 
+        /** The handle the service reports for the turn a stream follows. */
+        private static final Object TURN = new Object();
+
         /** Starts a stream and returns the handler the endpoint wired up. */
         private IConversationService.StreamingResponseHandler start(String conversationId) throws Exception {
             eventSink = mock(SseEventSink.class);
@@ -509,6 +511,8 @@ class RestAgentEngineStreamingTest {
 
             var captor = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
             verify(conversationService).sayStreaming(eq(conversationId), any(), any(), any(), any(), captor.capture());
+            // As ConversationService does before the turn runs.
+            captor.getValue().onTurnBound(TURN);
             return captor.getValue();
         }
 
@@ -531,8 +535,8 @@ class RestAgentEngineStreamingTest {
             handler.onToken("tok-6");
             handler.onTaskComplete(new TaskId("ai.labs.llm"), "langchain", 5L, Map.of());
 
-            verify(conversationService, times(1)).cancelConversation("conv-1",
-                    ControlSignal.CANCEL_GRACEFUL, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+            verify(conversationService, times(1)).cancelLocalTurn("conv-1",
+                    TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
             // …and nothing is written to a sink the client is no longer reading.
             verify(eventSink, never()).send(any(OutboundSseEvent.class));
         }
@@ -550,8 +554,8 @@ class RestAgentEngineStreamingTest {
 
             handler.onToken("tok-5");
 
-            verify(conversationService, times(1)).cancelConversation("conv-4",
-                    ControlSignal.CANCEL_GRACEFUL, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+            verify(conversationService, times(1)).cancelLocalTurn("conv-4",
+                    TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
         }
 
         @Test
@@ -565,7 +569,7 @@ class RestAgentEngineStreamingTest {
 
             handler.onToken("tok-5");
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         @Test
@@ -576,7 +580,7 @@ class RestAgentEngineStreamingTest {
             handler.onToken("hi");
             handler.onComplete(readySnapshot());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         @Test
@@ -589,7 +593,7 @@ class RestAgentEngineStreamingTest {
             when(eventSink.isClosed()).thenReturn(true);
             handler.onComplete(readySnapshot());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         /**
@@ -613,7 +617,7 @@ class RestAgentEngineStreamingTest {
             handler.onToken("tok-6");
             handler.onTaskComplete(new TaskId("ai.labs.llm"), "langchain", 5L, Map.of());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         /**
