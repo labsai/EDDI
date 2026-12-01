@@ -1775,8 +1775,8 @@ your tool schemas do not cover it, not as a routine first step:
   sends stream_retracted {reason, taskId} so the chat clears the text before
   the replacement arrives — the user has seen it, so retract is for quality,
   tone and format checks only, never safety, compliance or PII (the deploy
-  warns on classifier, pii-redaction, prompt-injection; retract on an input
-  guardrail is refused). A client that cannot take text back (the OpenAI /v1
+  refuses retract on classifier, pii-redaction, prompt-injection and on an
+  input guardrail). A client that cannot take text back (the OpenAI /v1
   API, A2A) gets the answer buffered; eddi.llm.stream.retracted{reason,cause}
   counts retractions. Parameters are plain
   strings, never templates: pii-redaction takes patterns, a comma list of

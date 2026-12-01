@@ -69,6 +69,9 @@ final class StreamTextFieldExtractor {
     private Slot slot = Slot.KEY_EXPECTED;
     private final StringBuilder key = new StringBuilder();
     private boolean keyEscape;
+    /** -1 outside a unicode escape in a key, else how many hex digits were read. */
+    private int keyUnicodeDigits = -1;
+    private int keyUnicodeValue;
     private boolean keyTooLong;
     private boolean currentKeyMatches;
 
@@ -168,10 +171,8 @@ final class StreamTextFieldExtractor {
             }
         }
         // A returned piece never ends on half a surrogate pair: emitChar holds a
-        // high surrogate back until its partner arrives.
-        if (state == State.TARGET || (state == State.DONE && found)) {
-            emitted |= !out.isEmpty();
-        }
+        // high surrogate back until its partner arrives. Only emitChar sets
+        // emitted: prose returned in pass mode is not field text.
         return out.toString();
     }
 
@@ -270,6 +271,7 @@ final class StreamTextFieldExtractor {
                     rootHasKey = true;
                     key.setLength(0);
                     keyEscape = false;
+                    keyUnicodeDigits = -1;
                     keyTooLong = false;
                 } else if (c == '}') {
                     rootClosed(out);
@@ -294,10 +296,41 @@ final class StreamTextFieldExtractor {
         }
     }
 
+    /**
+     * One character of a key. Escapes are decoded as in a value — unicode escapes
+     * included, also when split across chunks — so the key is compared with the
+     * field by its decoded name, as the parser reads it.
+     */
     private void readKey(char c) {
+        if (keyUnicodeDigits >= 0) {
+            int digit = Character.digit(c, 16);
+            if (digit < 0) {
+                // not a unicode escape after all: keep what follows, leniently
+                keyUnicodeDigits = -1;
+                readKey(c);
+                return;
+            }
+            keyUnicodeValue = keyUnicodeValue * 16 + digit;
+            if (++keyUnicodeDigits == 4) {
+                keyUnicodeDigits = -1;
+                appendKey((char) keyUnicodeValue);
+            }
+            return;
+        }
         if (keyEscape) {
             keyEscape = false;
-            appendKey(c == 'n' ? '\n' : c == 't' ? '\t' : c);
+            switch (c) {
+                case 'b' -> appendKey('\b');
+                case 'f' -> appendKey('\f');
+                case 'n' -> appendKey('\n');
+                case 'r' -> appendKey('\r');
+                case 't' -> appendKey('\t');
+                case 'u' -> {
+                    keyUnicodeDigits = 0;
+                    keyUnicodeValue = 0;
+                }
+                default -> appendKey(c); // \" \\ \/ and, leniently, anything else
+            }
             return;
         }
         if (c == '\\') {
@@ -451,6 +484,7 @@ final class StreamTextFieldExtractor {
             pendingHigh = c;
         } else if (!Character.isLowSurrogate(c) || paired) {
             out.append(c);
+            emitted = true;
         }
     }
 }

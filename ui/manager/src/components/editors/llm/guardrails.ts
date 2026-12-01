@@ -196,7 +196,7 @@ export function withStreaming(g: GuardrailConfig, value: GuardrailStreaming): Gu
   return value === "retract" ? { ...rest, streaming: value } : rest;
 }
 
-/** Guardrail types that exist to keep text from the user: `retract` is warned about. */
+/** Guardrail types that exist to keep text from the user: the deploy refuses `retract` on them, so the editor does not offer it. */
 export const SAFETY_GUARDRAIL_TYPES: readonly string[] = ["classifier", "pii-redaction", "prompt-injection"];
 
 export function newGuardrail(type: string): GuardrailConfig {

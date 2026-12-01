@@ -270,4 +270,33 @@ class StreamTextFieldExtractorTest {
             assertEquals("hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("{\"x\":1}\n \n{\"answer\":\"hi\"}")));
         }
     }
+
+    @Nested
+    @DisplayName("CodeRabbit review")
+    class CodeRabbitReview {
+
+        @Test
+        @DisplayName("a key is compared by its decoded name: unicode escapes in keys, also split across chunks")
+        void escapedKey() throws Exception {
+            String reply = "{\"\\u0061nswer\": \"decoded\", \"u0061nswer\": \"literal\"}";
+            assertEquals("decoded", parsedAnswer(reply));
+            for (int i = 0; i <= reply.length(); i++) {
+                assertEquals("decoded", extract(List.of(reply.substring(0, i), reply.substring(i))), "split at " + i);
+            }
+            assertEquals("literal", feedAll(new StreamTextFieldExtractor("u0061nswer", false), List.of(reply)));
+            assertEquals("tab", feedAll(new StreamTextFieldExtractor("a\tb", false), List.of("{\"a\\tb\": \"tab\"}")));
+        }
+
+        @Test
+        @DisplayName("prose returned in pass mode is not field text: a non-string field after it emitted nothing")
+        void proseIsNotFieldText() {
+            var extractor = new StreamTextFieldExtractor("answer", true);
+            assertEquals("Thinking. ", extractor.feed("Thinking. {\"answer\":null}"));
+            assertTrue(extractor.found());
+            assertFalse(extractor.emittedFieldText());
+            var streamed = new StreamTextFieldExtractor("answer", true);
+            assertEquals("Thinking. hi", streamed.feed("Thinking. {\"answer\":\"hi\"}"));
+            assertTrue(streamed.emittedFieldText());
+        }
+    }
 }

@@ -648,6 +648,21 @@ describe("send — reconnecting after a dropped stream", () => {
     expect(d.getSnapshot().isProcessing).toBe(false);
   });
 
+  it("follows a turn whose streamed text was all retracted before the connection dropped: the message was consumed", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(async function* () {
+        yield ev("token", "draft");
+        yield ev("stream_retracted", { reason: "retry", taskId: "llm", chars: 5 });
+        throw new TypeError("network");
+      }),
+    });
+    const c = await opened(transport, { reconnectDelaysMs: [0, 0] });
+    transport.read.mockReset().mockResolvedValueOnce(previousStep()).mockResolvedValue(ownStep("The real answer"));
+    expect(await c.send("question")).toEqual({ outcome: "sent", recovered: true });
+    // Not withdrawn and handed back to the composer: tokens arrived, so the turn ran.
+    expect(texts(c)).toEqual(["question", "The real answer"]);
+  });
+
   it("does not reconnect without the option, or before any of the reply arrived", async () => {
     const transport = dropping();
     const c = await opened(transport);

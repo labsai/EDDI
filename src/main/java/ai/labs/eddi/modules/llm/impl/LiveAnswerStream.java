@@ -147,7 +147,7 @@ final class LiveAnswerStream {
      * showed text. Empty when nothing is to be shown. Records it as shown.
      */
     synchronized String filter(String raw) {
-        String text = extractor != null ? extractor.feed(raw) : raw == null ? "" : raw;
+        String text = normalizeLineBreaks(extractor != null ? extractor.feed(raw) : raw == null ? "" : raw);
         if (text.isEmpty()) {
             return "";
         }
@@ -186,6 +186,7 @@ final class LiveAnswerStream {
         if (text == null || text.isEmpty()) {
             return;
         }
+        text = normalizeLineBreaks(text);
         synchronized (this) {
             roundText.append(text);
             if (shown && !roundShown) {
@@ -236,7 +237,7 @@ final class LiveAnswerStream {
             // round without a JSON format answering in plain text, onInvalidJson "wrap")
             // already shows this value: send only what it lacks, never the text twice.
             String round = roundText.toString().strip();
-            String wanted = value.strip();
+            String wanted = normalizeLineBreaks(value).strip();
             if (!round.isEmpty() && (round.startsWith(wanted) || wanted.startsWith(round))) {
                 if (wanted.length() <= round.length()) {
                     return;
@@ -315,6 +316,17 @@ final class LiveAnswerStream {
             outcome = fieldShownLive ? OUTCOME_STREAMED : fieldShown || fieldShownOnce ? OUTCOME_SINGLE_CHUNK : OUTCOME_NOT_FOUND;
         }
         meterRegistry.counter(METER_TEXT_FIELD, "outcome", outcome).increment();
+    }
+
+    /**
+     * The text as the client receives it: the SSE transport turns {@code \r\n} and
+     * a bare {@code \r} into {@code \n} (a data line cannot carry either), so the
+     * stream sends and counts that form — otherwise {@code chars} of a
+     * {@code stream_retracted} would exceed what the client got and take part of an
+     * earlier task's text with it.
+     */
+    static String normalizeLineBreaks(String text) {
+        return text.indexOf('\r') < 0 ? text : text.replace("\r\n", "\n").replace('\r', '\n');
     }
 
     private void send(String text) {

@@ -32,9 +32,10 @@ and wanted the answer to appear as it is written.
   `retract` lets the answer stream and, if that guardrail then changes or blocks
   it, sends `stream_retracted` (reason `guardrail`) before the replacement. The
   task buffers only while some changing output guardrail is not `retract`
-  (`GuardrailService.requiresBuffering`). `retract` on an input guardrail or an
-  unknown value fails the deploy; `retract` on `classifier`, `pii-redaction` or
-  `prompt-injection` logs a deploy warning.
+  (`GuardrailService.requiresBuffering`). `retract` on an input guardrail, an
+  unknown value, or `retract` on `classifier`, `pii-redaction` or
+  `prompt-injection` fails the deploy (the last after review: a retraction
+  cannot recall text the user already read).
 - **Sink capability.** `ConversationEventSink` / `StreamingResponseHandler` gained
   `canRetractStreamedText()` (default `false`) and `onStreamRetracted`. Only the
   EDDI SSE endpoints (`RestAgentEngineStreaming`) can retract; the OpenAI `/v1`

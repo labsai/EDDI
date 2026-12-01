@@ -158,6 +158,18 @@ class LiveAnswerStreamTest {
     }
 
     @Test
+    @DisplayName("line breaks are sent and counted as the client receives them: \\r\\n and \\r become \\n")
+    void lineBreaksCountedAsReceived() {
+        var stream = new LiveAnswerStream(sink, "t", null, true, meters);
+        assertEquals("a\nb\n", stream.filter("a\r\nb\r"));
+        stream.emitWhole("c\r\nd");
+        verify(sink).onToken("c\nd");
+        assertEquals(7, stream.shownChars());
+        assertTrue(stream.retract(LiveAnswerStream.RETRACT_RETRY, "invalid_json"));
+        verify(sink).onStreamRetracted("retry", "t", 7);
+    }
+
+    @Test
     @DisplayName("a sink that cannot retract keeps what it was shown: retract changes nothing, so no replacement is appended")
     void nonRetractingKeepsShown() {
         when(sink.canRetractStreamedText()).thenReturn(false);

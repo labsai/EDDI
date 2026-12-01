@@ -389,7 +389,9 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
                 data-testid="guardrail-streaming"
               >
                 <option value="buffer">{t("llmEditor.grStreamingBuffer", "Buffer (default)")}</option>
-                <option value="retract">{t("llmEditor.grStreamingRetract", "Stream, then retract if changed")}</option>
+                <option value="retract" disabled={SAFETY_GUARDRAIL_TYPES.includes(value.type)}>
+                  {t("llmEditor.grStreamingRetract", "Stream, then retract if changed")}
+                </option>
               </select>
               {value.streaming === "retract" && SAFETY_GUARDRAIL_TYPES.includes(value.type) && (
                 <Warning testId="guardrail-retract-safety">

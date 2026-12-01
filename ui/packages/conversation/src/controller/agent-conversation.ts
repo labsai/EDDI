@@ -216,11 +216,22 @@ export interface TurnAttachment {
 }
 
 /**
- * Per-turn mutable bookkeeping for the SSE loop. `tokenCount` is what
- * distinguishes a genuinely empty answer from a turn the server dropped.
+ * Per-turn mutable bookkeeping for the SSE loop. `tokensReceived` is what
+ * distinguishes a turn the server accepted from one it dropped; `tokenCount`
+ * is whether text of the reply is still on screen.
  */
 interface TurnContext {
+  /**
+   * Tokens that reached the reply and are still shown: reset when a
+   * `stream_retracted` empties the bubble, so `done` rebuilds the reply.
+   */
   tokenCount: number;
+  /**
+   * Tokens received this turn, never reset: proof the server accepted and ran
+   * the turn, even when a `stream_retracted` took all of its text back. Used
+   * to decide connection recovery and whether the user's message was consumed.
+   */
+  tokensReceived: number;
   /**
    * The conversation state as it was when this turn was sent. Required to tell
    * a turn that PAUSED (accepted, then gated) from one the server DROPPED
@@ -264,6 +275,7 @@ interface TurnContext {
 function newTurn(stateBeforeSend: ConversationState | null, userMessageId: string | null = null): TurnContext {
   return {
     tokenCount: 0,
+    tokensReceived: 0,
     stateBeforeSend,
     userMessageId,
     announcedPause: false,
@@ -666,7 +678,7 @@ export class AgentConversation {
     const lastOutput = outputs?.length ? outputs[outputs.length - 1] : undefined;
     const outputText = this.textsOf(lastOutput).join("\n\n");
     const outputImages = extractOutputImages(lastOutput?.output);
-    const skipped = isSkippedTurn(snapshot, turn.tokenCount, turn.stateBeforeSend);
+    const skipped = isSkippedTurn(snapshot, turn.tokensReceived, turn.stateBeforeSend);
     // Why the turn failed on the server, shown with whatever it said (a host's
     // copy; the Chat UI has none). Never for a skipped turn: its payload is the
     // previous step's.
@@ -743,6 +755,7 @@ export class AgentConversation {
     switch (event.type) {
       case "token":
         turn.tokenCount += 1;
+        turn.tokensReceived += 1;
         dispatch({ type: "SET_THINKING", value: false });
         // Text is flowing, so whichever model won the cascade is answering.
         dispatch({ type: "SET_ESCALATING", value: false });
@@ -856,7 +869,7 @@ export class AgentConversation {
       case "error": {
         // Payload is {"message":"…","code":"…"}, not a bare string.
         const { message, code } = parseErrorEvent(event.data);
-        const unconsumed = turn.tokenCount === 0 && code !== null && UNCONSUMED_STREAM_ERROR_CODES.has(code);
+        const unconsumed = turn.tokensReceived === 0 && code !== null && UNCONSUMED_STREAM_ERROR_CODES.has(code);
         if (this.options.presentFailure) {
           // The host shows it, once the stream has ended (it may want a read).
           turn.failure = {
@@ -1226,7 +1239,7 @@ export class AgentConversation {
     // still be running, so it is a dropped stream like any other — followed,
     // and reported if it never settles — rather than the part on screen
     // passing for the whole answer.
-    if (!streamDone && !stopped() && turn.tokenCount > 0 && !turn.failure && this.options.reconnectDelaysMs?.length) {
+    if (!streamDone && !stopped() && turn.tokensReceived > 0 && !turn.failure && this.options.reconnectDelaysMs?.length) {
       throw new StreamEndedError();
     }
     if (!streamDone) dispatch({ type: "FINISH_STREAMING" });
@@ -1367,7 +1380,7 @@ export class AgentConversation {
     // The connection dropped after the turn was accepted and part of the reply
     // arrived: the turn may well still be running on the server. Follow it
     // before calling it lost.
-    if (status === null && turn.tokenCount > 0 && conversationId && this.options.reconnectDelaysMs?.length) {
+    if (status === null && turn.tokensReceived > 0 && conversationId && this.options.reconnectDelaysMs?.length) {
       const followed = await this.followDroppedTurn(conversationId, sendGen, turn, stopped);
       if (followed === "applied") return { outcome: "sent", recovered: true };
       if (followed === "taken" || !this.isCurrent(sendGen) || stopped()) return { outcome: "sent" };
@@ -1450,7 +1463,7 @@ export class AgentConversation {
 
     console.error("Failed to send message:", err);
     // From here the failure is a dropped connection or a server error.
-    if (turn.tokenCount === 0) {
+    if (turn.tokensReceived === 0) {
       // Nothing of the answer arrived: take the bubble back and put the text in
       // the composer again (withdraw also drops the empty placeholder).
       this.withdraw(turnId);

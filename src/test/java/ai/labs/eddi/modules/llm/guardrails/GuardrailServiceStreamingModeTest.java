@@ -56,12 +56,14 @@ class GuardrailServiceStreamingModeTest {
     }
 
     @Test
-    @DisplayName("retract on a safety guardrail (PII) is warned about at deploy")
-    void safetyWarning() {
+    @DisplayName("retract on a safety guardrail (PII) is refused at deploy; on a quality check it is allowed")
+    void safetyRefused() {
         var pii = guardrail(PiiRedactionGuardrail.TYPE, "redact", "retract");
         pii.setParameters(Map.of());
-        assertTrue(service.warnings("outputGuardrails", List.of(pii)).stream().anyMatch(w -> w.contains("streaming 'retract'")));
-        assertTrue(service.warnings("outputGuardrails", List.of(guardrail(RegexFilterGuardrail.TYPE, "redact", "retract"))).stream()
-                .noneMatch(w -> w.contains("streaming 'retract'")));
+        assertTrue(service.validate("outputGuardrails", List.of(pii)).stream().anyMatch(p -> p.contains("streaming 'retract' is not allowed")));
+        var piiBuffered = guardrail(PiiRedactionGuardrail.TYPE, "redact", "buffer");
+        piiBuffered.setParameters(Map.of());
+        assertTrue(service.validate("outputGuardrails", List.of(piiBuffered)).isEmpty());
+        assertTrue(service.validate("outputGuardrails", List.of(guardrail(RegexFilterGuardrail.TYPE, "redact", "retract"))).isEmpty());
     }
 }

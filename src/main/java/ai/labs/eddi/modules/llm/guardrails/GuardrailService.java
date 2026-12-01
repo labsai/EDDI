@@ -94,7 +94,7 @@ public class GuardrailService {
 
     /**
      * Guardrail types that exist to keep text from the user: {@code streaming:
-     * retract} on one of them is warned about at deploy time.
+     * retract} on one of them fails the deploy.
      */
     private static final Set<String> SAFETY_TYPES = Set.of(TYPE_CLASSIFIER, "pii-redaction", "prompt-injection");
 
@@ -213,6 +213,13 @@ public class GuardrailService {
         if (LIST_INPUT.equals(listName)) {
             return "streaming 'retract' applies to output guardrails only — there is no streamed answer to take back on input";
         }
+        if (SAFETY_TYPES.contains(config.getType())) {
+            // A retraction cannot recall what the user already read: on a guardrail that
+            // exists to keep text from the user, retract would turn prevention into a
+            // correction after the fact. Refused, not merely warned about.
+            return "streaming 'retract' is not allowed on a " + config.getType()
+                    + " guardrail: it would show the user the text it exists to stop before taking it back — use 'buffer'";
+        }
         return null;
     }
 
@@ -235,11 +242,6 @@ public class GuardrailService {
             }
             if (config.deliversBest() && TYPE_CLASSIFIER.equals(config.getType())) {
                 warnings.add(listName + "[" + i + "]: onExhausted 'deliver-best' on a classifier delivers an answer the safety classifier flagged");
-            }
-            if (config.retractsWhenStreamed() && SAFETY_TYPES.contains(config.getType())) {
-                warnings.add(listName + "[" + i + "]: streaming 'retract' on a " + config.getType()
-                        + " guardrail shows the user the text it exists to stop before taking it back — use 'buffer' for safety, compliance "
-                        + "and PII checks");
             }
             for (String warning : guardrail.warnings(config.getParameters())) {
                 warnings.add(listName + "[" + i + "]: " + warning);
