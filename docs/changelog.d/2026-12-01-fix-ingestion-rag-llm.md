@@ -1,9 +1,9 @@
-## fix(rag,attachments,llm): knowledge-base updates keep their sources, and eleven more review findings (2026-12-01)
+## fix(rag,attachments,llm): knowledge-base updates keep their sources, and fifteen more review findings (2026-12-01)
 
 **Repo:** EDDI · **Branch:** `fix/ingestion-rag-llm`
 
 Group D of the 2026-11-30 code and security review: knowledge bases and ingestion, attachments
-and the model task. One High and twelve Medium findings; each fix has a test that fails without it.
+and the model task. One High and fifteen Medium findings; each fix has a test that fails without it.
 
 ### Knowledge bases and ingestion
 
@@ -35,6 +35,16 @@ and the model task. One High and twelve Medium findings; each fix has a test tha
   removes comments before splitting, decodes CSS escapes, and drops `!important` in any case and
   with whitespace or a comment after the `!`. `display:none !IMPORTANT`, `display:/**/none`,
   `display:n\6fne` and the same forms of every other hiding property were let through to the model.
+  A later declaration a browser drops (`display:none;display:bogus`) no longer replaces an earlier
+  hiding one (`HiddenContentFilter.plausible`, for `display`, `visibility` and `opacity`), and a
+  brace, quote or comment opener inside a CSS string (`.x{content:"{"} .a{display:none}`) no longer
+  swallows the style rules after it (`HiddenStylesheetRules.skipBlock`, `readRule`).
+- **List indentation is bounded and charged.** `HtmlToMarkdownConverter.appendList` wrote four
+  spaces per nesting level in front of every item, up to about 198 levels, and charged them to no
+  budget: an empty `<li>` cost about 800 output characters, so a few megabytes of nested lists in a
+  mail (converted with no character cap), a crawled page or a scraped one built several hundred
+  megabytes. The indent is now capped at the eight levels other prefixes use, an item that renders
+  nothing is dropped (its number is kept), and the indent and marker count against the walk budget.
 
 ### Attachments
 
@@ -88,7 +98,13 @@ and the model task. One High and twelve Medium findings; each fix has a test tha
   failMode or audit record. `ArgumentFields` now follows the pointer into the decoded object, and a
   rewrite is encoded back into the string; arguments nothing rewrote are still sent byte for byte.
 
-Docs: `rag.md`, `attachments-guide.md`, `user-memory.md`, `hitl.md`, `langchain.md`,
+- **A team's own prompt snippet stays injected when it is made `internal`.** A team-space agent
+  is a caller without a personal identity, and `internal` is granted to signed-in callers only, so
+  `PromptSnippetService` dropped the team's own snippet from every prompt once its visibility was
+  widened from `space` to `internal`, with no error. A snippet filed in the agent's own space is now
+  used whatever its visibility, except a teammate's `private` one.
+
+Docs: `rag.md`, `attachments-guide.md`, `user-memory.md`, `hitl.md`, `langchain.md`, `prompt-snippets-guide.md`,
 `tool-call-guardrails.md`.
 
 ```decision-log
