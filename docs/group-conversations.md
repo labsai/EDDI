@@ -1166,6 +1166,12 @@ entry with no `passed` field also counts as not passed, where the default reads 
 readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
 transcript entry renders the verdict as applied, with a line for every task the policy failed.
 
+**Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
+told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+`"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
+approves none of them. Such a reply is still a readable verdict, so the `PASS` default never auto-verifies those
+tasks: they stay `COMPLETED`, unchecked, like a task the verdict did not name (under `FAIL` they are failed).
+
 ```json
 { "style": "TASK_FORCE", "taskListConfig": { "onUnparseableVerdict": "FAIL" } }
 ```

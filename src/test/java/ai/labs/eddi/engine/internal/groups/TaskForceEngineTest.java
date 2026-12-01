@@ -410,6 +410,42 @@ class TaskForceEngineTest {
     }
 
     @Test
+    void sharedLabelRejected_passMode_failsEveryTaskShownSo_neverAutoVerifies() throws Exception {
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("subject", "Review logs", "passed", false, "feedback", "logs not checked")));
+
+        // Default policy: an unreadable verdict would auto-verify. This one is readable
+        // and rejects the label both tasks show as.
+        engine.parseAndApplyVerification(gc, List.of(first, second), "[{\"subject\":\"Review logs\",\"passed\":false}]", null,
+                AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(first.id()).status(),
+                "a rejection of a shared label is not turned into an approval");
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(second.id()).status());
+    }
+
+    @Test
+    void sharedLabelPassed_passMode_approvesNeither() throws Exception {
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("subject", "Review logs", "passed", true)));
+
+        engine.parseAndApplyVerification(gc, List.of(first, second), "[{\"subject\":\"Review logs\",\"passed\":true}]", null,
+                AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(first.id()).status(),
+                "a pass on a shared label settles neither task, and the PASS fallback does not approve them");
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(second.id()).status());
+    }
+
+    @Test
     void verdictTarget_exactFirst_thenTheOneShownMatch_neverAnAmbiguousOne() {
         var gc = taskGc();
         var a = completedTask(gc, "Review\nlogs");

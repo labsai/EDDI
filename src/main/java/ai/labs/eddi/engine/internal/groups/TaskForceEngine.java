@@ -1383,6 +1383,10 @@ public class TaskForceEngine {
             }
 
             boolean anyVerified = false;
+            // A verdict entry whose label two tasks share settles nothing by itself,
+            // but it is still a verdict: it must not send the pass down the PASS
+            // auto-verify fallback, which would approve a task the verifier rejected.
+            boolean anyAmbiguous = false;
             for (Object item : items) {
                 if (item instanceof Map<?, ?> map) {
                     // Test the value, not the key: a JSON "subject": null satisfies
@@ -1400,6 +1404,22 @@ public class TaskForceEngine {
 
                     if (subject != null) {
                         TaskItem target = verdictTarget(completedTasks, subject);
+                        if (target == null) {
+                            List<TaskItem> sharing = tasksShownAs(completedTasks, subject);
+                            if (sharing.size() > 1) {
+                                anyAmbiguous = true;
+                                if (!passed) {
+                                    // The verifier rejected what this label shows; it
+                                    // cannot have meant only one of the tasks shown so,
+                                    // so every one of them goes back for rework rather
+                                    // than one of them passing unchecked.
+                                    anyVerified |= failAmbiguous(gc, sharing, feedback, listener);
+                                }
+                                // A pass on a shared label approves none of them: they
+                                // stay unverified, as tasks the verdict did not name do.
+                            }
+                            continue;
+                        }
                         for (TaskItem task : completedTasks) {
                             if (task != target) {
                                 continue;
@@ -1425,7 +1445,7 @@ public class TaskForceEngine {
                     }
                 }
             }
-            return anyVerified;
+            return anyVerified || anyAmbiguous;
         } catch (Exception e) {
             LOGGER.debugf("Verification JSON parse failed: %s", e.getMessage());
             return false;
@@ -1492,8 +1512,10 @@ public class TaskForceEngine {
      * {@code Review logs} both show as "Review logs") the verdict names neither,
      * exact match included: the verifier saw two identical labels and cannot have
      * meant one of them by that text, so picking the exact match would land a
-     * verdict on whichever task happened to be written that way. Both stay
-     * unsettled, and {@code onUnparseableVerdict} decides them.
+     * verdict on whichever task happened to be written that way. A rejection of
+     * that label fails all of them and a pass approves none
+     * ({@link #tasksShownAs}); either way the reply counts as a readable verdict,
+     * so the {@code PASS} auto-verify fallback never approves them.
      */
     static TaskItem verdictTarget(List<TaskItem> tasks, String subject) {
         String shown = TaskBidEngine.subjectLine(subject);
@@ -1513,6 +1535,48 @@ public class TaskForceEngine {
             return null;
         }
         return exact != null ? exact : match;
+    }
+
+    /**
+     * Every task whose subject shows as the same VERIFY-prompt line as
+     * {@code subject} ({@link TaskBidEngine#subjectLine}, any case).
+     */
+    static List<TaskItem> tasksShownAs(List<TaskItem> tasks, String subject) {
+        String shown = TaskBidEngine.subjectLine(subject);
+        List<TaskItem> sharing = new ArrayList<>();
+        for (TaskItem task : tasks) {
+            if (TaskBidEngine.subjectLine(task.subject()).equalsIgnoreCase(shown)) {
+                sharing.add(task);
+            }
+        }
+        return sharing;
+    }
+
+    /** The verification note of a task failed by a rejection of a shared label. */
+    static final String NOTE_AMBIGUOUS_REJECTION = "Not verified: the verifier rejected a label this task shares with another";
+
+    /**
+     * Fails every still-completed task of {@code sharing}: an explicit rejection of
+     * a label several tasks show as.
+     *
+     * @return whether any task was failed
+     */
+    private boolean failAmbiguous(GroupConversation gc, List<TaskItem> sharing, String feedback,
+                                  GroupDiscussionEventListener listener) {
+        String note = feedback == null || feedback.isBlank() ? NOTE_AMBIGUOUS_REJECTION : NOTE_AMBIGUOUS_REJECTION + ": " + feedback;
+        boolean failed = false;
+        for (TaskItem task : sharing) {
+            TaskItem live = gc.getTaskList().findById(task.id());
+            if (live == null || live.status() != TaskStatus.COMPLETED) {
+                continue;
+            }
+            gc.getTaskList().verifyTask(live.id(), false, note);
+            if (listener != null) {
+                listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(live.id(), live.subject(), false, note));
+            }
+            failed = true;
+        }
+        return failed;
     }
 
     private static String stringOrNull(Object value) {
