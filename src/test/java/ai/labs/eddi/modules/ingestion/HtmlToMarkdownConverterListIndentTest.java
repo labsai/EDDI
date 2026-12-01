@@ -62,7 +62,9 @@ class HtmlToMarkdownConverterListIndentTest {
     @Test
     @DisplayName("dropped empty items spend no budget: the content after them is still reached under a small cap")
     void emptyItemsDoNotSpendTheBudget() {
-        String html = "<html><body><ul>" + "<li></li>".repeat(5_000) + "</ul><p>The answer is here.</p></body></html>";
+        // 20,000 empty items: their prefixes alone are far past what a cap of 1,000
+        // allows.
+        String html = "<html><body><ul>" + "<li></li>".repeat(20_000) + "</ul><p>The answer is here.</p></body></html>";
 
         String out = converter.convert(html, null, 1_000);
 
