@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -31,6 +32,7 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.RuntimeUtilities;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -80,8 +82,16 @@ public class RestAgentStore implements IRestAgentStore {
     private final AgentCascadeService agentCascadeService;
     private final IAgentFactory agentFactory;
     private final String defaultTenantId;
+    private final VaultGrantService vaultGrantService;
 
     private static final Logger log = Logger.getLogger(RestAgentStore.class);
+
+    /**
+     * Refuses an agent-originated write that changes {@code hitlConfig.oversight}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
+    @Inject
+    AgentCallOversightGuard oversightGuard;
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -91,7 +101,8 @@ public class RestAgentStore implements IRestAgentStore {
             AgentSigningService agentSigningService,
             IAgentFactory agentFactory,
             @ConfigProperty(name = "eddi.tenant.default-id", defaultValue = "default") String defaultTenantId,
-            AgentCascadeService agentCascadeService) {
+            AgentCascadeService agentCascadeService, VaultGrantService vaultGrantService) {
+        this.vaultGrantService = vaultGrantService;
         this.agentCascadeService = agentCascadeService;
         this.agentFactory = agentFactory;
         this.resourceAccessGuard = resourceAccessGuard;
@@ -176,6 +187,16 @@ public class RestAgentStore implements IRestAgentStore {
         // able to use as an oracle for arbitrary workflow ids — and the signing-key
         // check asks the vault about this agent's key.
         restVersionInfo.requireEditAccess(id);
+        // An agent's own call (marked X-EDDI-Agent-Call) may not change any agent's
+        // oversight policy — sampled audit and earned autonomy are a human's to set.
+        // version 0 means "current". Resolved once, here, and used for the oversight
+        // check, the engine-owned fields and the write: resolving it again later let a
+        // version saved in between be checked against one version and overwritten as
+        // another.
+        Integer resolvedVersion = restVersionInfo.validateParameters(id, version);
+        if (oversightGuard != null) {
+            oversightGuard.requireNoOversightChange(id, agentConfiguration, () -> agentStore.read(id, resolvedVersion));
+        }
         // Engine-owned fields: keep what is stored, never what the body says, for
         // every caller — a person's PUT, an import merge, a sync, the cascade and
         // autonomy all arrive here.
@@ -188,12 +209,12 @@ public class RestAgentStore implements IRestAgentStore {
         // delete sizes its vault sweep from. It changes only through the admin-only
         // signing-key endpoints; an import or sync keeps this instance's identity
         // too, since its private keys are in this instance's vault.
-        AgentConfiguration stored = storedCurrentVersion(id);
+        AgentConfiguration stored = storedVersion(id, resolvedVersion);
         agentConfiguration.setDynamicOrigin(stored != null ? stored.getDynamicOrigin() : null);
         agentConfiguration.setIdentity(stored != null ? stored.getIdentity() : null);
         validateSecurityFlags(id, agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
-        Response response = updateWithCompatibility(id, version, agentConfiguration, Boolean.TRUE.equals(compatible));
+        Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
         return response;
     }
@@ -316,6 +337,21 @@ public class RestAgentStore implements IRestAgentStore {
                 return null;
             }
             return agentStore.read(id, current.getVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw sneakyThrow(e);
+        }
+    }
+
+    /**
+     * As {@link #storedCurrentVersion}, for a version already resolved — so an
+     * update takes its engine-owned fields from the same version it checks and
+     * replaces.
+     */
+    private AgentConfiguration storedVersion(String id, Integer version) {
+        try {
+            return agentStore.read(id, version);
         } catch (IResourceStore.ResourceNotFoundException e) {
             return null;
         } catch (IResourceStore.ResourceStoreException e) {
@@ -556,6 +592,19 @@ public class RestAgentStore implements IRestAgentStore {
             // failed leaves a vault entry that no keys[] entry names. See
             // AgentSigningService.versionsToSweep.
             agentSigningService.deleteKeyPair(defaultTenantId, id, signingKeyVersions);
+        }
+
+        // Permanent deletes ONLY, by the rule above: a soft delete can be undone, and
+        // the restored Agent must still be granted what it was granted. A permanent one
+        // cannot, and its id left on a secret's allowedAgents is a grant to nobody that
+        // reads as a grant to someone — every replaced Platform Operator used to leave
+        // one behind. Never widens a grant; see VaultGrantService.revokeDeletedAgent.
+        if (Boolean.TRUE.equals(permanent) && vaultGrantService != null) {
+            try {
+                vaultGrantService.revokeDeletedAgent(id, resourceAccessGuard.currentPrincipal());
+            } catch (Exception e) {
+                log.warnf("Failed to remove permanently deleted Agent %s from vault grants: %s", sanitize(id), sanitize(e.getMessage()));
+            }
         }
 
         // A record left behind makes the runtime retry a
