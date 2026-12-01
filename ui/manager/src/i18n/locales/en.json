@@ -5547,7 +5547,22 @@
       "captured": "Captured",
       "argumentsOmitted": "(arguments not recorded)",
       "argumentsTruncated": "(cut)",
-      "approvalUndecided": "not decided"
+      "approvalUndecided": "not decided",
+      "value": {
+        "APPROVED": "Approved",
+        "REJECTED": "Rejected",
+        "TIMEOUT": "Timed out",
+        "MOCKED": "Mocked",
+        "LIVE": "Live",
+        "NOT_EXECUTED": "Not executed",
+        "BLOCKED": "Blocked",
+        "TOOL_CALL": "Tool call",
+        "RULE": "Rule",
+        "WAIT_INDEFINITELY": "Wait indefinitely",
+        "AUTO_APPROVE": "Auto-approve",
+        "AUTO_REJECT": "Auto-reject",
+        "ABORT": "Abort"
+      }
     },
     "suiteVersion": "suite v{{version}}",
     "status": {

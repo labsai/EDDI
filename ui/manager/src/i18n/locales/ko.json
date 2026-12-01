@@ -5547,7 +5547,22 @@
       "captured": "캡처한 값",
       "argumentsOmitted": "(인수가 기록되지 않음)",
       "argumentsTruncated": "(잘림)",
-      "approvalUndecided": "결정되지 않음"
+      "approvalUndecided": "결정되지 않음",
+      "value": {
+        "APPROVED": "승인됨",
+        "REJECTED": "거부됨",
+        "TIMEOUT": "시간 초과",
+        "MOCKED": "모의",
+        "LIVE": "실제",
+        "NOT_EXECUTED": "실행 안 됨",
+        "BLOCKED": "차단됨",
+        "TOOL_CALL": "도구 호출",
+        "RULE": "규칙",
+        "WAIT_INDEFINITELY": "무기한 대기",
+        "AUTO_APPROVE": "자동 승인",
+        "AUTO_REJECT": "자동 거부",
+        "ABORT": "중단"
+      }
     },
     "suiteVersion": "스위트 v{{version}}",
     "status": {

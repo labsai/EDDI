@@ -138,9 +138,11 @@ describe("RunResultBody", () => {
     renderWithProviders(<RunResultBody run={hitlRun} />);
     const approval = screen.getByTestId("approval-record");
     expect(approval.dataset.decision).toBe("TIMEOUT");
-    expect(approval).toHaveTextContent("AUTO_REJECT");
+    expect(approval).toHaveTextContent("Auto-reject");
+    expect(screen.getByTestId("approval-decision")).toHaveTextContent("Timed out");
+    expect(approval).toHaveTextContent("Tool call");
     expect(approval).toHaveTextContent('{"title":"Onboarding"}');
-    expect(screen.getByTestId("turn-call-details")).toHaveTextContent("MOCKED");
+    expect(screen.getByTestId("turn-call-details")).toHaveTextContent("Mocked");
     expect(screen.getByTestId("turn-captured")).toHaveTextContent("createdId = c-42");
   });
 

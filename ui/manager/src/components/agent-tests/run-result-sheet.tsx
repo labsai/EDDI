@@ -77,12 +77,54 @@ function FailureRow({ failure }: { failure: ExpectationFailure }) {
 
 // ─── Tool call arguments and approvals ─────────────────────────────────────
 
+/** The run record's enum values in the reader's language; an unknown value as it is. */
+function useValueLabel(): (value?: string) => string | undefined {
+  const { t } = useTranslation();
+  return (value) => {
+    switch (value) {
+      case "APPROVED":
+        return t("agentTests.result.value.APPROVED", "Approved");
+      case "REJECTED":
+        return t("agentTests.result.value.REJECTED", "Rejected");
+      case "TIMEOUT":
+        return t("agentTests.result.value.TIMEOUT", "Timed out");
+      case "MOCKED":
+        return t("agentTests.result.value.MOCKED", "Mocked");
+      case "LIVE":
+        return t("agentTests.result.value.LIVE", "Live");
+      case "NOT_EXECUTED":
+        return t("agentTests.result.value.NOT_EXECUTED", "Not executed");
+      case "BLOCKED":
+        return t("agentTests.result.value.BLOCKED", "Blocked");
+      case "TOOL_CALL":
+        return t("agentTests.result.value.TOOL_CALL", "Tool call");
+      case "RULE":
+        return t("agentTests.result.value.RULE", "Rule");
+      case "WAIT_INDEFINITELY":
+        return t("agentTests.result.value.WAIT_INDEFINITELY", "Wait indefinitely");
+      case "AUTO_APPROVE":
+        return t("agentTests.result.value.AUTO_APPROVE", "Auto-approve");
+      case "AUTO_REJECT":
+        return t("agentTests.result.value.AUTO_REJECT", "Auto-reject");
+      case "ABORT":
+        return t("agentTests.result.value.ABORT", "Abort");
+      default:
+        return value;
+    }
+  };
+}
+
 function CallArguments({ tool, args, truncated, tag }: { tool: string; args?: string; truncated?: boolean; tag?: string }) {
   const { t } = useTranslation();
+  const label = useValueLabel();
   return (
     <div className="text-xs" data-testid="call-arguments">
       <code className="rounded bg-secondary px-1 font-semibold">{tool}</code>
-      {tag && <span className="ms-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">{tag}</span>}
+      {tag && (
+        <span className="ms-1.5 text-[10px] uppercase tracking-wider text-muted-foreground" data-value={tag}>
+          {label(tag)}
+        </span>
+      )}
       {args !== undefined ? (
         <pre className="mt-0.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-background p-1.5 font-mono">{args}</pre>
       ) : (
@@ -95,14 +137,19 @@ function CallArguments({ tool, args, truncated, tag }: { tool: string; args?: st
 
 function ApprovalBlock({ approval }: { approval: ApprovalRecord }) {
   const { t } = useTranslation();
+  const label = useValueLabel();
   return (
     <div className="rounded-md border border-border p-1.5" data-testid="approval-record" data-decision={approval.decision ?? "NONE"}>
       <p className="flex flex-wrap items-center gap-1.5 text-xs">
-        <code className="rounded bg-secondary px-1">{approval.pauseType ?? "—"}</code>
+        <code className="rounded bg-secondary px-1">{label(approval.pauseType) ?? "—"}</code>
         <span className="font-semibold text-foreground" data-testid="approval-decision">
-          {approval.decision ?? t("agentTests.result.approvalUndecided", "not decided")}
+          {label(approval.decision) ?? t("agentTests.result.approvalUndecided", "not decided")}
         </span>
-        {approval.timeoutPolicy && <span className="text-muted-foreground">({approval.timeoutPolicy})</span>}
+        {approval.timeoutPolicy && (
+          <span className="text-muted-foreground" data-testid="approval-timeout-policy">
+            ({label(approval.timeoutPolicy)})
+          </span>
+        )}
         {approval.stateAfter && (
           <span className="text-muted-foreground">
             → <code>{approval.stateAfter}</code>

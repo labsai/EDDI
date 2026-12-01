@@ -5602,7 +5602,22 @@
       "captured": "Capturé",
       "argumentsOmitted": "(arguments non enregistrés)",
       "argumentsTruncated": "(tronqué)",
-      "approvalUndecided": "non décidé"
+      "approvalUndecided": "non décidé",
+      "value": {
+        "APPROVED": "Approuvé",
+        "REJECTED": "Rejeté",
+        "TIMEOUT": "Délai dépassé",
+        "MOCKED": "Simulé",
+        "LIVE": "Réel",
+        "NOT_EXECUTED": "Non exécuté",
+        "BLOCKED": "Bloqué",
+        "TOOL_CALL": "Appel d’outil",
+        "RULE": "Règle",
+        "WAIT_INDEFINITELY": "Attendre indéfiniment",
+        "AUTO_APPROVE": "Approbation automatique",
+        "AUTO_REJECT": "Rejet automatique",
+        "ABORT": "Interrompre"
+      }
     },
     "suiteVersion": "version {{version}} de la suite",
     "status": {

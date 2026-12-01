@@ -5767,7 +5767,22 @@
       "captured": "القيم الملتقطة",
       "argumentsOmitted": "(لم تُسجَّل الوسائط)",
       "argumentsTruncated": "(مقتطع)",
-      "approvalUndecided": "لم يُتخذ قرار"
+      "approvalUndecided": "لم يُتخذ قرار",
+      "value": {
+        "APPROVED": "تمت الموافقة",
+        "REJECTED": "مرفوض",
+        "TIMEOUT": "انتهت المهلة",
+        "MOCKED": "محاكى",
+        "LIVE": "فعلي",
+        "NOT_EXECUTED": "لم يُنفَّذ",
+        "BLOCKED": "محظور",
+        "TOOL_CALL": "استدعاء أداة",
+        "RULE": "قاعدة",
+        "WAIT_INDEFINITELY": "الانتظار إلى أجل غير مسمى",
+        "AUTO_APPROVE": "موافقة تلقائية",
+        "AUTO_REJECT": "رفض تلقائي",
+        "ABORT": "إلغاء"
+      }
     },
     "suiteVersion": "المجموعة v{{version}}",
     "status": {

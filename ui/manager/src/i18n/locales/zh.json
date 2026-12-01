@@ -5547,7 +5547,22 @@
       "captured": "已捕获",
       "argumentsOmitted": "（未记录参数）",
       "argumentsTruncated": "（已截断）",
-      "approvalUndecided": "未决定"
+      "approvalUndecided": "未决定",
+      "value": {
+        "APPROVED": "已批准",
+        "REJECTED": "已拒绝",
+        "TIMEOUT": "已超时",
+        "MOCKED": "已模拟",
+        "LIVE": "真实",
+        "NOT_EXECUTED": "未执行",
+        "BLOCKED": "已阻止",
+        "TOOL_CALL": "工具调用",
+        "RULE": "规则",
+        "WAIT_INDEFINITELY": "无限期等待",
+        "AUTO_APPROVE": "自动批准",
+        "AUTO_REJECT": "自动拒绝",
+        "ABORT": "中止"
+      }
     },
     "suiteVersion": "套件 v{{version}}",
     "status": {
