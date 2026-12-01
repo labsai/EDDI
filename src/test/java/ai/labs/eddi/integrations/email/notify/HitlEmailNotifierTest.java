@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -197,23 +198,106 @@ class HitlEmailNotifierTest {
         assertEquals(2, ledger.all().size());
     }
 
+    /**
+     * B-d4: the recipient whose row failed used to be lost (the sweep retries rows,
+     * it never creates them). A placeholder now stands in for it until it has one.
+     */
     @Test
-    @DisplayName("one recipient's store failure does not cost the other recipients their notification")
+    @DisplayName("one recipient's store failure does not cost the others their notification, and is retried through a placeholder")
     void recipientsAreIsolated() throws Exception {
+        var failures = new AtomicInteger(1);
         ledger = new InMemoryEmailMessageLedger() {
             @Override
             public synchronized long countCreatedSince(String recipient, Kind kind, Instant since) {
-                if ("ops@example.com".equals(recipient)) {
+                if ("ops@example.com".equals(recipient) && failures.getAndDecrement() > 0) {
                     throw new IllegalStateException("connection reset");
                 }
                 return super.countCreatedSince(recipient, kind, since);
             }
         };
+        var notifier = notifier(6);
 
-        notifier(6).notifyPause(CONVERSATION, PAUSE, NOW);
+        notifier.notifyPause(CONVERSATION, PAUSE, NOW);
 
-        assertEquals(List.of("manager@example.com"), ledger.all().stream().map(LedgerEntry::recipient).toList());
+        assertEquals(List.of("manager@example.com", HitlEmailNotifier.EXPAND_RECIPIENT),
+                ledger.all().stream().map(LedgerEntry::recipient).toList());
         assertEquals(1, sent.size());
+
+        notifier.sweep(NOW.plus(HitlEmailNotifier.LEASE).plusSeconds(1));
+
+        assertEquals(2, sent.size(), "the failed recipient is mailed by the sweep");
+        assertEquals(1, ledger.all().stream().filter(r -> "manager@example.com".equals(r.recipient())).count(), "no second row");
+        assertEquals(State.SUPPRESSED,
+                ledger.all().stream().filter(r -> HitlEmailNotifier.EXPAND_RECIPIENT.equals(r.recipient())).findFirst().orElseThrow().state());
+    }
+
+    /**
+     * B-d4: the placeholder goes to the same store whose read just failed, so its
+     * first insert usually fails too; it is retried with a bounded backoff.
+     */
+    @Test
+    @DisplayName("a placeholder insert that fails is retried with backoff; all attempts failing is logged, not thrown")
+    void placeholderInsertIsRetried() throws Exception {
+        var failures = new AtomicInteger(2);
+        ledger = new InMemoryEmailMessageLedger() {
+            @Override
+            public synchronized boolean insertIfAbsent(LedgerEntry entry) {
+                if (failures.getAndDecrement() > 0) {
+                    throw new IllegalStateException("pool exhausted");
+                }
+                return super.insertIfAbsent(entry);
+            }
+        };
+        var notifier = notifier(6);
+        List<Duration> slept = new ArrayList<>();
+        notifier.sleeper = slept::add;
+        doThrow(new IResourceStore.ResourceStoreException("failover")).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+
+        notifier.notifyPause(CONVERSATION, PAUSE, NOW);
+
+        assertEquals(List.of(HitlEmailNotifier.EXPAND_RECIPIENT), ledger.all().stream().map(LedgerEntry::recipient).toList());
+        assertEquals(HitlEmailNotifier.PLACEHOLDER_INSERT_BACKOFF.subList(0, 2), slept);
+
+        failures.set(100);
+        notifier.notifyPause(CONVERSATION, "another-pause", NOW);
+        assertEquals(1, ledger.all().size(), "every attempt failed: nothing written, nothing thrown");
+        assertEquals(1.0, outbound("failed"));
+    }
+
+    /**
+     * B-d4: the sweep's expansion closed the placeholder even when a recipient's
+     * row could not be written, so that recipient was never retried.
+     */
+    @Test
+    @DisplayName("an expansion that cannot write a recipient's row keeps the placeholder for the next sweep")
+    void expansionKeepsPlaceholderUntilEveryRowIsWritten() throws Exception {
+        var failures = new AtomicInteger(0);
+        ledger = new InMemoryEmailMessageLedger() {
+            @Override
+            public synchronized long countCreatedSince(String recipient, Kind kind, Instant since) {
+                if ("ops@example.com".equals(recipient) && failures.getAndDecrement() > 0) {
+                    throw new IllegalStateException("connection reset");
+                }
+                return super.countCreatedSince(recipient, kind, since);
+            }
+        };
+        var notifier = notifier(6);
+        var live = conversations.loadConversationMemorySnapshot(CONVERSATION);
+        doThrow(new IResourceStore.ResourceStoreException("failover")).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+        notifier.notifyPause(CONVERSATION, PAUSE, NOW);
+        doReturn(live).when(conversations).loadConversationMemorySnapshot(CONVERSATION);
+
+        failures.set(1);
+        notifier.sweep(NOW.plus(HitlEmailNotifier.LEASE).plusSeconds(1));
+
+        LedgerEntry placeholder = ledger.all().stream().filter(r -> HitlEmailNotifier.EXPAND_RECIPIENT.equals(r.recipient())).findFirst()
+                .orElseThrow();
+        assertEquals(State.PENDING, placeholder.state(), "kept: ops has no row yet");
+        assertEquals(1, sent.size(), "manager was mailed");
+
+        notifier.sweep(placeholder.nextAttemptAt());
+
+        assertEquals(2, sent.size(), "ops is mailed on the next expansion");
     }
 
     @Test

@@ -231,7 +231,12 @@ public class HitlEmailNotifier {
         if (context.isEmpty()) {
             return;
         }
-        notifyRecipients(conversationId, pauseId, context.get(), now);
+        if (!notifyRecipients(conversationId, pauseId, context.get(), now)) {
+            // A recipient's row could not be written. The sweep retries rows, it never
+            // creates them, so a placeholder stands in until every recipient has one;
+            // rows already written are not written twice (idempotency key).
+            deferExpansion(conversationId, pauseId, new IllegalStateException("a recipient's notification row could not be written"), now);
+        }
     }
 
     /**
@@ -243,17 +248,52 @@ public class HitlEmailNotifier {
     /** The terminal note of a placeholder row once its recipients have rows. */
     static final String EXPANDED = "EXPANDED: the pause's recipients have rows of their own";
 
+    /**
+     * Waits before each further attempt to write a placeholder row. The read that
+     * failed and this write go to the same datastore, so a failover or an exhausted
+     * pool usually fails the first write too; about 40 seconds covers the common
+     * outage. Runs on the async observer's thread, never on a request.
+     */
+    static final List<Duration> PLACEHOLDER_INSERT_BACKOFF = List.of(Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(30));
+
+    /**
+     * Sleeps between placeholder attempts; replaceable only so tests need not wait.
+     */
+    interface Sleeper {
+        void sleep(Duration duration) throws InterruptedException;
+    }
+
+    Sleeper sleeper = duration -> Thread.sleep(duration.toMillis());
+
     private void deferExpansion(String conversationId, String pauseId, IllegalStateException cause, Instant now) {
         MailAddress from = mailer.from().orElseThrow();
         LedgerEntry placeholder = new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY,
                 Direction.OUT, MessageIds.generate(from.domain()), conversationId, pauseId,
                 idempotencyKey(conversationId, pauseId, EXPAND_RECIPIENT), EXPAND_RECIPIENT, State.PENDING, 1, now.plus(LEASE),
                 UUID.randomUUID().toString(), null, "UNREADABLE: " + truncate(cause.getMessage(), 300), now, now, now.plus(retention));
-        if (ledger.insertIfAbsent(placeholder)) {
-            count("retry");
-            LOGGER.warnf("HITL notification for conversation %s deferred: its pause could not be read (%s)", sanitize(conversationId),
-                    cause.getMessage());
+        RuntimeException last = null;
+        for (int attempt = 0; attempt <= PLACEHOLDER_INSERT_BACKOFF.size(); attempt++) {
+            try {
+                if (attempt > 0) {
+                    sleeper.sleep(PLACEHOLDER_INSERT_BACKOFF.get(attempt - 1));
+                }
+                if (ledger.insertIfAbsent(placeholder)) {
+                    count("retry");
+                    LOGGER.warnf("HITL notification for conversation %s deferred: %s", sanitize(conversationId), cause.getMessage());
+                }
+                return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (RuntimeException e) {
+                last = e;
+            }
         }
+        // Nothing is left for the sweep: say so loudly. The pause is still on the
+        // approvals page.
+        LOGGER.errorf("HITL notification for conversation %s is LOST: neither its pause nor a placeholder row could be written to the "
+                + "store (%s)", sanitize(conversationId), last != null ? last.getMessage() : "interrupted");
+        count("failed");
     }
 
     /**
@@ -275,22 +315,33 @@ public class HitlEmailNotifier {
             }, () -> count("retry"));
             return;
         }
-        if (context.isPresent()) {
-            notifyRecipients(row.conversationId(), row.sourceRef(), context.get(), now);
+        if (context.isPresent() && !notifyRecipients(row.conversationId(), row.sourceRef(), context.get(), now)) {
+            // Closing the placeholder now would leave the recipient whose row failed with
+            // nothing: keep it, and expand again after the backoff.
+            String error = "RECIPIENT_ROW_FAILED: a recipient's notification row could not be written";
+            retry.deferOrFail(row, error, false, now, () -> {
+                if (ledger.complete(row.id(), row.claimToken(), State.FAILED, null, error, now)) {
+                    count("failed");
+                }
+            }, () -> count("retry"));
+            return;
         }
         ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, context.isPresent() ? EXPANDED : PAUSE_RESOLVED, now);
     }
 
-    private void notifyRecipients(String conversationId, String pauseId, PauseContext context, Instant now) {
+    /** @return whether every recipient ended with a row (or there were none) */
+    private boolean notifyRecipients(String conversationId, String pauseId, PauseContext context, Instant now) {
         List<String> recipients = recipients(context.agent());
         if (recipients.isEmpty()) {
-            return;
+            return true;
         }
         MailAddress from = mailer.from().orElseThrow();
+        boolean allWritten = true;
         for (String recipient : recipients) {
             try {
                 notifyRecipient(conversationId, pauseId, recipient, from, context, now);
             } catch (RuntimeException e) {
+                allWritten = false;
                 // One recipient's failure (a store error, say) must not leave the rest
                 // without a row: the sweep retries rows, it never creates them. A row
                 // this recipient already got stays PENDING under its lease.
@@ -298,6 +349,7 @@ public class HitlEmailNotifier {
                         sanitize(conversationId), e.getMessage());
             }
         }
+        return allWritten;
     }
 
     /**
