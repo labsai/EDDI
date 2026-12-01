@@ -15,12 +15,14 @@ import org.jsoup.select.NodeVisitor;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -392,7 +394,10 @@ public final class HiddenContentFilter {
             // Escapes after the split: a decoded ';' or ':' is not a separator.
             String property = unescaped(declaration.substring(0, colon)).strip().toLowerCase(Locale.ROOT);
             String value = withoutImportant(unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT));
-            if (!property.isEmpty() && !value.isEmpty() && value.length() <= MAX_VALUE_LENGTH) {
+            // A browser drops a declaration whose value it cannot use, so an earlier
+            // valid one stands: display:none;display:bogus hides. Read last-wins, the
+            // invalid one replaced it.
+            if (!property.isEmpty() && !value.isEmpty() && value.length() <= MAX_VALUE_LENGTH && plausible(property, value)) {
                 result.put(property, value);
             }
         }
@@ -407,22 +412,93 @@ public final class HiddenContentFilter {
      * carries.
      */
     static String withoutComments(String css) {
-        int open = css.indexOf("/*");
-        if (open < 0) {
+        if (!css.contains("/*")) {
             return css;
         }
         StringBuilder out = new StringBuilder(css.length());
-        int from = 0;
-        while (open >= 0) {
-            out.append(css, from, open).append(' ');
-            int close = css.indexOf("*/", open + 2);
-            if (close < 0) {
-                return out.toString();
+        int i = 0;
+        while (i < css.length()) {
+            char c = css.charAt(i);
+            if (c == '"' || c == '\'') {
+                // A "/*" inside a string is text, not a comment: taken as one, it hid
+                // every declaration after it.
+                int end = skipString(css, i);
+                out.append(css, i, end);
+                i = end;
+            } else if (c == '\\' && i + 1 < css.length()) {
+                out.append(c).append(css.charAt(i + 1));
+                i += 2;
+            } else if (c == '/' && i + 1 < css.length() && css.charAt(i + 1) == '*') {
+                out.append(' ');
+                int close = css.indexOf("*/", i + 2);
+                i = close < 0 ? css.length() : close + 2;
+            } else {
+                out.append(c);
+                i++;
             }
-            from = close + 2;
-            open = css.indexOf("/*", from);
         }
-        return out.append(css, from, css.length()).toString();
+        return out.toString();
+    }
+
+    /**
+     * The index after the CSS string that opens at {@code open}: past its closing
+     * quote, a backslash escaping the character after it. An unterminated string
+     * ends at a line break or at the end, as in CSS.
+     */
+    static int skipString(String css, int open) {
+        char quote = css.charAt(open);
+        int i = open + 1;
+        while (i < css.length()) {
+            char c = css.charAt(i);
+            if (c == '\\') {
+                i += 2;
+            } else if (c == quote) {
+                return i + 1;
+            } else if (c == '\n') {
+                return i;
+            } else {
+                i++;
+            }
+        }
+        return css.length();
+    }
+
+    private static final Set<String> GLOBAL_KEYWORDS = Set.of("inherit", "initial", "unset", "revert", "revert-layer");
+
+    /**
+     * The keywords of {@code display}, the two- and three-keyword forms included
+     * ({@code inline flow-root}, {@code block flow list-item}), and the prefixed
+     * ones mail clients still send.
+     */
+    private static final Set<String> DISPLAY_KEYWORDS = Set.of("none", "contents", "block", "inline", "run-in", "flow", "flow-root",
+            "table", "flex", "grid", "ruby", "math", "list-item", "inline-block", "inline-table", "inline-flex", "inline-grid",
+            "table-row-group", "table-header-group", "table-footer-group", "table-row", "table-cell", "table-column-group",
+            "table-column", "table-caption", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "-webkit-box",
+            "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex", "-moz-box", "-moz-inline-box", "-ms-flexbox",
+            "-ms-inline-flexbox", "-ms-grid", "-ms-inline-grid");
+
+    private static final Pattern OPACITY_VALUE = Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)(e[+-]?\\d+)?%?");
+
+    /**
+     * Whether a browser would use this value for one of the properties the hiding
+     * checks read; any other property is taken as it is: up to three of the
+     * {@code display} keywords, one of three {@code visibility} values, a number
+     * for {@code opacity}. A valid value this list misses only keeps an earlier
+     * declaration, which can hide more than a browser does, never less.
+     */
+    static boolean plausible(String property, String value) {
+        if (GLOBAL_KEYWORDS.contains(value)) {
+            return true;
+        }
+        return switch (property) {
+            case "display" -> {
+                String[] words = value.split("\\s+");
+                yield words.length <= 3 && Arrays.stream(words).allMatch(DISPLAY_KEYWORDS::contains);
+            }
+            case "visibility" -> value.equals("visible") || value.equals("hidden") || value.equals("collapse");
+            case "opacity" -> OPACITY_VALUE.matcher(value).matches();
+            default -> true;
+        };
     }
 
     /**

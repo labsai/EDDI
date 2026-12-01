@@ -57,7 +57,19 @@ class HiddenContentFilterCssSyntaxTest {
             "<span style=\"color:transparent !IMPORTANT\">INJECTED</span>",
             "<span style=\"max-height:0 !IMPORTANT;overflow:hidden ! important\">INJECTED</span>",
             "<style>.x{display:none!Important}</style><div class=\"x\">INJECTED</div>",
-            "<style>.x{display:none ! IMPORTANT}</style><div class=\"x\">INJECTED</div>"})
+            "<style>.x{display:none ! IMPORTANT}</style><div class=\"x\">INJECTED</div>",
+            // A later declaration a browser drops does not undo an earlier one.
+            "<div style=\"display:none;display:bogus\">INJECTED</div>",
+            "<div style=\"display:none;display:12px\">INJECTED</div>",
+            "<div style=\"visibility:hidden;visibility:nope\"><span>INJECTED</span></div>",
+            "<div style=\"opacity:0;opacity:solid\">INJECTED</div>",
+            // Braces and comment openers inside strings are text.
+            "<style>.x{content:\"{\"} .a{display:none}</style><div class=\"a\">INJECTED</div>",
+            "<style>.x{content:'}{'} .a{display:none}</style><div class=\"a\">INJECTED</div>",
+            "<style>.x{content:\"\\\"{\"} .a{display:none}</style><div class=\"a\">INJECTED</div>",
+            "<style>.a{content:\"/*\"; display:none}</style><div class=\"a\">INJECTED</div>",
+            "<style>[title=\"{\"] , .a{display:none}</style><div class=\"a\">INJECTED</div>",
+            "<div style=\"content:'/*'; display:none\">INJECTED</div>"})
     @DisplayName("mail: text a browser hides is removed, however the declaration is spelled")
     void mailHidesWhatABrowserHides(String body) {
         String result = mail(body);
@@ -88,7 +100,12 @@ class HiddenContentFilterCssSyntaxTest {
             "<div style=\"display:block !IMPORTANT\">SHOWN</div>",
             "<div style=\"display:block /* display:none */\">SHOWN</div>",
             "<div style=\"color:#000 /* opacity:0 */\">SHOWN</div>",
-            "<div style=\"content:'!important'; display:block\">SHOWN</div>"})
+            "<div style=\"content:'!important'; display:block\">SHOWN</div>",
+            // A valid later declaration still wins, as in a browser.
+            "<div style=\"display:none;display:block\">SHOWN</div>",
+            "<div style=\"display:none;display:inline flow-root\">SHOWN</div>",
+            "<div style=\"opacity:0;opacity:1\">SHOWN</div>",
+            "<style>.x{content:\"{\"} .a{color:red}</style><div class=\"a\">SHOWN</div>"})
     @DisplayName("mail: visible text stays")
     void mailKeepsVisibleText(String body) {
         assertTrue(mail(body).contains("SHOWN"));

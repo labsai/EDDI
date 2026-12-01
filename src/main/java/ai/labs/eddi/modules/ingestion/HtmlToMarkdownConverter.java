@@ -477,7 +477,11 @@ public class HtmlToMarkdownConverter {
         if (indentLevel == 0) {
             output.append("\n");
         }
-        String indent = "    ".repeat(indentLevel);
+        // Capped like the other prefixes (MAX_PREFIXED_NESTING): the indent is written
+        // in front of every item, and up to MAX_DEPTH levels made an empty <li> of
+        // four input bytes cost about 800 output characters - a few megabytes of
+        // nested lists built several hundred megabytes before any cap applied.
+        String indent = "    ".repeat(Math.min(indentLevel, MAX_PREFIXED_NESTING));
         int number = 1;
         for (Element item : element.children()) {
             if (!item.tagName().equalsIgnoreCase("li")) {
@@ -489,7 +493,13 @@ public class HtmlToMarkdownConverter {
                 break;
             }
 
-            output.append(indent).append(ordered ? number + "." : "-").append(" ");
+            String marker = ordered ? number + "." : "-";
+            int itemStart = output.length();
+            // The prefix is output like text, and charged like it: it is what an empty
+            // item amounts to.
+            walk.chargeMarkup(indent.length() + marker.length() + 1);
+            output.append(indent).append(marker).append(" ");
+            int contentStart = output.length();
             List<Element> nestedLists = new ArrayList<>();
             if (walk.prefixNesting < MAX_PREFIXED_NESTING) {
                 // The item's own content, without its directly nested lists: the only
@@ -505,6 +515,11 @@ public class HtmlToMarkdownConverter {
                 if (!endsWithNewline(output)) {
                     output.append("\n");
                 }
+            }
+            if (nestedLists.isEmpty() && output.substring(contentStart).isBlank()) {
+                // An item that renders nothing is dropped, marker and all: it adds no
+                // text to embed, only output a page of empty items could multiply.
+                output.setLength(itemStart);
             }
 
             for (Element nested : nestedLists) {
@@ -990,6 +1005,20 @@ public class HtmlToMarkdownConverter {
                 exhausted = true;
             }
             return text;
+        }
+
+        /**
+         * Charges characters of markup the walk writes itself (a list item's indent and
+         * marker), which {@link #charge} never sees.
+         */
+        void chargeMarkup(int chars) {
+            if (exhausted) {
+                return;
+            }
+            textChars += chars;
+            if (textChars > maxTextChars) {
+                exhausted = true;
+            }
         }
 
         boolean exhausted() {

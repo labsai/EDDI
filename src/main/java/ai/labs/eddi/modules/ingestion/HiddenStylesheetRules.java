@@ -392,6 +392,17 @@ final class HiddenStylesheetRules {
         int i = open;
         while (i < length) {
             char c = css.charAt(i);
+            // A brace or comment opener inside a string, or escaped, is text. Counted,
+            // content:"{" left the block open, and every rule after it was read as its
+            // body and never indexed.
+            if (c == '"' || c == '\'') {
+                i = HiddenContentFilter.skipString(css, i);
+                continue;
+            }
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
             if (c == '/' && i + 1 < length && css.charAt(i + 1) == '*') {
                 int end = css.indexOf("*/", i + 2);
                 i = end < 0 ? length : end + 2;
@@ -418,6 +429,13 @@ final class HiddenStylesheetRules {
         int i = start;
         while (i < length && css.charAt(i) != '{') {
             char c = css.charAt(i);
+            if (c == '"' || c == '\'') {
+                // An attribute value such as [title="{"]: its brace does not open the block.
+                int end = HiddenContentFilter.skipString(css, i);
+                selectors.append(css, i, end);
+                i = end;
+                continue;
+            }
             if (c == '/' && i + 1 < length && css.charAt(i + 1) == '*') {
                 int end = css.indexOf("*/", i + 2);
                 i = end < 0 ? length : end + 2;
@@ -436,7 +454,8 @@ final class HiddenStylesheetRules {
         }
         int close = skipBlock(css, i);
         String body = css.substring(i + 1, Math.max(i + 1, close - 1));
-        Map<String, String> declarations = HiddenContentFilter.declarations(stripComments(body));
+        // declarations() removes the comments itself, outside strings.
+        Map<String, String> declarations = HiddenContentFilter.declarations(body);
         if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
                 || "all".equals(declarations.get("mso-hide"))) {
             for (String selector : splitTopLevel(selectors.toString())) {
