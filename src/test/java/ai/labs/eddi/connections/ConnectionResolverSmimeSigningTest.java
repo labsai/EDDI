@@ -43,6 +43,12 @@ import static org.mockito.Mockito.when;
  */
 class ConnectionResolverSmimeSigningTest {
 
+    /**
+     * What the vault hands back for the certificate reference; the resolver passes
+     * it through unread.
+     */
+    static final String RESOLVED_MATERIAL = "resolved-smime-material-fixture";
+
     static final URI RELAY = URI.create("smtp://smtp.contoso.com:587");
 
     ConnectionRegistry registry;
@@ -68,7 +74,7 @@ class ConnectionResolverSmimeSigningTest {
         secretResolver = mock(SecretResolver.class);
         globals = mock(GlobalVariableResolver.class);
         when(globals.resolveValue(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
-        when(secretResolver.resolveValue("${vault:smime-cert}")).thenReturn("-----BEGIN PRIVATE KEY-----fixturefixture");
+        when(secretResolver.resolveValue("${vault:smime-cert}")).thenReturn(RESOLVED_MATERIAL);
         when(secretResolver.resolveValue("${vault:smime-password}")).thenReturn("fixturefixture");
         resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secretResolver, globals), mock(CallerIdentityContext.class),
                 new SimpleMeterRegistry(), mock(AccessTokenSupplier.class), true);
@@ -161,7 +167,7 @@ class ConnectionResolverSmimeSigningTest {
         void transportResolves() {
             register(smime());
             var material = resolver.resolveSmimeSigning("${connection:cert}", RELAY);
-            assertEquals("-----BEGIN PRIVATE KEY-----fixturefixture", material.certificate());
+            assertEquals(RESOLVED_MATERIAL, material.certificate());
             assertEquals("fixturefixture", material.password());
             assertTrue(!material.toString().contains("fixture"), "no material in toString");
         }
