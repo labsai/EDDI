@@ -173,4 +173,41 @@ class ToolGrammarEstimatorTest {
         assertEquals(20, ToolGrammarEstimator.estimate(List.of(ten, ten, ten, ten, ten), 15));
         assertEquals(50, ToolGrammarEstimator.estimate(List.of(ten, ten, ten, ten, ten), 50));
     }
+
+    @Test
+    @DisplayName("a long chain of distinct definitions ends without exhausting the stack and counts as over budget")
+    void longReferenceChainIsOverBudget() {
+        var definitions = new HashMap<String, JsonSchemaElement>();
+        for (int i = 0; i < 10_000; i++) {
+            definitions.put("D" + i, i == 9_999
+                    ? JsonEnumSchema.builder().enumValues("end").build()
+                    : JsonObjectSchema.builder().addProperty("n", JsonReferenceSchema.builder().reference("D" + (i + 1)).build()).build());
+        }
+        var spec = ToolSpecification.builder().name("chain").parameters(JsonObjectSchema.builder()
+                .addProperty("root", JsonReferenceSchema.builder().reference("D0").build()).definitions(definitions).build()).build();
+
+        int estimate = assertTimeoutPreemptively(Duration.ofSeconds(2), () -> ToolGrammarEstimator.estimate(List.of(spec), 5000));
+        assertTrue(estimate > 5000, "over budget: " + estimate);
+    }
+
+    @Test
+    @DisplayName("the same chain in a raw JSON Schema")
+    void longRawReferenceChainIsOverBudget() {
+        var defs = new StringBuilder();
+        for (int i = 0; i < 10_000; i++) {
+            if (i > 0) {
+                defs.append(',');
+            }
+            defs.append("\"D").append(i).append("\":");
+            defs.append(i == 9_999
+                    ? "{\"type\":\"string\",\"enum\":[\"end\"]}"
+                    : "{\"type\":\"object\",\"properties\":{\"n\":{\"$ref\":\"#/$defs/D" + (i + 1) + "\"}}}");
+        }
+        String schema = "{\"type\":\"object\",\"properties\":{\"root\":{\"$ref\":\"#/$defs/D0\"}},\"$defs\":{" + defs + "}}";
+        var spec = ToolSpecification.builder().name("rawchain")
+                .parameters(JsonObjectSchema.builder().addProperty("p", JsonRawSchema.from(schema)).build()).build();
+
+        int estimate = assertTimeoutPreemptively(Duration.ofSeconds(2), () -> ToolGrammarEstimator.estimate(List.of(spec), 5000));
+        assertTrue(estimate > 5000, "over budget: " + estimate);
+    }
 }

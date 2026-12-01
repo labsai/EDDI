@@ -46,8 +46,12 @@ final class ToolGrammarEstimator {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** Nesting depth after which a deeply nested schema stops being counted. */
-    static final int MAX_DEPTH = 16;
+    /**
+     * Nesting depth, references included, past which a surface is taken to be over
+     * any budget: the walk stops there instead of recursing further (a chain of
+     * thousands of definitions would otherwise exhaust the stack).
+     */
+    static final int MAX_DEPTH = 64;
 
     /** Saturation point for one tool's size, well above any budget. */
     private static final long SATURATED = 1L << 40;
@@ -109,8 +113,11 @@ final class ToolGrammarEstimator {
     }
 
     private static long element(JsonSchemaElement element, Context context, int depth) {
-        if (element == null || depth > MAX_DEPTH) {
+        if (element == null) {
             return 0;
+        }
+        if (depth > MAX_DEPTH) {
+            return SATURATED;
         }
         if (element instanceof JsonObjectSchema object) {
             long total = 0;
@@ -144,7 +151,7 @@ final class ToolGrammarEstimator {
         }
         if (element instanceof JsonReferenceSchema reference) {
             // Counted per use, but computed once per definition.
-            return context.definitions != null ? definition(definitionName(reference.reference()), context) : 0;
+            return context.definitions != null ? definition(definitionName(reference.reference()), context, depth + 1) : 0;
         }
         if (element instanceof JsonRawSchema raw) {
             return raw(raw.schema());
@@ -152,7 +159,7 @@ final class ToolGrammarEstimator {
         return 0;
     }
 
-    private static long definition(String name, Context context) {
+    private static long definition(String name, Context context, int depth) {
         Long known = context.sizes.get(name);
         if (known != null) {
             return known;
@@ -160,7 +167,7 @@ final class ToolGrammarEstimator {
         if (!context.inProgress.add(name)) {
             return 0; // a cycle: the definition is already being counted
         }
-        long size = element(context.definitions.get(name), context, 0);
+        long size = element(context.definitions.get(name), context, depth);
         context.inProgress.remove(name);
         context.sizes.put(name, size);
         return size;
@@ -194,8 +201,11 @@ final class ToolGrammarEstimator {
      * {@code properties} or {@code enum} is a property name, never a keyword.
      */
     private static long node(JsonNode schema, RawContext context, int depth) {
-        if (schema == null || !schema.isObject() || depth > MAX_DEPTH) {
+        if (schema == null || !schema.isObject()) {
             return 0;
+        }
+        if (depth > MAX_DEPTH) {
+            return SATURATED;
         }
         long total = 0;
         JsonNode properties = schema.get("properties");
@@ -227,12 +237,12 @@ final class ToolGrammarEstimator {
         }
         JsonNode ref = schema.get("$ref");
         if (ref != null && ref.isTextual()) {
-            total = add(total, rawDefinition(ref.asText(), context));
+            total = add(total, rawDefinition(ref.asText(), context, depth + 1));
         }
         return total;
     }
 
-    private static long rawDefinition(String ref, RawContext context) {
+    private static long rawDefinition(String ref, RawContext context, int depth) {
         Long known = context.sizes.get(ref);
         if (known != null) {
             return known;
@@ -240,7 +250,7 @@ final class ToolGrammarEstimator {
         if (!context.inProgress.add(ref)) {
             return 0;
         }
-        long size = node(resolve(context.root, ref), context, 0);
+        long size = node(resolve(context.root, ref), context, depth);
         context.inProgress.remove(ref);
         context.sizes.put(ref, size);
         return size;
