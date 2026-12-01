@@ -70,7 +70,7 @@ class LlmStoreToolContextValidationTest {
     }
 
     @Test
-    @DisplayName("an old configuration without toolContext loads unchanged, and writes no toolContext back")
+    @DisplayName("an old configuration without toolContext loads unchanged, and a round trip keeps the feature off")
     void oldConfigUnchanged() throws Exception {
         var config = MAPPER.readValue("{\"tasks\":[{\"id\":\"t1\",\"type\":\"openai\",\"actions\":[\"a\"]}]}", LlmConfiguration.class);
         assertNull(config.tasks().getFirst().getToolContext());
