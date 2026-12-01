@@ -5,22 +5,35 @@
 package ai.labs.eddi.engine.agenttests;
 
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite;
+import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Approval;
+import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.CallApproval;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.TestCase;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Turn;
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.ApprovalRecord;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun.AttemptResult;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun.CaseResult;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun.ExpectationFailure;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.GatedCall;
+import ai.labs.eddi.engine.agenttests.model.AgentTestRun.ToolCallDetail;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun.TurnResult;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.HitlPlanHash;
+import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -47,6 +60,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.DoubleAdder;
 
@@ -97,11 +111,33 @@ public class AgentTestRunner {
     /** How often a waiting turn looks whether its run was cancelled. */
     static final long CANCEL_POLL_MS = 500;
 
+    /** Characters of one tool call's arguments a run record keeps. */
+    static final int MAX_RECORDED_ARGUMENT_CHARS = 1_000;
+    /** Tool calls per turn whose arguments a run record keeps. */
+    static final int MAX_RECORDED_CALLS_PER_TURN = 20;
+    /**
+     * Characters of tool-call arguments one run record keeps in total; past it,
+     * calls are listed without their arguments.
+     */
+    static final long MAX_RECORDED_ARGUMENT_CHARS_PER_RUN = 2_000_000L;
+    /**
+     * Pauses one turn may be resumed from: the engine's own
+     * {@code maxPausesPerTurn} ceiling.
+     */
+    static final int MAX_APPROVAL_ROUNDS_PER_TURN = 10;
+    /** How often a waiting turn re-reads the store (pause, timeout). */
+    static final long STORE_POLL_MS = 50;
+
     private final IConversationService conversationService;
     private final IAgentTestRunStore runStore;
     private final ConversationPurgeService purgeService;
     private final AuditLedgerService auditLedgerService;
     private final MeterRegistry meterRegistry;
+    /**
+     * What the timeout scheduler calls when a HITL timeout fires; a suite's
+     * {@code TIMEOUT} decision calls it directly. Null in tests that need none.
+     */
+    private final HitlTimeoutHandler hitlTimeoutHandler;
     private final int maxParallelCases;
     private final int maxRunsPerAgent;
     private final long heartbeatIntervalMs;
@@ -110,21 +146,35 @@ public class AgentTestRunner {
 
     @Inject
     public AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
-            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry,
+            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, HitlTimeoutHandler hitlTimeoutHandler,
             @ConfigProperty(name = "eddi.agent-tests.max-parallel-cases", defaultValue = "4") int maxParallelCases,
             @ConfigProperty(name = "eddi.agent-tests.max-runs-per-agent", defaultValue = "50") int maxRunsPerAgent) {
-        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, maxParallelCases, maxRunsPerAgent,
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, hitlTimeoutHandler, maxParallelCases,
+                maxRunsPerAgent, HEARTBEAT_INTERVAL_MS);
+    }
+
+    AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
+            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, int maxParallelCases, int maxRunsPerAgent) {
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, null, maxParallelCases, maxRunsPerAgent,
                 HEARTBEAT_INTERVAL_MS);
     }
 
     AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
             AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, int maxParallelCases, int maxRunsPerAgent,
             long heartbeatIntervalMs) {
+        this(conversationService, runStore, purgeService, auditLedgerService, meterRegistry, null, maxParallelCases, maxRunsPerAgent,
+                heartbeatIntervalMs);
+    }
+
+    AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
+            AuditLedgerService auditLedgerService, MeterRegistry meterRegistry, HitlTimeoutHandler hitlTimeoutHandler, int maxParallelCases,
+            int maxRunsPerAgent, long heartbeatIntervalMs) {
         this.conversationService = conversationService;
         this.runStore = runStore;
         this.purgeService = purgeService;
         this.auditLedgerService = auditLedgerService;
         this.meterRegistry = meterRegistry;
+        this.hitlTimeoutHandler = hitlTimeoutHandler;
         this.maxParallelCases = Math.max(1, maxParallelCases);
         this.maxRunsPerAgent = Math.max(1, maxRunsPerAgent);
         this.heartbeatIntervalMs = Math.max(1, heartbeatIntervalMs);
@@ -133,11 +183,12 @@ public class AgentTestRunner {
     /** Everything one run shares across its parallel attempts. */
     record RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
             AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost,
-            LateChargeLedger lateCharges) {
+            LateChargeLedger lateCharges, AtomicLong recordedArgumentChars) {
 
         RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
                 AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost) {
-            this(run, suite, defaults, maxCost, cost, costCeilingReached, models, cancelledBy, ownershipLost, new LateChargeLedger());
+            this(run, suite, defaults, maxCost, cost, costCeilingReached, models, cancelledBy, ownershipLost, new LateChargeLedger(),
+                    new AtomicLong());
         }
 
         boolean overBudget() {
@@ -516,7 +567,8 @@ public class AgentTestRunner {
                         "Not run: the run's cost ceiling of $" + ctx.maxCost() + " was reached.");
             }
 
-            var start = conversationService.startConversation(Environment.test, run.agentId(), userId, toContext(testCase.context(), null));
+            var start = conversationService.startConversation(Environment.test, run.agentId(), userId,
+                    toContext(testCase.context(), null, testCase.secretContext()));
             conversationId = start.conversationId();
 
             // The start turn (CONVERSATION_START) is paid for like any other.
@@ -526,6 +578,8 @@ public class AgentTestRunner {
             finalState = startObservation.conversationState();
 
             List<Turn> turns = testCase.turns();
+            // Values the turns capture from their tool results, for the turns after.
+            Map<String, Object> captured = new LinkedHashMap<>();
             for (int t = 0; t < turns.size(); t++) {
                 Turn turn = turns.get(t);
                 if (ctx.cancelled()) {
@@ -543,7 +597,7 @@ public class AgentTestRunner {
                     break;
                 }
                 mocks.startTurn(t + 1);
-                TurnResult result = runTurn(ctx, conversationId, testCase, turn, t + 1, mocks, abandoned);
+                TurnResult result = runTurn(ctx, conversationId, userId, testCase, turn, t + 1, mocks, abandoned, captured);
                 turnResults.add(result);
                 attemptCost += result.costUsd();
                 finalState = result.conversationState();
@@ -579,74 +633,399 @@ public class AgentTestRunner {
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), finalState, unmocked, turnResults, error);
     }
 
-    private TurnResult runTurn(RunContext ctx, String conversationId, TestCase testCase, Turn turn, int index, ToolMockRegistry.Session mocks,
-                               List<CompletableFuture<?>> abandoned) {
+    /**
+     * One turn: send the input, and — when the turn pauses for a human and the
+     * suite decides the pause — resume it with that decision, as often as it pauses
+     * again (bounded), all within one turn timeout. The expectations are judged on
+     * the result after the last decision.
+     * <p>
+     * With no decision anywhere in the suite and no approval expectation on the
+     * turn, a pause is left as it is: the case stops there, exactly as before.
+     */
+    private TurnResult runTurn(RunContext ctx, String conversationId, String userId, TestCase testCase, Turn turn, int index,
+                               ToolMockRegistry.Session mocks, List<CompletableFuture<?>> abandoned, Map<String, Object> captured) {
         long startNanos = System.nanoTime();
         int timeoutSeconds = ctx.defaults().turnTimeoutSeconds();
-        var inputData = new InputData(turn.input(), toContext(testCase.context(), turn.context()));
-        var outcome = new CompletableFuture<SimpleConversationMemorySnapshot>();
-        SimpleConversationMemorySnapshot turnSnapshot;
+        long deadline = startNanos + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        var inputData = new InputData(turn.input(), toContext(testCase.context(), turn.context(), testCase.secretContext()));
+        Approval approval = approvalFor(ctx, testCase, turn);
+        boolean observeApprovals = approval != null || expectsApprovals(turn.expect());
+        var approvals = new ArrayList<ApprovalRecord>();
+        var gated = new ArrayList<TurnObservation.ObservedToolCall>();
+        int pauses = 0;
+        // The engine call the runner waits for right now: say, then each resume.
+        var outcome = new AtomicReference<CompletableFuture<SimpleConversationMemorySnapshot>>(new CompletableFuture<>());
+        TurnObservation observed;
         try {
             // Detailed and current step only: the record of the turn itself, with the
             // non-public audit:* keys. Not a re-read of the store, which the completion
             // can precede.
             conversationService.say(Environment.test, ctx.run().agentId(), conversationId, true, true, null, inputData, false,
-                    new IConversationService.ConversationResponseHandler() {
-                        @Override
-                        public void onComplete(SimpleConversationMemorySnapshot snapshot) {
-                            outcome.complete(snapshot);
-                        }
-
-                        @Override
-                        public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
-                            outcome.complete(null);
-                        }
-                    });
-            turnSnapshot = awaitTurn(ctx, outcome, timeoutSeconds);
-            if (turnSnapshot == null && ctx.cancelled() && !outcome.isDone()) {
-                abandon(ctx, conversationId, index, outcome, abandoned);
-                return failedTurn(turn, index, startNanos, "turn", "completed", "abandoned: the run was cancelled");
+                    completing(outcome.get()));
+            SimpleConversationMemorySnapshot turnSnapshot = awaitTurn(ctx, outcome.get(), deadline);
+            if (turnSnapshot == null && ctx.cancelled() && !outcome.get().isDone()) {
+                abandon(ctx, conversationId, index, outcome.get(), abandoned);
+                return failedTurn(turn, index, startNanos, "turn", "completed", "abandoned: the run was cancelled", approvals);
             }
             if (turnSnapshot == null) {
-                return failedTurn(turn, index, startNanos, "turn", "executed", "skipped: the conversation was busy or paused");
+                return failedTurn(turn, index, startNanos, "turn", "executed", "skipped: the conversation was busy or paused", approvals);
+            }
+            observed = TurnObservation.fromTurnSnapshot(turnSnapshot);
+
+            while (observeApprovals && ConversationState.AWAITING_HUMAN.name().equals(observed.conversationState())
+                    && pauses < MAX_APPROVAL_ROUNDS_PER_TURN) {
+                ConversationMemorySnapshot paused = readPause(conversationId, deadline);
+                pauses++;
+                // Read before the decision is applied: the resume clears the bookmark.
+                String pauseType = paused.getHitlPauseType();
+                PendingToolCallBatch batch = paused.getHitlPendingToolCalls();
+                List<PendingToolCallBatch.PendingToolCall> pending = batch != null && batch.getCalls() != null
+                        && HITL_PAUSE_TOOL_CALL.equals(pauseType) ? batch.getCalls() : List.of();
+                pending.forEach(c -> gated.add(new TurnObservation.ObservedToolCall(c.getToolName(), c.getArgumentsRedacted())));
+                String pauseId = HitlDecision.pauseIdOf(paused.getHitlPausedAt());
+                if (approval == null) {
+                    // Observed, not decided: the case stops at the pause, as before.
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, null), null, null,
+                            ConversationState.AWAITING_HUMAN.name(), null));
+                    break;
+                }
+                if (AgentTestSuite.DECISION_TIMEOUT.equals(approval.decision())) {
+                    TimeoutOutcome timedOut = applyTimeout(ctx, conversationId, index, paused, pauseId, deadline);
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, null),
+                            AgentTestSuite.DECISION_TIMEOUT, timedOut.policy(), timedOut.state(), timedOut.error()));
+                    if (timedOut.observation() == null) {
+                        break;
+                    }
+                    observed = timedOut.observation();
+                    continue;
+                }
+                HitlDecision decision = decisionFor(approval, paused, pending, testCase, userId);
+                outcome.set(new CompletableFuture<>());
+                try {
+                    // The resume REST /agents/{conversationId}/resume calls, with the
+                    // snapshot flags of the say above.
+                    conversationService.resumeConversation(conversationId, decision, completing(outcome.get()), true, true, List.of());
+                } catch (Exception refused) {
+                    // Refused before anything ran (400/409-class): the pause stands, and
+                    // the expectations see the paused turn.
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision),
+                            approval.decision(), null, ConversationState.AWAITING_HUMAN.name(), "the decision was refused: " + safeMessage(refused)));
+                    break;
+                }
+                turnSnapshot = awaitTurn(ctx, outcome.get(), deadline);
+                if (turnSnapshot == null && ctx.cancelled() && !outcome.get().isDone()) {
+                    abandon(ctx, conversationId, index, outcome.get(), abandoned);
+                    return failedTurn(turn, index, startNanos, "turn", "completed", "abandoned: the run was cancelled", approvals);
+                }
+                if (turnSnapshot == null) {
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision),
+                            approval.decision(), null, null, "the resume was dropped before it ran"));
+                    return failedTurn(turn, index, startNanos, "turn", "resumed", "skipped: the resume was dropped", approvals);
+                }
+                observed = TurnObservation.fromTurnSnapshot(turnSnapshot);
+                approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision), approval.decision(),
+                        null, observed.conversationState(), null));
             }
         } catch (TimeoutException e) {
-            abandon(ctx, conversationId, index, outcome, abandoned);
-            return failedTurn(turn, index, startNanos, "turn", "completed within " + timeoutSeconds + "s", "timed out");
+            // A completed call is not abandoned: it is not running any more (a timeout
+            // decision's resume runs without one), and its charge would count twice.
+            if (!outcome.get().isDone()) {
+                abandon(ctx, conversationId, index, outcome.get(), abandoned);
+            }
+            return failedTurn(turn, index, startNanos, "turn", "completed within " + timeoutSeconds + "s", "timed out", approvals);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return failedTurn(turn, index, startNanos, "turn", "executed", "interrupted");
+            return failedTurn(turn, index, startNanos, "turn", "executed", "interrupted", approvals);
         } catch (Exception e) {
-            return failedTurn(turn, index, startNanos, "turn", "executed", safeMessage(e));
+            return failedTurn(turn, index, startNanos, "turn", "executed", safeMessage(e), approvals);
         }
 
-        TurnObservation observed = withStoredCost(conversationId, index, TurnObservation.fromTurnSnapshot(turnSnapshot));
+        // The stored step's audit:cost is cumulative over the pause and the resumes
+        // (LlmTask adds to it), so the turn is charged once, from its final value.
+        observed = withStoredCost(conversationId, index, observed).withApprovals(gated, pauses);
         // The registry saw every call of the turn on all three paths (LLM tools,
-        // rule-triggered httpcalls and MCP calls), mocked or not; the LLM trace in
-        // memory only has the first kind.
+        // rule-triggered httpcalls and MCP calls), mocked or not — the calls an
+        // approval let run included; the LLM trace in memory only has the first kind.
         var calls = mocks.callsOfTurn(index);
         observed = observed.withToolCalls(calls.stream().map(c -> new TurnObservation.ObservedToolCall(c.tool(), c.arguments())).toList());
         charge(ctx, observed);
         meterRegistry.counter("eddi.agent_tests.turns").increment();
 
-        List<ExpectationFailure> failures = new ArrayList<>(ExpectationEvaluator.evaluate(turn.expect(), observed));
+        // Judged against what EARLIER turns captured; this turn's captures are for
+        // the turns after it.
+        List<ExpectationFailure> failures = new ArrayList<>(ExpectationEvaluator.evaluate(turn.expect(), observed, captured));
         calls.stream().filter(c -> c.outcome() == ToolMockRegistry.Outcome.NOT_EXECUTED)
                 .forEach(c -> failures.add(new ExpectationFailure("unmockedTool", "a mock for '" + c.tool() + "'", "NOT_EXECUTED")));
+        Map<String, String> capturedNow = capture(ctx, turn, observed, captured, failures);
         return new TurnResult(index, turn.input(), failures.isEmpty(), round(observed.costUsd()),
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), observed.actions(), truncate(observed.output()),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), observed.actions(),
+                truncate(observed.output(), ctx.defaults().maxOutputChars()),
                 observed.toolCalls().stream().map(TurnObservation.ObservedToolCall::tool).toList(), observed.conversationState(),
-                failures.isEmpty() ? null : failures);
+                failures.isEmpty() ? null : failures, toolCallDetails(ctx, calls), approvals.isEmpty() ? null : approvals, capturedNow);
+    }
+
+    static final String HITL_PAUSE_TOOL_CALL = "TOOL_CALL";
+
+    /** The turn's decision, else the case's, else the suite's; null for none. */
+    private static Approval approvalFor(RunContext ctx, TestCase testCase, Turn turn) {
+        if (turn.approval() != null) {
+            return turn.approval();
+        }
+        if (testCase.approval() != null) {
+            return testCase.approval();
+        }
+        return ctx.defaults() != null ? ctx.defaults().approval() : null;
+    }
+
+    private static boolean expectsApprovals(AgentTestSuite.Expectation expect) {
+        return expect != null && (expect.approvalRequested() != null || expect.noApprovalRequested() != null);
+    }
+
+    private static IConversationService.ConversationResponseHandler completing(CompletableFuture<SimpleConversationMemorySnapshot> outcome) {
+        return new IConversationService.ConversationResponseHandler() {
+            @Override
+            public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                outcome.complete(snapshot);
+            }
+
+            @Override
+            public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                outcome.complete(null);
+            }
+        };
     }
 
     /**
-     * Waits for the turn, at most {@code timeoutSeconds}, looking every
-     * {@link #CANCEL_POLL_MS} whether the run was cancelled: null then, while the
-     * turn is still running.
+     * The stored conversation, paused. The engine hands back a paused turn only
+     * once its pause is persisted; this waits briefly anyway, so a store that lags
+     * cannot turn into a resume refused as "not AWAITING_HUMAN".
+     */
+    private ConversationMemorySnapshot readPause(String conversationId, long deadline) throws Exception {
+        while (true) {
+            ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
+            if (stored != null && stored.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                return stored;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new TimeoutException();
+            }
+            Thread.sleep(STORE_POLL_MS);
+        }
+    }
+
+    /**
+     * The decision a reviewer would send over REST: bound to this pause
+     * ({@code pauseId}, and its {@code planHash} when it has one), decided by the
+     * conversation's own (test) user — a person, so a rejection note reaches the
+     * model as a reviewer's note, not as an automated decline — with the per-call
+     * verdicts translated to the batch's call ids and the case's secret context
+     * sent again.
+     */
+    static HitlDecision decisionFor(Approval approval, ConversationMemorySnapshot paused, List<PendingToolCallBatch.PendingToolCall> pending,
+                                    TestCase testCase, String userId) {
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.fromString(approval.decision()));
+        decision.setNote(approval.note());
+        decision.setDecidedBy(userId);
+        decision.setPauseId(HitlDecision.pauseIdOf(paused.getHitlPausedAt()));
+        String planHash = paused.getHitlPlanHash();
+        if (planHash != null && !HitlPlanHash.UNAVAILABLE.equals(planHash)) {
+            decision.setPlanHash(planHash);
+        }
+        Map<String, CallApproval> perCall = approval.perCall();
+        if (perCall != null && !perCall.isEmpty() && !pending.isEmpty()) {
+            var toolDecisions = new LinkedHashMap<String, ToolCallDecision>();
+            for (var call : pending) {
+                CallApproval chosen = perCall.containsKey(call.getCallId()) ? perCall.get(call.getCallId()) : perCall.get(call.getToolName());
+                if (chosen != null) {
+                    var callDecision = new ToolCallDecision();
+                    callDecision.setVerdict(HitlDecision.HitlVerdict.fromString(chosen.decision()));
+                    callDecision.setNote(chosen.note());
+                    toolDecisions.put(call.getCallId(), callDecision);
+                }
+            }
+            if (!toolDecisions.isEmpty()) {
+                decision.setToolDecisions(toolDecisions);
+            }
+        }
+        if (testCase.secretContext() != null && !testCase.secretContext().isEmpty()) {
+            var context = new LinkedHashMap<String, Context>();
+            testCase.secretContext().forEach((key, value) -> context.put(key, secretContext(value)));
+            decision.setContext(context);
+        }
+        return decision;
+    }
+
+    /**
+     * What a {@code TIMEOUT} decision did.
+     *
+     * @param policy
+     *            the pause's effective timeout policy
+     * @param state
+     *            the state it left the conversation in
+     * @param observation
+     *            the turn after it, read from the store; null when nothing changed
+     *            (or could not be read) and the turn ends at the pause
+     * @param error
+     *            why the policy did not apply
+     */
+    record TimeoutOutcome(String policy, String state, TurnObservation observation, String error) {
+    }
+
+    /**
+     * Runs the pause's effective timeout policy now: the very handler the timeout
+     * scheduler calls when the schedule fires, with the metadata the pause armed it
+     * with. {@code WAIT_INDEFINITELY} arms nothing, so nothing happens — the honest
+     * outcome of a timeout under it.
+     */
+    private TimeoutOutcome applyTimeout(RunContext ctx, String conversationId, int stepIndex, ConversationMemorySnapshot paused, String pauseId,
+                                        long deadline)
+            throws Exception {
+        HitlTimeoutPolicy policy = paused.getHitlTimeoutPolicy() != null ? paused.getHitlTimeoutPolicy() : HitlTimeoutPolicy.WAIT_INDEFINITELY;
+        String awaiting = ConversationState.AWAITING_HUMAN.name();
+        if (policy == HitlTimeoutPolicy.WAIT_INDEFINITELY) {
+            return new TimeoutOutcome(policy.name(), awaiting, null, null);
+        }
+        if (hitlTimeoutHandler == null) {
+            return new TimeoutOutcome(policy.name(), awaiting, null, "no HITL timeout handler is available");
+        }
+        try {
+            hitlTimeoutHandler.handleTimeout(
+                    HitlSchedules.timeoutMetadata(policy.name(), HitlSchedules.SURFACE_REGULAR, conversationId, pauseId));
+        } catch (RuntimeException e) {
+            return new TimeoutOutcome(policy.name(), awaiting, null, "the timeout policy could not be applied: " + safeMessage(e));
+        }
+        // An AUTO_* decision has left AWAITING_HUMAN by the time the handler returns
+        // (the resume's state change happens before it does); the resumed turn then
+        // runs in the background, so wait for it to settle.
+        while (true) {
+            ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
+            ConversationState state = stored.getConversationState();
+            if (state == ConversationState.AWAITING_HUMAN && pauseId != null && pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
+                return new TimeoutOutcome(policy.name(), awaiting, null, "the timeout policy did not apply to the pause (see the server log)");
+            }
+            if (state != ConversationState.IN_PROGRESS) {
+                return new TimeoutOutcome(policy.name(), state != null ? state.name() : null, TurnObservation.fromSnapshot(stored, stepIndex),
+                        null);
+            }
+            if (ctx.cancelled()) {
+                // The resumed turn keeps running; the attempt's clean-up ends the
+                // conversation, which tells it not to write back.
+                return new TimeoutOutcome(policy.name(), state.name(), null, "the run was cancelled while the timed-out turn resumed");
+            }
+            if (System.nanoTime() > deadline) {
+                throw new TimeoutException();
+            }
+            Thread.sleep(STORE_POLL_MS);
+        }
+    }
+
+    /** The gated calls of a pause as the run record keeps them. */
+    private static List<GatedCall> gatedCalls(RunContext ctx, List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision) {
+        if (pending.isEmpty()) {
+            return null;
+        }
+        var calls = new ArrayList<GatedCall>();
+        for (var call : pending.subList(0, Math.min(pending.size(), MAX_RECORDED_CALLS_PER_TURN))) {
+            String verdict = null;
+            if (decision != null) {
+                ToolCallDecision own = decision.getToolDecisions() != null ? decision.getToolDecisions().get(call.getCallId()) : null;
+                HitlDecision.HitlVerdict resolved = own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
+                verdict = resolved != null ? resolved.name() : null;
+            }
+            RecordedArguments args = recordArguments(ctx, call.getArgumentsRedacted());
+            calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
+                    call.isArgsTruncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
+        }
+        return calls;
+    }
+
+    /**
+     * Every tool call of the turn, with its arguments as the run record keeps them.
+     */
+    private static List<ToolCallDetail> toolCallDetails(RunContext ctx, List<ToolMockRegistry.RecordedCall> calls) {
+        if (calls.isEmpty()) {
+            return null;
+        }
+        var details = new ArrayList<ToolCallDetail>();
+        for (var call : calls.subList(0, Math.min(calls.size(), MAX_RECORDED_CALLS_PER_TURN))) {
+            RecordedArguments args = recordArguments(ctx, call.arguments());
+            details.add(new ToolCallDetail(call.tool(), args.text(), args.truncated(), call.outcome().name()));
+        }
+        return details;
+    }
+
+    /** Arguments as recorded: text (absent when spent or none) and whether cut. */
+    record RecordedArguments(String text, Boolean truncated) {
+    }
+
+    /**
+     * Secret-redacted (the same filter the tool trace uses), cut to
+     * {@link #MAX_RECORDED_ARGUMENT_CHARS}, and counted against the run's
+     * {@link #MAX_RECORDED_ARGUMENT_CHARS_PER_RUN} — past which a call is listed
+     * without its arguments, so the run document stays bounded.
+     */
+    static RecordedArguments recordArguments(RunContext ctx, String arguments) {
+        if (arguments == null) {
+            return new RecordedArguments(null, null);
+        }
+        String text = SecretRedactionFilter.redact(arguments);
+        boolean cut = false;
+        if (text.length() > MAX_RECORDED_ARGUMENT_CHARS) {
+            text = text.substring(0, MAX_RECORDED_ARGUMENT_CHARS) + "…";
+            cut = true;
+        }
+        if (ctx.recordedArgumentChars().addAndGet(text.length()) > MAX_RECORDED_ARGUMENT_CHARS_PER_RUN) {
+            return new RecordedArguments(null, Boolean.TRUE);
+        }
+        return new RecordedArguments(text, cut ? Boolean.TRUE : null);
+    }
+
+    /**
+     * Takes the turn's {@code capture} values from its tool results into
+     * {@code captured}, for the turns after it. A capture that finds nothing fails
+     * the turn — a later expectation naming it would otherwise fail with a less
+     * useful message. Returns what this turn captured, as the record shows it.
+     */
+    private static Map<String, String> capture(RunContext ctx, Turn turn, TurnObservation observed, Map<String, Object> captured,
+                                               List<ExpectationFailure> failures) {
+        if (turn.capture() == null || turn.capture().isEmpty()) {
+            return null;
+        }
+        var recorded = new LinkedHashMap<String, String>();
+        turn.capture().forEach((name, spec) -> {
+            Object value = null;
+            for (var result : observed.toolResults()) {
+                if (spec.tool() == null || spec.tool().equals(result.tool())) {
+                    value = CapturedValues.read(result.result(), spec.path()).orElse(null);
+                    if (value != null) {
+                        break;
+                    }
+                }
+            }
+            if (value == null) {
+                failures.add(new ExpectationFailure("capture." + name,
+                        spec.tool() == null ? spec.path() : Map.of("tool", spec.tool(), "path", spec.path()),
+                        "not found in the turn's tool results " + observed.toolResults().stream().map(r -> r.tool()).toList()));
+            } else {
+                captured.put(name, value);
+                String text = CapturedValues.forRecord(value);
+                // Counted against the same per-run budget as recorded arguments.
+                ctx.recordedArgumentChars().addAndGet(text.length());
+                recorded.put(name, text);
+            }
+        });
+        return recorded.isEmpty() ? null : recorded;
+    }
+
+    /**
+     * Waits for the engine call, at most until {@code deadline} (nanoTime), looking
+     * every {@link #CANCEL_POLL_MS} whether the run was cancelled: null then, while
+     * the turn is still running.
      */
     private static SimpleConversationMemorySnapshot awaitTurn(RunContext ctx, CompletableFuture<SimpleConversationMemorySnapshot> outcome,
-                                                              int timeoutSeconds)
+                                                              long deadline)
             throws InterruptedException, ExecutionException, TimeoutException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         while (true) {
             if (ctx.cancelled() && !outcome.isDone()) {
                 return null;
@@ -676,7 +1055,8 @@ public class AgentTestRunner {
                 ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
                 if (stored.getConversationSteps().size() > stepIndex) {
                     TurnObservation fromStore = TurnObservation.fromSnapshot(stored, stepIndex);
-                    return observed.withCost(fromStore.costUsd(), fromStore.modelNames());
+                    // The tool results too: the trace is an internal key as well.
+                    return observed.withCost(fromStore.costUsd(), fromStore.modelNames()).withToolResults(fromStore.toolResults());
                 }
                 if (System.nanoTime() > deadline) {
                     LOGGER.warnf("Turn %d of test conversation %s was not stored within %ds; its cost is not counted", stepIndex,
@@ -694,9 +1074,11 @@ public class AgentTestRunner {
         }
     }
 
-    private static TurnResult failedTurn(Turn turn, int index, long startNanos, String expectation, Object expected, Object actual) {
+    private static TurnResult failedTurn(Turn turn, int index, long startNanos, String expectation, Object expected, Object actual,
+                                         List<ApprovalRecord> approvals) {
         return new TurnResult(index, turn.input(), false, 0.0, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), null, null, null,
-                null, List.of(new ExpectationFailure(expectation, expected, actual)));
+                null, List.of(new ExpectationFailure(expectation, expected, actual)), null,
+                approvals == null || approvals.isEmpty() ? null : List.copyOf(approvals), null);
     }
 
     /**
@@ -888,6 +1270,29 @@ public class AgentTestRunner {
      * are applied over the case's.
      */
     static Map<String, Context> toContext(Map<String, Object> caseContext, Map<String, Object> turnContext) {
+        return toContext(caseContext, turnContext, null);
+    }
+
+    /**
+     * As {@link #toContext(Map, Map)}, plus the case's secret context: string
+     * values marked {@code secret: true}, which the engine never stores and
+     * replaces with a placeholder when the turn pauses.
+     */
+    static Map<String, Context> toContext(Map<String, Object> caseContext, Map<String, Object> turnContext, Map<String, String> secrets) {
+        var context = plainContext(caseContext, turnContext);
+        if (secrets != null) {
+            secrets.forEach((key, value) -> context.put(key, secretContext(value)));
+        }
+        return context;
+    }
+
+    private static Context secretContext(String value) {
+        var context = new Context(Context.ContextType.string, value);
+        context.setSecret(Boolean.TRUE);
+        return context;
+    }
+
+    private static Map<String, Context> plainContext(Map<String, Object> caseContext, Map<String, Object> turnContext) {
         var merged = new LinkedHashMap<String, Object>();
         if (caseContext != null) {
             merged.putAll(caseContext);
@@ -908,11 +1313,12 @@ public class AgentTestRunner {
         return context;
     }
 
-    private static String truncate(String text) {
-        if (text == null || text.length() <= MAX_OUTPUT_CHARS) {
+    private static String truncate(String text, Integer maxChars) {
+        int max = maxChars != null ? maxChars : MAX_OUTPUT_CHARS;
+        if (text == null || text.length() <= max) {
             return text;
         }
-        return text.substring(0, MAX_OUTPUT_CHARS) + "…";
+        return text.substring(0, max) + "…";
     }
 
     private static double round(double usd) {

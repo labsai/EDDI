@@ -4,9 +4,14 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -20,6 +25,7 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -28,6 +34,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -35,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -51,22 +60,22 @@ final class ScriptedEngine {
 
     /** What one turn of the scripted agent does. */
     record Step(List<String> actions, String output, Map<String, String> setProperties, double cost, ConversationState state,
-            List<Map<String, Object>> toolCalls) {
+            List<Map<String, Object>> toolCalls, List<String[]> gated, HitlTimeoutPolicy timeoutPolicy) {
 
         static Step of(List<String> actions, String output) {
-            return new Step(actions, output, Map.of(), 0.0, ConversationState.READY, List.of());
+            return new Step(actions, output, Map.of(), 0.0, ConversationState.READY, List.of(), List.of(), null);
         }
 
         Step withProperties(Map<String, String> properties) {
-            return new Step(actions, output, properties, cost, state, toolCalls);
+            return new Step(actions, output, properties, cost, state, toolCalls, gated, timeoutPolicy);
         }
 
         Step costing(double usd) {
-            return new Step(actions, output, setProperties, usd, state, toolCalls);
+            return new Step(actions, output, setProperties, usd, state, toolCalls, gated, timeoutPolicy);
         }
 
         Step ending(ConversationState newState) {
-            return new Step(actions, output, setProperties, cost, newState, toolCalls);
+            return new Step(actions, output, setProperties, cost, newState, toolCalls, gated, timeoutPolicy);
         }
 
         Step calling(String tool, String argumentsJson) {
@@ -76,9 +85,46 @@ final class ScriptedEngine {
             call.put("tool", tool);
             call.put("arguments", argumentsJson);
             calls.add(call);
-            return new Step(actions, output, setProperties, cost, state, calls);
+            return new Step(actions, output, setProperties, cost, state, calls, gated, timeoutPolicy);
+        }
+
+        /** A {@code tool_result} entry in the step's LLM trace. */
+        Step returning(String tool, String resultJson) {
+            var calls = new ArrayList<>(toolCalls);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("type", "tool_result");
+            result.put("tool", tool);
+            result.put("result", resultJson);
+            calls.add(result);
+            return new Step(actions, output, setProperties, cost, state, calls, gated, timeoutPolicy);
+        }
+
+        /**
+         * The turn pauses for approval of this call (a TOOL_CALL pause), under the
+         * given effective timeout policy.
+         */
+        Step gating(String tool, String argumentsJson, HitlTimeoutPolicy policy) {
+            var pending = new ArrayList<>(gated);
+            pending.add(new String[]{tool, argumentsJson});
+            return new Step(actions, output, setProperties, cost, ConversationState.AWAITING_HUMAN, toolCalls, pending, policy);
         }
     }
+
+    /**
+     * What the agent does after a decision: (decision, the paused turn's input) to
+     * the rest of the turn.
+     */
+    volatile BiFunction<HitlDecision, String, Step> resumeScript = (decision, input) -> Step.of(List.of("resumed"), "Resumed.");
+    /** Every decision the engine received, in order. */
+    final List<HitlDecision> decisions = new CopyOnWriteArrayList<>();
+    /**
+     * Tool calls with arguments the agent makes on a given input, through the real
+     * mock registry.
+     */
+    final Map<String, List<String[]>> toolCallsWithArgsByInput = new ConcurrentHashMap<>();
+    private final Map<String, String> pausedInputs = new ConcurrentHashMap<>();
+    /** Every pause starts at a new millisecond, so each has its own pause id. */
+    private static final AtomicLong PAUSE_CLOCK = new AtomicLong(1_700_000_000_000L);
 
     final IConversationService service = mock(IConversationService.class);
     final Map<String, ConversationMemorySnapshot> conversations = new ConcurrentHashMap<>();
@@ -134,6 +180,11 @@ final class ScriptedEngine {
             for (String tool : toolCallsByInput.getOrDefault(input.getInput(), List.of())) {
                 ToolMockRegistry.interceptToolCall(memory, tool, "{}", "http");
             }
+            for (String[] call : toolCallsWithArgsByInput.getOrDefault(input.getInput(), List.of())) {
+                ToolMockRegistry.interceptToolCall(memory, call[0], call[1], "http");
+            }
+            pausedInputs.put(conversationId, input.getInput());
+            contexts.add(input.getContext());
             apply(snapshot, script.apply(input.getInput()));
             // What ConversationService hands the handler: the real conversion of the turn.
             handler.onComplete(ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, inv.<Boolean>getArgument(3),
@@ -148,6 +199,67 @@ final class ScriptedEngine {
             conversations.get(inv.<String>getArgument(0)).setConversationState(ConversationState.ENDED);
             return null;
         }).when(service).endConversation(anyString(), anyString());
+
+        // The resume REST /resume calls: refused unless paused on the named pause;
+        // approved calls run through the real mock registry, as the resumed tool
+        // loop's do; the rest of the turn is the resume script's.
+        doAnswer(inv -> {
+            var snapshot = resume(inv.getArgument(0), inv.getArgument(1));
+            ConversationResponseHandler handler = inv.getArgument(2);
+            if (handler != null) {
+                handler.onComplete(ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, inv.<Boolean>getArgument(3),
+                        inv.<Boolean>getArgument(4), null));
+            }
+            return null;
+        }).when(service).resumeConversation(anyString(), any(HitlDecision.class), nullable(ConversationResponseHandler.class), any(), any(),
+                any());
+        // The form the timeout handler calls: no reply.
+        doAnswer(inv -> {
+            resume(inv.getArgument(0), inv.getArgument(1));
+            return null;
+        }).when(service).resumeConversation(anyString(), any(HitlDecision.class), isNull());
+        when(service.cancelPausedConversation(anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
+            var snapshot = conversations.get(inv.<String>getArgument(0));
+            if (snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
+                return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+            }
+            snapshot.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
+            return IConversationService.CancelOutcome.CANCELLED;
+        });
+    }
+
+    /** Context of every say, in order. */
+    final List<Map<String, Context>> contexts = new CopyOnWriteArrayList<>();
+
+    private ConversationMemorySnapshot resume(String conversationId, HitlDecision decision) {
+        var snapshot = conversations.get(conversationId);
+        if (snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
+            throw new IllegalStateException("Conversation is not in AWAITING_HUMAN state (current: " + snapshot.getConversationState() + ")");
+        }
+        if (!decision.appliesToPause(snapshot.getHitlPausedAt())) {
+            throw new IConversationService.PauseMismatchException("the pause changed");
+        }
+        decisions.add(decision);
+        var memory = mock(IConversationMemory.class);
+        when(memory.getUserId()).thenReturn(snapshot.getUserId());
+        PendingToolCallBatch batch = snapshot.getHitlPendingToolCalls();
+        if (batch != null) {
+            for (var call : batch.getCalls()) {
+                ToolCallDecision own = decision.getToolDecisions() != null ? decision.getToolDecisions().get(call.getCallId()) : null;
+                var verdict = own != null ? own.getVerdict() : decision.getVerdict();
+                if (verdict == HitlDecision.HitlVerdict.APPROVED) {
+                    ToolMockRegistry.interceptToolCall(memory, call.getToolName(), call.getArgumentsRaw(), "http");
+                }
+            }
+        }
+        // The resumed turn continues the paused step: it replaces it.
+        snapshot.getConversationSteps().removeLast();
+        snapshot.getConversationOutputs().removeLast();
+        snapshot.setHitlPendingToolCalls(null);
+        snapshot.setHitlPausedAt(null);
+        snapshot.setHitlPauseType(null);
+        apply(snapshot, resumeScript.apply(decision, pausedInputs.get(conversationId)));
+        return snapshot;
     }
 
     static void apply(ConversationMemorySnapshot snapshot, Step step) {
@@ -176,5 +288,27 @@ final class ScriptedEngine {
         step.setProperties().forEach((name, value) -> snapshot.getConversationProperties().put(name,
                 new Property(name, value, Property.Scope.conversation)));
         snapshot.setConversationState(step.state());
+        if (step.state() == ConversationState.AWAITING_HUMAN) {
+            snapshot.setHitlPausedAt(Instant.ofEpochMilli(PAUSE_CLOCK.incrementAndGet()));
+            snapshot.setHitlTimeoutPolicy(step.timeoutPolicy());
+            if (step.gated().isEmpty()) {
+                snapshot.setHitlPauseType("RULE");
+            } else {
+                snapshot.setHitlPauseType("TOOL_CALL");
+                var batch = new PendingToolCallBatch();
+                var calls = new ArrayList<PendingToolCallBatch.PendingToolCall>();
+                for (String[] gatedCall : step.gated()) {
+                    var call = new PendingToolCallBatch.PendingToolCall();
+                    call.setCallId("call-" + (calls.size() + 1));
+                    call.setToolName(gatedCall[0]);
+                    call.setSource("http");
+                    call.setArgumentsRaw(gatedCall[1]);
+                    call.setArgumentsRedacted(gatedCall[1]);
+                    calls.add(call);
+                }
+                batch.setCalls(calls);
+                snapshot.setHitlPendingToolCalls(batch);
+            }
+        }
     }
 }
