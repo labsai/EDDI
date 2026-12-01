@@ -518,6 +518,16 @@ class ConversationHistoryBuilder {
 
         var allSteps = memory.getAllSteps();
         var result = new ArrayList<ChatMessage>();
+        int summaryBoundary = Math.min(skipSteps, outputs.size());
+        if (skipSteps > 0 && startIndex > summaryBoundary) {
+            // The step limit cut turns the summary does not cover yet (it is behind:
+            // failing, falling back, or skipped). Said rather than silent: the summary
+            // header claims everything before these turns is condensed.
+            result.add(SystemMessage.from(String.format(
+                    "[... %d turns between the conversation summary and the turns below are omitted from context; they are "
+                            + "not in the summary yet ...]",
+                    startIndex - summaryBoundary)));
+        }
         boolean mergeNextUser = false;
         for (int i = startIndex; i < outputs.size(); i++) {
             var output = outputs.get(i);
@@ -606,6 +616,15 @@ class ConversationHistoryBuilder {
     private static void replaceCurrentInput(List<ChatMessage> messages, String prompt, IConversationMemory memory,
                                             boolean inputFilesAreContents) {
         ChatMessage last = messages.isEmpty() ? null : messages.removeLast();
+        if (last != null && !isCurrentInput(last, memory)) {
+            // The history does not end on this turn's input: the turn already has output
+            // (an earlier LLM task or an output step ran first), or it has no input at
+            // all. Removing the last message deleted that answer, or the previous turn's,
+            // and left the real input in place. Nothing is replaced; the prompt follows.
+            messages.add(last);
+            messages.add(UserMessage.from(prompt));
+            return;
+        }
         var outputs = memory.getConversationOutputs();
         if (last instanceof UserMessage user && outputs != null && outputs.size() >= 2
                 && ConversationLogGenerator.isFallbackStep(memory.getAllSteps(), outputs.size() - 2)) {
@@ -619,6 +638,34 @@ class ConversationHistoryBuilder {
             }
         }
         messages.add(UserMessage.from(prompt));
+    }
+
+    /**
+     * The step limit for a history that starts at a rolling summary's boundary.
+     * <p>
+     * The turns past the summary are its verbatim window. A step limit no larger
+     * than {@code recentWindowSteps} cut into that window on every turn, so a turn
+     * left the window before the summary reached it and the model saw it in
+     * neither. Such a limit is raised to what a working summary leaves past its
+     * boundary: {@code recentWindowSteps} plus the current turn. A larger limit, or
+     * none ({@code <= 0}), is kept.
+     */
+    static int stepLimitWithSummary(int logSizeLimit, int recentWindowSteps) {
+        return logSizeLimit > 0 && logSizeLimit <= recentWindowSteps ? recentWindowSteps + 1 : logSizeLimit;
+    }
+
+    /**
+     * Whether {@code last}, the last message of a built history, is this turn's
+     * input: a user message while the current step has an input. A step with output
+     * ends on an assistant message, and a step without input contributes no user
+     * message, so the last user message is then an earlier turn's.
+     */
+    private static boolean isCurrentInput(ChatMessage last, IConversationMemory memory) {
+        if (!(last instanceof UserMessage)) {
+            return false;
+        }
+        var outputs = memory.getConversationOutputs();
+        return outputs != null && !outputs.isEmpty() && outputs.getLast().get("input", String.class) != null;
     }
 
     /**

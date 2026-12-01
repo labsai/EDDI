@@ -144,6 +144,30 @@ public class WebScraperTool {
      */
     static final long MAX_POSITIONAL_SCAN_WORK = 50_000_000L;
 
+    /**
+     * Ceiling on {@link #hasScanWork} times the number of {@code :has()} in the
+     * selector: about a second and a half of subtree walking (measured at roughly
+     * 30 ns a pair). A long article is a few hundred thousand pairs and a large
+     * shop page a few million; five megabytes of elements nested as deep as jsoup
+     * keeps them (about 510 levels) is 500 million, which one {@code :has()} walks
+     * for some fifteen seconds on a parser worker no timeout can stop.
+     */
+    static final long MAX_HAS_SCAN_WORK = 50_000_000L;
+
+    /**
+     * Marks a page refused by the {@link #MAX_HAS_SCAN_WORK} check; compared by
+     * identity.
+     */
+    private static final Elements TOO_DEEP_FOR_HAS = new Elements();
+
+    /**
+     * What may not stand inside the argument of {@code :has()} besides a positional
+     * pseudo: another {@code :has()}, or a pseudo that walks a subtree's text.
+     * Matched in the selector's syntax only (see {@link #syntaxOf}); the names are
+     * case-sensitive, as jsoup's are.
+     */
+    private static final Pattern SUBTREE_WALK_IN_HAS = Pattern.compile(":(has\\(|contains(?![\\w-])|containsWholeText(?![\\w-]))");
+
     private final OutboundHttp http;
     private final HtmlToMarkdownConverter htmlToMarkdownConverter;
     private final long maxResponseBytes;
@@ -293,10 +317,18 @@ public class WebScraperTool {
 
             FetchedPage page = fetchUrl(url);
             boolean positional = usesPositionalPseudo(cssSelector);
+            int hasCount = countHas(cssSelector);
             Elements elements = parseBounded(() -> {
                 Document doc = Jsoup.parse(page.html());
+                if (hasCount > 0 && hasCount * hasScanWork(doc) > MAX_HAS_SCAN_WORK) {
+                    return TOO_DEEP_FOR_HAS;
+                }
                 return positional && siblingScanWork(doc) > MAX_POSITIONAL_SCAN_WORK ? null : doc.select(cssSelector);
             });
+            if (elements == TOO_DEEP_FOR_HAS) {
+                return "Error: this page is too large and too deeply nested for :has(). Select the inner element directly "
+                        + "(e.g. 'td.price' instead of 'tr:has(td.price)') or select by tag, class or attribute.";
+            }
             if (elements == null) {
                 return "Error: this page is too wide for positional selectors (:eq, :lt, :gt, :nth-*, :*-of-type, :only-child). "
                         + "Select by tag, class or attribute instead.";
@@ -363,6 +395,33 @@ public class WebScraperTool {
             }
         }
         return work;
+    }
+
+    /**
+     * What one {@code :has()} costs on {@code doc}: the number of (element,
+     * descendant element) pairs, which is the sum over every element of its depth.
+     * jsoup evaluates {@code :has} by walking the candidate's whole subtree and
+     * testing the argument on each descendant, and keeps nothing between
+     * candidates. One linear pass, stopped once it is past the ceiling;
+     * package-private for tests.
+     */
+    static long hasScanWork(Document doc) {
+        long[] work = {0};
+        NodeTraversor.filter(new NodeFilter() {
+            @Override
+            public FilterResult head(Node node, int depth) {
+                if (node instanceof Element) {
+                    work[0] += depth;
+                }
+                return work[0] > MAX_HAS_SCAN_WORK ? FilterResult.STOP : FilterResult.CONTINUE;
+            }
+
+            @Override
+            public FilterResult tail(Node node, int depth) {
+                return FilterResult.CONTINUE;
+            }
+        }, doc);
+        return work[0];
     }
 
     /** Whether an ancestor of {@code element} is already in the result. */
@@ -467,7 +526,67 @@ public class WebScraperTool {
             return "Error: sibling combinators ('~' and '+') are not supported. Select the parent and its children instead "
                     + "(e.g. 'ul > li' or 'li:eq(2)').";
         }
+        // :has() walks the candidate's whole subtree and tests its argument on every
+        // descendant, with nothing remembered between candidates. An argument that
+        // walks a subtree again multiplies that: each nested :has() adds a power of
+        // the nesting depth (four levels on 200 nested elements ran 49 seconds, on
+        // 500 over an hour) - again CPU work no timeout interrupts.
+        if (hasWalksInsideHas(cssSelector)) {
+            return "Error: inside :has() only tag, class, id and attribute selectors are supported - no nested :has(), "
+                    + "no :contains() and no positional pseudo (:eq, :nth-*, :first-of-type ...). Use one :has() with a plain "
+                    + "argument, or select by the text directly (e.g. 'tr:contains(Total)' instead of "
+                    + "'tr:has(td:contains(Total))').";
+        }
         return null;
+    }
+
+    /**
+     * Whether the argument of a {@code :has()} holds something that walks a subtree
+     * or the siblings itself: another {@code :has()} at any depth (inside
+     * {@code :not()} or {@code :is()} too), {@code :contains()} or
+     * {@code :containsWholeText()}, or a positional pseudo. An unterminated span or
+     * an unbalanced {@code :has(} fails closed. Package-private for tests.
+     */
+    static boolean hasWalksInsideHas(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return true;
+        }
+        int from = 0;
+        while (true) {
+            int has = syntax.indexOf(":has(", from);
+            if (has < 0) {
+                return false;
+            }
+            int open = has + ":has".length();
+            int end = skipBalanced(syntax, open, '(', ')');
+            if (end < 0) {
+                return true;
+            }
+            String argument = syntax.substring(open + 1, end - 1);
+            if (SUBTREE_WALK_IN_HAS.matcher(argument).find() || POSITIONAL_PSEUDO.matcher(argument).find()) {
+                return true;
+            }
+            from = end;
+        }
+    }
+
+    /**
+     * How many {@code :has()} the selector evaluates; {@code 0} when it has none.
+     * Counted in its syntax only, so the text {@code :has(} inside
+     * {@code :contains(...)} is not one. A selector that cannot be read counts as
+     * one. Package-private for tests.
+     */
+    static int countHas(String selector) {
+        String syntax = syntaxOf(selector);
+        if (syntax == null) {
+            return 1;
+        }
+        int count = 0;
+        for (int at = syntax.indexOf(":has("); at >= 0; at = syntax.indexOf(":has(", at + 1)) {
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -513,6 +632,18 @@ public class WebScraperTool {
      * positional). Package-private for tests.
      */
     static boolean usesPositionalPseudo(String selector) {
+        String syntax = syntaxOf(selector);
+        return syntax == null || POSITIONAL_PSEUDO.matcher(syntax).find();
+    }
+
+    /**
+     * {@code selector} with every span jsoup reads as a literal - a quoted string,
+     * an attribute selector, the argument of a text or index pseudo - replaced by
+     * one space, so that what is left is selector syntax only: every pseudo name in
+     * it is one jsoup evaluates, and every parenthesis one that nests selectors.
+     * {@code null} when such a span is unterminated.
+     */
+    private static String syntaxOf(String selector) {
         StringBuilder syntax = new StringBuilder(selector.length());
         int i = 0;
         int n = selector.length();
@@ -531,12 +662,12 @@ public class WebScraperTool {
                 continue;
             }
             if (next < 0) {
-                return true;
+                return null;
             }
             syntax.append(' ');
             i = next;
         }
-        return POSITIONAL_PSEUDO.matcher(syntax).find();
+        return syntax.toString();
     }
 
     /**

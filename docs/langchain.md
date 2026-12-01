@@ -114,7 +114,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | `apiKey`                   | string  | API key for providers that authenticate with one: `openai`, `anthropic`, `gemini`, `mistral`, `azure-openai` and the OpenAI-compatible types. Prefer a `${vault:...}` reference over a plaintext key. Other providers authenticate differently and take no `apiKey`: `ollama` needs none, `bedrock` uses the AWS credential chain, `gemini-vertex` uses Google application default credentials, `oracle-genai` an OCI config profile (`configProfile`), `huggingface` an `accessToken` and `jlama` an optional `authToken` | Provider-specific |
 | `modelName`                | string  | Model identifier (e.g., "gpt-4o", "Claude")           | Provider-specific |
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
-| `prompt`                   | string  | Override user input (if not set, uses actual input)   | ""                |
+| `prompt`                   | string  | Override user input (if not set, uses actual input). It takes the place of this turn's input in the request when that input is the last message. When the turn already has output before this task runs (an earlier LLM task or an output step), or has no input at all, the prompt is added as the next user message and nothing is removed | ""                |
 | **Context Control**        |         |                                                       |                   |
 | `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none) | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
@@ -122,7 +122,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | **Output Control**         |         |                                                       |                   |
 | `convertToObject`          | boolean | Parse response as JSON. Enables three-layer enforcement: system prompt reinforcement, native API JSON mode (see the [provider matrix](#native-json-mode--provider-matrix)), and pre-parse validation | false             |
 | `responseSchema`           | string  | JSON schema for structured output. When set with `convertToObject=true`, the exact schema is injected into the system prompt so the LLM knows the expected format. If it is a JSON Schema it is also validated against the parsed reply and sent natively to OpenAI, Azure OpenAI, Mistral and Gemini — see [Structured Output](#shape-validation-responseschema-and-nonblankfields) | ""                |
-| `addToOutput`              | boolean | Add response to conversation output. A turn that ran in agent mode (tools) adds it unless this is explicitly `"false"` | false             |
+| `addToOutput`              | boolean | Add response to conversation output. A turn that ran in agent mode (tools) adds it unless this is explicitly `"false"`, and so does the fallback a task with tools serves when its model phase fails (`onError: fallback`) | false             |
 | **Logging**                |         |                                                       |                   |
 | `logRequests`              | boolean | Log API requests (sync and streaming)                 | false             |
 | `logResponses`             | boolean | Log API responses (sync and streaming)                | false             |
@@ -1587,7 +1587,7 @@ over both.
 #### Web Scraper Tool
 
 `extractWithSelector` evaluates a model-written CSS selector against a page of up to
-`eddi.tools.web-scraper.max-response-bytes`. Three defences keep that from pinning the server:
+`eddi.tools.web-scraper.max-response-bytes`. Four defences keep that from pinning the server:
 
 - **Regex selectors are refused** before the page is fetched: `:matches`, `:matchesOwn`,
   `:matchText`, `:matchesWholeText`, `:matchesWholeOwnText` and the `[attr~=regex]` operator. jsoup
@@ -1600,6 +1600,15 @@ over both.
   quadratic in a page's width and cannot be interrupted. Select through the parent instead
   (`ul > li`, `li:eq(2)`). The same characters inside a quoted string, an attribute selector, a text
   argument (`:contains(C++)`) or an index formula (`:nth-child(2n+1)`) are not combinators and pass. A selector with an unterminated quote, bracket or argument is refused.
+- **`:has()` is limited.** jsoup evaluates `:has()` by walking the candidate's whole subtree and
+  testing the argument on every descendant, and keeps nothing between candidates. An argument that
+  walks a subtree itself multiplies that, each nested level by another power of the nesting depth
+  (four nested levels on 200 nested elements ran 49 seconds). So inside `:has()` only tag, class, id
+  and attribute selectors are accepted: a nested `:has()` (also inside `:not()` or `:is()`),
+  `:contains()`, `:containsWholeText()` and the positional pseudos are refused before the page is
+  fetched. Write `tr:contains(Total)` instead of `tr:has(td:contains(Total))`. One plain `:has()`
+  costs one walk per element and is refused only on a page that is both very large and very deeply
+  nested (more than 50 million element/descendant pairs per `:has()` in the selector).
 - **Parsing is contained.** Parsing the page and evaluating the selector run on a small pool of
   platform threads with a hard deadline, instead of on the virtual thread the tool call arrived
   on (where CPU-bound work holds a carrier thread, and there are only as many carriers as cores).
@@ -2115,7 +2124,7 @@ back into the full text through the `conversationRecall` built-in tool.
 | `llmModel`                     | string  | Model for the summarization call. Inherits the parent task's model when unset                    | (inherit) |
 | `maxSummaryTokens`             | int     | Token ceiling on the generated summary                                                           | 800     |
 | `excludePropertiesFromSummary` | boolean | Tell the summarizer to skip facts already captured as persistent properties                      | true    |
-| `recentWindowSteps`            | int     | Conversation steps kept verbatim alongside the summary. Everything older is covered by it        | 5       |
+| `recentWindowSteps`            | int     | Conversation steps kept verbatim alongside the summary. Everything older is covered by it. In step-count windowing a `conversationHistoryLimit` (or `logSizeLimit`) at or below this value is raised to `recentWindowSteps + 1` while a summary is active, so the step window never cuts into the verbatim window | 5       |
 | `maxRecallTurns`               | int     | Maximum verbatim turns returned per `conversationRecall` invocation                              | 20      |
 | `maxTurnsPerUpdate`            | int     | Most turns folded into the summary by one update. A backlog (summary enabled late, or a summarizer outage) is caught up over several turns instead of one request that outgrows the summarizer's context | 20      |
 | `summarizationPrompt`          | string  | Replaces the built-in summarizer instructions entirely. The built-in prompt asks for goals, decisions and their reasons, corrections and commitments, and tells the model to copy every opaque identifier (IDs, UUIDs, hashes, URLs, hostnames, IPs, ports, file names) exactly as written. A custom prompt gets none of that, so restate the identifier rule if your agent deals in order numbers, ticket ids or links | (built-in) |
@@ -2126,6 +2135,13 @@ back into the full text through the `conversationRecall` built-in tool.
 Turns are numbered by conversation step, in the summary and in `conversationRecall` alike: turn 0 is
 the opening (`CONVERSATION_START`) step and turn 1 the user's first message. A requested range such as
 `turns 3-5` is inclusive.
+
+**When the summary falls behind.** A summarizer that fails, falls back or is skipped leaves its
+boundary where it was, and the turns past it pile up. In step-count windowing the step limit still
+applies to them: the oldest ones are left out, and the history then starts with a marker saying how
+many turns between the summary and the window are omitted. Those turns are in neither the summary nor
+the window, and `conversationRecall` does not reach them (it covers summarized turns only) until the
+summary catches up. Token-aware windowing (`maxContextTokens`) is not affected.
 
 > **Watch the whitelist.** A non-empty `builtInToolsWhitelist` enables only the tools it names, and
 > `conversationRecall` is one of them. Enabling the rolling summary on a task whose whitelist does

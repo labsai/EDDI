@@ -15,6 +15,8 @@ Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactl
 
 **A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry. Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
 
+**A pointer follows an argument sent as a JSON string.** A tool whose argument schema declares an object or array accepts that argument JSON-encoded as a string, and sends it decoded; a tool whose schema holds a free-form object is even offered such a parameter as a string. A pointer that reaches that string and goes on (`/requestBody/comment` when `requestBody` arrived as `"{\"comment\": ...}"`) continues into the decoded object, so the field is screened like any other, and a redaction is encoded back into the string. A pointer that ends at the string screens the string itself.
+
 Entries run in the order written. For each call, every entry whose `tools` match it screens each of its `fields`; a redaction by one entry is what the next entry sees.
 
 ### Example: a DevRel desk that answers GitHub issues

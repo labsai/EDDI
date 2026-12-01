@@ -72,13 +72,36 @@ final class ModelCallBound {
         if (cascadeActive && task.getModelCascade() != null && task.getModelCascade().getSteps() != null) {
             double total = 0.0;
             for (CascadeStep step : task.getModelCascade().getSteps()) {
+                // What the step runs with: the task's parameters with the step's on top,
+                // and the step's type or else the task's - as CascadingModelExecutor
+                // resolves it. Read from the step's own parameters alone, a maxTokens set
+                // on the task was replaced by the default cap, and without a model name
+                // the catalog could not price the step, so it reserved nothing.
+                Map<String, String> stepParams = CascadingModelExecutor.mergeParams(params, step.getParameters());
+                String stepType = step.getType() != null ? step.getType() : modelType;
                 ModelPrices prices = ModelPrices.ofCascadeStep(step, task.getModelCascade());
-                int maxOut = outputCap(step.getParameters(), step.getType(), defaultMaxOutputTokens);
-                total += usd(prices, null, rounds, promptTokens, toolTokens, maxOut);
+                int maxOut = outputCap(stepParams, stepType, defaultMaxOutputTokens);
+                total += usd(prices, pricingModel(stepType, LlmTask.resolveModelName(stepParams, stepType)), rounds, promptTokens, toolTokens,
+                        maxOut);
             }
             return total;
         }
-        return usd(ModelPrices.ofTask(task), modelName, rounds, promptTokens, toolTokens, outputCap(params, modelType, defaultMaxOutputTokens));
+        return usd(ModelPrices.ofTask(task), pricingModel(modelType, modelName), rounds, promptTokens, toolTokens,
+                outputCap(params, modelType, defaultMaxOutputTokens));
+    }
+
+    /**
+     * The key the price catalog is looked up by, {@code "<type>/<model>"}, as
+     * metering builds it ({@code UsageNormalizer}). A bare model name matches no
+     * catalog entry, so a model priced only by the catalog bounded to {@code 0} and
+     * its turn reserved nothing against the tenant's ceiling. {@code null} without
+     * a model name.
+     */
+    static String pricingModel(String modelType, String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return null;
+        }
+        return (modelType == null ? "" : modelType) + "/" + modelName;
     }
 
     /**
@@ -91,10 +114,28 @@ final class ModelCallBound {
         int rounds = Math.max(1, ToolLoopRunner.effectiveMaxToolIterations(task) - batch.getIterationIndex() + 1);
         long transcriptTokens = batch.getChatTranscriptJson() == null ? 0 : batch.getChatTranscriptJson().length() / CHARS_PER_TOKEN + 1;
         long toolTokens = toolContextTokens(task);
-        boolean cascadeStep = batch.getCascadeStepIndex() != null;
         ModelPrices prices = ModelPrices.forRun(task, batch.getCascadeStepIndex());
-        return usd(prices, cascadeStep ? null : modelName, rounds, transcriptTokens + toolTokens, toolTokens,
-                outputCap(params, modelType, defaultMaxOutputTokens));
+        // A paused cascade step resumes on that step's model, with the parameters it
+        // ran with: priced and capped as the step, not as the task.
+        CascadeStep step = cascadeStepOf(task, batch.getCascadeStepIndex());
+        Map<String, String> runParams = step == null ? params : CascadingModelExecutor.mergeParams(params, step.getParameters());
+        String runType = step == null || step.getType() == null ? modelType : step.getType();
+        String runModel = step == null ? modelName : LlmTask.resolveModelName(runParams, runType);
+        return usd(prices, pricingModel(runType, runModel), rounds, transcriptTokens + toolTokens, toolTokens,
+                outputCap(runParams, runType, defaultMaxOutputTokens));
+    }
+
+    /**
+     * The cascade step a paused run was on, or {@code null}, as
+     * {@link ModelPrices#forRun} reads it.
+     */
+    private static CascadeStep cascadeStepOf(Task task, Integer cascadeStepIndex) {
+        var cascade = task.getModelCascade();
+        List<CascadeStep> steps = cascade != null && cascade.isEnabled() ? cascade.getSteps() : null;
+        if (cascadeStepIndex == null || steps == null || cascadeStepIndex < 0 || cascadeStepIndex >= steps.size()) {
+            return null;
+        }
+        return steps.get(cascadeStepIndex);
     }
 
     /**

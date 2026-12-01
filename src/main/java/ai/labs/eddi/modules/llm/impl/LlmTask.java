@@ -676,6 +676,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         + markRetrievedContext(task, "conversation-summary", existingSummary) + "\n\n"
                         + "[You can use the recallConversationDetail tool to access full details from these summarized turns.]";
                 skipSteps = throughStep;
+                logSizeLimit = ConversationHistoryBuilder.stepLimitWithSummary(logSizeLimit, summaryConfig.getRecentWindowSteps());
                 LOGGER.debugf("[SUMMARY] Using rolling summary for task '%s': covers turns 1-%d, recent window from step %d", taskId, throughStep,
                         throughStep + 1);
             }
@@ -1141,7 +1142,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             responseContent = fallbackServed.content();
             responseMetadata = new HashMap<>();
             toolTrace = new ArrayList<>();
-            usedToolMode = false;
+            // Shown where the tool loop's answer would have been, like the spend refusal
+            // above. The loop sets the flag only once it has returned, so a failure
+            // inside it arrived here as "no tools", and the fallback of a tool-using
+            // task without an explicit addToOutput was served and never added to the
+            // output.
+            usedToolMode = taskHasTools || (!cascadeConfigured && !reservationOn && offersToolsOrFailed(task, memory));
             cascadeAuditModel = null;
         }
 
@@ -4230,6 +4236,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     private String resolveModelNameOf(Map<String, String> processedParams, String resolvedType) {
         return resolveModelName(processedParams, resolvedType, globalVariableResolver);
+    }
+
+    /**
+     * {@link IAgentOrchestrator#offersTools} for the onError fallback, which runs
+     * after the model phase has already failed. Assembling the tools may be the
+     * very thing that failed, and a second failure must not escape the handler that
+     * is serving the fallback. A task whose tools cannot be assembled has tools, so
+     * that answers {@code true}.
+     */
+    private boolean offersToolsOrFailed(LlmConfiguration.Task task, IConversationMemory memory) {
+        try {
+            return agentOrchestrator.offersTools(task, memory);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not assemble the tools of task '%s' while serving its fallback (%s); treated as a task with tools",
+                    task.getId(), e.getClass().getSimpleName());
+            return true;
+        }
     }
 
     /**
