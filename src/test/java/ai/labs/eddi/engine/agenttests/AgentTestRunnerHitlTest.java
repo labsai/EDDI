@@ -148,8 +148,9 @@ class AgentTestRunnerHitlTest {
         HitlDecision decision = engine.decisions.getFirst();
         assertEquals(HitlDecision.HitlVerdict.APPROVED, decision.getVerdict());
         assertEquals("go ahead", decision.getNote());
-        assertEquals(AgentTestConversations.userIdFor(RUN_ID, 0, 1), decision.getDecidedBy(), "decided as a person, not system:*");
+        assertEquals("alice", decision.getDecidedBy(), "decided as the run's starter, a person, not system:* or the synthetic owner");
         assertNotNull(decision.getPauseId(), "bound to the pause it was made for");
+        assertNotNull(decision.getPlanHash(), "and to its plan (the scripted engine refuses a person's decision without it)");
         TurnResult result = turn(run, 0, 0);
         assertEquals(List.of("post_courses"), result.toolCalls(), "the call that ran after the approval");
         var approval = result.approvals().getFirst();

@@ -135,11 +135,17 @@ A suite never stores a credential, so each `secretContext` value is one of:
 
 - **a vault reference**, `"${vault:crm-test-key}"` (or `${vault:tenant/key}`). It
   is resolved in memory, for the agent under test, each time it is sent — at the
-  start, on every turn and on every resume — and is never written to the run
-  record, a turn result or a log. The secret must exist and be granted to the agent
-  under test (an empty or `*` grant counts); otherwise the case fails before the
-  conversation starts, naming the key and the reason, and the reference is never
-  sent as its literal text;
+  start, on every turn, and with every `APPROVED` or `REJECTED` decision (a
+  `TIMEOUT` is decided by the timeout handler, which, like every timeout, passes
+  no context). The resolved value never reaches the run record: it is scrubbed —
+  as it is and in its JSON-escaped forms — from every recorded output, tool and
+  gated-call argument, captured value, expectation value and message, whatever key
+  or text it turns up under. The secret must exist and be granted to the agent
+  under test (an empty or `*` grant counts), and whoever starts the run must be a
+  member of the space a `${vault:<tenant>/…}` reference names, as for deploying an
+  agent (otherwise starting the run is refused with 403). If the secret is missing
+  or not granted, the case fails before the conversation starts, naming the key
+  and the reason, and the reference is never sent as its literal text;
 - **a fixture marker**, `"fixture-test-token"`: `fixture-` or `fixture_` followed
   by letters, digits, `.`, `_` or `-`. It is unmistakably a test value and is sent
   as it is — for a mocked or test endpoint that accepts any token.
@@ -243,24 +249,46 @@ the turn, a pause is left exactly as before: the case stops there.
 How a decision is applied:
 
 - **`APPROVED` / `REJECTED`** — a decision bound to that pause (its `pauseId` and,
-  when it has one, `planHash`), made by the test conversation's own user — a
-  person, not `system:*`, so a rejection note reaches the model as a reviewer's
-  note. Approved calls run like any call of the test: against their mock, or live
-  only if the suite opted in. The case's `secretContext` is re-sent with it.
+  when it has one, `planHash`), made — and recorded — as the **user who started
+  the run**: a person, not `system:*`, so a rejection note reaches the model as a
+  reviewer's note, and the engine checks it as that person's decision (a
+  [mandatory approval](hitl.md#mandatory-approvals) is checked against its approver
+  rule like any other). Approved calls run like any call of the test: against their
+  mock, or live only if the suite opted in. The case's `secretContext` is re-sent
+  with it.
+- **Approving a live call takes the approver's rights.** An approval that would let
+  a gated call run for real — the suite sets `toolMode: live` or
+  `unmockedTools: live` and the call has no mock — or, for a rule pause, let the
+  rest of such a turn run, is applied only when the run's starter could have
+  given it through `POST /agents/{conversationId}/resume`: an `eddi-admin` or an
+  `eddi-approver` (anyone, with authorization off). Otherwise it is refused before
+  the engine sees it, the refusal is recorded on the turn (`may not approve`), and
+  the turn is judged on the paused state. Approving into a mock, rejecting and
+  `TIMEOUT` need no role: they reach nothing outside.
+- **`perCall` keys must match.** A key that is neither a tool name nor a call id of
+  the pause refuses the decision — *"the perCall key '…' matched no gated call;
+  pending: …"* — as the resume endpoint answers an unknown `callId` with 400.
 - **`TIMEOUT`** — the pause's **real timeout policy** runs, now: the runner calls
   the handler the timeout scheduler calls when the schedule fires
   (`HitlTimeoutHandler`), with the pause's effective policy, so no wall-clock
   time passes. `AUTO_APPROVE` / `AUTO_REJECT` resume it as `system:timeout`,
   `ABORT` cancels the pause, and under `WAIT_INDEFINITELY` nothing happens — the
-  turn ends `AWAITING_HUMAN`, which is the honest outcome. See
+  turn ends `AWAITING_HUMAN`, which is the honest outcome. Like every timeout, it
+  carries no secret context. If the resumed turn outlasts the turn timeout, the
+  turn fails as timed out and its cost is charged when it settles. It is not
+  counted in the production `eddi_hitl_timeout_count` metric. See
   [HITL → Effective timeout policy](hitl.md#effective-timeout-policy) for which
   policy a tool pause gets.
 - **Re-pauses.** A resumed turn that pauses again (the model re-proposes a call
   after a note) is decided again with the same `approval`, up to 10 pauses per
-  turn — the engine's own `maxPausesPerTurn` ceiling.
-- **A refused decision** (the engine answers it with a 400 or 409 — an unknown
-  call, a mandatory approval a test user cannot give, an agent not deployed) is
-  recorded on the turn with the reason, and the turn is judged on the paused state.
+  turn — the engine's ceiling for `maxPausesPerTurn` (whose default, 3, an agent
+  usually reaches first). At 10 the runner stops deciding, records that on the
+  turn (`stopped deciding`) and the turn ends paused.
+- **A refused decision** — refused by the runner (an unknown `perCall` key, a live
+  approval the starter may not give, a secret that cannot be resolved) or by the
+  engine (400 or 409: an unknown call, a mandatory approval the starter may not
+  give, an agent not deployed) — is recorded on the turn with the reason, and the
+  turn is judged on the paused state.
 
 ### Values carried between turns
 
@@ -407,15 +435,22 @@ A turn also carries, when there is something to show:
 - **`toolCallDetails`** — every tool call of the turn (`tool`, `arguments`,
   `outcome`: `MOCKED`, `LIVE`, `NOT_EXECUTED` or `BLOCKED`). Arguments are the JSON
   text, **secret-redacted** with the same filter the tool trace uses and cut at
-  1,000 characters (`argumentsTruncated: true`); at most 20 calls per turn, and at
-  most 2,000,000 characters of arguments per run, past which calls are listed
-  without them.
-- **`approvals`** — one entry per pause: `pauseType` (`TOOL_CALL` or `RULE`),
-  `pauseId`, the gated `calls` (with the redacted arguments an approver sees, and
-  the `decision` each call got), the `decision` applied (absent when the suite
-  named none), `timeoutPolicy` for a `TIMEOUT`, `stateAfter`, and `error` when the
-  decision was refused.
+  1,000 characters (`argumentsTruncated: true`); at most 20 calls per turn.
+- **`approvals`** — one entry per pause: `pauseType` (`TOOL_CALL`, or `RULE` for a
+  rule's `PAUSE_CONVERSATION`, which the engine stores without a type), `pauseId`,
+  the gated `calls` (with the redacted arguments an approver sees, and the
+  `decision` each call got), the `decision` applied (absent when the suite named
+  none), `timeoutPolicy` for a `TIMEOUT`, `stateAfter`, and `error` when the
+  decision was refused. A final entry with only `stateAfter` and `error` marks a
+  turn that hit the re-pause cap.
 - **`captured`** — the values the turn captured, as text (cut at 500 characters).
+
+**Bounds and secrets.** All free text a run records — inputs, outputs, arguments,
+captured values, expectation values, messages — shares one budget of 8,000,000
+UTF-8 bytes per run (half the 16 MB a stored document may hold); past it, such
+text is replaced by *(not recorded: the run's record budget is spent)*. Every value
+resolved from a `secretContext` vault reference is replaced by
+`<redacted: resolved secret>` wherever it appears.
 
 A suite written before these fields existed records exactly what it recorded
 before: the same fields with the same values, and the same verdicts. The one

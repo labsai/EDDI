@@ -116,13 +116,15 @@ public class AgentTestRunner {
     /** Tool calls per turn whose arguments a run record keeps. */
     static final int MAX_RECORDED_CALLS_PER_TURN = 20;
     /**
-     * Characters of tool-call arguments one run record keeps in total; past it,
-     * calls are listed without their arguments.
+     * UTF-8 bytes of free text (inputs, outputs, tool-call arguments, captures,
+     * expectation values) one run record keeps in total; past it, such text is
+     * replaced by a short marker. Half the 16 MB a MongoDB document may hold, so
+     * the record's structure and fixed fields have ample room.
      */
-    static final long MAX_RECORDED_ARGUMENT_CHARS_PER_RUN = 2_000_000L;
+    static final long MAX_RECORD_BYTES_PER_RUN = 8_000_000L;
     /**
-     * Pauses one turn may be resumed from: the engine's own
-     * {@code maxPausesPerTurn} ceiling.
+     * Pauses one turn may be resumed from: the engine's ceiling for
+     * {@code maxPausesPerTurn} (its default is 3).
      */
     static final int MAX_APPROVAL_ROUNDS_PER_TURN = 10;
     /** How often a waiting turn re-reads the store (pause, timeout). */
@@ -148,6 +150,8 @@ public class AgentTestRunner {
     private final long heartbeatIntervalMs;
     /** The runs executing on this node, by id. */
     private final Map<String, RunContext> activeRuns = new ConcurrentHashMap<>();
+    /** {@link #MAX_RECORD_BYTES_PER_RUN}; lowered by tests. */
+    long recordByteBudget = MAX_RECORD_BYTES_PER_RUN;
 
     @Inject
     public AgentTestRunner(IConversationService conversationService, IAgentTestRunStore runStore, ConversationPurgeService purgeService,
@@ -197,12 +201,12 @@ public class AgentTestRunner {
     /** Everything one run shares across its parallel attempts. */
     record RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
             AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost,
-            LateChargeLedger lateCharges, AtomicLong recordedArgumentChars) {
+            LateChargeLedger lateCharges, AtomicLong recordBytesLeft, RunAuthority authority) {
 
         RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
                 AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost) {
             this(run, suite, defaults, maxCost, cost, costCeilingReached, models, cancelledBy, ownershipLost, new LateChargeLedger(),
-                    new AtomicLong());
+                    new AtomicLong(MAX_RECORD_BYTES_PER_RUN), RunAuthority.none(run != null ? run.startedBy() : null));
         }
 
         boolean overBudget() {
@@ -302,9 +306,19 @@ public class AgentTestRunner {
      * old runs. Never throws: a failure becomes an {@code ERROR} run.
      */
     public AgentTestRun run(AgentTestRun started, AgentTestSuite suite) {
+        return run(started, suite, RunAuthority.none(started.startedBy()));
+    }
+
+    /**
+     * As {@link #run(AgentTestRun, AgentTestSuite)}, deciding HITL pauses with the
+     * rights the run's starter had when the run was started.
+     */
+    public AgentTestRun run(AgentTestRun started, AgentTestSuite suite, RunAuthority authority) {
         long startNanos = System.nanoTime();
         var ctx = new RunContext(started, suite, suite.effectiveDefaults(), suite.effectiveMaxCostPerRun(), new DoubleAdder(),
-                new AtomicBoolean(), Collections.synchronizedSet(new LinkedHashSet<>()), new AtomicReference<>(), new AtomicBoolean());
+                new AtomicBoolean(), Collections.synchronizedSet(new LinkedHashSet<>()), new AtomicReference<>(), new AtomicBoolean(),
+                new LateChargeLedger(), new AtomicLong(recordByteBudget),
+                authority != null ? authority : RunAuthority.none(started.startedBy()));
         if (started.id() != null) {
             activeRuns.put(started.id(), ctx);
         }
@@ -571,6 +585,9 @@ public class AgentTestRunner {
         // Turns given up on (timed out, or the run was cancelled) that may still be
         // running in the engine.
         List<CompletableFuture<?>> abandoned = new ArrayList<>();
+        // Every plaintext this attempt resolved from the vault: scrubbed from all
+        // it records (see RunRecordSanitizer).
+        Set<String> resolvedSecrets = ConcurrentHashMap.newKeySet();
 
         try {
             if (ctx.cancelled()) {
@@ -583,7 +600,7 @@ public class AgentTestRunner {
 
             Map<String, String> startSecrets;
             try {
-                startSecrets = secretsOf(run.agentId(), testCase);
+                startSecrets = secretsOf(run.agentId(), testCase, resolvedSecrets);
             } catch (AgentTestSecrets.UnavailableSecretException e) {
                 return new AttemptResult(repetition, null, false, 0.0, 0, null, List.of(), List.of(), "Not run: " + e.getMessage());
             }
@@ -617,7 +634,10 @@ public class AgentTestRunner {
                     break;
                 }
                 mocks.startTurn(t + 1);
-                TurnResult result = runTurn(ctx, conversationId, userId, testCase, turn, t + 1, mocks, abandoned, captured);
+                TurnResult result = runTurn(ctx, conversationId, userId, testCase, turn, t + 1, mocks, abandoned, captured,
+                        resolvedSecrets);
+                // Built after the turn, so a value resolved during it is included.
+                result = new RunRecordSanitizer(resolvedSecrets, ctx.recordBytesLeft()).apply(result);
                 turnResults.add(result);
                 attemptCost += result.costUsd();
                 finalState = result.conversationState();
@@ -650,7 +670,8 @@ public class AgentTestRunner {
         boolean passed = error == null && unmocked.isEmpty() && turnResults.size() == testCase.turns().size()
                 && turnResults.stream().allMatch(TurnResult::passed);
         return new AttemptResult(repetition, Boolean.TRUE.equals(run.keepConversations()) ? conversationId : null, passed, round(attemptCost),
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), finalState, unmocked, turnResults, error);
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), finalState, unmocked, turnResults,
+                new RunRecordSanitizer(resolvedSecrets, ctx.recordBytesLeft()).scrub(error));
     }
 
     /**
@@ -663,7 +684,8 @@ public class AgentTestRunner {
      * turn, a pause is left as it is: the case stops there, exactly as before.
      */
     private TurnResult runTurn(RunContext ctx, String conversationId, String userId, TestCase testCase, Turn turn, int index,
-                               ToolMockRegistry.Session mocks, List<CompletableFuture<?>> abandoned, Map<String, Object> captured) {
+                               ToolMockRegistry.Session mocks, List<CompletableFuture<?>> abandoned, Map<String, Object> captured,
+                               Set<String> resolvedSecrets) {
         long startNanos = System.nanoTime();
         int timeoutSeconds = ctx.defaults().turnTimeoutSeconds();
         long deadline = startNanos + TimeUnit.SECONDS.toNanos(timeoutSeconds);
@@ -678,7 +700,7 @@ public class AgentTestRunner {
         try {
             // Resolved for this call only; never kept beyond it, never recorded.
             var inputData = new InputData(turn.input(),
-                    toContext(testCase.context(), turn.context(), secretsOf(ctx.run().agentId(), testCase)));
+                    toContext(testCase.context(), turn.context(), secretsOf(ctx.run().agentId(), testCase, resolvedSecrets)));
             // Detailed and current step only: the record of the turn itself, with the
             // non-public audit:* keys. Not a re-read of the store, which the completion
             // can precede.
@@ -696,10 +718,14 @@ public class AgentTestRunner {
 
             while (observeApprovals && ConversationState.AWAITING_HUMAN.name().equals(observed.conversationState())
                     && pauses < MAX_APPROVAL_ROUNDS_PER_TURN) {
-                ConversationMemorySnapshot paused = readPause(conversationId, deadline);
+                ConversationMemorySnapshot paused = readPause(ctx, conversationId, deadline);
+                if (paused == null) {
+                    return failedTurn(turn, index, startNanos, "turn", "completed", "abandoned: the run was cancelled", approvals);
+                }
                 pauses++;
                 // Read before the decision is applied: the resume clears the bookmark.
-                String pauseType = paused.getHitlPauseType();
+                // A pause without a type is a rule's PAUSE_CONVERSATION.
+                String pauseType = paused.getHitlPauseType() != null ? paused.getHitlPauseType() : HITL_PAUSE_RULE;
                 PendingToolCallBatch batch = paused.getHitlPendingToolCalls();
                 List<PendingToolCallBatch.PendingToolCall> pending = batch != null && batch.getCalls() != null
                         && HITL_PAUSE_TOOL_CALL.equals(pauseType) ? batch.getCalls() : List.of();
@@ -712,7 +738,7 @@ public class AgentTestRunner {
                     break;
                 }
                 if (AgentTestSuite.DECISION_TIMEOUT.equals(approval.decision())) {
-                    TimeoutOutcome timedOut = applyTimeout(ctx, conversationId, index, paused, pauseId, deadline);
+                    TimeoutOutcome timedOut = applyTimeout(ctx, conversationId, index, paused, pauseId, deadline, abandoned);
                     approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, null),
                             AgentTestSuite.DECISION_TIMEOUT, timedOut.policy(), timedOut.state(), timedOut.error()));
                     if (timedOut.observation() == null) {
@@ -721,17 +747,22 @@ public class AgentTestRunner {
                     observed = timedOut.observation();
                     continue;
                 }
-                HitlDecision decision = decisionFor(approval, paused, pending, secretsOf(ctx.run().agentId(), testCase), userId);
+                HitlDecision decision = null;
                 outcome.set(new CompletableFuture<>());
                 try {
+                    decision = decisionFor(approval, pauseType, paused, pending, secretsOf(ctx.run().agentId(), testCase, resolvedSecrets),
+                            deciderOf(ctx, userId));
+                    requireMayDecide(ctx, mocks, pauseType, pending, decision);
                     // The resume REST /agents/{conversationId}/resume calls, with the
                     // snapshot flags of the say above.
                     conversationService.resumeConversation(conversationId, decision, completing(outcome.get()), true, true, List.of());
                 } catch (Exception refused) {
-                    // Refused before anything ran (400/409-class): the pause stands, and
-                    // the expectations see the paused turn.
+                    // Refused before anything ran — by the runner (an unknown perCall
+                    // key, a live approval the starter may not give, a secret that
+                    // cannot be resolved) or by the engine (400/409-class): the pause
+                    // stands, and the expectations see the paused turn.
                     approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision),
-                            approval.decision(), null, ConversationState.AWAITING_HUMAN.name(), "the decision was refused: " + safeMessage(refused)));
+                            approval.decision(), null, ConversationState.AWAITING_HUMAN.name(), "the decision was refused: " + refusalOf(refused)));
                     break;
                 }
                 turnSnapshot = awaitTurn(ctx, outcome.get(), deadline);
@@ -747,6 +778,13 @@ public class AgentTestRunner {
                 observed = TurnObservation.fromTurnSnapshot(turnSnapshot);
                 approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision), approval.decision(),
                         null, observed.conversationState(), null));
+            }
+            if (approval != null && pauses >= MAX_APPROVAL_ROUNDS_PER_TURN
+                    && ConversationState.AWAITING_HUMAN.name().equals(observed.conversationState())) {
+                // Said in the record, not left to be inferred from ten entries.
+                approvals.add(new ApprovalRecord(null, null, null, null, null, ConversationState.AWAITING_HUMAN.name(),
+                        "stopped deciding: the turn paused " + MAX_APPROVAL_ROUNDS_PER_TURN
+                                + " times (the engine's ceiling for maxPausesPerTurn); it ends paused"));
             }
         } catch (TimeoutException e) {
             // A completed call is not abandoned: it is not running any more (a timeout
@@ -787,20 +825,85 @@ public class AgentTestRunner {
     }
 
     static final String HITL_PAUSE_TOOL_CALL = "TOOL_CALL";
+    static final String HITL_PAUSE_RULE = "RULE";
+
+    /**
+     * Who the decision is recorded as made by: the run's starter, whose decision a
+     * suite's {@code approval} is — not the test conversation's synthetic owner.
+     * The owner only when the starter is unknown.
+     */
+    private static String deciderOf(RunContext ctx, String userId) {
+        String principal = ctx.authority() != null ? ctx.authority().principal() : null;
+        return principal != null && !principal.isBlank() ? principal : userId;
+    }
+
+    /**
+     * Refuses an approval that would let something run for real — a gated call
+     * whose test answer is {@code LIVE}, or, for a rule pause, the rest of a turn
+     * whose suite lets calls run live — unless the starter could have given it
+     * through the REST or MCP resume ({@link RunAuthority#mayApproveLive}).
+     * Approving into a mock, and every rejection, reach nothing outside.
+     *
+     * @throws IllegalStateException
+     *             naming what would have run live
+     */
+    static void requireMayDecide(RunContext ctx, ToolMockRegistry.Session mocks, String pauseType,
+                                 List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision) {
+        if (ctx.authority() != null && ctx.authority().mayApproveLive()) {
+            return;
+        }
+        var live = new ArrayList<String>();
+        if (HITL_PAUSE_TOOL_CALL.equals(pauseType)) {
+            for (var call : pending) {
+                if (verdictOf(decision, call) == HitlDecision.HitlVerdict.APPROVED
+                        && mocks.wouldRunLive(call.getToolName(), call.getArgumentsRaw(), call.getSource())) {
+                    live.add(call.getToolName());
+                }
+            }
+        } else if (decision.getVerdict() == HitlDecision.HitlVerdict.APPROVED && mocks.allowsLiveCalls()) {
+            live.add("the rest of the turn (this suite runs calls live)");
+        }
+        if (!live.isEmpty()) {
+            throw new IllegalStateException("approving would run " + live + " for real, and the run's starter ("
+                    + (ctx.authority() != null ? ctx.authority().principal() : null)
+                    + ") may not approve that: it takes the eddi-approver or eddi-admin role, as on the resume endpoint. "
+                    + "Approving a mocked call needs no role");
+        }
+    }
+
+    private static HitlDecision.HitlVerdict verdictOf(HitlDecision decision, PendingToolCallBatch.PendingToolCall call) {
+        ToolCallDecision own = decision.getToolDecisions() != null ? decision.getToolDecisions().get(call.getCallId()) : null;
+        return own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
+    }
+
+    /** A refusal's message; the runner's own refusals without a class name. */
+    private static String refusalOf(Exception refused) {
+        return refused instanceof IllegalStateException || refused instanceof IllegalArgumentException
+                || refused instanceof AgentTestSecrets.UnavailableSecretException ? sanitize(refused.getMessage()) : safeMessage(refused);
+    }
 
     /**
      * The case's {@code secretContext} as values to send now, resolved in memory
      * for the agent under test — at the start, for every turn and for every resume,
      * and held only for that call. Empty without a {@code secretContext}.
      */
-    private Map<String, String> secretsOf(String agentId, TestCase testCase) throws AgentTestSecrets.UnavailableSecretException {
+    private Map<String, String> secretsOf(String agentId, TestCase testCase, Set<String> resolvedSecrets)
+            throws AgentTestSecrets.UnavailableSecretException {
         if (testCase.secretContext() == null || testCase.secretContext().isEmpty()) {
             return Map.of();
         }
         if (secrets == null) {
             throw new AgentTestSecrets.UnavailableSecretException("secretContext cannot be resolved: no secret resolver is available");
         }
-        return secrets.resolve(testCase.secretContext(), agentId);
+        Map<String, String> values = secrets.resolve(testCase.secretContext(), agentId);
+        // Remembered for scrubbing only: whatever came out of the vault must not reach
+        // the record under any key, in any argument or answer.
+        testCase.secretContext().forEach((key, configured) -> {
+            if (AgentTestSecrets.isVaultReference(configured) && values.get(key) != null) {
+                resolvedSecrets.add(values.get(key));
+            }
+        });
+        return values;
     }
 
     /** The turn's decision, else the case's, else the suite's; null for none. */
@@ -836,9 +939,14 @@ public class AgentTestRunner {
      * The stored conversation, paused. The engine hands back a paused turn only
      * once its pause is persisted; this waits briefly anyway, so a store that lags
      * cannot turn into a resume refused as "not AWAITING_HUMAN".
+     *
+     * @return null when the run was cancelled meanwhile
      */
-    private ConversationMemorySnapshot readPause(String conversationId, long deadline) throws Exception {
+    private ConversationMemorySnapshot readPause(RunContext ctx, String conversationId, long deadline) throws Exception {
         while (true) {
+            if (ctx.cancelled()) {
+                return null;
+            }
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
             if (stored != null && stored.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 return stored;
@@ -852,25 +960,36 @@ public class AgentTestRunner {
 
     /**
      * The decision a reviewer would send over REST: bound to this pause
-     * ({@code pauseId}, and its {@code planHash} when it has one), decided by the
-     * conversation's own (test) user — a person, so a rejection note reaches the
-     * model as a reviewer's note, not as an automated decline — with the per-call
-     * verdicts translated to the batch's call ids and the case's secret context
-     * sent again.
+     * ({@code pauseId}, and its {@code planHash} when it has one), decided by
+     * {@code decidedBy} — the run's starter, a person, so a rejection note reaches
+     * the model as a reviewer's note — with the per-call verdicts translated to the
+     * batch's call ids and the case's secret context sent again.
+     *
+     * @throws IllegalArgumentException
+     *             when a {@code perCall} key matches no gated call of this pause —
+     *             the runner's equivalent of the 400 REST answers for an unknown
+     *             {@code callId}
      */
-    static HitlDecision decisionFor(Approval approval, ConversationMemorySnapshot paused, List<PendingToolCallBatch.PendingToolCall> pending,
-                                    Map<String, String> secretValues, String userId) {
+    static HitlDecision decisionFor(Approval approval, String pauseType, ConversationMemorySnapshot paused,
+                                    List<PendingToolCallBatch.PendingToolCall> pending, Map<String, String> secretValues, String decidedBy) {
         var decision = new HitlDecision();
         decision.setVerdict(HitlDecision.HitlVerdict.fromString(approval.decision()));
         decision.setNote(approval.note());
-        decision.setDecidedBy(userId);
+        decision.setDecidedBy(decidedBy);
         decision.setPauseId(HitlDecision.pauseIdOf(paused.getHitlPausedAt()));
         String planHash = paused.getHitlPlanHash();
         if (planHash != null && !HitlPlanHash.UNAVAILABLE.equals(planHash)) {
             decision.setPlanHash(planHash);
         }
         Map<String, CallApproval> perCall = approval.perCall();
-        if (perCall != null && !perCall.isEmpty() && !pending.isEmpty()) {
+        if (perCall != null && !perCall.isEmpty()) {
+            for (String key : perCall.keySet()) {
+                boolean matches = pending.stream().anyMatch(c -> key.equals(c.getCallId()) || key.equals(c.getToolName()));
+                if (!matches) {
+                    throw new IllegalArgumentException("the perCall key '" + key + "' matched no gated call of this " + pauseType
+                            + " pause; pending: " + pending.stream().map(c -> c.getToolName() + " (" + c.getCallId() + ")").toList());
+                }
+            }
             var toolDecisions = new LinkedHashMap<String, ToolCallDecision>();
             for (var call : pending) {
                 CallApproval chosen = perCall.containsKey(call.getCallId()) ? perCall.get(call.getCallId()) : perCall.get(call.getToolName());
@@ -881,9 +1000,7 @@ public class AgentTestRunner {
                     toolDecisions.put(call.getCallId(), callDecision);
                 }
             }
-            if (!toolDecisions.isEmpty()) {
-                decision.setToolDecisions(toolDecisions);
-            }
+            decision.setToolDecisions(toolDecisions);
         }
         if (secretValues != null && !secretValues.isEmpty()) {
             var context = new LinkedHashMap<String, Context>();
@@ -912,11 +1029,17 @@ public class AgentTestRunner {
     /**
      * Runs the pause's effective timeout policy now: the very handler the timeout
      * scheduler calls when the schedule fires, with the metadata the pause armed it
-     * with. {@code WAIT_INDEFINITELY} arms nothing, so nothing happens — the honest
-     * outcome of a timeout under it.
+     * with (marked as an agent test's, so the production timeout metric does not
+     * count it). {@code WAIT_INDEFINITELY} arms nothing, so nothing happens — the
+     * honest outcome of a timeout under it. Like every timeout, it carries no
+     * secret context.
+     * <p>
+     * When the turn's deadline passes while the resumed turn still runs, the turn
+     * is given up on like any other: it is abandoned — charged when it settles —
+     * and the attempt deletes the conversation again afterwards.
      */
     private TimeoutOutcome applyTimeout(RunContext ctx, String conversationId, int stepIndex, ConversationMemorySnapshot paused, String pauseId,
-                                        long deadline)
+                                        long deadline, List<CompletableFuture<?>> abandoned)
             throws Exception {
         HitlTimeoutPolicy policy = paused.getHitlTimeoutPolicy() != null ? paused.getHitlTimeoutPolicy() : HitlTimeoutPolicy.WAIT_INDEFINITELY;
         String awaiting = ConversationState.AWAITING_HUMAN.name();
@@ -926,9 +1049,10 @@ public class AgentTestRunner {
         if (hitlTimeoutHandler == null) {
             return new TimeoutOutcome(policy.name(), awaiting, null, "no HITL timeout handler is available");
         }
+        var metadata = new LinkedHashMap<>(HitlSchedules.timeoutMetadata(policy.name(), HitlSchedules.SURFACE_REGULAR, conversationId, pauseId));
+        metadata.put(HitlSchedules.METADATA_AGENT_TEST_KEY, Boolean.TRUE);
         try {
-            hitlTimeoutHandler.handleTimeout(
-                    HitlSchedules.timeoutMetadata(policy.name(), HitlSchedules.SURFACE_REGULAR, conversationId, pauseId));
+            hitlTimeoutHandler.handleTimeout(metadata);
         } catch (RuntimeException e) {
             return new TimeoutOutcome(policy.name(), awaiting, null, "the timeout policy could not be applied: " + safeMessage(e));
         }
@@ -937,6 +1061,9 @@ public class AgentTestRunner {
         // runs in the background, so wait for it to settle.
         while (true) {
             ConversationMemorySnapshot stored = conversationService.getConversationMemorySnapshot(conversationId);
+            if (stored == null) {
+                return new TimeoutOutcome(policy.name(), null, null, "the conversation could not be read after the timeout");
+            }
             ConversationState state = stored.getConversationState();
             if (state == ConversationState.AWAITING_HUMAN && pauseId != null && pauseId.equals(HitlDecision.pauseIdOf(stored.getHitlPausedAt()))) {
                 return new TimeoutOutcome(policy.name(), awaiting, null, "the timeout policy did not apply to the pause (see the server log)");
@@ -945,16 +1072,45 @@ public class AgentTestRunner {
                 return new TimeoutOutcome(policy.name(), state != null ? state.name() : null, TurnObservation.fromSnapshot(stored, stepIndex),
                         null);
             }
-            if (ctx.cancelled()) {
-                // The resumed turn keeps running; the attempt's clean-up ends the
-                // conversation, which tells it not to write back.
-                return new TimeoutOutcome(policy.name(), state.name(), null, "the run was cancelled while the timed-out turn resumed");
-            }
-            if (System.nanoTime() > deadline) {
+            if (ctx.cancelled() || System.nanoTime() > deadline) {
+                // The resumed turn keeps running and is paid for when it settles.
+                abandon(ctx, conversationId, stepIndex, settled(conversationId, ctx.defaults().turnTimeoutSeconds()), abandoned);
+                if (ctx.cancelled()) {
+                    return new TimeoutOutcome(policy.name(), state.name(), null, "the run was cancelled while the timed-out turn resumed");
+                }
                 throw new TimeoutException();
             }
             Thread.sleep(STORE_POLL_MS);
         }
+    }
+
+    /**
+     * Completes once the conversation is no longer {@code IN_PROGRESS} — with an
+     * empty snapshot, as {@link #abandon} reads the cost from the store — or with
+     * null after a further turn timeout and a minute.
+     */
+    private CompletableFuture<SimpleConversationMemorySnapshot> settled(String conversationId, int turnTimeoutSeconds) {
+        var future = new CompletableFuture<SimpleConversationMemorySnapshot>();
+        Thread.ofVirtual().name("agent-test-settle-" + conversationId).start(() -> {
+            long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(turnTimeoutSeconds + 60L);
+            try {
+                while (System.nanoTime() < giveUp) {
+                    ConversationState state = conversationService.getConversationState(conversationId);
+                    if (state != ConversationState.IN_PROGRESS) {
+                        future.complete(new SimpleConversationMemorySnapshot());
+                        return;
+                    }
+                    Thread.sleep(STORE_POLL_MS * 4);
+                }
+                future.complete(null);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                future.complete(null);
+            } catch (Exception e) {
+                future.complete(null);
+            }
+        });
+        return future;
     }
 
     /** The gated calls of a pause as the run record keeps them. */
@@ -997,10 +1153,10 @@ public class AgentTestRunner {
     }
 
     /**
-     * Secret-redacted (the same filter the tool trace uses), cut to
-     * {@link #MAX_RECORDED_ARGUMENT_CHARS}, and counted against the run's
-     * {@link #MAX_RECORDED_ARGUMENT_CHARS_PER_RUN} — past which a call is listed
-     * without its arguments, so the run document stays bounded.
+     * Secret-redacted (the same filter the tool trace uses) and cut to
+     * {@link #MAX_RECORDED_ARGUMENT_CHARS}. The resolved secrets of the attempt and
+     * the run's byte budget are applied afterwards, to the whole turn
+     * ({@link RunRecordSanitizer}).
      */
     static RecordedArguments recordArguments(RunContext ctx, String arguments) {
         if (arguments == null) {
@@ -1011,9 +1167,6 @@ public class AgentTestRunner {
         if (text.length() > MAX_RECORDED_ARGUMENT_CHARS) {
             text = text.substring(0, MAX_RECORDED_ARGUMENT_CHARS) + "…";
             cut = true;
-        }
-        if (ctx.recordedArgumentChars().addAndGet(text.length()) > MAX_RECORDED_ARGUMENT_CHARS_PER_RUN) {
-            return new RecordedArguments(null, Boolean.TRUE);
         }
         return new RecordedArguments(text, cut ? Boolean.TRUE : null);
     }
@@ -1046,10 +1199,8 @@ public class AgentTestRunner {
                         "not found in the turn's tool results " + observed.toolResults().stream().map(r -> r.tool()).toList()));
             } else {
                 captured.put(name, value);
-                String text = CapturedValues.forRecord(value);
-                // Counted against the same per-run budget as recorded arguments.
-                ctx.recordedArgumentChars().addAndGet(text.length());
-                recorded.put(name, text);
+                // Budgeted and scrubbed with the rest of the turn (RunRecordSanitizer).
+                recorded.put(name, CapturedValues.forRecord(value));
             }
         });
         return recorded.isEmpty() ? null : recorded;

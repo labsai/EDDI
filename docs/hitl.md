@@ -872,7 +872,7 @@ The HITL operations are also exposed over the MCP server (`McpHitlTools`), so an
 
 ## Testing approvals
 
-An [agent test suite](agent-testing.md#testing-human-approvals) can decide a pause — `APPROVED`, `REJECTED` (with a note, per call if needed) or `TIMEOUT` — on a turn, a case or the whole suite. The runner resumes through the same internal resume `POST /agents/{conversationId}/resume` uses, bound to the pause's `pauseId` and `planHash` and decided by the test conversation's own user; `TIMEOUT` calls the handler the timeout scheduler calls, with the pause's effective policy, without waiting. The run record shows each pause with the gated calls' redacted arguments and the decision applied, and `approvalRequested` / `noApprovalRequested` assert on them.
+An [agent test suite](agent-testing.md#testing-human-approvals) can decide a pause — `APPROVED`, `REJECTED` (with a note, per call if needed) or `TIMEOUT` — on a turn, a case or the whole suite. The runner resumes through the same internal resume `POST /agents/{conversationId}/resume` uses, bound to the pause's `pauseId` and `planHash` and decided as the user who started the run. An approval that would let a gated call run for real (a `live` suite) is applied only when that user is an `eddi-admin` or `eddi-approver`, as on the resume endpoint; approving into a mock needs no role. `TIMEOUT` calls the handler the timeout scheduler calls, with the pause's effective policy, without waiting, and is not counted in `eddi_hitl_timeout_count`. The run record shows each pause with the gated calls' redacted arguments and the decision applied, and `approvalRequested` / `noApprovalRequested` assert on them.
 
 ## Known Limitations (v1)
 

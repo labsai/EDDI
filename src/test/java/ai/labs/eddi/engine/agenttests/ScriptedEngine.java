@@ -31,7 +31,9 @@ import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -204,18 +206,54 @@ final class ScriptedEngine {
         // approved calls run through the real mock registry, as the resumed tool
         // loop's do; the rest of the turn is the resume script's.
         doAnswer(inv -> {
-            var snapshot = resume(inv.getArgument(0), inv.getArgument(1));
+            resumesStarted.countDown();
             ConversationResponseHandler handler = inv.getArgument(2);
+            Boolean detailed = inv.getArgument(3);
+            Boolean currentOnly = inv.getArgument(4);
+            if (resumeDelayMs > 0) {
+                // Admitted now, run later — as the engine runs a resumed turn.
+                String conversationId = inv.getArgument(0);
+                HitlDecision decision = inv.getArgument(1);
+                admit(conversationId, decision);
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        Thread.sleep(resumeDelayMs);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    var snapshot = continueAfter(conversationId, decision);
+                    if (handler != null) {
+                        handler.onComplete(
+                                ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, detailed, currentOnly, null));
+                    }
+                });
+                return null;
+            }
+            var snapshot = resume(inv.getArgument(0), inv.getArgument(1));
             if (handler != null) {
-                handler.onComplete(ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, inv.<Boolean>getArgument(3),
-                        inv.<Boolean>getArgument(4), null));
+                handler.onComplete(ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, detailed, currentOnly, null));
             }
             return null;
         }).when(service).resumeConversation(anyString(), any(HitlDecision.class), nullable(ConversationResponseHandler.class), any(), any(),
                 any());
-        // The form the timeout handler calls: no reply.
+        // The form the timeout handler calls: no reply; the CAS happens before it
+        // returns, the rest of the turn after it (when resumeDelayMs is set).
         doAnswer(inv -> {
-            resume(inv.getArgument(0), inv.getArgument(1));
+            String conversationId = inv.getArgument(0);
+            HitlDecision decision = inv.getArgument(1);
+            if (resumeDelayMs > 0) {
+                admit(conversationId, decision);
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        Thread.sleep(resumeDelayMs);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    continueAfter(conversationId, decision);
+                });
+                return null;
+            }
+            resume(conversationId, decision);
             return null;
         }).when(service).resumeConversation(anyString(), any(HitlDecision.class), isNull());
         when(service.cancelPausedConversation(anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
@@ -231,7 +269,21 @@ final class ScriptedEngine {
     /** Context of every say, in order. */
     final List<Map<String, Context>> contexts = new CopyOnWriteArrayList<>();
 
+    /** A slow resume: admitted at once, the rest of the turn after this delay. */
+    volatile long resumeDelayMs;
+    /** Counts down on every resume call with a reply handler. */
+    volatile CountDownLatch resumesStarted = new CountDownLatch(1);
+
     private ConversationMemorySnapshot resume(String conversationId, HitlDecision decision) {
+        admit(conversationId, decision);
+        return continueAfter(conversationId, decision);
+    }
+
+    /**
+     * The checks the engine makes before it consumes a pause — state, pause id and,
+     * for a person's decision, the plan hash — then the state change.
+     */
+    private void admit(String conversationId, HitlDecision decision) {
         var snapshot = conversations.get(conversationId);
         if (snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
             throw new IllegalStateException("Conversation is not in AWAITING_HUMAN state (current: " + snapshot.getConversationState() + ")");
@@ -239,7 +291,19 @@ final class ScriptedEngine {
         if (!decision.appliesToPause(snapshot.getHitlPausedAt())) {
             throw new IConversationService.PauseMismatchException("the pause changed");
         }
+        boolean automated = decision.getDecidedBy() != null && decision.getDecidedBy().startsWith("system:");
+        if (!automated && !Objects.equals(decision.getPlanHash(), snapshot.getHitlPlanHash())) {
+            throw new IConversationService.PlanMismatchException("the plan changed: " + decision.getPlanHash());
+        }
         decisions.add(decision);
+        snapshot.setConversationState(ConversationState.IN_PROGRESS);
+    }
+
+    private ConversationMemorySnapshot continueAfter(String conversationId, HitlDecision decision) {
+        var snapshot = conversations.get(conversationId);
+        if (snapshot.getConversationState() == ConversationState.ENDED) {
+            return snapshot; // ended meanwhile: the late turn does not write back
+        }
         var memory = mock(IConversationMemory.class);
         when(memory.getUserId()).thenReturn(snapshot.getUserId());
         PendingToolCallBatch batch = snapshot.getHitlPendingToolCalls();
@@ -290,9 +354,11 @@ final class ScriptedEngine {
         snapshot.setConversationState(step.state());
         if (step.state() == ConversationState.AWAITING_HUMAN) {
             snapshot.setHitlPausedAt(Instant.ofEpochMilli(PAUSE_CLOCK.incrementAndGet()));
+            snapshot.setHitlPlanHash("plan-" + snapshot.getHitlPausedAt().toEpochMilli());
             snapshot.setHitlTimeoutPolicy(step.timeoutPolicy());
             if (step.gated().isEmpty()) {
-                snapshot.setHitlPauseType("RULE");
+                // As the engine stores a rule's PAUSE_CONVERSATION: without a type.
+                snapshot.setHitlPauseType(null);
             } else {
                 snapshot.setHitlPauseType("TOOL_CALL");
                 var batch = new PendingToolCallBatch();

@@ -99,6 +99,14 @@ public class AgentTestSecrets {
         return resolved;
     }
 
+    /**
+     * The one call into {@link SecretResolver}, kept on its own so a change of its
+     * signature is a one-line change here.
+     */
+    private String resolveVaultValue(String reference) {
+        return secretResolver.resolveValue(reference);
+    }
+
     private String resolveReference(String key, String reference, String agentId) throws UnavailableSecretException {
         String where = "secretContext." + key + " (" + reference + ")";
         SecretReference secret;
@@ -114,7 +122,7 @@ public class AgentTestSecrets {
         if (!SecretMetadata.grantsAllAgents(metadata.allowedAgents()) && !metadata.allowedAgents().contains(agentId)) {
             throw new UnavailableSecretException(where + " is not granted to the agent under test (" + agentId + ")");
         }
-        String value = secretResolver.resolveValue(reference);
+        String value = resolveVaultValue(reference);
         if (value == null || value.equals(reference) || SecretReference.isVaultReference(value)) {
             throw new UnavailableSecretException(where + " could not be resolved");
         }
