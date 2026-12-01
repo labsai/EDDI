@@ -568,9 +568,15 @@ public class BoundedLogStore {
     /**
      * Hands {@code entry} to every SSE listener (non-blocking), scrubbed again
      * immediately before each call: listeners run after the write lock is released,
-     * so an erasure can mark the entry's user between the add and the delivery, and
-     * the live tail must not deliver the raw id after the erasure returned.
-     * {@link #scrub} is a single emptiness check while no mark is held.
+     * so an erasure can mark the entry's user between the add and the delivery.
+     * Scrubbing right before the call narrows that window; it does not close it. If
+     * the publishing thread pauses after {@code scrub} returned the raw entry and
+     * before {@code accept} runs, an erasure can complete in between and a
+     * live-tail subscriber (admin-only, already connected) still receives the raw
+     * id once. The ring buffer and the DB queue are rewritten by the mark, so no
+     * durable copy keeps it. Closing the gap needs a listener contract of a
+     * non-blocking enqueue inside the publish critical section, which is a
+     * follow-up. {@link #scrub} is a single emptiness check while no mark is held.
      */
     void notifyListeners(LogEntry entry) {
         for (Consumer<LogEntry> listener : listeners.values()) {
