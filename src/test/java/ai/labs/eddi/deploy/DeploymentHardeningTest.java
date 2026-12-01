@@ -647,7 +647,11 @@ class DeploymentHardeningTest {
             long guarded = ci.lines()
                     .filter(l -> l.contains("restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}"))
                     .count();
-            assertEquals(6, guarded, "every Maven cache restore must drop the prefix fallback on tags");
+            // Counted against every restore-keys line rather than a fixed number, so a
+            // job added later (Coverage Gate came after this test) cannot slip through.
+            long restores = ci.lines().filter(l -> l.trim().startsWith("restore-keys:")).count();
+            assertTrue(guarded > 0, "the Maven cache restores are no longer recognised");
+            assertEquals(restores, guarded, "every Maven cache restore must drop the prefix fallback on tags");
         }
     }
 

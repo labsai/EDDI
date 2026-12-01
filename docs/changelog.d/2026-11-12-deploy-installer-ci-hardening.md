@@ -58,7 +58,7 @@ public domain is configured, as the Helm chart does.
 **CI.** `docker-pull-notify.yml` coerces cache-restored values to integers and
 passes them to the delta step through `env`; `base-image-check.yml` does the same for
 values parsed from the Dockerfile. `ci.yml` restores the Maven cache by exact key
-only on tag builds. `auto-approve-copilot.yml` protects the rest of the trust
+only on tag builds, in every job that restores it (the Coverage Gate job added on `main` since included); `DeploymentHardeningTest` now compares the guarded count with every `restore-keys` line instead of a fixed number, so a job added later cannot slip back to a prefix restore. `auto-approve-copilot.yml` protects the rest of the trust
 boundary (URL validation, integrations, mail, HITL, templating, REST and MCP
 surface, export/import, resources, tests, the Platform Operator, the assistant
 instructions, docs-site, docker, `.env.example`); `AutoApproveCopilotPolicyTest`
