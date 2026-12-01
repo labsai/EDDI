@@ -94,13 +94,13 @@ public final class AttachmentContextExtractor {
             }
 
             try {
-                Attachment attachment = parseAttachment(entry.getKey(), ctx);
+                Attachment attachment = parseAttachment(ctx);
                 if (attachment != null) {
                     attachments.add(attachment);
                 }
             } catch (Exception e) {
-                LOGGER.warnv("Failed to parse attachment from context key '{0}': {1}",
-                        entry.getKey(), e.getMessage());
+                LOGGER.warnv("Failed to parse an attachment context entry: {0}",
+                        e.getClass().getSimpleName());
             }
         }
 
@@ -108,11 +108,11 @@ public final class AttachmentContextExtractor {
     }
 
     @SuppressWarnings("unchecked")
-    private static Attachment parseAttachment(String contextKey, Context ctx) {
+    private static Attachment parseAttachment(Context ctx) {
         Object value = ctx.getValue();
 
         if (!(value instanceof Map<?, ?> map)) {
-            LOGGER.debugv("Attachment context '{0}' value is not a Map, skipping", contextKey);
+            LOGGER.debug("Attachment context value is not a Map, skipping");
             return null;
         }
 
@@ -133,7 +133,7 @@ public final class AttachmentContextExtractor {
 
         String mimeType = getStringField(attachMap, "mimeType");
         if (mimeType == null || mimeType.isBlank()) {
-            LOGGER.warnv("Attachment context '{0}' missing required 'mimeType' field", contextKey);
+            LOGGER.warn("Attachment context is missing the required 'mimeType' field");
             return null;
         }
 
@@ -157,7 +157,7 @@ public final class AttachmentContextExtractor {
             return attachment;
         }
 
-        LOGGER.warnv("Attachment context '{0}' has no 'url' or 'data' field", contextKey);
+        LOGGER.warn("Attachment context has no 'url' or 'data' field");
         return null;
     }
 

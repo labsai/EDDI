@@ -733,13 +733,13 @@ public class AgentTestRunner {
                 String pauseId = HitlDecision.pauseIdOf(paused.getHitlPausedAt());
                 if (approval == null) {
                     // Observed, not decided: the case stops at the pause, as before.
-                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, null), null, null,
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(pending, null), null, null,
                             ConversationState.AWAITING_HUMAN.name(), null));
                     break;
                 }
                 if (AgentTestSuite.DECISION_TIMEOUT.equals(approval.decision())) {
                     TimeoutOutcome timedOut = applyTimeout(ctx, conversationId, index, paused, pauseId, deadline, abandoned);
-                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, null),
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(pending, null),
                             AgentTestSuite.DECISION_TIMEOUT, timedOut.policy(), timedOut.state(), timedOut.error()));
                     if (timedOut.observation() == null) {
                         break;
@@ -761,7 +761,7 @@ public class AgentTestRunner {
                     // key, a live approval the starter may not give, a secret that
                     // cannot be resolved) or by the engine (400/409-class): the pause
                     // stands, and the expectations see the paused turn.
-                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision),
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(pending, decision),
                             approval.decision(), null, ConversationState.AWAITING_HUMAN.name(), "the decision was refused: " + refusalOf(refused)));
                     break;
                 }
@@ -771,12 +771,12 @@ public class AgentTestRunner {
                     return failedTurn(turn, index, startNanos, "turn", "completed", "abandoned: the run was cancelled", approvals);
                 }
                 if (turnSnapshot == null) {
-                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision),
+                    approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(pending, decision),
                             approval.decision(), null, null, "the resume was dropped before it ran"));
                     return failedTurn(turn, index, startNanos, "turn", "resumed", "skipped: the resume was dropped", approvals);
                 }
                 observed = TurnObservation.fromTurnSnapshot(turnSnapshot);
-                approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(ctx, pending, decision), approval.decision(),
+                approvals.add(new ApprovalRecord(pauseType, pauseId, gatedCalls(pending, decision), approval.decision(),
                         null, observed.conversationState(), null));
             }
             if (approval != null && pauses >= MAX_APPROVAL_ROUNDS_PER_TURN
@@ -816,12 +816,12 @@ public class AgentTestRunner {
         List<ExpectationFailure> failures = new ArrayList<>(ExpectationEvaluator.evaluate(turn.expect(), observed, captured));
         calls.stream().filter(c -> c.outcome() == ToolMockRegistry.Outcome.NOT_EXECUTED)
                 .forEach(c -> failures.add(new ExpectationFailure("unmockedTool", "a mock for '" + c.tool() + "'", "NOT_EXECUTED")));
-        Map<String, String> capturedNow = capture(ctx, turn, observed, captured, failures);
+        Map<String, String> capturedNow = capture(turn, observed, captured, failures);
         return new TurnResult(index, turn.input(), failures.isEmpty(), round(observed.costUsd()),
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), observed.actions(),
                 truncate(observed.output(), ctx.defaults().maxOutputChars()),
                 observed.toolCalls().stream().map(TurnObservation.ObservedToolCall::tool).toList(), observed.conversationState(),
-                failures.isEmpty() ? null : failures, toolCallDetails(ctx, calls), approvals.isEmpty() ? null : approvals, capturedNow);
+                failures.isEmpty() ? null : failures, toolCallDetails(calls), approvals.isEmpty() ? null : approvals, capturedNow);
     }
 
     static final String HITL_PAUSE_TOOL_CALL = "TOOL_CALL";
@@ -1114,7 +1114,7 @@ public class AgentTestRunner {
     }
 
     /** The gated calls of a pause as the run record keeps them. */
-    private static List<GatedCall> gatedCalls(RunContext ctx, List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision) {
+    private static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision) {
         if (pending.isEmpty()) {
             return null;
         }
@@ -1126,7 +1126,7 @@ public class AgentTestRunner {
                 HitlDecision.HitlVerdict resolved = own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
                 verdict = resolved != null ? resolved.name() : null;
             }
-            RecordedArguments args = recordArguments(ctx, call.getArgumentsRedacted());
+            RecordedArguments args = recordArguments(call.getArgumentsRedacted());
             calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
                     call.isArgsTruncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
         }
@@ -1136,13 +1136,13 @@ public class AgentTestRunner {
     /**
      * Every tool call of the turn, with its arguments as the run record keeps them.
      */
-    private static List<ToolCallDetail> toolCallDetails(RunContext ctx, List<ToolMockRegistry.RecordedCall> calls) {
+    private static List<ToolCallDetail> toolCallDetails(List<ToolMockRegistry.RecordedCall> calls) {
         if (calls.isEmpty()) {
             return null;
         }
         var details = new ArrayList<ToolCallDetail>();
         for (var call : calls.subList(0, Math.min(calls.size(), MAX_RECORDED_CALLS_PER_TURN))) {
-            RecordedArguments args = recordArguments(ctx, call.arguments());
+            RecordedArguments args = recordArguments(call.arguments());
             details.add(new ToolCallDetail(call.tool(), args.text(), args.truncated(), call.outcome().name()));
         }
         return details;
@@ -1158,7 +1158,7 @@ public class AgentTestRunner {
      * the run's byte budget are applied afterwards, to the whole turn
      * ({@link RunRecordSanitizer}).
      */
-    static RecordedArguments recordArguments(RunContext ctx, String arguments) {
+    static RecordedArguments recordArguments(String arguments) {
         if (arguments == null) {
             return new RecordedArguments(null, null);
         }
@@ -1177,7 +1177,7 @@ public class AgentTestRunner {
      * the turn — a later expectation naming it would otherwise fail with a less
      * useful message. Returns what this turn captured, as the record shows it.
      */
-    private static Map<String, String> capture(RunContext ctx, Turn turn, TurnObservation observed, Map<String, Object> captured,
+    private static Map<String, String> capture(Turn turn, TurnObservation observed, Map<String, Object> captured,
                                                List<ExpectationFailure> failures) {
         if (turn.capture() == null || turn.capture().isEmpty()) {
             return null;

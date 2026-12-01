@@ -72,7 +72,12 @@ public final class CapturedValues {
                 }
                 node = map.get(step.group(1));
             } else {
-                int index = Integer.parseInt(step.group(2));
+                int index;
+                try {
+                    index = Integer.parseInt(step.group(2));
+                } catch (NumberFormatException e) {
+                    return Optional.empty();
+                }
                 if (!(node instanceof List<?> list) || index >= list.size()) {
                     return Optional.empty();
                 }

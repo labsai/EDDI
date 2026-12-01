@@ -97,4 +97,12 @@ class ExpectationEvaluatorHitlTest {
         assertTrue(CapturedValues.read("not json", "$.a").isEmpty());
         assertEquals(Map.of("id", "a"), CapturedValues.read(json, "$.body.data.items[0]").orElseThrow());
     }
+
+    @Test
+    @DisplayName("CapturedValues.read answers empty, never throws, for an index no list can hold")
+    void oversizedIndexIsEmpty() {
+        String json = "{\"items\":[{\"id\":\"a\"}]}";
+        assertTrue(CapturedValues.read(json, "$.items[999999].id").isEmpty());
+        assertTrue(CapturedValues.read(json, "$.items[0000000000000000000000].id").isEmpty());
+    }
 }
