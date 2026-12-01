@@ -77,8 +77,10 @@ public final class QuoteStripper {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern SENT_LABEL = Pattern.compile(LABEL_PREFIX + "(sent|date|gesendet|datum|envoy[ée])" + LABEL_SUFFIX + ".*",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-    private static final Pattern TO_OR_SUBJECT_LABEL = Pattern.compile(
-            LABEL_PREFIX + "(to|subject|an|betreff|[àa]|objet|cc)" + LABEL_SUFFIX + ".*", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern TO_LABEL = Pattern.compile(LABEL_PREFIX + "(to|an|[àa])" + LABEL_SUFFIX + ".*",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern SUBJECT_LABEL = Pattern.compile(LABEL_PREFIX + "(subject|betreff|objet)" + LABEL_SUFFIX + ".*",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     /** Outlook's header block flattened into one paragraph, as in its HTML. */
     private static final Pattern HEADER_BLOCK_TEXT = Pattern.compile(
@@ -155,8 +157,13 @@ public final class QuoteStripper {
     /**
      * Index of the first line of an Outlook-style history block, or -1: an
      * "Original Message" separator, or a From label followed within a few lines by
-     * a Sent/Date label and a To/Subject label. A preceding underscore rule
-     * (Outlook web) is included.
+     * a Sent/Date, a To and a Subject label — all three, as every Outlook header
+     * block has them. A preceding underscore rule (Outlook web) is included.
+     * <p>
+     * A Sent/Date label and a To <em>or</em> Subject label used to be enough, so a
+     * sender who listed a route or a period ("From: Vienna", "To: Berlin", "Date:
+     * 12 December") lost those lines and everything after them as if they were
+     * history (o24~2-4). Without the Subject label the text is the sender's.
      */
     static int outlookHeaderStart(List<String> lines) {
         for (int i = 0; i < lines.size(); i++) {
@@ -168,13 +175,15 @@ public final class QuoteStripper {
                 continue;
             }
             boolean sent = false;
-            boolean toOrSubject = false;
+            boolean to = false;
+            boolean subject = false;
             for (int j = i + 1; j < Math.min(lines.size(), i + 1 + HEADER_BLOCK_WINDOW); j++) {
                 String next = lines.get(j).strip();
                 sent |= SENT_LABEL.matcher(next).matches();
-                toOrSubject |= TO_OR_SUBJECT_LABEL.matcher(next).matches();
+                to |= TO_LABEL.matcher(next).matches();
+                subject |= SUBJECT_LABEL.matcher(next).matches();
             }
-            if (sent && toOrSubject) {
+            if (sent && to && subject) {
                 if (isForwardHeader(lines, i)) {
                     // A forwarded message's header block: what follows is the content
                     // being passed on, not history.

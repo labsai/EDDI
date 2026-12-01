@@ -200,7 +200,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `attachments` | `drop` | `drop`: not passed on. `metadata`: name, type, size. `store`: allowed types into the attachment store and the turn |
 | `attachmentMimeTypes` | *(empty)* | Required for `store`: `type/subtype` or `type/*`. Executables are never stored, whatever this says; archives are never expanded |
 | `maxMessageBytes` | `26214400` (25 MB) | Checked from the server's `RFC822.SIZE` before the mail is downloaded, and again while it is; 1 KB – 50 MB |
-| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). Unrecognised text is kept; forwards are never stripped |
+| `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). An Outlook plain-text header block counts only with all of From, Sent/Date, To and Subject within a few lines, so a sender's own `From:` / `To:` / `Date:` list is kept. Unrecognised text is kept; forwards are never stripped |
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |

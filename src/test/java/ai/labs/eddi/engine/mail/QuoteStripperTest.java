@@ -8,6 +8,8 @@ import org.jsoup.Jsoup;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 
@@ -151,6 +153,24 @@ class QuoteStripperTest {
             var result = QuoteStripper.stripText(text);
 
             assertFalse(result.removed());
+        }
+
+        /**
+         * o24~2-4: a Sent/Date label and a To-or-Subject label anywhere in the next six
+         * lines made any From line the start of history, so a sender's own route or
+         * period list — and everything after it — was deleted.
+         */
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {
+                "Hi, please book a flight for me:\nFrom: Vienna\nTo: Berlin\nDate: 12 December\nThanks, Alice\n",
+                "Bitte buchen:\nVon: Wien\nAn: Berlin\nDatum: 12.12.\nDanke, Alice\n",
+                "Merci de réserver :\nDe : Vienne\nÀ : Berlin\nDate : 12 décembre\nMerci, Alice\n",
+                "Leave request\nFrom: 3 March\nTo: 7 March\nSent: by HR form\nCc: my manager\nRegards\n"})
+        void sendersOwnFromToDateListIsKept(String text) {
+            var result = QuoteStripper.stripText(text);
+
+            assertFalse(result.removed(), result.content());
+            assertEquals(text.strip(), result.content().strip());
         }
 
         @Test

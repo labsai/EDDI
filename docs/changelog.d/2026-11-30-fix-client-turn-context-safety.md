@@ -159,6 +159,19 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   about 200 MB) is not addressed here: that is the conversation-level size limit of PR #1478, and
   the entry cap above stops the one-request variant.
 
+- **o24~2-4: quote stripping keeps a sender's own From / To / Date lines.** The plain-text Outlook
+  detector took any unquoted `From:` line as the start of history when a Sent/Date label and a To
+  *or* Subject label followed within six lines, so "From: Vienna / To: Berlin / Date: 12 December"
+  (and its German and French forms) was deleted with everything after it, under the default
+  `stripQuotedHistory: true`. `QuoteStripper.outlookHeaderStart` now requires Sent/Date, To and
+  Subject, as every Outlook header block has them. (Open PRs #1394 and #1496 touch the file only to
+  add constants.)
+- **Not done here: o31~2-2** (one throttled sender with more than 1,000 waiting mails stalls the
+  mailbox for every other sender, `EmailMailboxPoller`). Open PR #1526 (held mail) rewrites the same
+  listing loop, and #1476, #1514 and #1519 also change the poller, so the fix belongs on #1526's
+  branch or after the email series lands: when a pass listed a full window and a deferred mail pins
+  the cursor, list the next page after `batch.end()` (bounded) without moving the stored cursor.
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 
