@@ -113,6 +113,45 @@ class ClientContextGuardTurnContextTest {
         }
 
         @Test
+        @DisplayName("a value of exactly the per-entry limit passes: the key counts towards the total only")
+        void valueAtTheLimitPasses() {
+            assertDoesNotThrow(() -> guard.requireWithinLimits(Map.of("a-longish-key", str("x".repeat(100)))));
+            assertDoesNotThrow(() -> ClientContextGuard.strict().requireWithinLimits(Map.of("notes", str("x".repeat(200_000)))));
+        }
+
+        @Test
+        @DisplayName("keys count towards the total")
+        void keysCountTowardsTheTotal() {
+            Map<String, Context> context = new LinkedHashMap<>();
+            context.put("k".repeat(200), str("x"));
+            context.put("j".repeat(60), str("y"));
+
+            assertThrows(InputTooLargeException.class, () -> guard.requireWithinLimits(context));
+        }
+
+        /**
+         * Every entry is stored as a datum of its own (twice), so many small entries
+         * outgrow a stored document long before their characters reach the total:
+         * 120,000 empty entries made a turn too large for MongoDB, and it was lost.
+         */
+        @Test
+        @DisplayName("more entries than max-entries are refused, however small")
+        void tooManyEntries() {
+            Map<String, Context> context = new LinkedHashMap<>();
+            for (int i = 0; i < 101; i++) {
+                context.put(Integer.toString(i, 36), str(""));
+            }
+
+            var e = assertThrows(InputTooLargeException.class, () -> ClientContextGuard.strict().requireWithinLimits(context));
+
+            assertEquals(ClientContextGuard.DEFAULT_MAX_ENTRIES, e.getLimit());
+            assertTrue(e.getMessage().contains("max-entries"), e.getMessage());
+            context.remove("0");
+            assertDoesNotThrow(() -> ClientContextGuard.strict().requireWithinLimits(context), "exactly 100 entries pass");
+            assertDoesNotThrow(() -> new ClientContextGuard(Optional.empty(), 0, 0, 0).requireWithinLimits(context));
+        }
+
+        @Test
         @DisplayName("entries each within the limit but too large together are refused")
         void oversizedTotal() {
             Map<String, Context> context = new LinkedHashMap<>();

@@ -233,7 +233,7 @@ Attachment context keys must match the pattern `attachment_*`:
 
 Older clients sent files as a context entry `inputFiles` — a list of `{"type": "image", "url": "…"}`. That key is refused with `400 INVALID_CONTEXT` on every conversation endpoint: its URLs reached the model with no check at all, and some model clients (Ollama's, for one) fetch a content URL from inside the EDDI server. Send each file as an `attachment_<n>` entry instead, with a `url`, inline `data` or an uploaded `storageRef`. Conversations stored with `inputFiles` still load; their files show in the conversation log as links (http and https only) and are no longer sent to a model.
 
-The rest of a turn's context is limited in size (200,000 characters per entry, 500,000 in all — see [Passing Context Information](passing-context-information.md#size-limits)); the inline `data` of an attachment entry does not count towards it.
+The rest of a turn's context is limited in size (100 entries, 200,000 characters per value, 500,000 in all — see [Passing Context Information](passing-context-information.md#size-limits)); the inline `data` of an attachment entry does not count towards it.
 
 ---
 

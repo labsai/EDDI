@@ -6,7 +6,9 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.api.IConversationService.InputTooLargeException;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
+import ai.labs.eddi.engine.exception.InputTooLargeExceptionMapper;
 import ai.labs.eddi.engine.exception.SneakyThrow;
 import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -19,10 +21,12 @@ import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import io.quarkus.security.UnauthorizedException;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.AsyncResponse;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -903,6 +907,47 @@ class RestAgentManagementExtendedTest {
 
             // Verify asyncResponse.resume was called with a Response (error wrapped)
             verify(asyncResponse).resume(any(Response.class));
+        }
+
+        /**
+         * The engine refuses oversized client context with InputTooLargeException
+         * before the turn runs. Through the managed endpoint it used to fall into the
+         * generic branch: an opaque text/plain 500 and an ERROR log.
+         */
+        @Test
+        @DisplayName("oversized context: the 413 input_too_large body, not a 500")
+        void oversizedContextIs413() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1"))
+                    .thenReturn(new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1", "conv-1"));
+            doThrow(new InputTooLargeException("Context entry 'notes' is too long", 5_000_000, 200_000))
+                    .when(restAgentEngine).sayWithinContext(eq("conv-1"), any(), any(), any(), any(), any());
+
+            mgmt.sayWithinContext("intent-1", "user-1", false, false, List.of(), new InputData("Hello", Map.of()), asyncResponse);
+
+            var captor = ArgumentCaptor.forClass(Response.class);
+            verify(asyncResponse).resume(captor.capture());
+            assertEquals(413, captor.getValue().getStatus());
+            assertEquals(MediaType.APPLICATION_JSON_TYPE, captor.getValue().getMediaType());
+            assertEquals(InputTooLargeExceptionMapper.ERROR_CODE, ((Map<?, ?>) captor.getValue().getEntity()).get("error"));
+        }
+
+        @Test
+        @DisplayName("an INVALID_CONTEXT refusal keeps its JSON body")
+        void invalidContextKeepsItsBody() throws Exception {
+            var mgmt = create(false);
+            when(userConversationStore.readUserConversation("intent-1", "user-1"))
+                    .thenReturn(new UserConversation("intent-1", "user-1", Deployment.Environment.production, "agent-1", "conv-1"));
+            var refusal = new BadRequestException("inputFiles",
+                    Response.status(400).type(MediaType.APPLICATION_JSON).entity(Map.of("error", "INVALID_CONTEXT")).build());
+            doThrow(refusal).when(restAgentEngine).sayWithinContext(eq("conv-1"), any(), any(), any(), any(), any());
+
+            mgmt.sayWithinContext("intent-1", "user-1", false, false, List.of(), new InputData("Hello", Map.of()), asyncResponse);
+
+            var captor = ArgumentCaptor.forClass(Response.class);
+            verify(asyncResponse).resume(captor.capture());
+            assertEquals(400, captor.getValue().getStatus());
+            assertEquals(Map.of("error", "INVALID_CONTEXT"), captor.getValue().getEntity());
         }
 
         /**

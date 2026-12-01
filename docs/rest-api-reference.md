@@ -139,8 +139,9 @@ the agent's). The legacy key `inputFiles` is refused with `400`; send files as
 with `413`, and so is a context entry of type `expressions` that is longer
 than `eddi.expressions.max-length` (32,768 characters) or nests deeper than
 `eddi.expressions.max-depth` (32 levels), and context longer than
-`eddi.conversation.client-context.max-entry-chars` per entry (200,000) or
-`eddi.conversation.client-context.max-total-chars` in all (500,000).
+`eddi.conversation.client-context.max-entry-chars` per value (200,000) or
+`eddi.conversation.client-context.max-total-chars` in all (500,000), or with more
+than `eddi.conversation.client-context.max-entries` entries (100).
 
 **Response** (`200`, abridged — `conversationSteps` is cut short):
 

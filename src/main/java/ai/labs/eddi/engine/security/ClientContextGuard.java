@@ -105,23 +105,33 @@ public class ClientContextGuard {
     public static final int DEFAULT_MAX_ENTRY_CHARS = 200_000;
     /** Default of {@code eddi.conversation.client-context.max-total-chars}. */
     public static final int DEFAULT_MAX_TOTAL_CHARS = 500_000;
+    /** Default of {@code eddi.conversation.client-context.max-entries}. */
+    public static final int DEFAULT_MAX_ENTRIES = 100;
 
     private final Set<String> permittedReservedKeys;
     private final int maxEntryChars;
     private final int maxTotalChars;
+    private final int maxEntries;
 
     /** The configured key permissions with the default size limits. */
     public ClientContextGuard(Optional<List<String>> permitted) {
-        this(permitted, DEFAULT_MAX_ENTRY_CHARS, DEFAULT_MAX_TOTAL_CHARS);
+        this(permitted, DEFAULT_MAX_ENTRY_CHARS, DEFAULT_MAX_TOTAL_CHARS, DEFAULT_MAX_ENTRIES);
+    }
+
+    /** The given character limits with the default entry count. */
+    public ClientContextGuard(Optional<List<String>> permitted, int maxEntryChars, int maxTotalChars) {
+        this(permitted, maxEntryChars, maxTotalChars, DEFAULT_MAX_ENTRIES);
     }
 
     @Inject
     public ClientContextGuard(
             @ConfigProperty(name = "eddi.conversation.client-context.permitted-reserved-keys") Optional<List<String>> permitted,
             @ConfigProperty(name = "eddi.conversation.client-context.max-entry-chars", defaultValue = "200000") int maxEntryChars,
-            @ConfigProperty(name = "eddi.conversation.client-context.max-total-chars", defaultValue = "500000") int maxTotalChars) {
+            @ConfigProperty(name = "eddi.conversation.client-context.max-total-chars", defaultValue = "500000") int maxTotalChars,
+            @ConfigProperty(name = "eddi.conversation.client-context.max-entries", defaultValue = "100") int maxEntries) {
         this.maxEntryChars = maxEntryChars;
         this.maxTotalChars = maxTotalChars;
+        this.maxEntries = maxEntries;
         this.permittedReservedKeys = permitted.orElse(List.of()).stream()
                 .map(String::trim)
                 .filter(key -> RESERVED_KEYS.contains(key) || KEY_OUTPUT.equals(key))
@@ -240,46 +250,57 @@ public class ClientContextGuard {
     }
 
     /**
-     * Refuses client context that is too large: one entry longer than
-     * {@code eddi.conversation.client-context.max-entry-chars}, or all entries
-     * together longer than {@code eddi.conversation.client-context.max-total-chars}
-     * (a non-positive value disables that limit). The refusal is the
-     * {@link InputTooLargeException} a too-long input gets, so every surface
-     * answers it with the same {@code 413}.
+     * Refuses client context that is too large: more entries than
+     * {@code eddi.conversation.client-context.max-entries}, one entry whose value
+     * is longer than {@code eddi.conversation.client-context.max-entry-chars}, or
+     * all entries — keys and values — together longer than
+     * {@code eddi.conversation.client-context.max-total-chars} (a non-positive
+     * value disables that limit). The refusal is the {@link InputTooLargeException}
+     * a too-long input gets, so every surface answers it with the same {@code 413}.
      * <p>
      * Context is stored with the turn and returned with the conversation, so
      * without a bound one request could grow the conversation document by as much
-     * as the HTTP body limit allows. Length is counted in characters of the value
-     * as the client sent it — strings, numbers and map keys, at any depth — plus
-     * the entry's key, and counting stops once a limit is passed, so an oversized
-     * value is not walked to its end. The inline {@code data} of an
-     * {@code attachment_*} entry does not count: it is base64 bounded by the HTTP
-     * body limit and the attachment limits, and it is removed before the turn is
-     * stored.
+     * as the HTTP body limit allows. The entry count matters as much as the
+     * characters: every entry is stored as a datum of its own, twice, so 120,000
+     * empty entries (432,012 characters) made a turn larger than a MongoDB document
+     * may be, and it was lost. Length is counted in characters of the value as the
+     * client sent it — strings, numbers and map keys, at any depth — and counting
+     * stops once a limit is passed, so an oversized value is not walked to its end.
+     * The inline {@code data} of an {@code attachment_*} entry does not count: it
+     * is base64 bounded by the HTTP body limit and the attachment limits, and it is
+     * removed before the turn is stored.
      * <p>
      * For client entry points only. EDDI's own callers (group members, schedules,
      * integrations) put large values into context on purpose — a group transcript,
      * an inbound mail — and reach {@code IConversationService} without this check.
      */
     public void requireWithinLimits(Map<String, Context> context) {
-        if (context == null || context.isEmpty() || (maxEntryChars <= 0 && maxTotalChars <= 0)) {
+        if (context == null || context.isEmpty()) {
+            return;
+        }
+        if (maxEntries > 0 && context.size() > maxEntries) {
+            throw new InputTooLargeException("Context has " + context.size() + " entries; this deployment accepts at most " + maxEntries
+                    + " per turn (eddi.conversation.client-context.max-entries).", context.size(), maxEntries);
+        }
+        if (maxEntryChars <= 0 && maxTotalChars <= 0) {
             return;
         }
         long total = 0;
         for (var entry : context.entrySet()) {
             String key = entry.getKey();
             Context value = entry.getValue();
+            long keyLength = key != null ? key.length() : 0;
             long budget = maxEntryChars > 0 ? maxEntryChars : Long.MAX_VALUE;
             if (maxTotalChars > 0) {
-                budget = Math.min(budget, maxTotalChars - total);
+                budget = Math.min(budget, maxTotalChars - total - keyLength);
             }
-            long length = (key != null ? key.length() : 0) + (value != null ? length(value.getValue(), isAttachment(key), budget) : 0);
-            if (maxEntryChars > 0 && length > maxEntryChars) {
+            long valueLength = value != null ? length(value.getValue(), isAttachment(key), Math.max(budget, 0)) : 0;
+            if (maxEntryChars > 0 && valueLength > maxEntryChars) {
                 throw new InputTooLargeException("Context entry '" + sanitize(key) + "' is longer than " + maxEntryChars
                         + " characters; this deployment accepts at most " + maxEntryChars
-                        + " per entry (eddi.conversation.client-context.max-entry-chars).", saturated(length), maxEntryChars);
+                        + " per entry (eddi.conversation.client-context.max-entry-chars).", saturated(valueLength), maxEntryChars);
             }
-            total += length;
+            total += keyLength + valueLength;
             if (maxTotalChars > 0 && total > maxTotalChars) {
                 throw new InputTooLargeException("Context is longer than " + maxTotalChars
                         + " characters in all; this deployment accepts at most " + maxTotalChars

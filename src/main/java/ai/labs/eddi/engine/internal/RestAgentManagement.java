@@ -9,8 +9,10 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService.ConversationNotFoundException;
+import ai.labs.eddi.engine.api.IConversationService.InputTooLargeException;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
 import ai.labs.eddi.engine.api.IRestAgentManagement;
+import ai.labs.eddi.engine.exception.InputTooLargeExceptionMapper;
 import ai.labs.eddi.engine.model.*;
 import ai.labs.eddi.engine.triggermanagement.model.AgentTriggerConfiguration;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -23,6 +25,7 @@ import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import io.quarkus.security.ForbiddenException;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
@@ -136,6 +139,15 @@ public class RestAgentManagement implements IRestAgentManagement {
         } catch (AgentNotReadyForManagedConversationException e) {
             // Not a server fault: no agent version is deployed yet (startup, rolling
             // deploy). Keep the 503 and its Retry-After rather than the opaque 500 below.
+            response.resume(e.getResponse());
+        } catch (InputTooLargeException e) {
+            // The engine's admission check refused the turn's context before it ran (too
+            // large): the same 413 body a direct POST /agents/{conversationId} gets, not
+            // the opaque 500 and ERROR log the generic branch below would make of it.
+            response.resume(InputTooLargeExceptionMapper.responseOf(e));
+        } catch (BadRequestException e) {
+            // A refusal the engine authored for the client (INVALID_CONTEXT: an untyped
+            // entry, the legacy inputFiles key): pass its JSON body on unchanged.
             response.resume(e.getResponse());
         } catch (Exception e) {
             int status = e instanceof WebApplicationException webApplicationException

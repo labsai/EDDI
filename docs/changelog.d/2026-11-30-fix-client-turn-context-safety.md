@@ -52,6 +52,28 @@ Docs: [security.md → Client turn context](../security.md#client-turn-context),
 [attachments-guide.md](../attachments-guide.md#inputfiles-is-not-accepted),
 [configuration-reference.md](../configuration-reference.md), [rest-api-reference.md](../rest-api-reference.md).
 
+**Follow-up after a live replay on MongoDB (2026-12-01).** The replay confirmed the three
+defects fixed on turn, start, stream and the managed endpoint, and found:
+
+- `POST /agents/managed/{intent}/{userId}` answered oversized context with an opaque
+  text/plain `500` and an ERROR log: `RestAgentManagement.sayWithinContext` sent the
+  engine's `InputTooLargeException` to its generic branch. It now answers the same
+  `413 input_too_large` body as a direct turn, and passes an `INVALID_CONTEXT` `400` on
+  with its JSON body instead of rewriting it as text.
+- Many small entries still lost a turn within the character limits: 120,000 empty entries
+  (432,012 characters, 4.3 MB body) answered `200` and the turn was never stored
+  (`BsonMaximumSizeExceededException`), because every entry is a datum of its own.
+  New `eddi.conversation.client-context.max-entries` (100). The per-entry limit now
+  counts the value only, so a value of exactly 200,000 characters passes; keys count
+  towards the total.
+- Still open, not in this change: a conversation can outgrow the document limit over
+  many turns that are each within these limits (seven turns of 499,976 CJK characters);
+  that is the conversation-level size limit of PR #1478. And `POST /agents/{id}/rerun`
+  on a step stored *before* this change with a client-forged `output` shows it again:
+  stored `context:output` data cannot tell a client's from a `postResponse`'s, and rerun
+  restarts at the output task without re-running httpcalls, so dropping it would drop
+  legitimate replies. A client cannot create such a step any more.
+
 Not changed, noted in security.md: `MemoryItemConverter` flattens context onto the template
 root, so a client's `vars` / `snippets` entry shadows the deployment's for that turn (and
 `properties` / `memory` when the conversation has none yet). Reserving those names would break

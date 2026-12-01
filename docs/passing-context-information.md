@@ -174,8 +174,9 @@ are no longer sent to a model.
 ### Size Limits
 
 Context is stored with the turn and returned with the conversation, so a client's context
-is limited in size: **200,000 characters per entry** and **500,000 in all**, counted over
-the strings, numbers and map keys of each value at any depth. Larger context is refused
+is limited in size: **at most 100 entries**, **200,000 characters per value** and **500,000 in
+all** (keys included), counted over the strings, numbers and map keys of each value at any
+depth. Larger context is refused
 with `413 input_too_large`, like a too-long input, before the turn runs. The inline
 base64 `data` of an `attachment_*` entry does not count; the attachment limits cover it.
 Context EDDI sets itself (group members, schedules, integrations) is not limited.
@@ -183,6 +184,7 @@ Context EDDI sets itself (group members, schedules, integrations) is not limited
 ```properties
 eddi.conversation.client-context.max-entry-chars=200000
 eddi.conversation.client-context.max-total-chars=500000
+eddi.conversation.client-context.max-entries=100
 ```
 
 `0` or a negative value turns a limit off.
