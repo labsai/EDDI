@@ -35,13 +35,28 @@ Three small robustness fixes, independent of each other.
   `restricted`), threw `IllegalArgumentException` out of `readDeploymentInfos` —
   the read the startup redeploy depends on. A row whose status is unknown or null,
   or whose environment is not exactly `production` or `test`, is now skipped with
-  a WARN naming the agent id, version and (sanitised) value; the point read returns
-  no row for it. Neither value is guessed: reading a status as `deployed` or
+  a WARN naming the agent id, version and (sanitised) value by the deployment sweep (see the review follow-up below: every other read now fails
+  closed on such a row). Neither value is guessed: reading a status as `deployed` or
   `undeployed` would deploy or drop an agent nobody asked for, and the environment
   is part of the table's primary key, which every later write uses. Note that the
   MongoDB twin still fails the whole read on an unknown status (Jackson raises
   `InvalidFormatException`, surfaced as `ResourceStoreException`), and reads the
   environment leniently through `Environment.fromString`; neither is changed here.
+
+- **Review follow-up: only the deployment sweep reads partially; every other read fails closed.**
+  Skipping an unreadable row in `readDeploymentInfos` broke callers that read a missing
+  record as "not deployed": `RestOrphanAdmin.scanDeployedAgents` (and the purge re-check)
+  relied on that read failing to report an incomplete scan instead of purging, so a
+  deployed version whose row had a legacy environment would have had the workflows and
+  extensions only it pins reported as orphans and deleted (rolandpickl, CodeRabbit).
+  `readDeploymentInfos(...)` and the point read `readDeploymentInfo(...)` now throw
+  `ResourceStoreException` when a row is unreadable (after logging it), never a partial
+  answer. The partial read is a separate method, `readReadableDeploymentInfos(status)` on
+  `IDeploymentStorage` / `IDeploymentStore` (the default delegates to the strict read, so
+  MongoDB is unchanged), used only by `AgentDeploymentManagement`: the sweep, the
+  on-demand cluster check and the daily superseded-version cleanup act only on the rows
+  they read, so a row left out means that agent is not deployed or touched, never that
+  something is removed.
 
 ### Design decisions
 

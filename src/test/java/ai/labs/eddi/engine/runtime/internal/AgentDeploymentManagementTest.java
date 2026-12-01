@@ -117,7 +117,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("agent1");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             management.checkDeployments();
@@ -133,7 +133,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("deletedAgent");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
             when(agentStore.read("deletedAgent", 1)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
 
             management.checkDeployments();
@@ -157,7 +157,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("deletedLater");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
             when(agentStore.read("deletedLater", 1)).thenReturn(new AgentConfiguration());
             Instant[] now = {Instant.parse("2026-01-01T00:00:00Z")};
             management.clock = new Clock() {
@@ -222,7 +222,7 @@ class AgentDeploymentManagementTest {
             info.setAgentVersion(1);
 
             when(v6RenameMigration.isPending()).thenReturn(true);
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
             // What a pre-rename database answers: there is no `agents` collection yet.
             when(agentStore.read(anyString(), anyInt())).thenThrow(new IResourceStore.ResourceNotFoundException("no agents collection"));
 
@@ -242,7 +242,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("agent1");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
             when(agentStore.read("agent1", 1)).thenThrow(new IResourceStore.ResourceStoreException("db down", new RuntimeException()));
 
             management.checkDeployments();
@@ -266,7 +266,7 @@ class AgentDeploymentManagementTest {
             live.setAgentId("agent1");
             live.setAgentVersion(2);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(missing, live));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(missing, live));
             when(agentStore.read("agent1", 1)).thenThrow(new IResourceStore.ResourceNotFoundException("v1 gone"));
             when(agentStore.read("agent1", 2)).thenReturn(new AgentConfiguration());
 
@@ -291,7 +291,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId(null);
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             management.checkDeployments();
@@ -307,7 +307,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("agent1");
             info.setAgentVersion(null);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             management.checkDeployments();
@@ -323,7 +323,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("agent1");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             // First call deploys
@@ -338,7 +338,7 @@ class AgentDeploymentManagementTest {
         @Test
         @DisplayName("handles ResourceStoreException gracefully")
         void handlesStoreException() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any()))
+            when(deploymentStore.readReadableDeploymentInfos(any()))
                     .thenThrow(new IResourceStore.ResourceStoreException("DB error"));
 
             assertDoesNotThrow(() -> management.checkDeployments());
@@ -352,7 +352,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("agent1");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
             doThrow(new IllegalStateException("Access denied"))
                     .when(agentFactory).deployAgent(any(), any(), anyInt(), any());
@@ -368,7 +368,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId("agent1");
             info.setAgentVersion(1);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
 
             var rnfe = new IResourceStore.ResourceNotFoundException("Not found");
@@ -393,7 +393,7 @@ class AgentDeploymentManagementTest {
             info.setAgentId(agentId);
             info.setAgentVersion(version);
 
-            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                     .thenReturn(List.of(info));
         }
 
@@ -514,7 +514,7 @@ class AgentDeploymentManagementTest {
         @Test
         @DisplayName("runs migrations before deployment")
         void runsMigrations() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(any())).thenReturn(List.of());
 
             // migrationManager.startMigrationIfFirstTimeRun runs the callback
             doAnswer(inv -> {
@@ -534,7 +534,7 @@ class AgentDeploymentManagementTest {
         @DisplayName("runs the legacy properties migration after the rename and before readiness, on the sweep thread")
         @SuppressWarnings("unchecked")
         void runsPropertiesMigrationBeforeReadiness() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(any())).thenReturn(List.of());
             PropertiesMigrationService propertiesMigration = mock(PropertiesMigrationService.class);
             Instance<PropertiesMigrationService> instance = mock(Instance.class);
             when(instance.isResolvable()).thenReturn(true);
@@ -559,7 +559,7 @@ class AgentDeploymentManagementTest {
         @DisplayName("a failing properties migration does not stop the deployment")
         @SuppressWarnings("unchecked")
         void failingPropertiesMigrationDoesNotBlockDeployment() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
+            when(deploymentStore.readReadableDeploymentInfos(any())).thenReturn(List.of());
             PropertiesMigrationService propertiesMigration = mock(PropertiesMigrationService.class);
             doThrow(new IllegalStateException("boom")).when(propertiesMigration).runIfNeeded();
             Instance<PropertiesMigrationService> instance = mock(Instance.class);

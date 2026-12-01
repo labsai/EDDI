@@ -266,7 +266,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             return null;
         }
         try {
-            boolean deployedSomewhere = deploymentStore.readDeploymentInfos(deployed).stream()
+            boolean deployedSomewhere = deploymentStore.readReadableDeploymentInfos(deployed).stream()
                     .anyMatch(info -> info.getEnvironment() == environment && agentId.equals(info.getAgentId()));
             if (!deployedSomewhere) {
                 return null;
@@ -875,7 +875,10 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         }
         runDeferredDocumentMigrations();
         try {
-            List<DeploymentInfo> meantToBeDeployed = deploymentStore.readDeploymentInfos(deployed).stream()
+            // Readable records only: one row this release cannot read must not stop
+            // every other agent from being deployed. The sweep only deploys what it
+            // reads, so a row left out is an agent not deployed, never one removed.
+            List<DeploymentInfo> meantToBeDeployed = deploymentStore.readReadableDeploymentInfos(deployed).stream()
                     .filter(deploymentInfo -> deploymentInfo.getAgentId() != null && deploymentInfo.getAgentVersion() != null).toList();
             // A deployment that is no longer meant to be deployed is no longer failing.
             failingDeployments.keySet().retainAll(meantToBeDeployed);
@@ -1163,7 +1166,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             var oneHourAgo = Instant.now().minus(1, ChronoUnit.HOURS);
             if (lastDeploymentCheck == null || lastDeploymentCheck.isBefore(oneHourAgo)) {
                 lastDeploymentCheck = Instant.now();
-                var postUndeloymentAttempts = deploymentStore.readDeploymentInfos(deployed).stream()
+                var postUndeloymentAttempts = deploymentStore.readReadableDeploymentInfos(deployed).stream()
                         .filter(deploymentInfo -> deploymentInfo.getAgentId() != null && deploymentInfo.getAgentVersion() != null)
                         .map(deploymentInfo -> {
                             var environmentName = deploymentInfo.getEnvironment().toString();

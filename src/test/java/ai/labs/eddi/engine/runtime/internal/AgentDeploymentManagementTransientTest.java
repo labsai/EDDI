@@ -92,7 +92,7 @@ class AgentDeploymentManagementTransientTest {
         transients = new TransientDeployments(new InMemorySharedKv("DEPLOYMENTS", Duration.ofMinutes(10), kvClock::get),
                 Duration.ofMinutes(10), "n1");
         management.transientDeployments = transients;
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(agentFactory.getAllDeployedAgents(Environment.production)).thenAnswer(inv -> List.copyOf(served));
         when(agentFactory.getAllDeployedAgents(Environment.test)).thenReturn(List.of());
         when(agentFactory.getAgent(any(), any(), any())).thenAnswer(inv -> served.stream()

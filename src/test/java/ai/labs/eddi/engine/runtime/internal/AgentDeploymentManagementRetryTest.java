@@ -115,7 +115,7 @@ class AgentDeploymentManagementRetryTest {
     }
 
     private void deployed(DeploymentInfo... infos) throws Exception {
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(infos));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(infos));
     }
 
     private static DeploymentInfo info(String agentId, int version) {

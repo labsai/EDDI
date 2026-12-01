@@ -484,7 +484,7 @@ class AgentDeploymentManagementIdleSweepTest {
         info.setEnvironment(Environment.production);
         info.setAgentId("agent-1");
         info.setAgentVersion(1);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
 
         // Version 1 is not the latest, so the undeploy path (and the sweep) runs.
         var latest = mock(IResourceId.class);

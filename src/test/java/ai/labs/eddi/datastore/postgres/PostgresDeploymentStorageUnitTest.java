@@ -161,7 +161,7 @@ class PostgresDeploymentStorageUnitTest {
         when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2, 3);
         when(resultSet.getString("deployment_status")).thenReturn("deployed", "PAUSED", "undeployed");
 
-        List<DeploymentInfo> infos = storage.readDeploymentInfos();
+        List<DeploymentInfo> infos = storage.readReadableDeploymentInfos(null);
 
         assertEquals(List.of("agent-1", "agent-3"), infos.stream().map(DeploymentInfo::getAgentId).toList());
         assertEquals(DeploymentStatus.deployed, infos.get(0).getDeploymentStatus());
@@ -179,7 +179,7 @@ class PostgresDeploymentStorageUnitTest {
         when(resultSet.getInt("AGENT_VERSION")).thenReturn(1);
         when(resultSet.getString("deployment_status")).thenReturn(null, "deployed");
 
-        assertEquals(List.of("agent-2"), storage.readDeploymentInfos().stream().map(DeploymentInfo::getAgentId).toList());
+        assertEquals(List.of("agent-2"), storage.readReadableDeploymentInfos(null).stream().map(DeploymentInfo::getAgentId).toList());
         verifyResourcesClosed();
     }
 
@@ -201,7 +201,8 @@ class PostgresDeploymentStorageUnitTest {
 
         var records = LogCaptureSupport.captureRecordsOf(PostgresDeploymentStorage.class, () -> {
             try {
-                assertEquals(List.of("agent-1", "agent-5"), storage.readDeploymentInfos().stream().map(DeploymentInfo::getAgentId).toList());
+                assertEquals(List.of("agent-1", "agent-5"),
+                        storage.readReadableDeploymentInfos("deployed").stream().map(DeploymentInfo::getAgentId).toList());
             } catch (IResourceStore.ResourceStoreException e) {
                 throw new AssertionError(e);
             }
@@ -214,20 +215,20 @@ class PostgresDeploymentStorageUnitTest {
         verifyResourcesClosed();
     }
 
+    /**
+     * A caller asking whether this version is deployed must not be told "no row"
+     * for a row it cannot read.
+     */
     @Test
-    void readDeploymentInfo_legacyEnvironmentNameReadsAsNoRow() throws Exception {
+    void readDeploymentInfo_legacyEnvironmentNameFailsTheRead() throws Exception {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true);
         mockDeploymentResultSet();
         when(resultSet.getString("environment")).thenReturn("unrestricted");
 
-        var records = LogCaptureSupport.captureRecordsOf(PostgresDeploymentStorage.class, () -> {
-            try {
-                assertNull(storage.readDeploymentInfo("unrestricted", "agent-1", 1));
-            } catch (IResourceStore.ResourceStoreException e) {
-                throw new AssertionError(e);
-            }
-        });
+        var records = LogCaptureSupport.captureRecordsOf(PostgresDeploymentStorage.class,
+                () -> assertThrows(IResourceStore.ResourceStoreException.class,
+                        () -> storage.readDeploymentInfo("unrestricted", "agent-1", 1)));
 
         assertTrue(records.stream().anyMatch(r -> r.isWarning() && r.message().contains("unknown environment 'unrestricted'")),
                 "a WARN names the skipped row: " + records);
@@ -235,13 +236,32 @@ class PostgresDeploymentStorageUnitTest {
     }
 
     @Test
-    void readDeploymentInfo_unknownStatusReadsAsNoRow() throws Exception {
+    void readDeploymentInfo_unknownStatusFailsTheRead() throws Exception {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true);
         mockDeploymentResultSet();
         when(resultSet.getString("deployment_status")).thenReturn("PAUSED");
 
-        assertNull(storage.readDeploymentInfo("production", "agent-1", 1));
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> storage.readDeploymentInfo("production", "agent-1", 1));
+        verifyResourcesClosed();
+    }
+
+    /**
+     * Fail closed: the orphan scan, the purge re-check and the vault grant analysis
+     * read a missing row as "not deployed". A partial list would let an admin purge
+     * delete the workflows a deployed version still pins.
+     */
+    @Test
+    void readDeploymentInfos_failsOnAnUnreadableRowInsteadOfDroppingIt() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getString("environment")).thenReturn("production", "unrestricted");
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy");
+        when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2);
+        when(resultSet.getString("deployment_status")).thenReturn("deployed");
+
+        var failure = assertThrows(IResourceStore.ResourceStoreException.class, () -> storage.readDeploymentInfos("deployed"));
+        assertTrue(failure.getMessage().contains("1 deployment row(s)"), failure.getMessage());
         verifyResourcesClosed();
     }
 

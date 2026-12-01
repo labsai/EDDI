@@ -92,8 +92,16 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             ps.setString(2, agentId);
             ps.setInt(3, agentVersion);
             try (ResultSet rs = ps.executeQuery()) {
-                // An unreadable row reads as no row (toDeploymentInfo logs it).
-                return rs.next() ? toDeploymentInfo(rs) : null;
+                if (!rs.next()) {
+                    return null;
+                }
+                // An unreadable row is not "no row": a caller deciding whether this
+                // version is deployed must not be told it is not.
+                DeploymentInfo info = toDeploymentInfo(rs);
+                if (info == null) {
+                    throw unreadable(1);
+                }
+                return info;
             }
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to read deployment info", e);
@@ -107,6 +115,22 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
 
     @Override
     public List<DeploymentInfo> readDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentStatus, false);
+    }
+
+    @Override
+    public List<DeploymentInfo> readReadableDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentStatus, true);
+    }
+
+    /**
+     * @param skipUnreadable
+     *            leave out a row {@link #toDeploymentInfo} cannot read (it logs
+     *            it); otherwise fail the whole read, so a caller that reads absence
+     *            as "not deployed" never gets a partial list
+     */
+    private List<DeploymentInfo> readDeploymentInfos(String deploymentStatus, boolean skipUnreadable)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         List<DeploymentInfo> results = new ArrayList<>();
         String sql = deploymentStatus != null
@@ -116,13 +140,19 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             if (deploymentStatus != null) {
                 ps.setString(1, deploymentStatus);
             }
+            int unreadable = 0;
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     DeploymentInfo info = toDeploymentInfo(rs);
                     if (info != null) {
                         results.add(info);
+                    } else {
+                        unreadable++;
                     }
                 }
+            }
+            if (unreadable > 0 && !skipUnreadable) {
+                throw unreadable(unreadable);
             }
             return results;
         } catch (SQLException e) {
@@ -158,9 +188,12 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
 
     /**
      * One row as a {@link DeploymentInfo}, or {@code null} when its status or its
-     * environment is not one this release knows — logged and skipped, so one bad
-     * row cannot fail the read of every deployment (the startup redeploy included).
-     * Both used to go through {@code Enum.valueOf}, which threw for such a row.
+     * environment is not one this release knows, logged. Both used to go through
+     * {@code Enum.valueOf}, which threw an unchecked exception for such a row. The
+     * reads now fail with a {@link IResourceStore.ResourceStoreException} instead
+     * (fail closed: the orphan scan and the purge re-check rely on it), except
+     * {@link #readReadableDeploymentInfos}, which leaves the row out so one bad row
+     * cannot stop the startup redeploy of every other agent.
      * <p>
      * Neither is guessed. Reading an unknown status as {@code deployed} or
      * {@code undeployed} would deploy or drop an agent nobody asked for. And the
@@ -200,6 +233,12 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         info.setAgentVersion(agentVersion);
         info.setDeploymentStatus(deploymentStatus);
         return info;
+    }
+
+    /** A read that met rows it cannot read; each was logged by toDeploymentInfo. */
+    private static IResourceStore.ResourceStoreException unreadable(int rows) {
+        return new IResourceStore.ResourceStoreException(rows + " deployment row(s) have a status or environment this release "
+                + "does not know (logged above); refusing to answer with them left out, since a missing row reads as \"not deployed\"");
     }
 
     /** The environment whose name is exactly {@code environment}, else null. */

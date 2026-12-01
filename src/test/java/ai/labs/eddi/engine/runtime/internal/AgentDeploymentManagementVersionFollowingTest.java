@@ -138,7 +138,7 @@ class AgentDeploymentManagementVersionFollowingTest {
         IResourceStore.IResourceId latest = mock(IResourceStore.IResourceId.class);
         when(latest.getVersion()).thenReturn(6);
         when(agentStore.getCurrentResourceId(AGENT)).thenReturn(latest);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(old));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(old));
         when(conversationMemoryStore.getActiveConversationCount(AGENT, 5)).thenReturn(3L);
         version(5, 2);
         readyOfGeneration(2, 6);
