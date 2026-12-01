@@ -56,7 +56,7 @@ import java.util.Map;
  * "systemMessage": "You are helpful"
  * },
  * "enableBuiltInTools": true,
- * "tools": ["eddi://ai.labs.apicalls/weather?version=1"],
+ * "builtInToolsWhitelist": ["calculator", "websearch"],
  * "maxBudgetPerConversation": 1.0
  * }
  * ]
@@ -278,7 +278,7 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         /**
          * Zero-infrastructure RAG: name of an httpCall in the workflow to execute
          * before the LLM call. The httpCall's response is injected as context into the
-         * system message. This is Phase 8c-0 (quick-win, no vector store needed).
+         * system message. Needs no vector store.
          */
         private String httpCallRag;
 
@@ -427,13 +427,27 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         /**
          * Limits for the agent-operations tools ({@code read_team_scorecard},
-         * {@code propose_team_budget_change}, {@code schedule_followup}). The tools
-         * themselves are off unless named in {@code builtInToolsWhitelist}; this only
-         * tunes their caps. See {@link AgentOpsConfig}.
+         * {@code propose_team_budget_raise}, {@code propose_team_budget_transfer},
+         * {@code schedule_followup}). The tools themselves are off unless their keys
+         * ({@code team_scorecard}, {@code propose_team_budget},
+         * {@code schedule_followup}) are named in {@code builtInToolsWhitelist}; this
+         * only tunes their caps. See {@link AgentOpsConfig}.
          *
          * @since 6.7.0
          */
         private AgentOpsConfig agentOps;
+
+        /**
+         * How this task treats PDF documents: structure, splitting into units, sharing
+         * with other agents, the library, large documents. Absent means today's
+         * behaviour. Every key is nullable (unset = the deployment default
+         * {@code eddi.documents.defaults.<path>}); a key that is not available in this
+         * version is refused at save. See {@link DocumentsConfig} and
+         * {@code docs/langchain.md} for which keys are available.
+         *
+         * @since 6.8.0
+         */
+        private DocumentsConfig documents;
 
         /**
          * Wall-clock ceiling, in milliseconds, on a single tool execution. Default:
@@ -815,10 +829,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         // === Helper Methods ===
 
         /**
-         * Determines if this task should run in agent mode (with tools). Note:
-         * enableHttpCallTools is NOT a standalone trigger — it only enhances agent mode
-         * when already triggered by tools, builtInTools, or a2aAgents. Httpcall and
-         * mcpcall auto-discovery is checked at execution time.
+         * Whether the task configures tools of its own: {@code tools},
+         * {@code enableBuiltInTools} or {@code a2aAgents}. It does not say whether the
+         * task runs the tool loop: the tools a workflow's httpcalls and mcpcalls
+         * contribute (unless {@code enableHttpCallTools} / {@code enableMcpCallTools}
+         * is {@code false}) and an attachment-reading tool are offered too, and only
+         * the tool assembly of the turn sees them — at runtime ask
+         * {@code IAgentOrchestrator#offersTools}, at configuration time
+         * {@link #usesTools(boolean, boolean)}.
          * <p>
          * {@code @JsonIgnore} because this is derived state, not stored state: it is a
          * pure function of {@code tools}, {@code enableBuiltInTools} and
@@ -835,6 +853,22 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         public boolean isAgentMode() {
             return (tools != null && !tools.isEmpty()) || (enableBuiltInTools != null && enableBuiltInTools)
                     || (a2aAgents != null && !a2aAgents.isEmpty());
+        }
+
+        /**
+         * Whether the task is offered tools in a workflow that has, or has not, an
+         * httpcalls and an mcpcalls step: its own tools ({@link #isAgentMode()}), or
+         * the workflow's, which {@code enableHttpCallTools} /
+         * {@code enableMcpCallTools} {@code false} switch off. The configuration-time
+         * approximation, for checks that run without a conversation, not the runtime
+         * assembly's answer ({@code IAgentOrchestrator.offersTools}): it may be true
+         * when discovery produces no usable tools, and it cannot see an
+         * attachment-reading tool, which depends on the turn.
+         */
+        @JsonIgnore
+        public boolean usesTools(boolean workflowHasHttpCalls, boolean workflowHasMcpCalls) {
+            return isAgentMode() || (workflowHasHttpCalls && !Boolean.FALSE.equals(enableHttpCallTools))
+                    || (workflowHasMcpCalls && !Boolean.FALSE.equals(enableMcpCallTools));
         }
 
         /**
@@ -1204,6 +1238,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public AgentOpsConfig getAgentOps() {
             return agentOps;
+        }
+
+        public DocumentsConfig getDocuments() {
+            return documents;
+        }
+
+        public void setDocuments(DocumentsConfig documents) {
+            this.documents = documents;
         }
 
         public void setAgentOps(AgentOpsConfig agentOps) {
@@ -1579,16 +1621,17 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
      * <p>
      * Supported actions per policy:
      * <ul>
-     * <li>{@code "ignore"} — do nothing (default for most signals)</li>
+     * <li>{@code "ignore"} — do nothing (the default of {@link #onRefusal},
+     * {@link #onInvalidJson} and {@link #onSchemaMismatch})</li>
      * <li>{@code "warn"} — log a warning, store metadata, continue</li>
      * <li>{@code "fallback"} — substitute a static fallback message</li>
      * <li>{@code "error"} — throw a LifecycleException (triggers strict-write +
      * error digest)</li>
      * <li>{@code "retry"} — only for {@link #onEmpty}, {@link #onTruncation},
-     * {@link #onContentFilter}, {@link #onInvalidJson} and
-     * {@link #onContextTooLong}: re-ask the same model (see {@link #maxRetries}),
-     * then, once the re-asks are spent, escalate to the next cascade step and
-     * finally apply {@link #fallbackAction}</li>
+     * {@link #onContentFilter}, {@link #onInvalidJson}, {@link #onSchemaMismatch}
+     * and {@link #onContextTooLong}: re-ask the same model (see
+     * {@link #maxRetries}), then, once the re-asks are spent, escalate to the next
+     * cascade step and finally apply {@link #fallbackAction}</li>
      * </ul>
      *
      * @since 6.0.0
@@ -1619,8 +1662,10 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * {@code "retry"} re-asks the same model with a corrective message.
          * {@code "wrap"} (needs {@link #wrapField}) wraps a plain-text reply into an
          * object instead, with no second model call; a reply that cannot be wrapped
-         * (broken JSON, over {@link #wrapMaxChars}) gets {@link #fallbackAction}.
-         * Default: "ignore" — the raw reply is stored as a string, as before.
+         * (broken JSON that {@link #recoverFields} did not rescue, over
+         * {@link #wrapMaxChars}) gets {@link #fallbackAction}, after one corrective
+         * re-ask when {@link #onUnwrappable} is {@code "retry"}. Default: "ignore" —
+         * the raw reply is stored as a string, as before.
          */
         private String onInvalidJson = "ignore";
 
@@ -1657,6 +1702,41 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * @since 6.7.0
          */
         private int wrapMaxChars = DEFAULT_WRAP_MAX_CHARS;
+
+        /**
+         * Top-level <em>string</em> fields to lift out of a reply that starts with
+         * <code>{</code> but is not valid JSON (an unescaped quote inside a value, a
+         * reply cut off mid-string), for example {@code ["htmlResponseText"]}. Runs
+         * after every other local repair and before {@code wrap}: each listed field is
+         * found as {@code "name": "} and its value read leniently (standard escapes
+         * decoded; it ends at the first unescaped quote followed by {@code ,} and the
+         * next key, a closing brace or the end of the reply; a reply cut off mid-string
+         * yields the rest of it, up to {@link #wrapMaxChars}). The recovered fields,
+         * merged over {@link #wrapDefaults}, are checked like any parsed reply and
+         * recorded as outcome {@code recovered}. Only string fields can be recovered:
+         * an array or object field (such as {@code quickReplies}) is not read, give it
+         * a default in {@link #wrapDefaults}. Never applied to text that does not start
+         * with <code>{</code> (that is {@code wrap}'s job) or to a reply that parsed.
+         * Null or empty (default) = off, today's behaviour. At most 10 plain names.
+         *
+         * @since 6.7.0
+         */
+        private List<String> recoverFields;
+
+        /**
+         * With {@code onInvalidJson: "wrap"}: what happens to a reply that can be
+         * neither wrapped nor recovered (broken JSON that {@link #recoverFields} did
+         * not rescue, or text over {@link #wrapMaxChars}). {@code "fallback"} (default)
+         * applies {@link #fallbackAction} at once, as before. {@code "retry"} first
+         * re-asks the same model with the corrective message (shares
+         * {@link #maxRetries}, the turn deadline, {@link #minAttemptMs} and
+         * {@link #maxRetryCostUsd} with every other re-ask), then applies
+         * {@link #fallbackAction}. Only valid together with {@code wrap}: with
+         * {@code onInvalidJson: "retry"} every invalid reply is already re-asked.
+         *
+         * @since 6.7.0
+         */
+        private String onUnwrappable = "fallback";
 
         /**
          * Action when a reply parses as JSON but breaks the response shape
@@ -1746,6 +1826,22 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setWrapDefaults(Map<String, Object> wrapDefaults) {
             this.wrapDefaults = wrapDefaults != null ? new LinkedHashMap<>(wrapDefaults) : null;
+        }
+
+        public List<String> getRecoverFields() {
+            return recoverFields;
+        }
+
+        public void setRecoverFields(List<String> recoverFields) {
+            this.recoverFields = recoverFields != null ? new ArrayList<>(recoverFields) : null;
+        }
+
+        public String getOnUnwrappable() {
+            return onUnwrappable;
+        }
+
+        public void setOnUnwrappable(String onUnwrappable) {
+            this.onUnwrappable = onUnwrappable;
         }
 
         public int getWrapMaxChars() {
@@ -2438,7 +2534,7 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         /**
          * Cascade strategy: "cascade" (sequential escalation, default) or "parallel"
-         * (concurrent, future)
+         * (reserved: currently runs sequentially, with a deploy-time warning)
          */
         private String strategy = "cascade";
 
@@ -2821,7 +2917,10 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         /** Phrases indicating refusal (scored {@code refusalScore}). */
         private List<String> refusalPhrases;
 
-        /** Responses shorter than this many characters score {@code shortScore}. */
+        /**
+         * Responses shorter than this many characters score {@code shortScore}. Default
+         * 20.
+         */
         private Integer shortLengthThreshold;
 
         /** Score assigned to very short responses. Default 0.3. */
@@ -2979,6 +3078,28 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         private String summarizationPrompt;
 
         /**
+         * When true, the summarizer is told to end every point with the conversation
+         * steps it came from ({@code [turns 4-7]}, numbered as
+         * {@code conversationRecall} reads them), to copy numbers verbatim and to write
+         * "unclear in source" rather than guess — and its answer is checked, without a
+         * model, before it is stored: every citation must lie in the summarized range
+         * and every number must appear verbatim in the turns it cites. Off by default;
+         * while off, the check never runs and the prompt is unchanged.
+         */
+        private boolean citeSources = false;
+
+        /**
+         * What happens to a summary that fails the {@link #citeSources} check:
+         * {@code keep} (store it anyway — the default), {@code retry_once} (one more
+         * summarizer call with the problems listed, screened and spend-checked like the
+         * first; if that fails too, as {@code fallback_to_previous}) or
+         * {@code fallback_to_previous} (discard it; the previous summary and its
+         * boundary stay, and the next turn tries again). Unknown values log a WARN and
+         * act as {@code keep}. Ignored while {@code citeSources} is false.
+         */
+        private String onValidationFailure = "keep";
+
+        /**
          * Validate and sanitize configuration values. Enforces sensible floor values to
          * prevent IndexOutOfBoundsException (negative window), wasteful LLM calls (zero
          * window triggers every turn), and NPE (null provider).
@@ -3083,6 +3204,22 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setSummarizationPrompt(String summarizationPrompt) {
             this.summarizationPrompt = summarizationPrompt;
+        }
+
+        public boolean isCiteSources() {
+            return citeSources;
+        }
+
+        public void setCiteSources(boolean citeSources) {
+            this.citeSources = citeSources;
+        }
+
+        public String getOnValidationFailure() {
+            return onValidationFailure;
+        }
+
+        public void setOnValidationFailure(String onValidationFailure) {
+            this.onValidationFailure = onValidationFailure;
         }
     }
 

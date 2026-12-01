@@ -111,6 +111,9 @@ Two bounds to know about:
   the ceiling once and then runs every speaker, and a task-force wave runs all its tasks before the next check. So
   one discussion can overshoot by a whole parallel phase or wave; size the cap with that margin when a team uses
   them. Two discussions of the same team running at once each learn of the other's spend at their next charge.
+  A standing team with `hitlConfig.maxPausedCadenceRuns` set can have that many parked (paused) cadence runs plus
+  one working run; each one an approval resumes counts here like any other discussion of the team (see
+  [Standing Teams](group-conversations.md#standing-teams-i13)).
 - The cap and the tenant remainder are read at the start of a leg. An administrator raising the cap during a
   run takes effect from the next leg; the run's ceiling stays self-decrementing in between, so exposure is bounded.
 
@@ -138,6 +141,11 @@ is exactly when nobody is watching the spend.
 | GET | `/administration/team-budgets?groupIds=a,b,c` | same; groups the caller cannot view are left out | Several snapshots and the tenant's remainder (at most 50 ids) |
 | PUT | `/groupstore/groups/{groupId}/budget/current-month` | admin | `{"capUsd": 50, "reason": "launch week"}`; not below what is spent |
 | POST | `/administration/team-budgets/transfers` | admin | `{"fromGroupId", "toGroupId", "amountUsd", "reason"}` plus an `Idempotency-Key` header |
+
+Setting the cap writes the cap, not a difference: when two administrators (or an administrator and an approved
+proposal) set this month's cap at the same moment, the one that lands second ends at exactly the cap it asked for,
+and its audit entry names the cap it replaced. A set re-reads and tries again when the cap changed under it; after
+three such attempts it gives up with **503**, and nothing was changed by that request.
 
 A transfer debits the source first, conditional on the source keeping a cap at or above its spend, then credits
 the target; if the credit fails the debit is reversed (an attempted reversal, recorded as `TRANSFER_OUT_REVERSED`
@@ -209,9 +217,10 @@ Metrics Reference dashboard under **Team Budgets**.
   with `GET /groupstore/groups/{groupId}/budget`. If the budgets cannot be read, the table says so and offers a
   retry.
 - An administrator gets **Adjust this month** (cap and a required reason; refused below the spend) and **Transfer
-  budget** (from, to, amount, reason; one `Idempotency-Key` per opening of the dialog, replaced after a 4xx answer,
-  which applied nothing, and kept after a 5xx or network error, so the retry stays idempotent). Other roles do not see the
-  buttons; the server enforces it regardless.
+  budget** (from, to, amount, reason; one `Idempotency-Key` per transfer, replaced after a success or a 4xx answer,
+  which applied nothing, and kept after a 5xx or network error, so the retry stays idempotent). Cancelling after a
+  5xx or network error, or while the transfer is still running, keeps the attempt: reopening the dialog shows the same
+  values, the error and the same key, so retrying it cannot move the money twice. Other roles do not see the buttons; the server enforces it regardless.
 
 ## Agents proposing budget changes
 

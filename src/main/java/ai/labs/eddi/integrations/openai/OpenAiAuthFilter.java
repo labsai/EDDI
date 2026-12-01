@@ -28,7 +28,9 @@ import java.util.List;
  * unauthenticated and this filter enforces the shared API key. Necessary
  * because Open WebUI sends an opaque {@code sk-…} secret, which the OIDC
  * mechanism would reject as a malformed JWT long before any application code
- * ran.</li>
+ * ran. The {@code permit} permission alone does not prevent that, because
+ * authentication is proactive; {@link OpenAiPermitModeAuthMechanism} is what
+ * keeps OIDC from verifying the key.</li>
  * <li><b>{@code authenticated}</b> — Quarkus OIDC has already validated a real
  * bearer token; this filter requires it to hold one of
  * {@link #CONVERSING_ROLES} (with {@code authorization.enabled=true}) and reads
@@ -191,6 +193,15 @@ public class OpenAiAuthFilter implements ContainerRequestFilter {
                             OpenAiUserIdentity.PREFIX);
                     return null;
                 }
+                if (isDefaultUser(name)) {
+                    // The anonymous default is the owner of every unauthenticated /v1
+                    // conversation (allow-anonymous=true). An OIDC account that happens
+                    // to carry exactly that name would own all of them — and their
+                    // memory. Refused, like the reserved prefix above.
+                    LOGGER.warn("Refusing an OIDC principal whose name equals the /v1 anonymous default user "
+                            + "(eddi.openai-compat.default-user)");
+                    return null;
+                }
                 if (name != null && !name.isBlank()) {
                     return name;
                 }
@@ -207,6 +218,15 @@ public class OpenAiAuthFilter implements ContainerRequestFilter {
         }
 
         return config.isAllowAnonymous() ? config.getDefaultUser() : null;
+    }
+
+    /**
+     * Whether {@code name} is the configured anonymous default user, ignoring case
+     * and padding.
+     */
+    private boolean isDefaultUser(String name) {
+        String defaultUser = config.getDefaultUser();
+        return name != null && defaultUser != null && !defaultUser.isBlank() && name.strip().equalsIgnoreCase(defaultUser.strip());
     }
 
     /**

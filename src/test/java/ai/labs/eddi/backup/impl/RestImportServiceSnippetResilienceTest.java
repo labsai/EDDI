@@ -69,6 +69,7 @@ import static org.mockito.Mockito.when;
  * out, so the wizard still has something to show.
  */
 @DisplayName("RestImportService — snippet resilience")
+@SharedWorkingDirTmp
 class RestImportServiceSnippetResilienceTest {
 
     private static final String AGENT_ORIGIN_ID = "aabb11112222333344445555";
@@ -296,6 +297,48 @@ class RestImportServiceSnippetResilienceTest {
         verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
         verify(restSnippetStore, never()).createSnippet(any());
         verify(snippetStore, never()).deleteAllPermanently(anyString());
+    }
+
+    /**
+     * An update of the snippet of the same name that is refused used to "fall
+     * through to create" — a second snippet with the name the merge had just
+     * matched, the duplicate the name check exists to prevent. The refusal now
+     * costs that snippet, as any snippet failure does, and nothing is created.
+     */
+    @Test
+    @DisplayName("a refused snippet update costs the snippet, never creates a second one of the same name")
+    void refusedSnippetUpdateCreatesNoDuplicate() throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSnippet(dir, "good", "{\"name\":\"cautious_mode\",\"content\":\"be careful\"}");
+        });
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(
+                "eddi://ai.labs.snippet/snippetstore/snippets/" + EXISTING_SNIPPET_ID + "?version=2"));
+        when(restSnippetStore.readSnippetDescriptors("", 0, 0)).thenReturn(List.of(descriptor));
+        var existing = new PromptSnippet();
+        existing.setName("cautious_mode");
+        when(restSnippetStore.readSnippet(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+        doReturn(Response.status(409).build()).when(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+        var snippetStore = mock(IPromptSnippetStore.class);
+        when(snippetStore.read(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+
+        var agentStore = mock(IAgentStore.class);
+        when(agentStore.create(any())).thenReturn(resourceId(NEW_AGENT_ID, 1));
+        when(documentDescriptorStore.getCurrentResourceId(NEW_AGENT_ID)).thenReturn(resourceId(NEW_AGENT_ID, 1));
+        var agentDescriptor = new DocumentDescriptor();
+        agentDescriptor.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + NEW_AGENT_ID + "?version=1"));
+        when(documentDescriptorStore.readDescriptor(NEW_AGENT_ID, 1)).thenReturn(agentDescriptor);
+
+        Response response;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestPromptSnippetStore.class, restSnippetStore,
+                IPromptSnippetStore.class, snippetStore)) {
+            response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null);
+        }
+
+        assertEquals(201, response.getStatus(), "snippets are best-effort: the refusal costs the snippet, not the agent");
+        verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+        verify(restSnippetStore, never()).createSnippet(any());
     }
 
     /**

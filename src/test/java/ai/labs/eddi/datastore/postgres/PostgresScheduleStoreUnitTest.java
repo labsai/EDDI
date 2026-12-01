@@ -20,9 +20,15 @@ import org.mockito.InOrder;
 
 import javax.sql.DataSource;
 import java.sql.*;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static ai.labs.eddi.utils.LogCaptureSupport.assertNoForgedRecordBoundary;
 import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
@@ -573,6 +579,94 @@ class PostgresScheduleStoreUnitTest {
     }
 
     @Test
+    void readSchedulesByName_selectsEveryRowOfTheNameBounded() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+
+        assertTrue(sut.readSchedulesByName("hitl-timeout-conv-1", 100).isEmpty());
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("SELECT * FROM eddi_schedules WHERE name = ? LIMIT ?")),
+                sql.getAllValues().toString());
+        verify(preparedStatement).setString(1, "hitl-timeout-conv-1");
+        // the limit plus the allowance for undecodable rows the read may skip
+        verify(preparedStatement).setInt(2, 200);
+    }
+
+    /**
+     * A result set of {@code ids} where the rows named in {@code broken} carry
+     * metadata that is not JSON.
+     */
+    private void stubRows(List<String> ids, Set<String> broken) throws Exception {
+        AtomicInteger row = new AtomicInteger(-1);
+        when(resultSet.next()).thenAnswer(invocation -> row.incrementAndGet() < ids.size());
+        when(resultSet.getString("id")).thenAnswer(invocation -> ids.get(row.get()));
+        when(resultSet.getString("metadata")).thenAnswer(invocation -> broken.contains(ids.get(row.get())) ? "{not json" : null);
+        when(jsonSerialization.deserialize(eq("{not json"), eq(Map.class))).thenThrow(new RuntimeException("bad json"));
+    }
+
+    @Test
+    void readSchedulesByName_readsPastSkippedRowsToTheLimit() throws Exception {
+        // One undecodable row in the first page of 100, then 99 stale rows, then the
+        // row
+        // that matters (a hand-disabled timeout of the current pause) at raw #101.
+        List<String> ids = new ArrayList<>();
+        ids.add("broken-row");
+        for (int i = 0; i < 99; i++) {
+            ids.add("stale-" + i);
+        }
+        ids.add("protected-row");
+        stubRows(ids, Set.of("broken-row"));
+
+        List<ScheduleConfiguration> rows = sut.readSchedulesByName("hitl-timeout-conv-1", 100);
+
+        assertEquals(100, rows.size(), "100 decodable rows: the result is capped, and the caller sees it is");
+        assertEquals("protected-row", rows.get(99).getId());
+    }
+
+    @Test
+    void readSchedulesByName_failsWhenTheSkipAllowanceIsUsedUp() throws Exception {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 101; i++) {
+            ids.add("broken-" + i);
+        }
+        stubRows(ids, Set.copyOf(ids));
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> sut.readSchedulesByName("hitl-timeout-conv-1", 1));
+    }
+
+    @Test
+    void readSchedulesByName_zeroLimitReadsNothing() throws Exception {
+        assertTrue(sut.readSchedulesByName("hitl-timeout-conv-1", 0).isEmpty());
+
+        verify(connection, never()).prepareStatement(anyString());
+    }
+
+    @Test
+    void readSchedulesByName_skipsAnUndecodableRowAndKeepsItsSiblings() throws Exception {
+        // Two rows under the name; the first one's metadata is not JSON. One broken row
+        // must not fail the read (the HITL sweep could then never repair the pause).
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getString("id")).thenReturn("broken-row", "readable-row");
+        when(resultSet.getString("metadata")).thenReturn("{not json", "{\"hitlType\":\"hitl_timeout\"}");
+        when(jsonSerialization.deserialize(eq("{not json"), eq(Map.class))).thenThrow(new RuntimeException("bad json"));
+        when(jsonSerialization.deserialize(eq("{\"hitlType\":\"hitl_timeout\"}"), eq(Map.class)))
+                .thenReturn(new HashMap<>(Map.of("hitlType", "hitl_timeout")));
+
+        List<ScheduleConfiguration> rows = sut.readSchedulesByName("hitl-timeout-conv-1", 100);
+
+        assertEquals(1, rows.size());
+        assertEquals("readable-row", rows.get(0).getId());
+    }
+
+    @Test
+    void readSchedulesByName_wrapsADatabaseFailure() throws Exception {
+        when(preparedStatement.executeQuery()).thenThrow(new SQLException("DB error"));
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> sut.readSchedulesByName("hitl-timeout-conv-1", 100));
+    }
+
+    @Test
     void countPendingSchedulesByName_wrapsADatabaseFailure() throws Exception {
         when(preparedStatement.executeQuery()).thenThrow(new SQLException("DB error"));
 
@@ -1063,7 +1157,7 @@ class PostgresScheduleStoreUnitTest {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         // when
-        boolean claimed = sut.tryClaim("sched-1", "node-1", Instant.now(), Instant.now().minusSeconds(300));
+        boolean claimed = sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5));
 
         // then
         assertTrue(claimed);
@@ -1077,12 +1171,83 @@ class PostgresScheduleStoreUnitTest {
     void tryClaim_requiresTheScheduleToStillBeEnabled() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        sut.tryClaim("sched-1", "node-1", Instant.now(), Instant.now().minusSeconds(300));
+        sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5));
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
         assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("fire_status = 'CLAIMED'") && s.contains("enabled = TRUE")),
                 "the claim UPDATE must re-check enabled: " + sql.getAllValues());
+    }
+
+    /**
+     * A poll batch is read once and claimed row by row; a row another instance
+     * claimed, fired and re-armed in between is PENDING again with a future
+     * next_fire, and a claim on state alone fired it a second time.
+     */
+    @Test
+    void tryClaim_requiresTheScheduleToStillBeDue() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        Instant now = Instant.parse("2030-01-01T00:00:00Z");
+
+        sut.tryClaim("sched-1", "node-1", now, Duration.ofMinutes(5));
+
+        String claim = claimSql();
+        assertTrue(claim.contains("next_fire <= ?"), "the poller's claim must re-check next_fire: " + claim);
+        verify(preparedStatement).setLong(7, now.toEpochMilli());
+    }
+
+    @Test
+    void tryClaimAnyTime_hasNoDueCheck() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(sut.tryClaimAnyTime("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5)));
+
+        String claim = claimSql();
+        assertFalse(claim.contains("next_fire"), "a manual fire's claim must not depend on next_fire: " + claim);
+        assertTrue(claim.contains("enabled = TRUE"), "every other claim condition still applies: " + claim);
+    }
+
+    /**
+     * claimed_at is written by one instance and compared by another; on the
+     * claimers' own clocks, an instance running fast stole a live claim. Both the
+     * write and the expiry test use the database's clock, and the lease is bound as
+     * a length, not as an instant computed here.
+     */
+    @Test
+    void tryClaim_judgesTheLeaseOnTheDatabaseClock() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(10));
+
+        String claim = claimSql();
+        assertTrue(claim.contains("claimed_at = (EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000)::bigint"),
+                "claimed_at must come from the database's clock: " + claim);
+        assertTrue(claim.contains("claimed_at <= (EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000)::bigint - ?"),
+                "the lease must be measured against the database's clock: " + claim);
+        verify(preparedStatement).setLong(6, Duration.ofMinutes(10).toMillis());
+    }
+
+    @Test
+    void findDueSchedules_judgesTheLeaseOnTheDatabaseClock() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        sut.findDueSchedules(Instant.now(), Duration.ofMinutes(10), 3);
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        String normalized = sql.getValue().replaceAll("\\s+", " ");
+        assertTrue(normalized.contains("claimed_at <= (EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000)::bigint - ?"),
+                "the lease must be measured against the database's clock: " + normalized);
+        verify(preparedStatement).setLong(2, Duration.ofMinutes(10).toMillis());
+    }
+
+    /** The claim UPDATE, whitespace-normalized. */
+    private String claimSql() throws Exception {
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        return sql.getAllValues().stream().filter(q -> q.contains("SET fire_status = 'CLAIMED'")).findFirst()
+                .orElseThrow(() -> new AssertionError("no claim UPDATE: " + sql.getAllValues())).replaceAll("\\s+", " ");
     }
 
     @Test
@@ -1091,7 +1256,7 @@ class PostgresScheduleStoreUnitTest {
         when(preparedStatement.executeUpdate()).thenReturn(0);
 
         // when
-        boolean claimed = sut.tryClaim("sched-1", "node-2", Instant.now(), Instant.now().minusSeconds(300));
+        boolean claimed = sut.tryClaim("sched-1", "node-2", Instant.now(), Duration.ofMinutes(5));
 
         // then
         assertFalse(claimed);
@@ -1104,7 +1269,7 @@ class PostgresScheduleStoreUnitTest {
 
         // when/then
         assertThrows(IResourceStore.ResourceStoreException.class,
-                () -> sut.tryClaim("sched-1", "node-1", Instant.now(), Instant.now().minusSeconds(300)));
+                () -> sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5)));
     }
 
     // ─── markCompleted ──────────────────────────────────────────
@@ -1259,8 +1424,31 @@ class PostgresScheduleStoreUnitTest {
 
         // when/then
         assertThrows(IResourceStore.ResourceStoreException.class,
-                () -> sut.findDueSchedules(Instant.now(),
-                        Instant.now().minus(30, ChronoUnit.MINUTES), 3));
+                () -> sut.findDueSchedules(Instant.now(), Duration.ofMinutes(30), 3));
+    }
+
+    @Test
+    void findDueSchedules_skipsAnUndecodableRowAndReturnsItsReadableSiblings() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubRows(List.of("broken-row", "readable-row"), Set.of("broken-row"));
+
+        List<ScheduleConfiguration> rows = sut.findDueSchedules(Instant.now(), Duration.ofMinutes(30), 3);
+
+        assertEquals(1, rows.size(), "the poll is not failed by one undecodable row");
+        assertEquals("readable-row", rows.get(0).getId());
+    }
+
+    @Test
+    void findDueSchedules_readsPastUndecodableRowsToAFullBatch() throws Exception {
+        var batchOfOne = new PostgresScheduleStore(dataSourceInstance, jsonSerialization, 1);
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubRows(List.of("broken-row", "readable-row", "next-row"), Set.of("broken-row"));
+
+        List<ScheduleConfiguration> rows = batchOfOne.findDueSchedules(Instant.now(), Duration.ofMinutes(30), 3);
+
+        assertEquals(1, rows.size(), "a full batch of decodable rows, no more");
+        assertEquals("readable-row", rows.get(0).getId(), "the undecodable head row does not take the batch's only slot");
+        verify(preparedStatement).setInt(5, 101); // the batch plus the allowance for skipped rows
     }
 
     @Test
@@ -1268,7 +1456,7 @@ class PostgresScheduleStoreUnitTest {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(false);
 
-        sut.findDueSchedules(Instant.now(), Instant.now().minus(30, ChronoUnit.MINUTES), 3);
+        sut.findDueSchedules(Instant.now(), Duration.ofMinutes(30), 3);
 
         // An unordered LIMIT returns an arbitrary subset once more rows are due than
         // one poll batch holds; the oldest due fire must be served first.
