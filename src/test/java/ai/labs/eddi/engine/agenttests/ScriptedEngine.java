@@ -35,6 +35,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
@@ -206,7 +207,6 @@ final class ScriptedEngine {
         // approved calls run through the real mock registry, as the resumed tool
         // loop's do; the rest of the turn is the resume script's.
         doAnswer(inv -> {
-            resumesStarted.countDown();
             ConversationResponseHandler handler = inv.getArgument(2);
             Boolean detailed = inv.getArgument(3);
             Boolean currentOnly = inv.getArgument(4);
@@ -215,9 +215,10 @@ final class ScriptedEngine {
                 String conversationId = inv.getArgument(0);
                 HitlDecision decision = inv.getArgument(1);
                 admit(conversationId, decision);
+                resumesStarted.countDown(); // only once the pause is consumed
                 Thread.ofVirtual().start(() -> {
                     try {
-                        Thread.sleep(resumeDelayMs);
+                        releaseResume.await(resumeDelayMs, TimeUnit.MILLISECONDS);
                     } catch (InterruptedException e) {
                         return;
                     }
@@ -229,6 +230,7 @@ final class ScriptedEngine {
                 });
                 return null;
             }
+            resumesStarted.countDown();
             var snapshot = resume(inv.getArgument(0), inv.getArgument(1));
             if (handler != null) {
                 handler.onComplete(ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, detailed, currentOnly, null));
@@ -245,7 +247,7 @@ final class ScriptedEngine {
                 admit(conversationId, decision);
                 Thread.ofVirtual().start(() -> {
                     try {
-                        Thread.sleep(resumeDelayMs);
+                        releaseResume.await(resumeDelayMs, TimeUnit.MILLISECONDS);
                     } catch (InterruptedException e) {
                         return;
                     }
@@ -273,6 +275,11 @@ final class ScriptedEngine {
     volatile long resumeDelayMs;
     /** Counts down on every resume call with a reply handler. */
     volatile CountDownLatch resumesStarted = new CountDownLatch(1);
+    /**
+     * Counted down by a test to let a delayed continuation end now rather than
+     * after its delay.
+     */
+    volatile CountDownLatch releaseResume = new CountDownLatch(1);
 
     private ConversationMemorySnapshot resume(String conversationId, HitlDecision decision) {
         admit(conversationId, decision);

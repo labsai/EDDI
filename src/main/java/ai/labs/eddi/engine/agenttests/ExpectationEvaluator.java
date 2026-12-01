@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -48,6 +49,16 @@ public final class ExpectationEvaluator {
      *            {@code argsSubset} names as {@code ${name}}
      */
     public static List<ExpectationFailure> evaluate(Expectation expect, TurnObservation observed, Map<String, Object> captured) {
+        return evaluate(expect, observed, captured, UnaryOperator.identity());
+    }
+
+    /**
+     * @param scrub
+     *            applied to the whole of an output a failure reports, before it is
+     *            cut
+     */
+    public static List<ExpectationFailure> evaluate(Expectation expect, TurnObservation observed, Map<String, Object> captured,
+                                                    UnaryOperator<String> scrub) {
         var failures = new ArrayList<ExpectationFailure>();
         if (expect == null) {
             return failures;
@@ -68,13 +79,13 @@ public final class ExpectationEvaluator {
         }
 
         if (expect.outputContains() != null && !observed.output().contains(expect.outputContains())) {
-            failures.add(new ExpectationFailure("outputContains", expect.outputContains(), clip(observed.output())));
+            failures.add(new ExpectationFailure("outputContains", expect.outputContains(), clip(scrub.apply(observed.output()))));
         }
         if (expect.outputMatches() != null) {
             var result = BoundedRegex.find(expect.outputMatches(), observed.output());
             if (result != BoundedRegex.Result.MATCH) {
                 failures.add(new ExpectationFailure("outputMatches", expect.outputMatches(),
-                        result == BoundedRegex.Result.TIMED_OUT ? "<regex timed out>" : clip(observed.output())));
+                        result == BoundedRegex.Result.TIMED_OUT ? "<regex timed out>" : clip(scrub.apply(observed.output()))));
             }
         }
 

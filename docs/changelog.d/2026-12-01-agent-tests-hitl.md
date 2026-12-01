@@ -34,7 +34,9 @@ what was gated and what each call was sent with.
   An approval that would let a gated call run for real (`toolMode: live` or
   `unmockedTools: live`, and no mock), or let the rest of a live suite's turn run
   after a rule pause, is refused for anyone else and recorded as refused. Approving
-  into a mock, rejecting and `TIMEOUT` stay open to every run. The same path serves
+  into a mock and rejecting stay open to every run. `TIMEOUT` is an approval when the
+  pause's policy is `AUTO_APPROVE`, so it takes the same right when a gated call
+  would run live; under `AUTO_REJECT`, `ABORT` and `WAIT_INDEFINITELY` it stays open. The same path serves
   MCP `run_agent_tests`.
 - **Secret context without stored credentials** (`AgentTestSecrets`): a case's
   `secretContext` value is either a `${vault:...}` reference or a fixture marker
@@ -52,7 +54,9 @@ what was gated and what each call was sent with.
   attempt resolved from the vault is scrubbed — as it is and in its JSON-escaped forms
   — from the turn's input, output, tool-call and gated-call arguments, captured values,
   expectation values and messages, and from the attempt's error, whatever key it turns
-  up under.
+  up under. The scrub runs on the whole text before any field limit cuts it (a secret
+  crossing a limit would otherwise leave a fragment no whole-value match finds), and
+  removes the longest form first, so a secret that contains another goes whole.
 - **Observability**: the turn result gains `toolCallDetails` (every call, arguments
   secret-redacted through `SecretRedactionFilter`, 1,000 characters per call, 20 calls
   per turn), `approvals` (per pause: type, id, the gated calls with their
@@ -121,3 +125,10 @@ what was gated and what each call was sent with.
   `mayApproveLive = false`. PRs #1438 (Slack approval cards) and #1434 (approval
   analytics) do not filter `AgentTestConversations.isTestUserId`, so test-run pauses
   and decisions would appear in real approver channels and analytics.
+- **Follow-up fixes on this branch:** unused `RunContext` parameters were removed from the
+  recording helpers; `CapturedValues.read` answers empty if an index cannot be parsed;
+  `AttachmentContextExtractor` no longer logs the caller-chosen context key (CodeQL
+  `java/sensitive-log` flagged it once agent-test contexts could carry resolved secrets).
+- A resumed turn whose wait is interrupted is not registered for late charging and
+  post-settlement purge; an ordinary interrupted turn already behaves so at base. The attempt's
+  cleanup still unregisters the mock session. Left as it is.

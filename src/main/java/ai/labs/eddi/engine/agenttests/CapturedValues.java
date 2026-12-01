@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -171,9 +172,13 @@ public final class CapturedValues {
         }
     }
 
-    /** A captured value as the run record shows it: text, bounded. */
-    static String forRecord(Object value) {
-        String text = asText(value);
+    /**
+     * A captured value as the run record shows it: text, with every resolved secret
+     * removed from the whole of it first and only then bounded, so a secret that
+     * crosses the limit cannot leave a fragment behind that no longer matches it.
+     */
+    static String forRecord(Object value, UnaryOperator<String> scrub) {
+        String text = scrub.apply(asText(value));
         return text.length() > MAX_RECORDED_CHARS ? text.substring(0, MAX_RECORDED_CHARS) + "…" : text;
     }
 }

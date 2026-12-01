@@ -321,17 +321,110 @@ class AgentTestRunnerHitlSafetyTest {
         var engine = engine(HitlTimeoutPolicy.WAIT_INDEFINITELY);
         engine.resumeDelayMs = 10_000;
         engine.resumesStarted = new CountDownLatch(1);
+        engine.releaseResume = new CountDownLatch(1);
         var runner = runner(engine, null);
 
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var result = executor.submit(() -> runner.run(started(),
                     suite(null, mocked(), oneCase(new Turn("create", null, null, new Approval("APPROVED", null, null), null)))));
             assertTrue(engine.resumesStarted.await(10, TimeUnit.SECONDS));
-            assertTrue(runner.cancel(RUN_ID, "bob"));
-            AgentTestRun run = result.get(15, TimeUnit.SECONDS);
+            try {
+                assertTrue(runner.cancel(RUN_ID, "bob"));
+                AgentTestRun run = result.get(15, TimeUnit.SECONDS);
 
-            assertEquals(AgentTestRun.Status.CANCELLED, run.status());
-            assertEquals("abandoned: the run was cancelled", turn(run, 0).failures().getFirst().actual());
+                assertEquals(AgentTestRun.Status.CANCELLED, run.status());
+                assertEquals("abandoned: the run was cancelled", turn(run, 0).failures().getFirst().actual());
+            } finally {
+                // The delayed continuation ends with the test, not up to ten seconds later.
+                engine.releaseResume.countDown();
+            }
         }
+    }
+
+    private static final RunAuthority EDITOR = RunAuthority.none("ed");
+    private static final RunAuthority APPROVER = new RunAuthority("ann", true);
+
+    private AgentTestRun timeoutRun(ScriptedEngine engine, boolean liveTools, RunAuthority authority) {
+        var turn = new Turn("create", null, null, new Approval("TIMEOUT", null, null), null);
+        return runner(engine, null).run(started(), suite(liveTools ? live() : null, liveTools ? null : mocked(), oneCase(turn)), authority);
+    }
+
+    @Test
+    @DisplayName("TIMEOUT under AUTO_APPROVE needs the approver's rights when a gated call would run live: refused, the tool never runs")
+    void editorCannotTimeOutIntoALiveApproval() throws Exception {
+        var engine = engine(HitlTimeoutPolicy.AUTO_APPROVE);
+
+        AgentTestRun run = timeoutRun(engine, true, EDITOR);
+
+        assertTrue(engine.decisions.isEmpty(), "the timeout never approved");
+        var approval = turn(run, 0).approvals().getFirst();
+        assertTrue(approval.error().contains("the decision was refused") && approval.error().contains("post_courses"), approval.error());
+        assertEquals("AWAITING_HUMAN", turn(run, 0).conversationState());
+        assertTrue(turn(run, 0).toolCallDetails() == null || turn(run, 0).toolCallDetails().isEmpty(), "no tool ran");
+    }
+
+    @Test
+    @DisplayName("an approver may time out into a live approval")
+    void approverMayTimeOutIntoALiveApproval() throws Exception {
+        var engine = engine(HitlTimeoutPolicy.AUTO_APPROVE);
+
+        AgentTestRun run = timeoutRun(engine, true, APPROVER);
+
+        assertEquals(1, engine.decisions.size());
+        assertEquals(HitlDecision.HitlVerdict.APPROVED, engine.decisions.getFirst().getVerdict());
+        assertNull(turn(run, 0).approvals().getFirst().error());
+    }
+
+    @Test
+    @DisplayName("an editor may time out under AUTO_REJECT even in a live suite")
+    void editorMayTimeOutIntoARejection() throws Exception {
+        var engine = engine(HitlTimeoutPolicy.AUTO_REJECT);
+
+        timeoutRun(engine, true, EDITOR);
+
+        assertEquals(HitlDecision.HitlVerdict.REJECTED, engine.decisions.getFirst().getVerdict());
+    }
+
+    @Test
+    @DisplayName("an editor may time out into an approval of a mocked call")
+    void editorMayTimeOutIntoAMockedApproval() throws Exception {
+        var engine = engine(HitlTimeoutPolicy.AUTO_APPROVE);
+
+        AgentTestRun run = timeoutRun(engine, false, EDITOR);
+
+        assertEquals(HitlDecision.HitlVerdict.APPROVED, engine.decisions.getFirst().getVerdict());
+        assertEquals("MOCKED", turn(run, 0).toolCallDetails().getFirst().outcome());
+    }
+
+    @Test
+    @DisplayName("a secret that straddles a field's limit leaves no fragment of 8 or more characters in the record (output, failure, argument, capture)")
+    void secretStraddlingALimitLeavesNoFragment() throws Exception {
+        String secret = "Zq7Lm4Xv9Rk2Tw8N";
+        // Each secret starts 8 characters before the field's limit, so a cut-then-scrub
+        // would keep its first 8 characters.
+        String output = "o".repeat(AgentTestRunner.MAX_OUTPUT_CHARS - 8) + secret + " end";
+        String argument = "{\"note\":\"" + "a".repeat(AgentTestRunner.MAX_RECORDED_ARGUMENT_CHARS - 9 - 8) + secret + "\"}";
+        String captured = "c".repeat(CapturedValues.MAX_RECORDED_CHARS - 8) + secret;
+        var engine = new ScriptedEngine(Step.of(List.of("CONVERSATION_START"), "Welcome"),
+                input -> Step.of(List.of("leak"), output).returning("post_mail", "{\"body\":{\"echo\":\"" + captured + "\"}}"));
+        engine.toolCallsWithArgsByInput.put("leak", List.<String[]>of(new String[]{"post_mail", argument}));
+        var resolver = mock(SecretResolver.class);
+        var checker = mock(VaultGrantChecker.class);
+        when(checker.metadataOf(any())).thenReturn(new SecretMetadata("default", "crm-key", null, null, null, null, null, List.of("*")));
+        when(resolver.resolveValue("${vault:crm-key}")).thenReturn(secret);
+        var leak = new Turn("leak", null, new Expectation(null, null, null, "something else", null, null, null, null, null, null), null,
+                Map.of("echo", new Capture("post_mail", "$.body.echo")));
+        var testCase = new TestCase("c", null, null, null, List.of(leak), null, Map.of("ref", "${vault:crm-key}"));
+
+        AgentTestRun run = runner(engine, new AgentTestSecrets(resolver, checker)).run(started(), suite(null, mocked(), testCase));
+
+        String record = new ObjectMapper().writeValueAsString(run);
+        for (int i = 0; i + 8 <= secret.length(); i++) {
+            assertFalse(record.contains(secret.substring(i, i + 8)), "a fragment of the secret is in the record: " + secret.substring(i, i + 8));
+        }
+        assertNotNull(turn(run, 0).captured().get("echo"));
+        assertNotNull(turn(run, 0).toolCallDetails().getFirst().arguments());
+        // The marker itself may be cut by the limit; that leaves no part of the secret.
+        assertTrue(record.contains("<redacte"), "the scrub ran");
     }
 }

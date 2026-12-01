@@ -14,11 +14,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -44,7 +44,8 @@ final class RunRecordSanitizer {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final Set<String> forms = new LinkedHashSet<>();
+    /** Every form of every secret, longest first (see the constructor). */
+    private final List<String> forms;
     private final AtomicLong bytesLeft;
 
     /**
@@ -55,14 +56,19 @@ final class RunRecordSanitizer {
      */
     RunRecordSanitizer(Collection<String> resolvedSecrets, AtomicLong bytesLeft) {
         this.bytesLeft = bytesLeft;
+        var all = new LinkedHashSet<String>();
         for (String secret : resolvedSecrets) {
             if (secret != null && !secret.isEmpty()) {
-                forms.add(secret);
-                forms.add(jsonEscaped(secret));
-                forms.add(asciiEscaped(secret, "\\u%04x"));
-                forms.add(asciiEscaped(secret, "\\u%04X"));
+                all.add(secret);
+                all.add(jsonEscaped(secret));
+                all.add(asciiEscaped(secret, "\\u%04x"));
+                all.add(asciiEscaped(secret, "\\u%04X"));
             }
         }
+        // Longest first: a form that contains another (one secret inside a longer one,
+        // or an escaped form around the raw one) must go before the shorter one cuts
+        // a hole in it and leaves the rest of the long one standing.
+        this.forms = all.stream().sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }
 
     /** The text with every resolved secret replaced; no budget charged. */
