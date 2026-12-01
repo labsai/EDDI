@@ -877,7 +877,7 @@ export class AgentConversation {
             status: null,
             code,
             message,
-            partial: turn.tokenCount > 0,
+            partial: turn.tokensReceived > 0,
           };
           return true;
         }
@@ -1368,7 +1368,7 @@ export class AgentConversation {
       code: null,
       message: errorMessage(err),
       error: err,
-      partial: turn.tokenCount > 0,
+      partial: turn.tokensReceived > 0,
     };
     const result: TurnResult = { outcome: refused ? "refused" : "failed", failure };
     // A failure after New Conversation belongs to the turn the user abandoned.

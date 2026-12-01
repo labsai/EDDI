@@ -36,6 +36,12 @@ and wanted the answer to appear as it is written.
   unknown value, or `retract` on `classifier`, `pii-redaction` or
   `prompt-injection` fails the deploy (the last after review: a retraction
   cannot recall text the user already read).
+- **Opt-in per client** (after review). The native SSE endpoints
+  (`/stream`, `/resume/stream`) send `stream_retracted` only to a client that
+  passes the query parameter `retractable=true`; the EDDI clients (`@eddi/core`)
+  do. Any other client keeps the old behaviour: an answer that may still be
+  replaced is buffered, so a client that ignores unknown events never shows a
+  withdrawn attempt with its replacement appended.
 - **Sink capability.** `ConversationEventSink` / `StreamingResponseHandler` gained
   `canRetractStreamedText()` (default `false`) and `onStreamRetracted`. Only the
   EDDI SSE endpoints (`RestAgentEngineStreaming`) can retract; the OpenAI `/v1`

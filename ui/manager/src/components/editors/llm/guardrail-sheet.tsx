@@ -371,7 +371,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
             </Field>
           )}
 
-          {phase === "output" && action !== "warn" && (
+          {phase === "output" && (action !== "warn" || value.streaming === "retract") && (
             <Field
               label={t("llmEditor.grStreaming", "While the answer streams")}
               htmlFor={id("streaming")}

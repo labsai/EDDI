@@ -233,7 +233,7 @@ describe("HttpClient — injected auth, transport and errors", () => {
 
     const error = await drain(createConversationApi(http).sendMessageStreaming("c1", "hi")).catch((e: unknown) => e);
 
-    expect(urls).toEqual(["https://eddi.example/agents/c1/stream"]);
+    expect(urls).toEqual(["https://eddi.example/agents/c1/stream?retractable=true"]);
     expect(error).toBeInstanceOf(AppError);
     expect((error as AppError).message).toBe("Streaming failed: Agent is not deployed");
   });

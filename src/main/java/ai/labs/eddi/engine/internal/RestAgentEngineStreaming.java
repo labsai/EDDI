@@ -31,6 +31,8 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -269,6 +271,24 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     @Inject
     RestAgentEngine restAgentEngine;
 
+    /**
+     * Reads the {@value #RETRACTABLE_PARAM} query parameter of the active request;
+     * nullable in unit tests (then no client can retract).
+     */
+    @Inject
+    CurrentVertxRequest currentVertxRequest;
+
+    /**
+     * Query parameter by which a client of {@code /stream} and
+     * {@code /resume/stream} declares that it handles {@code stream_retracted}.
+     * Without it the turn is streamed as before this event existed: an answer that
+     * may still be replaced (a re-asking {@code streamTextField} task, a
+     * {@code retract} output guardrail) is buffered and sent once, so a client that
+     * ignores unknown events never shows withdrawn text with its replacement
+     * appended.
+     */
+    static final String RETRACTABLE_PARAM = "retractable";
+
     /** Reads {@code X-EDDI-Turn-Deadline-Ms}; nullable in unit tests. */
     @Inject
     TurnDeadlineHeaderReader turnDeadlineHeaderReader;
@@ -379,7 +399,7 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
         try {
             conversationService.sayStreaming(conversationId, returnDetailed, returnCurrentStepOnly, returningFields, inputData,
-                    turnHandler(stream, safeConversationId, false));
+                    turnHandler(stream, safeConversationId, false, clientAcceptsRetraction()));
         } catch (Exception e) {
             stream.markTerminal();
             stream.send("error", buildKnownConditionOrOpaqueErrorEvent(
@@ -401,7 +421,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         // than as an 'error' event on a 200 stream. The stream object only holds the
         // sink; it writes nothing until its first send.
         Response refusal = restAgentEngine.resumeStreaming(conversationId, decision,
-                turnHandler(stream, safeConversationId, true), returnDetailed, returnCurrentStepOnly, returningFields);
+                turnHandler(stream, safeConversationId, true, clientAcceptsRetraction()), returnDetailed, returnCurrentStepOnly,
+                returningFields);
         if (refusal != null) {
             throw new WebApplicationException(refusal);
         }
@@ -411,11 +432,28 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     }
 
     /**
+     * Whether the active request opted in to {@code stream_retracted}
+     * ({@value #RETRACTABLE_PARAM}{@code =true}). Read on the request thread,
+     * before the turn runs; false without an active request.
+     */
+    boolean clientAcceptsRetraction() {
+        if (currentVertxRequest == null) {
+            return false;
+        }
+        try {
+            RoutingContext current = currentVertxRequest.getCurrent();
+            return current != null && Boolean.parseBoolean(current.request().getParam(RETRACTABLE_PARAM));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * The events of one streamed turn, written to {@code stream}. Shared by a say
      * and a resume; a resume additionally announces its accepted decision and
      * answers a dropped resume with a typed error.
      */
-    private StreamingResponseHandler turnHandler(SseStream stream, String safeConversationId, boolean resume) {
+    private StreamingResponseHandler turnHandler(SseStream stream, String safeConversationId, boolean resume, boolean retractable) {
         return new StreamingResponseHandler() {
             @Override
             public void onTaskStart(TaskId taskId, String taskType, int index) {
@@ -521,8 +559,9 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
             @Override
             public boolean canRetractStreamedText() {
-                // The EDDI clients clear the streamed reply on stream_retracted.
-                return true;
+                // Only a client that opted in (?retractable=true; the EDDI clients do)
+                // handles stream_retracted; any other gets a replaceable answer buffered.
+                return retractable;
             }
 
             @Override

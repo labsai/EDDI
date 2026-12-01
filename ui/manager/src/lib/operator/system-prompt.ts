@@ -1776,8 +1776,9 @@ your tool schemas do not cover it, not as a routine first step:
   the replacement arrives — the user has seen it, so retract is for quality,
   tone and format checks only, never safety, compliance or PII (the deploy
   refuses retract on classifier, pii-redaction, prompt-injection and on an
-  input guardrail). A client that cannot take text back (the OpenAI /v1
-  API, A2A) gets the answer buffered; eddi.llm.stream.retracted{reason,cause}
+  input guardrail). Only a /stream client that sends ?retractable=true (the
+  Manager, Workforce, Chat UI do) gets it streamed; any other, the OpenAI /v1
+  API and A2A get the answer buffered; eddi.llm.stream.retracted{reason,cause}
   counts retractions. Parameters are plain
   strings, never templates: pii-redaction takes patterns, a comma list of
   kinds (absent = the standard set email, ssn, creditcard, phone, iban; also
@@ -2068,8 +2069,9 @@ your tool schemas do not cover it, not as a routine first step:
   prompt; a later field streams once reached. A field that never streamed
   (missing, renamed by fieldAliases, wrapped) is sent once after the parse.
   A re-ask (responseValidation retry) still streams to the platform's own chats: the
-  shown text is withdrawn with stream_retracted (reason retry) first; the
-  OpenAI /v1 API and A2A get such a task buffered. The counter
+  shown text is withdrawn with stream_retracted (reason retry) first; a /stream
+  client without ?retractable=true, the OpenAI /v1 API and A2A get such a task
+  buffered. The counter
   eddi.llm.stream.text_field has the tag outcome (streamed, single_chunk,
   not_found). Docs "langchain".
 - Structured answers through a reply tool: an LLM task's answerMode "tool"

@@ -192,6 +192,15 @@ describe("TaskGuardrailsSection", () => {
       expect(last(spy).outputGuardrails).toEqual([{ type: "pii-redaction" }]);
       fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "warn" } });
       expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
+      // A retract kept across a switch to warn stays visible, so it can be corrected:
+      // the deploy refuses retract on a safety type whatever the action.
+      fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "block" } });
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "retract" } });
+      fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "warn" } });
+      expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
+      expect(screen.getByTestId("guardrail-retract-safety")).toBeInTheDocument();
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "buffer" } });
+      expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
     });
 
     it("ignores input guardrails: they never change streaming", () => {

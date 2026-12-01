@@ -193,8 +193,11 @@ export function createConversationApi(http: HttpClient) {
     const body: Record<string, unknown> = { input: message };
     if (hasContext(options.context)) body.context = options.context;
 
+    // `retractable=true`: this client handles `stream_retracted` (the controller
+    // trims the reply by its `chars`). Without it the server buffers any answer
+    // that could still be replaced after streaming.
     const res = await http.request(
-      `/agents/${encodeSegment(conversationId)}/stream`,
+      `/agents/${encodeSegment(conversationId)}/stream?retractable=true`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -663,6 +663,20 @@ describe("send — reconnecting after a dropped stream", () => {
     expect(texts(c)).toEqual(["question", "The real answer"]);
   });
 
+  it("reports a turn whose streamed text was all retracted as partial when it then fails: the question was consumed", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(async function* () {
+        yield ev("token", "draft");
+        yield ev("stream_retracted", { reason: "retry", taskId: "llm", chars: 5 });
+        throw new TypeError("network");
+      }),
+    });
+    const c = await opened(transport);
+    const result = await c.send("question");
+    expect(result).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: true }) });
+    expect(texts(c)[0]).toBe("question");
+  });
+
   it("does not reconnect without the option, or before any of the reply arrived", async () => {
     const transport = dropping();
     const c = await opened(transport);
