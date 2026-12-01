@@ -1,0 +1,98 @@
+## fix(rag,attachments,llm): knowledge-base updates keep their sources, and eleven more review findings (2026-12-01)
+
+**Repo:** EDDI · **Branch:** `fix/ingestion-rag-llm`
+
+Group D of the 2026-11-30 code and security review: knowledge bases and ingestion, attachments
+and the model task. One High and twelve Medium findings; each fix has a test that fails without it.
+
+### Knowledge bases and ingestion
+
+- **An update without source ids no longer deletes what the sources ingested (High).** Every
+  source of an update body without an `id` got a fresh one before the stored version was read, so
+  the stored source counted as removed: a `200` save deleted its vectors, run history and schedule
+  and, for an upload source, its files, which exist nowhere else. The documented body carries no
+  source id, and an archive from another instance carries that instance's. New
+  `IngestionSourceIdentity` (`configs/rag/rest`): a source the stored version does not know by id
+  takes over the id of the stored source with the same name and type that nothing else in the body
+  claims (sources that share a name in order). The id taken over is the stored source's effective
+  id, so a source stored without one (an old ZIP import, keyed by its name) keeps its state too.
+  `RestRagStore.updateRag` calls it once, between reading the previous version and computing which
+  sources were removed; import, sync and upgrade go through the same method.
+- **Moving a knowledge base to another server clears its ingestion state.**
+  `KnowledgeBaseStorage.locationKey` now includes the server parameters (host, port, database,
+  connection string, server URL, tenant), resolved with the factory's defaults and with a URL's
+  user and password left out. In the per-id layout the table name does not change with the server,
+  so a move to another database kept the state and every run reported each document unchanged
+  against an empty store. Both users of the key, the save and the after-run clean-up, follow.
+- **A stored hub page that cannot be read makes the crawl incomplete.** A page that fails without
+  saying anything about its content (transport error, 5xx, 408, 429, 401, 403, empty body) adds no
+  links, so the pages only reachable through it were reported missing and removed after two runs.
+  `WebCrawler` now marks discovery incomplete when such a page was stored by an earlier run and its
+  links would be followed (new `CrawlSink.isKnown`, answered from the source's state by
+  `WebSourceConnector`). A link that was never stored, such as a login page that always refuses,
+  does not block reconciliation.
+- **The hidden-content filter reads CSS as a browser does.** `HiddenContentFilter.declarations`
+  removes comments before splitting, decodes CSS escapes, and drops `!important` in any case and
+  with whitespace or a comment after the `!`. `display:none !IMPORTANT`, `display:/**/none`,
+  `display:n\6fne` and the same forms of every other hiding property were let through to the model.
+
+### Attachments
+
+- **A file without a declared type, or declared `application/octet-stream`, is accepted** and
+  stored under the type its signature gives. It was compared with the detected type like a specific
+  claim, so a PNG from Go's `CreateFormFile`, curl or a typeless browser file was refused as a "MIME
+  type mismatch". `MimeValidator.isUndeclared` / `declaredOrNull`; the upload endpoint passes
+  `null` to the store for such a part. A specific type that contradicts the content is still
+  refused. `AttachmentStoreContract` covers both stores.
+
+### The model task and its tools
+
+- **`rememberFact` with `group` visibility outside a group stores the entry as `self`,** the rule
+  a `longTerm` property follows. A group entry without group ids matched no reader. Narrowed after
+  the permission check, so an agent that only allows `group` is not refused one-to-one.
+- **A rejection after an already executed call reports the execution.** When a resume ran an
+  approved call and was lost before it was stored, the restored pause could be rejected (by a
+  reviewer, or the re-armed `AUTO_REJECT` timeout) and the model was told `REJECTED_BY_REVIEWER`
+  for a side effect that had happened. `ToolLoopResumer` now reads the journal on the reject branch
+  (never claims): `ALREADY_EXECUTED` with the stored result, or `EXECUTION_OUTCOME_UNKNOWN`.
+- **The `onError` fallback of a task with tools reaches the conversation output.** The tool loop
+  reports agent mode only once it returns, so its failure looked like a plain chat task and the
+  fallback was streamed but never stored. `LlmTask` now decides as the spend-refusal path does;
+  a failure while assembling the tools counts as "has tools" and cannot escape the handler.
+- **The web scraper limits `:has()`.** jsoup re-walks the whole subtree for each candidate, and
+  nested levels multiply (measured on jsoup 1.24.1: four levels on 200 nested elements, 49 s; on
+  500, over an hour), on a parser worker no timeout can stop. Inside `:has()` a nested `:has()`,
+  `:contains()`, `:containsWholeText()` and positional pseudos are refused before the fetch, and one
+  plain `:has()` is refused on a page with more than 50 million element/descendant pairs.
+- **The tenant cost reservation prices catalog models.** `ModelCallBound` looked the catalog up by
+  a bare model name (single model) or none (cascade step, resumed cascade step), so a model priced
+  only by the catalog reserved $0. It now uses `<type>/<model>`, as metering does, and a cascade
+  step is priced and capped with the task's parameters under its own, so a task-level `maxTokens`
+  is no longer replaced by the default cap. Operators with
+  `eddi.tenant.quota.cost-reservation.enabled` will see larger holds for these models.
+
+- **The `prompt` parameter replaces this turn's input, and only that.** It removed the last
+  message of the history whatever it was: in a turn that already had output (an earlier LLM task, an
+  output step) it deleted that answer and left the input in place, and in a turn without input it
+  deleted the previous turn's answer. `ConversationHistoryBuilder.replaceCurrentInput` now appends
+  the prompt instead when the history does not end on the current input.
+- **Rolling summary: the step window no longer cuts the verbatim window, and says when it cuts.**
+  A step limit (`conversationHistoryLimit`, default 10) at or below `recentWindowSteps` is raised to
+  `recentWindowSteps + 1` while a summary is active (`ConversationHistoryBuilder.stepLimitWithSummary`),
+  and when the limit still drops turns the summary has not reached (a stalled summarizer), the
+  history starts with an omission marker instead of a silent gap. Those turns are still neither
+  sent nor recallable; whether to send them or let the recall tool reach them is open.
+- **A `toolCallGuardrails` pointer reaches into an argument sent JSON-encoded.** The schema check
+  accepts an object or array argument as a JSON string and the executor sends it decoded, but a
+  pointer such as `/requestBody/comment` stopped at the string and screened nothing, without
+  failMode or audit record. `ArgumentFields` now follows the pointer into the decoded object, and a
+  rewrite is encoded back into the string; arguments nothing rewrote are still sent byte for byte.
+
+Docs: `rag.md`, `attachments-guide.md`, `user-memory.md`, `hitl.md`, `langchain.md`,
+`tool-call-guardrails.md`.
+
+```decision-log
+| 2026-12-01 | An ingestion source without an id in an update body is the stored source of the same name and type, and keeps its id | The documented body carries no id, and treating it as new deleted the stored source's vectors and uploaded files on a 200 | Refusing id-less updates (breaks every documented client); requiring ids from archives (does not help the REST case) |
+| 2026-12-01 | A crawl reports incomplete discovery only for an unreadable page an earlier run stored, not for any unreadable non-leaf page | A link that has never answered (a login page that always refuses) would otherwise keep a source from ever reconciling deletions | Marking every unreadable non-leaf page; counting unreachable errors in coveredWholeSource |
+| 2026-12-01 | Rolling summary: the step limit is raised to recentWindowSteps + 1 and a cut is announced, but turns a stalled summarizer leaves behind stay outside the window | Sending them all makes the request unbounded while the summarizer is down; making the recall tool reach them is a larger change left for a decision | Ignoring the step limit past the boundary; extending the recall tool now |
+```

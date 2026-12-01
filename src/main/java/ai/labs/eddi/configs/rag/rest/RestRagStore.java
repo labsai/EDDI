@@ -116,6 +116,11 @@ public class RestRagStore implements IRestRagStore {
         // schedule, and afterwards there is nothing left to say which ones existed.
         RagConfiguration previous = readQuietly(id, version);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        // A source that arrives without the id it is stored under - the documented
+        // body carries none, an archive carries another instance's - is still that
+        // source. Read as a new one, the stored one counts as removed, and the
+        // cleanup below deletes everything it ingested and its uploaded files.
+        IngestionSourceIdentity.keep(id, previous, ragConfiguration);
         Set<String> previousSourceIds = sourceIdsOf(previous);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);

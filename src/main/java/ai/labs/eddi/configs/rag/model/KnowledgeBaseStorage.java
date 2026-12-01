@@ -116,6 +116,54 @@ public final class KnowledgeBaseStorage {
         return false;
     }
 
+    /**
+     * The server parameters of {@link #SERVER_PARAMETERS} as the factory resolves
+     * them - present, or else its default - in a fixed order, so that an omitted
+     * parameter and its spelled-out default give the same text. Empty for a store
+     * type without any ({@code in-memory}).
+     * <p>
+     * A password inside a URL is left out: rotating a credential does not move the
+     * vectors, and reading it as a move would embed every document again.
+     */
+    private static String serverKey(RagConfiguration config) {
+        Map<String, String> defaults = config.getStoreType() == null ? null : SERVER_PARAMETERS.get(config.getStoreType());
+        if (defaults == null) {
+            return "";
+        }
+        Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
+        StringBuilder key = new StringBuilder();
+        for (String name : defaults.keySet().stream().sorted().toList()) {
+            String value = given.getOrDefault(name, defaults.get(name));
+            key.append('|').append(name).append('=').append(withoutUserInfo(value));
+        }
+        return key.toString();
+    }
+
+    /**
+     * {@code scheme://user:password@host/...} without {@code user:password@}.
+     * Anything else, a {@code ${vault:...}} reference included, as it is.
+     */
+    static String withoutUserInfo(String value) {
+        if (value == null) {
+            return null;
+        }
+        int scheme = value.indexOf("://");
+        if (scheme < 0) {
+            return value;
+        }
+        int authorityStart = scheme + 3;
+        int authorityEnd = value.length();
+        for (int i = authorityStart; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authorityEnd = i;
+                break;
+            }
+        }
+        int at = value.lastIndexOf('@', authorityEnd - 1);
+        return at < authorityStart ? value : value.substring(0, authorityStart) + value.substring(at + 1);
+    }
+
     /** Whether the configuration uses the per-id layout. */
     public static boolean usesIdNamespace(RagConfiguration config) {
         return config != null && NAMESPACE_ID.equals(config.getStoreNamespace());
@@ -225,6 +273,15 @@ public final class KnowledgeBaseStorage {
      * Identifies where the vectors of this knowledge base live, for telling whether
      * an update moved them (and the source state has to be forgotten so the next
      * run repopulates the new location).
+     * <p>
+     * The server, database or tenant is part of the location. Without it, pointing
+     * a knowledge base in the per-id layout at another server left the key equal -
+     * the table name is derived from the id - so its ingestion state stayed, every
+     * later run found every document "unchanged", and the store retrieval now reads
+     * was never filled.
+     * <p>
+     * For comparing only, never for a log line or an answer: it holds the server
+     * parameters as they are configured.
      */
     public static String locationKey(String ragConfigId, RagConfiguration config) {
         if (config == null) {
@@ -234,7 +291,7 @@ public final class KnowledgeBaseStorage {
                 ? physicalNameOrNull(ragConfigId, config)
                 : null;
         return config.getStoreType() + "|" + (usesIdNamespace(config) ? NAMESPACE_ID : NAMESPACE_NAME + ":" + config.getName())
-                + "|" + physical;
+                + "|" + physical + serverKey(config);
     }
 
     private static String physicalNameOrNull(String ragConfigId, RagConfiguration config) {

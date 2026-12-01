@@ -366,26 +366,116 @@ public final class HiddenContentFilter {
     // ------------------------------------------------------------ CSS values
 
     /**
-     * Inline style declarations, lower-cased, {@code !important} dropped; last one
-     * wins. Values longer than any real one are skipped rather than parsed.
+     * Inline style declarations as a browser reads them: comments removed, escapes
+     * decoded, lower-cased, the {@code !important} flag dropped; last one wins.
+     * Values longer than any real one are skipped rather than parsed.
+     * <p>
+     * Read the way a browser does, because whatever a browser accepts hides the
+     * text from the person and this is what decides whether the model sees it. The
+     * flag used to be removed by an exact, case-sensitive match before
+     * lower-casing, and comments and escapes were left in, so
+     * {@code display:none !IMPORTANT}, {@code display:none ! important}, a comment
+     * between {@code display:} and {@code none}, and {@code display:n\6fne} all hid
+     * text that this filter then let through.
      */
     static Map<String, String> declarations(String style) {
         Map<String, String> result = new LinkedHashMap<>();
         if (style == null) {
             return result;
         }
-        for (String declaration : style.split(";")) {
+        // Comments first: one may hold a ';' or a ':' and would split a declaration.
+        for (String declaration : withoutComments(style).split(";")) {
             int colon = declaration.indexOf(':');
             if (colon <= 0) {
                 continue;
             }
-            String property = declaration.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-            String value = declaration.substring(colon + 1).replace("!important", "").strip().toLowerCase(Locale.ROOT);
+            // Escapes after the split: a decoded ';' or ':' is not a separator.
+            String property = unescaped(declaration.substring(0, colon)).strip().toLowerCase(Locale.ROOT);
+            String value = withoutImportant(unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT));
             if (!property.isEmpty() && !value.isEmpty() && value.length() <= MAX_VALUE_LENGTH) {
                 result.put(property, value);
             }
         }
         return result;
+    }
+
+    /**
+     * {@code css} with each comment replaced by one space. A comment separates
+     * tokens (a comment inside {@code none} makes it two words, not that keyword)
+     * and may stand wherever whitespace may. An unterminated comment runs to the
+     * end, as in CSS. A scan, not a pattern: the text is whatever a mail or a page
+     * carries.
+     */
+    static String withoutComments(String css) {
+        int open = css.indexOf("/*");
+        if (open < 0) {
+            return css;
+        }
+        StringBuilder out = new StringBuilder(css.length());
+        int from = 0;
+        while (open >= 0) {
+            out.append(css, from, open).append(' ');
+            int close = css.indexOf("*/", open + 2);
+            if (close < 0) {
+                return out.toString();
+            }
+            from = close + 2;
+            open = css.indexOf("/*", from);
+        }
+        return out.append(css, from, css.length()).toString();
+    }
+
+    /**
+     * {@code text} with CSS escapes decoded: a backslash and up to six hex digits
+     * (and one following whitespace character) is that code point, a backslash and
+     * any other character is that character.
+     */
+    static String unescaped(String text) {
+        int backslash = text.indexOf('\\');
+        if (backslash < 0) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c != '\\') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            int hexStart = i + 1;
+            int hexEnd = hexStart;
+            while (hexEnd < text.length() && hexEnd - hexStart < 6 && Character.digit(text.charAt(hexEnd), 16) >= 0) {
+                hexEnd++;
+            }
+            if (hexEnd > hexStart) {
+                int codePoint = Integer.parseInt(text.substring(hexStart, hexEnd), 16);
+                if (Character.isValidCodePoint(codePoint) && codePoint != 0) {
+                    out.appendCodePoint(codePoint);
+                }
+                i = hexEnd < text.length() && Character.isWhitespace(text.charAt(hexEnd)) ? hexEnd + 1 : hexEnd;
+            } else if (hexStart < text.length()) {
+                out.append(text.charAt(hexStart));
+                i = hexStart + 1;
+            } else {
+                // A lone backslash at the end escapes nothing.
+                i = hexStart;
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * A lower-cased value without a trailing {@code !important}, which CSS matches
+     * in any case and with whitespace or a comment after the {@code !}.
+     */
+    private static String withoutImportant(String value) {
+        int bang = value.lastIndexOf('!');
+        if (bang >= 0 && "important".equals(value.substring(bang + 1).strip())) {
+            return value.substring(0, bang).strip();
+        }
+        return value;
     }
 
     private static boolean isZero(String value) {

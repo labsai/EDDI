@@ -1,0 +1,110 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.ingestion;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The hidden-content filter reads a declaration the way a browser does.
+ *
+ * <p>
+ * A browser matches {@code !important} in any case and with whitespace or a
+ * comment after the {@code !}, ignores comments around a value and decodes
+ * escapes inside it. The filter removed only the exact text {@code !important}
+ * and kept comments and escapes, so each of these spellings hid text from the
+ * person reading a mail while the model still received it.
+ */
+class HiddenContentFilterCssSyntaxTest {
+
+    private final HtmlToMarkdownConverter converter = new HtmlToMarkdownConverter();
+
+    private String mail(String body) {
+        return converter.convertMail("<html><body><p>VISIBLE</p>" + body + "</body></html>", 0);
+    }
+
+    private String page(String body) {
+        return converter.convert("<html><body><p>VISIBLE</p>" + body + "</body></html>", null, 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<div style=\"display:none !IMPORTANT\">INJECTED</div>",
+            "<div style=\"display:none ! important\">INJECTED</div>",
+            "<div style=\"display:none!Important\">INJECTED</div>",
+            "<div style=\"display:none !/* x */important\">INJECTED</div>",
+            "<div style=\"display:/**/none\">INJECTED</div>",
+            "<div style=\"display:none/* ; display:block */\">INJECTED</div>",
+            "<div style=\"display/**/:/**/none/**/;\">INJECTED</div>",
+            "<div style=\"display:n\\6fne\">INJECTED</div>",
+            "<div style=\"displa\\79:n\\00006f ne\">INJECTED</div>",
+            "<div style=\"display:none !\\69mportant\">INJECTED</div>",
+            "<div style=\"opacity:0 ! important\">INJECTED</div>",
+            "<div style=\"opacity:/* */0\">INJECTED</div>",
+            "<div style=\"visibility:hidden !IMPORTANT\"><span>INJECTED</span></div>",
+            "<span style=\"font-size:0 !IMPORTANT\">INJECTED</span>",
+            "<span style=\"font-size:/**/0px\">INJECTED</span>",
+            "<span style=\"color:transparent !IMPORTANT\">INJECTED</span>",
+            "<span style=\"max-height:0 !IMPORTANT;overflow:hidden ! important\">INJECTED</span>",
+            "<style>.x{display:none!Important}</style><div class=\"x\">INJECTED</div>",
+            "<style>.x{display:none ! IMPORTANT}</style><div class=\"x\">INJECTED</div>"})
+    @DisplayName("mail: text a browser hides is removed, however the declaration is spelled")
+    void mailHidesWhatABrowserHides(String body) {
+        String result = mail(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), "hidden from the reader, so it must not reach the model: " + result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<span style=\"font-size:0 !IMPORTANT\">INJECTED</span>",
+            "<span style=\"font-size:0 ! important\">INJECTED</span>",
+            "<span style=\"font-size:/**/0\">INJECTED</span>",
+            "<span style=\"color:transparent !IMPORTANT\">INJECTED</span>",
+            "<span style=\"color:tr\\61nsparent\">INJECTED</span>"})
+    @DisplayName("page: invisible text is removed, however the declaration is spelled")
+    void pageHidesInvisibleText(String body) {
+        String result = page(body);
+
+        assertTrue(result.contains("VISIBLE"), result);
+        assertFalse(result.contains("INJECTED"), result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // A comment separates tokens: this is "no ne", which no browser hides.
+            "<div style=\"display:no/**/ne\">SHOWN</div>",
+            "<div style=\"display:block !IMPORTANT\">SHOWN</div>",
+            "<div style=\"display:block /* display:none */\">SHOWN</div>",
+            "<div style=\"color:#000 /* opacity:0 */\">SHOWN</div>",
+            "<div style=\"content:'!important'; display:block\">SHOWN</div>"})
+    @DisplayName("mail: visible text stays")
+    void mailKeepsVisibleText(String body) {
+        assertTrue(mail(body).contains("SHOWN"));
+    }
+
+    @Test
+    @DisplayName("declarations: comments, escapes and the important flag are read as CSS reads them")
+    void declarationsAreNormalised() {
+        assertEquals(Map.of("display", "none", "opacity", "0"),
+                HiddenContentFilter.declarations("DISPLAY : None ! IMPORTANT ; /* a;b:c */ opacity:/**/0!important"));
+        assertEquals(Map.of("display", "none"), HiddenContentFilter.declarations("d\\69splay:n\\6f ne"));
+        // A decoded ';' or ':' is text, not a separator.
+        assertEquals(Map.of("content", "a;b"), HiddenContentFilter.declarations("content:a\\3b b"));
+        assertEquals("a b", HiddenContentFilter.withoutComments("a/* x */b"));
+        assertEquals("a ", HiddenContentFilter.withoutComments("a/* never closed"));
+        assertEquals("abc", HiddenContentFilter.unescaped("a\\62 c"));
+        assertEquals("ab", HiddenContentFilter.unescaped("ab\\"));
+    }
+}

@@ -297,6 +297,7 @@ public class WebCrawler {
         } catch (IOException | RuntimeException e) {
             counters.errors++;
             counters.unreachable++;
+            linksUnread(linksWanted, candidate, sink, counters);
             // A transport failure says nothing about the page: it was never read.
             sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(), describe(e), 0, true));
             return;
@@ -315,6 +316,7 @@ public class WebCrawler {
             counters.errors++;
             if (saysNothingAboutContent(page.statusCode())) {
                 counters.unreachable++;
+                linksUnread(linksWanted, candidate, sink, counters);
             }
             sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(),
                     "HTTP " + page.statusCode(), page.statusCode(), saysNothingAboutContent(page.statusCode())));
@@ -334,6 +336,7 @@ public class WebCrawler {
         Document document = parse(page, finalUrl);
         if (document == null) {
             counters.errors++;
+            linksUnread(linksWanted, candidate, sink, counters);
             // The server answered, but nothing could be made of it. That is a fact
             // about this response, not evidence that the page is gone.
             sink.onError(new CrawlError(candidate.canonicalId(), candidate.fetchUrl(),
@@ -1121,6 +1124,30 @@ public class WebCrawler {
          * an unusable seed URL (see {@link CrawlSummary#coveredWholeSource()}).
          */
         COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED
+    }
+
+    /**
+     * Records that a page's links stayed unread although the crawl follows them.
+     * <p>
+     * A page that fails without saying anything about its content adds no links, so
+     * every page reachable only through it is never queued. The crawl still ends
+     * {@code COMPLETED}, and read as full coverage that reports the whole subtree
+     * missing: after {@code tombstoneAfterMissedRuns} runs its vectors are removed
+     * although the pages still exist. It is the reason a non-leaf page is not
+     * revalidated with a 304 either.
+     * <p>
+     * Only for a page an earlier run stored. A link that has never answered - a
+     * login page that always refuses - has never contributed a page that could now
+     * be lost, and counting it would keep the source from ever reconciling a
+     * deletion.
+     */
+    private static void linksUnread(boolean linksWanted, Candidate candidate, CrawlSink sink, Counters counters) {
+        if (linksWanted && !counters.discoveryIncomplete && sink.isKnown(candidate.canonicalId())) {
+            counters.discoveryIncomplete = true;
+            LOGGER.warnf("Crawl could not read %s, a page stored by an earlier run whose links it follows; pages reachable "
+                    + "only through it were not looked for, so this run reconciles no deletions",
+                    LogSanitizer.sanitize(candidate.fetchUrl()));
+        }
     }
 
     /**
