@@ -30,3 +30,15 @@ hand; with them the same scan reports no leaks.
 
 After this is merged, #1470 needs one more push (or a re-run on a new event) so that its scan reads
 the new base; a re-run of the old event keeps the old base and stays red.
+
+## fix(test): serialise RestImportServiceOversightGuardTest across surefire forks (2026-12-01)
+
+**Repo:** EDDI (`chore/gitleaksignore-manager-editor-fixtures`, carried here so it lands with the next merge)
+
+### What changed and why
+
+`main` went red after #1545 merged: its new `SharedWorkingDirTmpGuardTest` requires every test that
+shares `<working directory>/tmp/` with `RestImportService` to carry `@SharedWorkingDirTmp`, and
+`RestImportServiceOversightGuardTest`, added by #1403 a day earlier, did not. Each PR was green
+against the `main` it was tested on; together they broke the build. The class now carries the
+annotation, so the surefire forks serialise it with the other shared-tmp tests.
