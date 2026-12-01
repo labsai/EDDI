@@ -253,3 +253,7 @@ cb421b3803fef6a3cd52c9afa843334226d6f558:src/main/java/ai/labs/eddi/engine/mail/
 # ConnectionResolverSmimeSigningTest.java:71 is a PEM header followed by the placeholder text
 # "fixturefixture", which a mocked secret resolver returns; no key material.
 cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/ConnectionResolverSmimeSigningTest.java:private-key:71
+
+# Test fixture of PR #1398 (fix/engine-small-robustness): a made-up "sk-" key in a coordinator
+# test, removed by a later commit of that branch (bbaeb757b1). Not a credential.
+4a8818604c2a60b6f19d0c14219746ab21c2bc10:src/test/java/ai/labs/eddi/engine/runtime/internal/InMemoryConversationCoordinatorTest.java:generic-api-key:172

@@ -43,7 +43,7 @@ shares `<working directory>/tmp/` with `RestImportService` to carry `@SharedWork
 against the `main` it was tested on; together they broke the build. The class now carries the
 annotation, so the surefire forks serialise it with the other shared-tmp tests.
 
-## chore(ci): gitleaks ignore entries for #1392 and #1514 test fixtures (2026-12-02)
+## chore(ci): gitleaks ignore entries for #1392, #1398 and #1514 test fixtures (2026-12-02)
 
 **Repo:** EDDI (`chore/gitleaksignore-manager-editor-fixtures`)
 
@@ -53,3 +53,5 @@ false positive on the method signature `matches(PrivateKey key, X509Certificate 
 PEM header followed by the placeholder `fixturefixture` in a test. Later commits of both branches
 already removed them, so their squashed diffs are clean; the entries only let the PR-level scan,
 which checks every commit of the range against `main`'s ignore file, pass.
+A fifth entry covers #1398: the made-up key `sk-abcdefghij1234567890abcdef` in
+`InMemoryConversationCoordinatorTest`, also removed by a later commit of that branch.
