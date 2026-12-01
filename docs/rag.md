@@ -774,6 +774,12 @@ into a browser — so extraction is bounded in these ways:
   laid out up to that point, so a dense first page is not mistaken for a scan.
 - **An archive naming the same part twice is refused.** A real Office file never does, and two entries
   under one name means two readers can disagree about the contents.
+- **A workbook's sheets are read once each, within the time budget.** A workbook's sheet index is the
+  file's own claim, so a crafted one can name hundreds of sheets that all point at one worksheet; each
+  worksheet is read once, under the first name that points at it. A sheet is also checked against the
+  deadline while it is parsed (60 seconds in a run, 10 in the upload probe): a sheet of empty rows never
+  reaches the row or character caps, so only time stops it. Word and PowerPoint files have no deadline
+  of their own; the 64 MB decompression budget is what bounds them.
 
 Apache POI would read these formats too — at seven extra jars and about 14 MB, built on reflection and
 with a long history of parser CVEs. For pulling text out of a handful of known parts, the JDK's own ZIP

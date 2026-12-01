@@ -9,11 +9,14 @@ import jakarta.enterprise.context.ApplicationScoped;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -46,13 +49,14 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
+        Instant deadline = Instant.now().plus(limits.maxDuration());
         OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted, limits);
         if (!archive.has(WORKBOOK)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
         }
 
         List<String> sharedStrings = archive.has(SHARED_STRINGS)
-                ? readSharedStrings(archive.part(SHARED_STRINGS))
+                ? readSharedStrings(archive.part(SHARED_STRINGS), deadline)
                 : List.of();
         Map<String, String> sheets = sheetsInWorkbookOrder(archive);
 
@@ -62,7 +66,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }
-            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits);
+            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, deadline);
             rendered++;
             if (rows.isEmpty()) {
                 continue;
@@ -83,6 +87,11 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
      * Sheet name to part name, in the order the workbook lists them — which is the
      * order the tabs appear in, and is unrelated to ZIP entry order or to the
      * numbers in the part names.
+     * <p>
+     * Each worksheet part is listed once, under the first name that points at it.
+     * The index is the file's own claim: a crafted workbook named 500 sheets that
+     * all pointed at one part of empty rows, which was then parsed 500 times
+     * (files-import-attachments-1).
      */
     private static Map<String, String> sheetsInWorkbookOrder(OpenXmlPackage archive) {
         Map<String, String> byRelationshipId = archive.has(WORKBOOK_RELS)
@@ -90,14 +99,15 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                 : Map.of();
 
         Map<String, String> sheets = new LinkedHashMap<>();
+        Set<String> listedParts = new HashSet<>();
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(WORKBOOK))) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "sheet".equals(xml.getLocalName())) {
                     String name = OpenXmlPackage.attribute(xml, "name");
                     String part = byRelationshipId.get(OpenXmlPackage.relationshipId(xml));
-                    if (name != null && part != null && archive.has(part)) {
-                        sheets.putIfAbsent(name, part);
+                    if (name != null && part != null && archive.has(part) && !sheets.containsKey(name) && listedParts.add(part)) {
+                        sheets.put(name, part);
                     }
                 }
             }
@@ -141,13 +151,17 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return trimmed.startsWith("/") ? trimmed.substring(1) : "xl/" + trimmed;
     }
 
-    private static List<String> readSharedStrings(byte[] sharedStringsXml) {
+    private static List<String> readSharedStrings(byte[] sharedStringsXml, Instant deadline) {
         List<String> strings = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sharedStringsXml)) {
             XMLStreamReader xml = reader.reader();
+            int events = 0;
             while (xml.hasNext()) {
                 int event = xml.next();
+                if (++events % EVENTS_PER_DEADLINE_CHECK == 0) {
+                    requireBefore(deadline);
+                }
                 if (event == XMLStreamConstants.START_ELEMENT && "t".equals(xml.getLocalName())) {
                     current.append(xml.getElementText());
                 } else if (event == XMLStreamConstants.END_ELEMENT && "si".equals(xml.getLocalName())) {
@@ -161,7 +175,22 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return strings;
     }
 
-    private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits) {
+    /** XML events between two looks at the clock. */
+    private static final int EVENTS_PER_DEADLINE_CHECK = 4096;
+
+    /**
+     * The extraction's time budget ({@link ExtractionLimits#maxDuration()}), which
+     * the upload probe sets to a few seconds. A sheet of empty rows never reaches
+     * the row or character caps, so only time stops it.
+     */
+    private static void requireBefore(Instant deadline) {
+        if (Instant.now().isAfter(deadline) || Thread.currentThread().isInterrupted()) {
+            throw new UnreadableDocumentException(
+                    "This workbook took too long to read. Split it into smaller files and upload those.");
+        }
+    }
+
+    private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits, Instant deadline) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         String cellType = null;
@@ -170,8 +199,12 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sheetXml)) {
             XMLStreamReader xml = reader.reader();
+            int events = 0;
             while (xml.hasNext() && rows.size() < limits.maxRowsPerSheet()) {
                 int event = xml.next();
+                if (++events % EVENTS_PER_DEADLINE_CHECK == 0) {
+                    requireBefore(deadline);
+                }
                 if (event == XMLStreamConstants.START_ELEMENT) {
                     switch (xml.getLocalName()) {
                         case "c" -> {

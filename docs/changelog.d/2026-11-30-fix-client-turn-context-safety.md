@@ -105,6 +105,13 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   existing section through untouched. `CreateSubAgentToolPromptEscapingTest` renders the stored
   prompt after the rewrite, which the old test skipped.
 
+- **files-import-attachments-1: an .xlsx cannot parse one sheet 500 times.** The Excel extractor
+  keyed sheets by name, so a workbook index could point 500 names at one worksheet of empty rows,
+  which never reaches the row or character caps and was parsed to its end each time, with no time
+  limit (the upload probe's 10 s applied to PDFs only). Each worksheet part is now read once, and
+  sheet and shared-string parsing checks the extraction deadline every 4,096 XML events. Word and
+  PowerPoint still have no deadline of their own (bounded by the 64 MB decompression budget).
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 
