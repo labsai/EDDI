@@ -45,6 +45,7 @@ class RunRecordSanitizerTest {
     }
 
     private static final String M = RunRecordSanitizer.REDACTED;
+    private static final String BACKSLASH = String.valueOf((char) 92);
 
     @Test
     @DisplayName("secrets that only partly overlap are removed as one span, with nothing of either left")
@@ -53,6 +54,10 @@ class RunRecordSanitizerTest {
 
         assertEquals(M, sanitizer.scrub("abcde"));
         assertEquals("x" + M + "y", sanitizer.scrub("xabcdey"));
+
+        var reversed = sanitizer("bcde", "abcd");
+        assertEquals(M, reversed.scrub("abcde"));
+        assertEquals("x" + M + "y", reversed.scrub("xabcdey"));
     }
 
     @Test
@@ -76,8 +81,10 @@ class RunRecordSanitizerTest {
     @DisplayName("an escaped form that overlaps a raw one leaves nothing of either")
     void escapedOverlapsRaw() {
         var sanitizer = sanitizer("tök-Q7", "-Q7-tail9");
-        // the first secret JSON-escaped, running into the second in raw form
-        String text = "[" + "t\u00f6k-Q7" + "-tail9]";
+        // The first secret in its backslash-u escaped form (a backslash, then "u00f6"),
+        // built from parts so the formatter cannot decode it into a raw character.
+        String escaped = "t" + BACKSLASH + "u00f6k-Q7";
+        String text = "[" + escaped + "-tail9]";
 
         String result = sanitizer.scrub(text);
 
