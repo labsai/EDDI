@@ -5541,7 +5541,13 @@
       "title": "टेस्ट रन",
       "turn": "टर्न {{index}}",
       "repetition": "दोहराव {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} पास (ज़रूरी: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} पास (ज़रूरी: {{needed}})",
+      "callArguments": "आर्ग्युमेंट",
+      "approvals": "स्वीकृतियाँ",
+      "captured": "कैप्चर किए गए मान",
+      "argumentsOmitted": "(आर्ग्युमेंट दर्ज नहीं किए गए)",
+      "argumentsTruncated": "(काटा गया)",
+      "approvalUndecided": "निर्णय नहीं हुआ"
     },
     "suiteVersion": "सुइट v{{version}}",
     "status": {

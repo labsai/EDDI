@@ -5596,7 +5596,13 @@
       "title": "Ejecución de prueba",
       "turn": "Turno {{index}}",
       "repetition": "Repetición {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} superadas (se necesitan {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} superadas (se necesitan {{needed}})",
+      "callArguments": "Argumentos",
+      "approvals": "Aprobaciones",
+      "captured": "Capturado",
+      "argumentsOmitted": "(argumentos no registrados)",
+      "argumentsTruncated": "(recortado)",
+      "approvalUndecided": "sin decidir"
     },
     "suiteVersion": "versión {{version}} de la suite",
     "status": {

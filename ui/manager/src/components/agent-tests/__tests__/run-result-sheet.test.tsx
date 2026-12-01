@@ -92,6 +92,93 @@ describe("RunResultBody", () => {
     expect(screen.queryByTestId("run-cancel-btn")).not.toBeInTheDocument();
   });
 
+  it("shows a turn's approvals, the gated arguments and the decision, plus call arguments and captures", () => {
+    const hitlRun: AgentTestRun = {
+      ...passing!,
+      status: "FAILED",
+      cases: [
+        {
+          name: "approve then add sessions",
+          repetitions: 1,
+          passRate: 1,
+          passedRepetitions: 0,
+          passed: false,
+          attempts: [
+            {
+              repetition: 1,
+              passed: false,
+              costUsd: 0,
+              durationMs: 10,
+              turns: [
+                {
+                  index: 1,
+                  input: "create the program",
+                  passed: false,
+                  costUsd: 0,
+                  durationMs: 10,
+                  toolCalls: ["post_courses"],
+                  toolCallDetails: [{ tool: "post_courses", arguments: '{"title":"Onboarding"}', outcome: "MOCKED" }],
+                  approvals: [
+                    {
+                      pauseType: "TOOL_CALL",
+                      decision: "TIMEOUT",
+                      timeoutPolicy: "AUTO_REJECT",
+                      stateAfter: "READY",
+                      calls: [{ callId: "c1", tool: "post_courses", arguments: '{"title":"Onboarding"}' }],
+                    },
+                  ],
+                  captured: { createdId: "c-42" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    renderWithProviders(<RunResultBody run={hitlRun} />);
+    const approval = screen.getByTestId("approval-record");
+    expect(approval.dataset.decision).toBe("TIMEOUT");
+    expect(approval).toHaveTextContent("AUTO_REJECT");
+    expect(approval).toHaveTextContent('{"title":"Onboarding"}');
+    expect(screen.getByTestId("turn-call-details")).toHaveTextContent("MOCKED");
+    expect(screen.getByTestId("turn-captured")).toHaveTextContent("createdId = c-42");
+  });
+
+  it("marks a pause the suite did not decide", () => {
+    const undecided: AgentTestRun = {
+      ...passing!,
+      cases: [
+        {
+          name: "observe",
+          repetitions: 1,
+          passRate: 1,
+          passedRepetitions: 0,
+          passed: false,
+          attempts: [
+            {
+              repetition: 1,
+              passed: false,
+              costUsd: 0,
+              durationMs: 1,
+              turns: [
+                {
+                  index: 1,
+                  input: "x",
+                  passed: false,
+                  costUsd: 0,
+                  durationMs: 1,
+                  approvals: [{ pauseType: "RULE", stateAfter: "AWAITING_HUMAN" }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    renderWithProviders(<RunResultBody run={undecided} />);
+    expect(screen.getByTestId("approval-record").dataset.decision).toBe("NONE");
+  });
+
   it("explains CANCELLED as not a full verdict and shows who cancelled it", () => {
     renderWithProviders(
       <RunResultBody run={{ ...passing!, status: "CANCELLED", error: "Cancelled by bob before it finished." }} />

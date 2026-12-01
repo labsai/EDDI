@@ -5541,7 +5541,13 @@
       "title": "测试运行",
       "turn": "第 {{index}} 轮",
       "repetition": "第 {{index}} 次重复",
-      "repetitionsPassed": "{{passed}}/{{total}} 通过（需要 {{needed}}）"
+      "repetitionsPassed": "{{passed}}/{{total}} 通过（需要 {{needed}}）",
+      "callArguments": "参数",
+      "approvals": "审批",
+      "captured": "已捕获",
+      "argumentsOmitted": "（未记录参数）",
+      "argumentsTruncated": "（已截断）",
+      "approvalUndecided": "未决定"
     },
     "suiteVersion": "套件 v{{version}}",
     "status": {

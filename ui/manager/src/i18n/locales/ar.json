@@ -5761,7 +5761,13 @@
       "title": "تشغيل الاختبار",
       "turn": "الدور {{index}}",
       "repetition": "التكرار {{index}}",
-      "repetitionsPassed": "نجح {{passed}}/{{total}} (المطلوب {{needed}})"
+      "repetitionsPassed": "نجح {{passed}}/{{total}} (المطلوب {{needed}})",
+      "callArguments": "الوسائط",
+      "approvals": "الموافقات",
+      "captured": "القيم الملتقطة",
+      "argumentsOmitted": "(لم تُسجَّل الوسائط)",
+      "argumentsTruncated": "(مقتطع)",
+      "approvalUndecided": "لم يُتخذ قرار"
     },
     "suiteVersion": "المجموعة v{{version}}",
     "status": {

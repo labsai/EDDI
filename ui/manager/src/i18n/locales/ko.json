@@ -5541,7 +5541,13 @@
       "title": "테스트 실행",
       "turn": "턴 {{index}}",
       "repetition": "반복 {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} 통과(필요: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} 통과(필요: {{needed}})",
+      "callArguments": "인수",
+      "approvals": "승인",
+      "captured": "캡처한 값",
+      "argumentsOmitted": "(인수가 기록되지 않음)",
+      "argumentsTruncated": "(잘림)",
+      "approvalUndecided": "결정되지 않음"
     },
     "suiteVersion": "스위트 v{{version}}",
     "status": {

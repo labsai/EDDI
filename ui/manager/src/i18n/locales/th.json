@@ -5541,7 +5541,13 @@
       "title": "การรันทดสอบ",
       "turn": "รอบที่ {{index}}",
       "repetition": "การทำซ้ำครั้งที่ {{index}}",
-      "repetitionsPassed": "ผ่าน {{passed}}/{{total}} (ต้องผ่าน {{needed}})"
+      "repetitionsPassed": "ผ่าน {{passed}}/{{total}} (ต้องผ่าน {{needed}})",
+      "callArguments": "อาร์กิวเมนต์",
+      "approvals": "การอนุมัติ",
+      "captured": "ค่าที่จับได้",
+      "argumentsOmitted": "(ไม่ได้บันทึกอาร์กิวเมนต์)",
+      "argumentsTruncated": "(ตัดทอน)",
+      "approvalUndecided": "ยังไม่ได้ตัดสิน"
     },
     "suiteVersion": "ชุดทดสอบ v{{version}}",
     "status": {

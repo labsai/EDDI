@@ -28,6 +28,26 @@ export interface SuiteDefaults {
   repetitions?: number;
   passRate?: number;
   turnTimeoutSeconds?: number;
+  /** How a HITL pause is decided when neither the turn nor its case names a decision. */
+  approval?: ApprovalSpec;
+  /** Characters of a turn's output kept in the run record (default 2000). */
+  maxOutputChars?: number;
+}
+
+export type ApprovalDecision = "APPROVED" | "REJECTED" | "TIMEOUT";
+
+/** How the runner decides a HITL pause of a turn (a gated tool call or PAUSE_CONVERSATION). */
+export interface ApprovalSpec {
+  decision?: ApprovalDecision;
+  note?: string;
+  /** Per gated call, keyed by tool name or callId: APPROVED or REJECTED. */
+  perCall?: Record<string, { decision?: "APPROVED" | "REJECTED"; note?: string }>;
+}
+
+/** A value taken from a tool result of a turn, usable as `${name}` in later argsSubset values. */
+export interface CaptureSpec {
+  tool?: string;
+  path?: string;
 }
 
 export interface ToolMock {
@@ -60,12 +80,18 @@ export interface Expectation {
   maxToolCalls?: number;
   maxCostUsd?: number;
   conversationState?: ExpectedConversationState;
+  /** Each listed call was gated for approval this turn (optionally with these arguments). */
+  approvalRequested?: ToolCallExpectation[];
+  /** No HITL pause happened this turn. */
+  noApprovalRequested?: boolean;
 }
 
 export interface SuiteTurn {
   input?: string;
   context?: Record<string, unknown>;
   expect?: Expectation;
+  approval?: ApprovalSpec;
+  capture?: Record<string, CaptureSpec>;
 }
 
 export interface SuiteCase {
@@ -74,6 +100,9 @@ export interface SuiteCase {
   repetitions?: number;
   passRate?: number;
   turns?: SuiteTurn[];
+  approval?: ApprovalSpec;
+  /** Sent as secret context with every turn, and again when a pause is resumed. */
+  secretContext?: Record<string, string>;
 }
 
 export interface AgentTestSuite {
@@ -108,6 +137,44 @@ export interface TurnResult {
   toolCalls?: string[];
   conversationState?: string;
   failures?: ExpectationFailure[];
+  /** Every tool call of the turn with its (redacted, bounded) arguments. */
+  toolCallDetails?: ToolCallDetail[];
+  /** The HITL pauses of the turn and how each was decided. */
+  approvals?: ApprovalRecord[];
+  /** Values captured from this turn's tool results, as text. */
+  captured?: Record<string, string>;
+}
+
+export interface ToolCallDetail {
+  tool: string;
+  /** Redacted, bounded JSON text; absent when the run's budget for arguments is spent. */
+  arguments?: string;
+  argumentsTruncated?: boolean;
+  /** MOCKED, LIVE, NOT_EXECUTED or BLOCKED. */
+  outcome?: string;
+}
+
+export interface GatedCall {
+  callId?: string;
+  tool: string;
+  arguments?: string;
+  argumentsTruncated?: boolean;
+  /** APPROVED or REJECTED as sent; absent when nothing was decided. */
+  decision?: string;
+}
+
+export interface ApprovalRecord {
+  /** TOOL_CALL or RULE. */
+  pauseType?: string;
+  pauseId?: string;
+  calls?: GatedCall[];
+  /** APPROVED, REJECTED, TIMEOUT, or absent when the suite named no decision. */
+  decision?: string;
+  /** The pause's effective timeout policy, recorded for a TIMEOUT. */
+  timeoutPolicy?: string;
+  /** The conversation state once the decision was applied. */
+  stateAfter?: string;
+  error?: string;
 }
 
 export interface AttemptResult {

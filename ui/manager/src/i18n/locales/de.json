@@ -5541,7 +5541,13 @@
       "title": "Testlauf",
       "turn": "Runde {{index}}",
       "repetition": "Wiederholung {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})",
+      "callArguments": "Argumente",
+      "approvals": "Freigaben",
+      "captured": "Erfasst",
+      "argumentsOmitted": "(Argumente nicht aufgezeichnet)",
+      "argumentsTruncated": "(gekürzt)",
+      "approvalUndecided": "nicht entschieden"
     },
     "suiteVersion": "Suite v{{version}}",
     "status": {

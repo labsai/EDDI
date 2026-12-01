@@ -10,6 +10,7 @@ import { formatDuration, formatUsd } from "@eddi/app-kit/lib/utils";
 import { renderValue } from "@/lib/agent-test-utils";
 import type {
   AgentTestRun,
+  ApprovalRecord,
   AttemptResult,
   CaseResult,
   ExpectationFailure,
@@ -70,6 +71,48 @@ function FailureRow({ failure }: { failure: ExpectationFailure }) {
           </pre>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Tool call arguments and approvals ─────────────────────────────────────
+
+function CallArguments({ tool, args, truncated, tag }: { tool: string; args?: string; truncated?: boolean; tag?: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="text-xs" data-testid="call-arguments">
+      <code className="rounded bg-secondary px-1 font-semibold">{tool}</code>
+      {tag && <span className="ms-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">{tag}</span>}
+      {args !== undefined ? (
+        <pre className="mt-0.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-background p-1.5 font-mono">{args}</pre>
+      ) : (
+        <em className="ms-1.5 text-muted-foreground">{t("agentTests.result.argumentsOmitted", "(arguments not recorded)")}</em>
+      )}
+      {truncated && <span className="text-[10px] text-muted-foreground">{t("agentTests.result.argumentsTruncated", "(cut)")}</span>}
+    </div>
+  );
+}
+
+function ApprovalBlock({ approval }: { approval: ApprovalRecord }) {
+  const { t } = useTranslation();
+  return (
+    <div className="rounded-md border border-border p-1.5" data-testid="approval-record" data-decision={approval.decision ?? "NONE"}>
+      <p className="flex flex-wrap items-center gap-1.5 text-xs">
+        <code className="rounded bg-secondary px-1">{approval.pauseType ?? "—"}</code>
+        <span className="font-semibold text-foreground" data-testid="approval-decision">
+          {approval.decision ?? t("agentTests.result.approvalUndecided", "not decided")}
+        </span>
+        {approval.timeoutPolicy && <span className="text-muted-foreground">({approval.timeoutPolicy})</span>}
+        {approval.stateAfter && (
+          <span className="text-muted-foreground">
+            → <code>{approval.stateAfter}</code>
+          </span>
+        )}
+      </p>
+      {approval.error && <p className="mt-1 text-xs text-destructive">{approval.error}</p>}
+      {(approval.calls ?? []).map((c, i) => (
+        <CallArguments key={`${c.tool}-${i}`} tool={c.tool} args={c.arguments} truncated={c.argumentsTruncated} tag={c.decision} />
+      ))}
     </div>
   );
 }
@@ -150,6 +193,38 @@ function TurnRow({ turn, unmocked }: { turn: TurnResult; unmocked: string[] }) {
                 })
               )}
             </dd>
+            {(turn.toolCallDetails ?? []).length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t("agentTests.result.callArguments", "Arguments")}</dt>
+                <dd className="space-y-1" data-testid="turn-call-details">
+                  {turn.toolCallDetails!.map((c, i) => (
+                    <CallArguments key={`${c.tool}-${i}`} tool={c.tool} args={c.arguments} truncated={c.argumentsTruncated} tag={c.outcome} />
+                  ))}
+                </dd>
+              </>
+            )}
+            {(turn.approvals ?? []).length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t("agentTests.result.approvals", "Approvals")}</dt>
+                <dd className="space-y-1.5" data-testid="turn-approvals">
+                  {turn.approvals!.map((a, i) => (
+                    <ApprovalBlock key={i} approval={a} />
+                  ))}
+                </dd>
+              </>
+            )}
+            {turn.captured && Object.keys(turn.captured).length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t("agentTests.result.captured", "Captured")}</dt>
+                <dd className="flex flex-wrap gap-1" data-testid="turn-captured">
+                  {Object.entries(turn.captured).map(([name, value]) => (
+                    <code key={name} className="rounded bg-secondary px-1">
+                      {name} = {value}
+                    </code>
+                  ))}
+                </dd>
+              </>
+            )}
             {turn.conversationState && (
               <>
                 <dt className="text-muted-foreground">{t("agentTests.result.state", "State after")}</dt>
