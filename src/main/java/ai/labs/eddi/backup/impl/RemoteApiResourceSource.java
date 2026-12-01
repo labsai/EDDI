@@ -400,6 +400,11 @@ public class RemoteApiResourceSource implements IResourceSource {
             return bytesRead;
         }
 
+        /** What may still be read, never negative. */
+        long remaining() {
+            return Math.max(0L, maxBytes - bytesRead);
+        }
+
         /** Counts {@code bytes} as read; whether the budget is now exceeded. */
         boolean charge(long bytes) {
             bytesRead += bytes;
@@ -706,6 +711,16 @@ public class RemoteApiResourceSource implements IResourceSource {
      */
     public static byte[] exportAgentArchive(OutboundHttp http, String baseUrl, String agentId, Integer agentVersion,
                                             String authToken, SsrfPolicy peerSsrf) {
+        return exportAgentArchive(http, baseUrl, agentId, agentVersion, authToken, peerSsrf, ResponseBudget.configured());
+    }
+
+    /**
+     * As above, reading at most {@code budget}: one budget for everything a
+     * first-time sync reads, the version lookup's descriptor listing and the
+     * archive.
+     */
+    static byte[] exportAgentArchive(OutboundHttp http, String baseUrl, String agentId, Integer agentVersion, String authToken,
+                                     SsrfPolicy peerSsrf, ResponseBudget budget) {
         String normalized = normalizeBaseUrl(baseUrl);
         URI baseUri = URI.create(normalized.endsWith("/") ? normalized : normalized + "/");
 
@@ -717,7 +732,7 @@ public class RemoteApiResourceSource implements IResourceSource {
             // OLDEST configuration while the preview showed its newest.
             int version = agentVersion != null
                     ? agentVersion
-                    : latestAgentVersion(http, baseUri, agentId, authToken, peerSsrf);
+                    : latestAgentVersion(http, baseUri, agentId, authToken, peerSsrf, budget);
             String exportPath = "backup/export/" + encodePathSegment(agentId) + "?agentVersion=" + version;
 
             // Not REQUEST_TIMEOUT: that budget is sized for reading one JSON
@@ -747,19 +762,23 @@ public class RemoteApiResourceSource implements IResourceSource {
             // The archive is capped as it is read: a declared Content-Length over the
             // cap is refused before anything is read, and a body without one, or
             // longer than it claimed, stops one byte past the cap.
-            // The archive is all a first-time sync reads, so it is held to the sync's
-            // total response budget as well as to the archive cap: an operator who
-            // lowered the budget to bound the heap one sync takes gets that bound
-            // here too.
-            long archiveCap = Math.min(MAX_ARCHIVE_BYTES, maxTotalResponseBytes());
+            // The archive is held to what is left of the sync's total response budget
+            // (after the version lookup, if there was one) as well as to the archive
+            // cap: an operator who lowered the budget to bound the heap one sync takes
+            // gets that bound here too.
+            long archiveCap = Math.min(MAX_ARCHIVE_BYTES, budget.remaining());
+            if (archiveCap <= 0) {
+                throw new RequestBudgetExceededException("The sync read its whole " + MAX_TOTAL_RESPONSE_BYTES_PROPERTY + " ("
+                        + budget.maxBytes() + " bytes) from " + baseUri + " before downloading the archive of agent " + agentId);
+            }
             OutboundResponse<byte[]> download;
             try {
                 // codeql[java/ssrf] False Positive: same approved base URL as above
                 download = http.send(downloadRequest, BodyMode.bytes(archiveCap, BodyMode.OnOverflow.FAIL));
             } catch (BodyTooLargeException e) {
                 throw new RemoteReadException("The exported archive for agent " + agentId + " is more than this instance will import ("
-                        + archiveCap + " bytes: the archive cap of " + MAX_ARCHIVE_BYTES + " or " + MAX_TOTAL_RESPONSE_BYTES_PROPERTY
-                        + ", whichever is lower)", e);
+                        + archiveCap + " bytes: the archive cap of " + MAX_ARCHIVE_BYTES + " or what is left of "
+                        + MAX_TOTAL_RESPONSE_BYTES_PROPERTY + ", whichever is lower)", e);
             }
 
             if (download.status() != 200) {
@@ -788,11 +807,18 @@ public class RemoteApiResourceSource implements IResourceSource {
      * {@code resolveLatestAgentVersion}, and must not guess: see the call site for
      * what guessing cost.
      */
-    private static int latestAgentVersion(OutboundHttp http, URI baseUri, String agentId, String authToken, SsrfPolicy peerSsrf) {
+    private static int latestAgentVersion(OutboundHttp http, URI baseUri, String agentId, String authToken, SsrfPolicy peerSsrf,
+                                          ResponseBudget budget) {
         try {
             OutboundRequest request = peerRequest(baseUri.resolve("agentstore/agents/descriptors?index=0&limit=0"), REQUEST_TIMEOUT,
                     authToken, peerSsrf).header("Accept", "application/json").build();
             OutboundResponse<String> response = sendJson(http, request);
+            // Charged before the status, like every other sync read: an error body
+            // was read just the same.
+            if (budget.charge(utf8Length(response.body()))) {
+                throw new RequestBudgetExceededException("The sync stopped after reading more than " + budget.maxBytes() + " bytes from "
+                        + baseUri + " (" + MAX_TOTAL_RESPONSE_BYTES_PROPERTY + ") while looking up the latest version of " + agentId);
+            }
             if (response.status() != 200) {
                 throw new RemoteReadException("Could not list agents on " + baseUri
                         + " to find the latest version of " + agentId + " (status " + response.status() + ")");

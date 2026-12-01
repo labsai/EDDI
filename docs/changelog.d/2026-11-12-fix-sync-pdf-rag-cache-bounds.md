@@ -86,14 +86,17 @@ was partly mitigated and is hardened, and one was already fully mitigated.
   stream sequence before it verifies, so a genuine event refused with `NONCE_CAPACITY` left no gap
   to repair it: a node could keep a stale cache, or miss a connection revocation, until restart.
   That rejection now triggers the existing coalesced resync; a forged or replayed event is still
-  dropped without one (`JetStreamEventBusHardeningTest`).
+  dropped without one (`JetStreamEventBusHardeningTest`). The refused event's nonce is not remembered, so a copy
+  replayed on the stream would be refused for capacity again and flush the caches each time: these resyncs run at
+  most once per 30 seconds, plus one at the end of that interval for every refusal inside it.
 - **A batch sync preview shares one read budget.** Each mapping of `previewSyncBatch` had its own
   `eddi.backup.sync.max-total-response-bytes`, while every preview keeps its source documents until
   the batch answers, so a batch held mappings times the budget. The mappings now draw from one
   `RemoteApiResourceSource.ResponseBudget`; once it is spent, the remaining mappings answer with an
   error row instead of being read.
 - **A first-time sync's archive download is held to the budget too.** The archive was capped only
-  at 256 MiB; it is now capped at the lower of that and `max-total-response-bytes`. The budget's
+  at 256 MiB; it is now capped at the lower of that and what is left of `max-total-response-bytes` after the version
+  lookup (the descriptor listing read when no version is given), which is charged to the same budget. The budget's
   documentation now says UTF-8 response-body bytes, which is what is counted.
 
 ### Upgrade notes

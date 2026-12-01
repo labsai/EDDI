@@ -400,6 +400,21 @@ class JetStreamEventBusHardeningTest {
         waitFor(() -> flushes.get() == 1);
         assertEquals(1, flushes.get(), "the genuine event the full cache refused is repaired by a resync");
         assertEquals(1, seen.size(), "the refused event itself is not handled");
+
+        // Its nonce was not remembered, so a copy replayed on the stream is refused for
+        // capacity again. Inside the interval that costs no further flush now, only
+        // one resync scheduled for the interval's end, however many copies arrive.
+        Headers secondHeaders = signer.sign(subject, second, null, ClusterEvent.VERSION);
+        for (int i = 0; i < 5; i++) {
+            bus.receive(subject, secondHeaders, second, 5 + i);
+        }
+        Thread.sleep(200);
+        assertEquals(1, flushes.get(), "replays inside the interval do not flush the caches again");
+        ArgumentCaptor<Runnable> deferred = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler, times(1)).schedule(deferred.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+        deferred.getValue().run();
+        waitFor(() -> flushes.get() == 2);
+        assertEquals(2, flushes.get(), "the refusals inside the interval are repaired by one resync at its end");
     }
 
     private static Headers withSignature(Headers signed, String signature) {
