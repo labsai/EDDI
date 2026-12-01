@@ -239,3 +239,17 @@ eb9c4afa65cb4d20b206f5db743659cb68962d35:ui/manager/src/lib/__tests__/mask-crede
 # Streaming test fixture of PR #1487 (fix/streaming-contract): a made-up 50-character payload sent
 # through the SSE buffer-budget test in SseChannelLoadTest; not a credential.
 5afab5abc326390555b9a9f9f1cb9cd00d35bb74:src/test/java/ai/labs/eddi/engine/internal/SseChannelLoadTest.java:generic-api-key:448
+
+# Test fixtures of PR #1392 (fix/config-credential-redaction-gaps): the made-up access key the
+# redaction tests feed in, so the test can assert it never comes back out. Not a credential; a later
+# commit of that branch replaced it, but gitleaks scans every commit of the PR range.
+1dad6cfe8e74ab1ffc9a4d4b5e250417ec0506f8:src/test/java/ai/labs/eddi/configs/agents/rest/RestAgentStoreCredentialRedactionTest.java:aws-access-token:114
+1dad6cfe8e74ab1ffc9a4d4b5e250417ec0506f8:src/test/java/ai/labs/eddi/configs/groups/rest/RestAgentGroupStoreCredentialRedactionTest.java:aws-access-token:83
+
+# PR #1514 (feat/email-smime-backend), both replaced by a later commit of that branch:
+# SmimeCertificateCheck.java:246 is a false positive on a method signature,
+# matches(PrivateKey key, X509Certificate certificate); no value at all.
+cb421b3803fef6a3cd52c9afa843334226d6f558:src/main/java/ai/labs/eddi/engine/mail/SmimeCertificateCheck.java:generic-api-key:246
+# ConnectionResolverSmimeSigningTest.java:71 is a PEM header followed by the placeholder text
+# "fixturefixture", which a mocked secret resolver returns; no key material.
+cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/ConnectionResolverSmimeSigningTest.java:private-key:71
