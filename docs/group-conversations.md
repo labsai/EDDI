@@ -1317,11 +1317,11 @@ that is skipped on a continued conversation is not charged. A delegation that ti
 
 A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
-**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so three cases can exceed the caller's ceiling by at most the allowance of a delegation whose outcome the caller never saw:
+**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in three cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in two of them repeatedly:
 
-- a later caller turn, while a timed-out callee is still spending (above);
-- the caller's own next model round in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend while the callee may too;
-- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee.
+- a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
+- the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
+- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
 
 The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing the three gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation.
 
