@@ -113,13 +113,14 @@ public class SlackPauseNotifier {
     private final SlackWebApiClient slackApi;
     private final ISlackApprovalRecordStore approvalRecords;
     private final MeterRegistry meterRegistry;
+    private final SlackNotifyAccess notifyAccess;
     private final String defaultIntegration;
 
     @Inject
     public SlackPauseNotifier(IConversationMemoryStore conversationMemoryStore, IGroupConversationStore groupConversationStore,
             IAgentStore agentStore, IAgentGroupStore groupStore, IDocumentDescriptorStore documentDescriptorStore,
             ChannelTargetRouter channelTargetRouter, SlackWebApiClient slackApi, ISlackApprovalRecordStore approvalRecords,
-            MeterRegistry meterRegistry,
+            MeterRegistry meterRegistry, SlackNotifyAccess notifyAccess,
             @ConfigProperty(name = "eddi.slack.hitl.notify.default-integration") Optional<String> defaultIntegration) {
         this.conversationMemoryStore = conversationMemoryStore;
         this.groupConversationStore = groupConversationStore;
@@ -130,13 +131,14 @@ public class SlackPauseNotifier {
         this.slackApi = slackApi;
         this.approvalRecords = approvalRecords;
         this.meterRegistry = meterRegistry;
+        this.notifyAccess = notifyAccess;
         String configured = defaultIntegration == null ? null : defaultIntegration.map(String::trim).orElse(null);
         this.defaultIntegration = configured == null || configured.isEmpty() ? null : configured;
     }
 
     @PostConstruct
     void registerMeters() {
-        for (String outcome : List.of("posted", "duplicate", "failed", "no_integration", "no_channel", "no_token", "resolved")) {
+        for (String outcome : List.of("posted", "duplicate", "failed", "no_integration", "not_permitted", "no_channel", "no_token", "resolved")) {
             counter(outcome);
         }
         if (defaultIntegration != null) {
@@ -222,7 +224,7 @@ public class SlackPauseNotifier {
             return; // not configured: off
         }
         ChannelIntegrationConfiguration integration = resolveIntegration(integrationName, conversationId);
-        if (integration == null) {
+        if (integration == null || !permitted(notifyOf(agent), snapshot.getAgentId(), "agent", integration, conversationId)) {
             return;
         }
         Map<String, String> platformConfig = integration.getPlatformConfig();
@@ -305,13 +307,19 @@ public class SlackPauseNotifier {
      * else the deployment default, else {@code null} (off).
      */
     String integrationFor(AgentConfiguration agent) {
-        HitlNotifyConfig notify = agent != null && agent.getHitlConfig() != null ? agent.getHitlConfig().getNotify() : null;
-        return integrationFor(notify);
+        return integrationFor(notifyOf(agent));
     }
 
     String integrationFor(AgentGroupConfiguration group) {
-        HitlNotifyConfig notify = group != null && group.getHitlConfig() != null ? group.getHitlConfig().getNotify() : null;
-        return integrationFor(notify);
+        return integrationFor(notifyOf(group));
+    }
+
+    private static HitlNotifyConfig notifyOf(AgentConfiguration agent) {
+        return agent != null && agent.getHitlConfig() != null ? agent.getHitlConfig().getNotify() : null;
+    }
+
+    private static HitlNotifyConfig notifyOf(AgentGroupConfiguration group) {
+        return group != null && group.getHitlConfig() != null ? group.getHitlConfig().getNotify() : null;
     }
 
     private String integrationFor(HitlNotifyConfig notify) {
@@ -340,7 +348,7 @@ public class SlackPauseNotifier {
             return;
         }
         ChannelIntegrationConfiguration integration = resolveIntegration(integrationName, groupConversationId);
-        if (integration == null) {
+        if (integration == null || !permitted(notifyOf(group), gc.getGroupId(), "group", integration, groupConversationId)) {
             return;
         }
         Map<String, String> platformConfig = integration.getPlatformConfig();
@@ -408,6 +416,29 @@ public class SlackPauseNotifier {
             return null;
         }
         return found.get();
+    }
+
+    /**
+     * Whether a card may go out through {@code integration}. An integration the
+     * agent or group named itself must be usable by its owner, checked now rather
+     * than at save time: the name is resolved per pause, so an integration created
+     * under it or renamed to it later is held to the same rule. The deployment
+     * default is the operator's choice and is not checked. A refusal posts no card;
+     * the pause itself, and every other way it is announced, is unaffected.
+     */
+    private boolean permitted(HitlNotifyConfig notify, String ownerResourceId, String kind, ChannelIntegrationConfiguration integration,
+                              String subject) {
+        if (SlackNotifyAccess.namedIntegration(notify) == null) {
+            return true; // the deployment default
+        }
+        if (notifyAccess.ownerMayUse(ownerResourceId, integration)) {
+            return true;
+        }
+        count("not_permitted");
+        LOGGER.warnf("The owner of %s %s may not use Slack integration '%s' (hitlConfig.notify.slack.integration) — approval card for %s "
+                + "NOT posted. Share the integration with the owner, or name one they may use", kind, sanitize(ownerResourceId),
+                sanitize(integration.getName()), sanitize(subject));
+        return false;
     }
 
     /** What a card builder is told: its id, and whether it may carry buttons. */

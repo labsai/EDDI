@@ -26,8 +26,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -600,6 +602,28 @@ class ChannelTargetRouterDeepBranchTest {
 
             assertTrue(resolved.isEmpty(),
                     "an ambiguous name must resolve to no integration (fail-closed), never to either one");
+        }
+
+        @Test
+        @DisplayName("resource ids: the resolved integration names its descriptor, a name lists every integration carrying it, "
+                + "and an object the router did not hand out has none")
+        void resourceIds() throws Exception {
+            var victim = named("C_VICTIM", "Support Hub", "victim-secret");
+            var attacker = named("C_ATTACKER", "Support Hub", "attacker-secret");
+            var other = named("C_OTHER", "Other", "other-secret");
+            setField(router, "integrationMap", new LinkedHashMap<>(Map.of("slack:C_VICTIM", victim, "slack:C_ATTACKER", attacker,
+                    "slack:C_OTHER", other)));
+            var ids = new IdentityHashMap<ChannelIntegrationConfiguration, String>();
+            ids.put(victim, "id-victim");
+            ids.put(attacker, "id-attacker");
+            ids.put(other, "id-other");
+            setField(router, "resourceIds", ids);
+
+            assertEquals(Optional.of("id-other"), router.resourceIdOf(router.getIntegrationByName("slack", "Other").orElseThrow()));
+            assertEquals(Set.of("id-victim", "id-attacker"), Set.copyOf(router.resourceIdsByName("slack", "Support Hub")));
+            assertEquals(List.of(), router.resourceIdsByName("slack", "Nobody"));
+            assertEquals(Optional.empty(), router.resourceIdOf(named("C_OTHER", "Other", "other-secret")),
+                    "an equal-looking copy is not the router's object");
         }
     }
 

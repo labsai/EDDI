@@ -40,6 +40,16 @@ announces its pauses, and every committed pause gets the same card.
   resolved text). A resume fills that `pauseId` with the pause it settled, read from the stored bookmark, not with the
   decision's own `pauseId`, which a REST or MCP caller may omit. Cards from the Slack thread path
   (`SlackEventHandler.notifyApprovers`) store their `ts` too; older ones carry none and behave as before.
+- **The owner needs USE on the named integration** (review finding, 2026-12-02). Naming an integration lends its bot
+  token and approval channel to the pauses, so with workspaces enforced the owner of the agent or group must be able to
+  use it. [`SlackNotifyAccess`](../../src/main/java/ai/labs/eddi/integrations/slack/SlackNotifyAccess.java) checks it at
+  pause time against the integration the name resolves to then (`ChannelTargetRouter.resourceIdOf`), so one created
+  under the name or renamed to it later is held to the same rule; refused, no card is posted
+  (`outcome="not_permitted"`, a WARN naming the agent or group and the integration) and the pause, the Approvals page
+  and e-mail are unaffected. It fails closed when the integration's id or the owner cannot be read. `RestAgentStore` and
+  `RestAgentGroupStore` check it on create and update too, as early feedback (403 on any integration carrying the
+  name; a name that matches none yet is accepted). The deployment default is the operator's and is not checked;
+  enforcement off admits everything, as elsewhere.
 - **Metric** `eddi_slack_hitl_notify_total{outcome}`.
 - **Manager.** A shared `SlackNotifyField` on the agent's and the group's Human-in-the-Loop settings, validation
   mirrored in `slackIntegrationProblem`, and `mergeNotify` so that switching email off no longer drops `notify` as a

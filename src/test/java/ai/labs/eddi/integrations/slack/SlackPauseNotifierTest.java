@@ -24,6 +24,8 @@ import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext.Item;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -56,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -87,6 +90,9 @@ class SlackPauseNotifierTest {
     private SimpleMeterRegistry meters;
     private AgentConfiguration agent;
     private ChannelIntegrationConfiguration integration;
+    private ResourceAccessGuard guard;
+    private WorkspaceSettings workspaces;
+    private SlackNotifyAccess notifyAccess;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -99,6 +105,9 @@ class SlackPauseNotifierTest {
         slackApi = mock(SlackWebApiClient.class);
         records = new InMemorySlackApprovalRecordStore();
         meters = new SimpleMeterRegistry();
+        guard = mock(ResourceAccessGuard.class);
+        workspaces = mock(WorkspaceSettings.class); // enforcement off unless a test turns it on
+        notifyAccess = new SlackNotifyAccess(router, guard, workspaces, descriptorStore);
 
         agent = agentNotifying(INT);
         when(agentStore.read("agent-1", 3)).thenReturn(agent);
@@ -124,7 +133,7 @@ class SlackPauseNotifierTest {
 
     private SlackPauseNotifier notifier(String defaultIntegration) {
         var notifier = new SlackPauseNotifier(memoryStore, groupConversationStore, agentStore, groupStore, descriptorStore, router, slackApi,
-                records, meters, Optional.ofNullable(defaultIntegration));
+                records, meters, notifyAccess, Optional.ofNullable(defaultIntegration));
         notifier.registerMeters();
         return notifier;
     }
@@ -415,7 +424,7 @@ class SlackPauseNotifierTest {
             var failing = mock(ISlackApprovalRecordStore.class);
             when(failing.tryRecord(anyString(), anyString(), anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("db"));
             var notifier = new SlackPauseNotifier(memoryStore, groupConversationStore, agentStore, groupStore, descriptorStore, router,
-                    slackApi, failing, meters, Optional.empty());
+                    slackApi, failing, meters, notifyAccess, Optional.empty());
 
             notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
 
@@ -495,6 +504,120 @@ class SlackPauseNotifierTest {
 
             notifier(INT).onGroupPauseCommitted(new GroupHitlPauseCommittedEvent(GC, PAUSE_ID));
             assertNotNull(records.get(INT, GROUP_SUBJECT, PAUSE_ID));
+        }
+    }
+
+    @Nested
+    @DisplayName("the owner needs USE on the integration it names (workspaces enforced)")
+    class OwnerAccess {
+
+        private ChannelIntegrationConfiguration other;
+
+        @BeforeEach
+        void enforce() throws Exception {
+            when(workspaces.isEnforcing()).thenReturn(true);
+            when(router.resourceIdOf(integration)).thenReturn(Optional.of("int-ops"));
+            other = integration(INT, "U_OTHER");
+            when(router.resourceIdOf(other)).thenReturn(Optional.of("int-other"));
+            var agentDescriptor = new DocumentDescriptor();
+            agentDescriptor.setOwnerId("alice");
+            when(descriptorStore.readCurrentDescriptor("agent-1")).thenReturn(agentDescriptor);
+            var groupDescriptor = new DocumentDescriptor();
+            groupDescriptor.setOwnerId("alice");
+            when(descriptorStore.readCurrentDescriptor("group-1")).thenReturn(groupDescriptor);
+            when(guard.principalMayUse("int-ops", "alice")).thenReturn(true);
+            when(guard.principalMayUse("int-other", "alice")).thenReturn(false);
+        }
+
+        private void assertNoCard() throws Exception {
+            verify(slackApi, never()).postBlocksMessage(anyString(), anyString(), any(), any(), anyString());
+            verify(slackApi, never()).postBlocksMessage(anyString(), anyString(), any(), any(), anyString(), anyBoolean());
+            assertEquals(0, records.size());
+            assertEquals(1.0, count("not_permitted"));
+            // The pause is only read, never touched: approving it elsewhere is unaffected.
+            verify(memoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+
+        @Test
+        @DisplayName("an owner with USE gets the card")
+        void ownerWithUse() {
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            assertNotNull(buttonValue(postedBlocks()));
+            assertEquals(0.0, count("not_permitted"));
+        }
+
+        @Test
+        @DisplayName("an owner without USE gets no card, and the pause stays as it is")
+        void ownerWithoutUse() throws Exception {
+            when(guard.principalMayUse("int-ops", "alice")).thenReturn(false);
+
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            assertNoCard();
+        }
+
+        @Test
+        @DisplayName("an integration created under the name after the agent was saved, by someone else, gets no card")
+        void createdLaterByAnotherOwner() throws Exception {
+            // Saved while the name matched nothing; at pause time it resolves to another
+            // owner's integration.
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.of(other));
+
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            assertNoCard();
+            verify(guard).principalMayUse("int-other", "alice");
+        }
+
+        @Test
+        @DisplayName("an integration renamed to the referenced name gets no card: the check follows the name to what it resolves to now")
+        void renamedToTheName() throws Exception {
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            assertEquals(1.0, count("posted"));
+
+            // The original is renamed away and another owner's integration takes its name.
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.of(other));
+            Instant later = PAUSED_AT.plusSeconds(60);
+            conversationPaused(later);
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, HitlDecision.pauseIdOf(later)));
+
+            assertEquals(1.0, count("posted"), "no second card");
+            assertEquals(1.0, count("not_permitted"));
+            verify(slackApi, never()).postBlocksMessage(eq("Bearer xoxb-ops"), eq("C_APPROVALS"), isNull(), any(), anyString(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a group's owner is checked the same way")
+        void groupOwnerWithoutUse() throws Exception {
+            groupPaused(PAUSED_AT);
+            when(guard.principalMayUse("int-ops", "alice")).thenReturn(false);
+
+            notifier().onGroupPauseCommitted(new GroupHitlPauseCommittedEvent(GC, PAUSE_ID));
+
+            assertNoCard();
+        }
+
+        @Test
+        @DisplayName("an integration the router cannot name fails closed")
+        void unknownIdFailsClosed() throws Exception {
+            when(router.resourceIdOf(integration)).thenReturn(Optional.empty());
+
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            assertNoCard();
+        }
+
+        @Test
+        @DisplayName("the deployment default is the operator's choice and is not checked")
+        void deploymentDefaultNotChecked() throws Exception {
+            when(agentStore.read("agent-1", 3)).thenReturn(agentNotifying(null));
+            when(guard.principalMayUse("int-ops", "alice")).thenReturn(false);
+
+            notifier(INT).onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            assertNotNull(records.get(INT, CONV, PAUSE_ID));
+            verify(guard, never()).principalMayUse(anyString(), anyString());
         }
     }
 
