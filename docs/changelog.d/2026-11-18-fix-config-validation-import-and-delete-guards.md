@@ -62,3 +62,14 @@ Left for a decision: the race between the version check and ending conversations
 ```decision-log
 | 2026-11-18 | Lenient config writes use one marker, `LenientConfigWrite` (a ScopedValue), entered in process; writers that go through loopback HTTP (agent setup) generate valid configs instead, proven by a test | Save-time checks for LLM configs and workflows must not break import, sync, duplicate and setup; the marker cannot cross a loopback HTTP request | A thread-local policy of its own (a second mechanism next to the shared marker); a request header or parameter that makes a save lenient (anyone could send it) |
 ```
+
+## 📝 docs(configs): the delete guards' known limits are written down (2026-12-01)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Docs only.
+
+`docs/deployment-management-of-agents.md` ("Delete guards (409)") now lists the two limits CodeRabbit found and that
+are deferred: a dictionary listed only inside a standalone parser document is not found through that parser, so its
+delete is not refused; and an agent update committing between the last version check and the delete, on a request with
+`endAllActiveConversations=true`, leaves the conversations ended and the delete answering `409` (a retry with the
+current version completes it). The third limit — versions deployed with `autoDeploy=false` pin nothing — was already
+stated there.

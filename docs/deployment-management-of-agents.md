@@ -558,6 +558,11 @@ The reverse lookups read from the primary, not the nearest replica-set member, a
 
 The lookups cost a fixed number of indexed queries however many agents exist — two (agents) or four (workflows) per 50 versions asked about, plus one read of the deployment records — and at most 10 descriptor reads (50 for a caller who does not see everything) to name users. A deployment made with `autoDeploy=false` is not recorded and so does not pin anything for this guard.
 
+Known limits of the guards, each deferred to a follow-up:
+
+- **Dictionaries listed only inside a parser configuration.** The resource guard finds a dictionary a workflow names (a step's `config.uri`, or a parser step's `extensions.dictionaries[].config.uri`). A dictionary listed only in a standalone parser document's own `dictionaries` is not looked up through that parser, so deleting it is not refused; check its parsers before deleting one.
+- **A concurrent update during `endAllActiveConversations=true`.** The version is checked once more just before the conversations are ended, but an update of the agent that commits between that check and the delete still makes the delete answer `409` after the conversations were ended. Nothing else is touched; repeating the request with the current `version` completes the delete.
+
 ### Cascade Delete
 
 Deletes the agent **and all its child resources** in one operation. This is the recommended way to fully clean up an agent and avoid orphaned resources.
