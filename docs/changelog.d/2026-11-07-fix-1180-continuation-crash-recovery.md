@@ -114,13 +114,17 @@ stopped node left the row armed for good. Now:
   recovery that stops in between leaves a disabled row the next sweep enables.
 - `disarm` takes the row of the decision the record names **before** it removes the record: an
   insert-if-absent of a disabled `continuation-withdrawn` row, or a move of a recovery's
-  `continuation-arming` row to that reason; the delete by name then removes it. Whichever of the
-  cancel and the recovery writes first decides. A fence the store keeps refusing makes the cancel
-  report `WITHDRAWAL_FAILED`.
+  `continuation-arming` row to that reason, plus every other `continuation-arming` row of the
+  conversation (a recovery of an older decision a newer turn replaced); the delete by name then
+  removes them. Whichever of the cancel's fence and the recovery's enable writes first decides. A
+  fence the store keeps refusing makes the cancel report `WITHDRAWAL_FAILED`.
 - `PostgresScheduleStore` now persists `disabled_reason` on insert, as MongoDB always did.
 
-Left as before: a continuation already armed when a cancel begins can still be claimed before the
-cancel's delete reaches it, as for any armed continuation.
+Left as before: a continuation already enabled before the cancel's fence can still be claimed
+before the cancel's delete reaches it, as for any armed continuation; a delete by name that fails
+leaves such a row; and a cross-node cancel of a turn in flight is not seen by that turn's own arm.
+Closing those needs a fire-time admission check against a per-conversation withdrawal epoch that
+every turn commit preserves on both backends — a follow-up.
 
 ### Tests
 

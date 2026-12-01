@@ -166,6 +166,13 @@ public class ConversationContinuations {
      */
     public static final String DISABLED_WITHDRAWN = "continuation-withdrawn";
 
+    /**
+     * How many of a conversation's continuation rows {@link #disarm} reads to fence
+     * the recoveries in flight: a conversation holds at most its latest spent
+     * continuation, the pending one and a recovery's row or two.
+     */
+    static final int FENCE_SCAN_LIMIT = 100;
+
     private static final String NAME_PREFIX = "continuation-";
 
     static final String METRIC_SCHEDULED = "eddi.continuation.scheduled";
@@ -767,11 +774,13 @@ public class ConversationContinuations {
      * Takes the row of the decision the stored record names, before {@link #disarm}
      * removes the record: writes it disabled for {@link #DISABLED_WITHDRAWN} if it
      * does not exist yet, or moves a recovery's {@link #DISABLED_ARMING} row to
-     * that reason. Either way {@link #recover} can no longer enable it — its insert
+     * that reason; then moves every other {@link #DISABLED_ARMING} row of the
+     * conversation to it too (a recovery of an older decision a newer turn
+     * replaced). Either way {@link #recover} can no longer enable them — its insert
      * finds the id taken, its enable finds the reason changed — and the delete by
-     * name that follows removes the row with the others. A row that is enabled
-     * already was armed before this cancel began; the delete takes it like any
-     * armed row. Retried like the other writes.
+     * name that follows removes them with the others. A row that is enabled already
+     * was armed before this fence; the delete takes it like any armed row. Retried
+     * like the other writes.
      *
      * @return whether the decision is fenced off, or there was none to fence;
      *         {@code false} when the store kept failing, which the cancel reports
@@ -785,16 +794,23 @@ public class ConversationContinuations {
             try {
                 PendingContinuationCandidate stored = memoryStore.readPendingContinuation(conversationId);
                 PendingContinuation pending = stored != null ? stored.pending() : null;
-                if (pending == null || pending.getNumber() == null) {
-                    return true;
+                if (pending != null && pending.getNumber() != null) {
+                    var marker = schedule(conversationId, stored.agentId(), stored.userId(), pending.getEnvironment(), pending.getNumber(),
+                            pending.getMaxContinuations(), pending.getInput(), pending.getDecisionId());
+                    marker.setEnabled(false);
+                    marker.setNextFire(null);
+                    marker.setDisabledReason(DISABLED_WITHDRAWN);
+                    if (!scheduleStore.createScheduleIfAbsent(marker)) {
+                        scheduleStore.transitionDisabledSchedule(marker.getId(), DISABLED_ARMING, DISABLED_WITHDRAWN);
+                    }
                 }
-                var marker = schedule(conversationId, stored.agentId(), stored.userId(), pending.getEnvironment(), pending.getNumber(),
-                        pending.getMaxContinuations(), pending.getInput(), pending.getDecisionId());
-                marker.setEnabled(false);
-                marker.setNextFire(null);
-                marker.setDisabledReason(DISABLED_WITHDRAWN);
-                if (!scheduleStore.createScheduleIfAbsent(marker)) {
-                    scheduleStore.transitionDisabledSchedule(marker.getId(), DISABLED_ARMING, DISABLED_WITHDRAWN);
+                // Every other recovery in flight too: one that read an older decision just
+                // before a newer turn replaced it has its row already, still disabled, and
+                // must not enable it after this cancel.
+                for (ScheduleConfiguration row : scheduleStore.readSchedulesByName(scheduleName(conversationId), FENCE_SCAN_LIMIT)) {
+                    if (!row.isEnabled() && DISABLED_ARMING.equals(row.getDisabledReason())) {
+                        scheduleStore.transitionDisabledSchedule(row.getId(), DISABLED_ARMING, DISABLED_WITHDRAWN);
+                    }
                 }
                 return true;
             } catch (Exception e) {
@@ -898,12 +914,12 @@ public class ConversationContinuations {
      * fire.</li>
      * <li>The row is enabled, from {@link #DISABLED_ARMING} only
      * ({@link IScheduleStore#transitionDisabledSchedule}). A cancel takes the row
-     * of the decision it withdraws ({@link #DISABLED_WITHDRAWN}) <em>before</em> it
-     * removes the record, so a cancel either came first — this step finds the row
-     * taken and drops the record — or removed the record after this row was
-     * enabled, i.e. the continuation was armed before the cancel began and the
-     * cancel deletes it like any armed row. A withdrawn continuation therefore
-     * never becomes fireable, whatever fails or stops in between; a recovery that
+     * of the decision it withdraws, and every other row still
+     * {@link #DISABLED_ARMING}, to {@link #DISABLED_WITHDRAWN} <em>before</em> it
+     * removes the record. So either the cancel's fence came first — this step finds
+     * the row taken and drops the record — or this row was enabled before that
+     * fence, and the cancel deletes it like any armed row. No row becomes fireable
+     * after a cancel's fence, whatever fails or stops in between; a recovery that
      * stops before this step leaves a disabled row the next sweep enables.</li>
      * <li>The record is then marked handled
      * ({@link IConversationMemoryStore#markPendingContinuationHandled}), which

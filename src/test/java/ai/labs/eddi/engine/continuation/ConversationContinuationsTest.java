@@ -836,6 +836,35 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("disarm also fences a recovery of an older decision a newer turn replaced, and leaves other rows alone")
+        void disarmFencesEveryRecoveryInFlight() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            doReturn(storedDecision()).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            var olderRecovery = new ScheduleConfiguration();
+            olderRecovery.setId("older-recovery");
+            olderRecovery.setEnabled(false);
+            olderRecovery.setDisabledReason(ConversationContinuations.DISABLED_ARMING);
+            var armed = new ScheduleConfiguration();
+            armed.setId("armed");
+            armed.setEnabled(true);
+            var spent = new ScheduleConfiguration();
+            spent.setId("spent");
+            spent.setEnabled(false);
+            doReturn(List.of(olderRecovery, armed, spent)).when(scheduleStore)
+                    .readSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID), ConversationContinuations.FENCE_SCAN_LIMIT);
+
+            withStore.disarm(CONVERSATION_ID);
+
+            var order = inOrder(memoryStore, scheduleStore);
+            order.verify(scheduleStore).transitionDisabledSchedule("older-recovery", ConversationContinuations.DISABLED_ARMING,
+                    ConversationContinuations.DISABLED_WITHDRAWN);
+            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            verify(scheduleStore, never()).transitionDisabledSchedule(eq("armed"), any(), any());
+            verify(scheduleStore, never()).transitionDisabledSchedule(eq("spent"), any(), any());
+        }
+
+        @Test
         @DisplayName("a fence the store keeps refusing is reported as a failed withdrawal, but the record and rows still go")
         void disarmReportsAFailedFence() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);

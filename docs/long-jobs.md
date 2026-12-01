@@ -168,13 +168,14 @@ that another sweep was faster.
 **A cancelled job is never recovered.** The sweep writes its schedule *disabled* (disabled reason
 `continuation-arming`), then reads the record again, and enables the schedule only from that reason,
 in one conditional write. A cancel, before it removes the record, takes the schedule of the decision
-the record names: it writes it disabled as `continuation-withdrawn`, or moves a sweep's
-`continuation-arming` schedule to that reason, and then deletes the conversation's schedules. So
+the record names — it writes it disabled as `continuation-withdrawn`, or moves a sweep's
+`continuation-arming` schedule to that reason — and moves every other `continuation-arming`
+schedule of the conversation to that reason too; then it deletes the conversation's schedules. So
 whichever comes first wins: a sweep that reads after the cancel never enables its schedule, and one
-that tries to enable after the cancel's first write finds the reason changed. A schedule that a
-failed delete or a stopped node leaves behind stays disabled and never fires; a sweep that stops
-before its enable leaves a disabled schedule the next sweep enables. Only a continuation that was
-already armed when the cancel began can still be claimed by the poller before the cancel's delete
+that tries to enable after the cancel's fence finds the reason changed. A schedule that a failed
+delete or a stopped node leaves behind stays disabled and never fires; a sweep that stops before
+its enable leaves a disabled schedule the next sweep enables. Only a continuation that was already
+enabled before the cancel's fence can still be claimed by the poller before the cancel's delete
 reaches it, as for any armed continuation. You may see either reason in the schedule list for a
 moment. Cancelling a job whose arm was lost therefore answers
 `200 CANCELLED`, as for any job between two turns; if the record itself cannot be removed, or its
