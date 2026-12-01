@@ -216,16 +216,19 @@ final class ScriptedEngine {
                 HitlDecision decision = inv.getArgument(1);
                 admit(conversationId, decision);
                 resumesStarted.countDown(); // only once the pause is consumed
+                var continuation = resumeContinuation;
                 Thread.ofVirtual().start(() -> {
                     try {
                         releaseResume.await(resumeDelayMs, TimeUnit.MILLISECONDS);
+                        var snapshot = continueAfter(conversationId, decision);
+                        if (handler != null) {
+                            handler.onComplete(ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, detailed,
+                                    currentOnly, null));
+                        }
                     } catch (InterruptedException e) {
-                        return;
-                    }
-                    var snapshot = continueAfter(conversationId, decision);
-                    if (handler != null) {
-                        handler.onComplete(
-                                ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, detailed, currentOnly, null));
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        continuation.countDown();
                     }
                 });
                 return null;
@@ -280,6 +283,11 @@ final class ScriptedEngine {
      * after its delay.
      */
     volatile CountDownLatch releaseResume = new CountDownLatch(1);
+    /**
+     * Counted down when the delayed continuation of a resume has ended, however it
+     * ended.
+     */
+    volatile CountDownLatch resumeContinuation = new CountDownLatch(1);
 
     private ConversationMemorySnapshot resume(String conversationId, HitlDecision decision) {
         admit(conversationId, decision);

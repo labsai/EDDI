@@ -55,8 +55,11 @@ what was gated and what each call was sent with.
   — from the turn's input, output, tool-call and gated-call arguments, captured values,
   expectation values and messages, and from the attempt's error, whatever key it turns
   up under. The scrub runs on the whole text before any field limit cuts it (a secret
-  crossing a limit would otherwise leave a fragment no whole-value match finds), and
-  removes the longest form first, so a secret that contains another goes whole.
+  crossing a limit would otherwise leave a fragment no whole-value match finds). Every
+  occurrence of every form is found in the original text and overlapping or touching
+  ones are merged into one span with one marker, so secrets that only partly overlap
+  leave nothing of either; replacing form after form would. The longest form is
+  listed first for a stable order only.
 - **Observability**: the turn result gains `toolCallDetails` (every call, arguments
   secret-redacted through `SecretRedactionFilter`, 1,000 characters per call, 20 calls
   per turn), `approvals` (per pause: type, id, the gated calls with their

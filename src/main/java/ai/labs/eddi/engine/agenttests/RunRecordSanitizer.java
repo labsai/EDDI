@@ -65,24 +65,49 @@ final class RunRecordSanitizer {
                 all.add(asciiEscaped(secret, "\\u%04X"));
             }
         }
-        // Longest first: a form that contains another (one secret inside a longer one,
-        // or an escaped form around the raw one) must go before the shorter one cuts
-        // a hole in it and leaves the rest of the long one standing.
+        // Longest first is kept for a stable order; scrub() merges overlapping spans,
+        // so
+        // the order no longer decides what is left behind.
         this.forms = all.stream().sorted(Comparator.comparingInt(String::length).reversed()).toList();
     }
 
-    /** The text with every resolved secret replaced; no budget charged. */
+    /**
+     * The text with every resolved secret replaced; no budget charged. Every
+     * occurrence of every form is found in the original text, overlapping or
+     * touching occurrences are merged into one span, and each span becomes one
+     * marker: replacing form after form would leave the tail of a secret that only
+     * partly overlaps another ({@code abcd} and {@code bcde} in {@code abcde}).
+     */
     String scrub(String text) {
         if (text == null || forms.isEmpty()) {
             return text;
         }
-        String result = text;
+        var spans = new ArrayList<int[]>();
         for (String form : forms) {
-            if (!form.isEmpty() && result.contains(form)) {
-                result = result.replace(form, REDACTED);
+            for (int at = text.indexOf(form); at >= 0; at = text.indexOf(form, at + 1)) {
+                spans.add(new int[]{at, at + form.length()});
             }
         }
-        return result;
+        if (spans.isEmpty()) {
+            return text;
+        }
+        spans.sort(Comparator.comparingInt((int[] s) -> s[0]).thenComparingInt(s -> s[1]));
+        var result = new StringBuilder(text.length());
+        int copied = 0;
+        int start = spans.getFirst()[0];
+        int end = spans.getFirst()[1];
+        for (int[] span : spans) {
+            if (span[0] <= end) {
+                end = Math.max(end, span[1]);
+                continue;
+            }
+            result.append(text, copied, start).append(REDACTED);
+            copied = end;
+            start = span[0];
+            end = span[1];
+        }
+        result.append(text, copied, start).append(REDACTED).append(text, end, text.length());
+        return result.toString();
     }
 
     /** Scrubbed, then charged to the budget; the marker when it does not fit. */

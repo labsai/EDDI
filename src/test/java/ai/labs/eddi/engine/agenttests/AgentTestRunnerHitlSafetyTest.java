@@ -322,13 +322,14 @@ class AgentTestRunnerHitlSafetyTest {
         engine.resumeDelayMs = 10_000;
         engine.resumesStarted = new CountDownLatch(1);
         engine.releaseResume = new CountDownLatch(1);
+        engine.resumeContinuation = new CountDownLatch(1);
         var runner = runner(engine, null);
 
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var result = executor.submit(() -> runner.run(started(),
                     suite(null, mocked(), oneCase(new Turn("create", null, null, new Approval("APPROVED", null, null), null)))));
-            assertTrue(engine.resumesStarted.await(10, TimeUnit.SECONDS));
             try {
+                assertTrue(engine.resumesStarted.await(10, TimeUnit.SECONDS));
                 assertTrue(runner.cancel(RUN_ID, "bob"));
                 AgentTestRun run = result.get(15, TimeUnit.SECONDS);
 
@@ -337,6 +338,7 @@ class AgentTestRunnerHitlSafetyTest {
             } finally {
                 // The delayed continuation ends with the test, not up to ten seconds later.
                 engine.releaseResume.countDown();
+                assertTrue(engine.resumeContinuation.await(10, TimeUnit.SECONDS), "the delayed continuation did not end");
             }
         }
     }

@@ -43,4 +43,45 @@ class RunRecordSanitizerTest {
         assertEquals("a " + RunRecordSanitizer.REDACTED + " b " + RunRecordSanitizer.REDACTED + " c", result);
         assertFalse(result.contains("long9"));
     }
+
+    private static final String M = RunRecordSanitizer.REDACTED;
+
+    @Test
+    @DisplayName("secrets that only partly overlap are removed as one span, with nothing of either left")
+    void partialOverlapLeavesNothing() {
+        var sanitizer = sanitizer("abcd", "bcde");
+
+        assertEquals(M, sanitizer.scrub("abcde"));
+        assertEquals("x" + M + "y", sanitizer.scrub("xabcdey"));
+    }
+
+    @Test
+    @DisplayName("a chain of overlaps across three secrets is one span")
+    void chainedOverlaps() {
+        var sanitizer = sanitizer("abcd", "cdef", "efgh");
+
+        assertEquals("<" + M + ">", sanitizer.scrub("<abcdefgh>"));
+    }
+
+    @Test
+    @DisplayName("touching occurrences are merged, separate ones are not")
+    void adjacency() {
+        var sanitizer = sanitizer("abcd", "wxyz");
+
+        assertEquals(M, sanitizer.scrub("abcdwxyz"));
+        assertEquals(M + "-" + M, sanitizer.scrub("abcd-wxyz"));
+    }
+
+    @Test
+    @DisplayName("an escaped form that overlaps a raw one leaves nothing of either")
+    void escapedOverlapsRaw() {
+        var sanitizer = sanitizer("tök-Q7", "-Q7-tail9");
+        // the first secret JSON-escaped, running into the second in raw form
+        String text = "[" + "t\u00f6k-Q7" + "-tail9]";
+
+        String result = sanitizer.scrub(text);
+
+        assertEquals("[" + M + "]", result);
+        assertFalse(result.contains("tail9"));
+    }
 }
