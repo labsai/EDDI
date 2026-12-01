@@ -22,6 +22,9 @@ on:
 #
 # Only a pull request shares a group per ref. A push (to main or a tag) adds the
 # commit SHA to the key, so every pushed commit gets its own group and its own run.
+# A merge-queue run takes the same branch: its gh-readonly-queue/... ref is already
+# unique per queue entry, so the SHA changes nothing there, and it is never cancelled
+# by a newer entry (the queue itself removes entries it no longer needs).
 # With one group per ref and cancel-in-progress false, GitHub keeps one running and
 # ONE pending run and replaces the pending one when a newer run queues — so when
 # several PRs merged in quick succession the intermediate commits never ran: a

@@ -972,7 +972,6 @@
                              The Slack Web API calls need a live Slack workspace, but the package
                              also contains pure logic (e.g. SlackSignatureVerifier, SlackMrkdwn)
                              that has unit tests yet is excluded from the coverage numbers. -->
-
                         <exclude>**/integrations/slack/**</exclude>
                     </excludes>
                 </configuration>
