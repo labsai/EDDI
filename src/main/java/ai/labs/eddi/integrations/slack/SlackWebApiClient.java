@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.io.IOException;
 
@@ -199,6 +200,22 @@ public class SlackWebApiClient {
         body.put("trigger_id", triggerId);
         body.put("view", view);
         return callSlackApi("views.open", authToken, body) != null;
+    }
+
+    /**
+     * The workspace a bot token belongs to, by {@code auth.test}: Slack's own word,
+     * where {@code platformConfig.teamId} is only what the integration's editor
+     * typed.
+     *
+     * @return the token's {@code team_id}, or empty when Slack refuses the token
+     *         ({@code invalid_auth}, a revoked token) or answers without one
+     * @throws SlackDeliveryException
+     *             on retryable failures (network, HTTP 429/500/502/503/504)
+     */
+    public Optional<String> workspaceOf(String authToken) {
+        JsonNode response = callSlackApi("auth.test", authToken, Map.of());
+        String teamId = response == null ? "" : response.path("team_id").asText("");
+        return teamId.isBlank() ? Optional.empty() : Optional.of(teamId);
     }
 
     /**

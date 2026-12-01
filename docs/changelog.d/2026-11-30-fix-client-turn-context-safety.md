@@ -129,6 +129,17 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   in as its own user name, the same connection on the same host is now the same mailbox too. OAuth
   connections keep the address rule (one app may serve several mailboxes).
 
+- **inbound-channels-2: a Slack integration's declared workspace must be its bot token's.**
+  The workspace part of a Slack user's id (`slack:<team>:<user>`) came only from
+  `platformConfig.teamId`, free text typed by whoever saved the integration, who also chose its
+  signing secret, so an editor could declare another integration's workspace and run turns (and
+  read long-term memory) as its users. `RestSlackWebhook` now honours a declared `teamId` only when
+  `auth.test` with the integration's bot token returns that workspace (`SlackWorkspaceVerifier`;
+  a match cached per token digest for an hour, a refusal for five minutes); otherwise the event is
+  answered 403, and 503 when Slack cannot be asked, so Slack redelivers. A `teamId` must look like
+  `T[A-Z0-9]+`. Checked per event rather than on save, so a save does not depend on reaching
+  slack.com and a rotated token is re-checked.
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 

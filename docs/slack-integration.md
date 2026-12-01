@@ -504,7 +504,18 @@ The `team_id` comes **only** from the integration's declared
 which integration signed the event, not which workspace it came from, so its
 holder could otherwise put any `team_id` in the payload and reach another
 workspace's users. An event whose `team_id` (or `event.team`) disagrees with the
-declared `teamId` is rejected with HTTP 403. An integration that declares no
+declared `teamId` is rejected with HTTP 403.
+
+The declaration itself is checked too: whoever saves the integration types the
+`teamId` and chooses the signing secret, so without a check an editor could declare
+another integration's workspace and act as its users. EDDI asks Slack
+(`auth.test` with the integration's bot token) which workspace the token belongs
+to, and honours the declared `teamId` only when the two agree. Otherwise the event
+is rejected with HTTP 403 (and a WARN naming the declared workspace). The answer is
+cached per token for an hour, a refusal for five minutes. If Slack cannot be reached
+the event is answered 503, and Slack delivers it again. So a `teamId` needs the
+integration's own bot token from that workspace, and `teamId` must look like a
+Slack workspace id (`T` and upper-case letters or digits). An integration that declares no
 `teamId` gets team-less ids (`slack:<user_id>`) for its users, in owned channels
 and DMs alike. Team-less ids never equal a `slack:<team_id>:<user_id>`, but every
 team-less integration on the instance shares that one namespace — **declare
@@ -610,7 +621,7 @@ Run several replicas in cluster mode (`eddi.messaging.type=nats`, see [Clusterin
 | `platformConfig.channelId` | ✅ | Slack channel ID (e.g., `C0123ABCDEF`). One integration per channel across the deployment: a second one is refused with 400, and a save whose check cannot read the stored integrations is refused with 503 — retry it |
 | `platformConfig.botToken` | ✅ | Bot User OAuth Token. Use vault reference. |
 | `platformConfig.signingSecret` | ✅ | Slack Signing Secret. Use vault reference. |
-| `platformConfig.teamId` | ❌ (recommended) | Slack workspace id (`T…`). The only source of the workspace in user ids; events claiming another workspace are rejected. Without it, users get team-less ids — see [Slack User Identity](#slack-user-identity). |
+| `platformConfig.teamId` | ❌ (recommended) | Slack workspace id (`T…`). The only source of the workspace in user ids; events claiming another workspace are rejected. Honoured only when the bot token belongs to it (checked with `auth.test`). Without it, users get team-less ids — see [Slack User Identity](#slack-user-identity). |
 | `defaultTargetName` | ✅ | Name of the target used when no trigger keyword matches |
 | `targets[].name` | ✅ | Target name (must match `defaultTargetName` for the default) |
 | `targets[].type` | ✅ | `AGENT` or `GROUP` |
