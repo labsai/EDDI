@@ -60,7 +60,9 @@ announces its pauses, and every committed pause gets the same card.
   through (`SlackEventHandler`), so only the others go unannounced. Collapsing the section keeps an unsavable name
   blocking the save.
 - **Platform Operator.** The prompt explains when a pause gets a Slack card and which settings decide it; revision
-  83 → 84 after merging main (main was at 83; the revision is a counter, not the PR's own step).
+  83 → 84 after merging main (main was at 83; the revision is a counter, not the PR's own step), then 84 → 85 when
+  the prompt learned that a card is withheld (`not_permitted`) when the owner lacks USE on the named integration, and
+  that the fix is to share the integration with the owner or name one they may use.
 
 ### Design decisions
 

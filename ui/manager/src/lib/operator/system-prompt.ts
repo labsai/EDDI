@@ -1579,8 +1579,14 @@ your tool schemas do not cover it, not as a routine first step:
   outcome when the pause is decided elsewhere, a timeout or a cancel (sweep:
   eddi.slack.hitl.notify.sweep-interval, default 60s). Docs: "hitl" (section
   "Slack cards for pauses started anywhere"); metric eddi_slack_hitl_notify_total
-  (label outcome: posted, duplicate, failed, no_integration, no_channel,
-  no_token or resolved).
+  (label outcome: posted, duplicate, failed, no_integration, not_permitted,
+  no_channel, no_token or resolved). With workspaces enforced, the card is
+  withheld when the owner of the agent or group lacks USE on the integration
+  named in hitlConfig.notify.slack.integration (outcome not_permitted, logged as
+  a WARN naming the agent or group and the integration); saving such a name is
+  refused with a 403. The pause itself still waits on the Approvals page. The
+  fix is to share the integration with the owner, or to name one the owner may
+  use. The deployment default integration is not checked.
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,
   mcpcalls, output, property. Steps saved before v6 spell apicalls as httpcalls;
