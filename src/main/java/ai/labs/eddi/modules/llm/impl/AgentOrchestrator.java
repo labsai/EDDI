@@ -647,8 +647,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
             return null;
         }
 
-        return executeWithTools(chatModel, systemMessage, chatMessages, setup, task, memory, effectiveToolApprovals, llmTaskIndex,
-                transcriptMaxBytes, jsonPolicy, exchangeRecorder);
+        // The trace records where each call went, for a later turn's tool context.
+        return ToolTraceAddresses.enrich(executeWithTools(chatModel, systemMessage, chatMessages, setup, task, memory, effectiveToolApprovals,
+                llmTaskIndex, transcriptMaxBytes, jsonPolicy, exchangeRecorder), setup);
     }
 
     /**
@@ -764,8 +765,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // construction, so resolving it there would bypass a spy/override of this
         // method — and the toolRequestResolvers map it produces is what enforces
         // request pinning on resume.
-        return toolLoopResumer.resumeToolLoop(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy,
-                buildToolSetup(task, memory));
+        ToolSetup setup = buildToolSetup(task, memory);
+        return ToolTraceAddresses.enrich(toolLoopResumer.resumeToolLoop(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy,
+                setup), setup);
     }
 
     /** Journal-stored result cap (bytes) — matches the journal store's own cap. */

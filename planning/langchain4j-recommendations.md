@@ -114,7 +114,7 @@ One rule decides "use theirs" vs "build ours". It replaces pass 1's *"adopt data
 | **D4** | Turn-scoped tool idempotency journal | 🔧 Fix ours | M | **P2** |
 | **R1** | Binary document ingestion for RAG | 🔧 Mostly ours + narrow lib | M | **P2** |
 | **D7** | JSON mode absent in agent + streaming modes | 🔧 Fix ours | M | **P2** |
-| **D6** | Cross-turn tool history lossy; in-turn context unbounded | 🔧 Fix ours (1 lc4j invariant) | M | **P2** |
+| **D6** | Cross-turn tool history lossy; in-turn context unbounded | 🔧 Fix ours (1 lc4j invariant) — **history half ✅ done** (`toolContext`, 2026-11-30); in-turn half not claimed here | M | **P2** |
 | **D14** | RAG knowledge-base fan-out is serial | 🔧 Fix ours | XS | **P2** |
 | **D8** | `injectionStrategy`/`contextTemplate` dead config | 🔧 Fix ours | S | **P3** |
 | **D10** | `enableParallelExecution` dead config | 🗑️ Delete ours | XS | **P3** |
@@ -406,6 +406,8 @@ Log which tier classified each failure, or there is no way to know when tier 4 c
 
 > **The one artifact worth taking from `TokenWindowChatMemory` without the dependency:** evicting an `AiMessage` carrying `ToolExecutionRequests` requires evicting its trailing `ToolExecutionResultMessage`s, or the eviction itself becomes a provider 400.
 > **Implementation note:** read the trace from the step stack at message-build time (mirroring `ConversationLogGenerator.withAttachmentExtracts`) — do **not** write it into `conversationOutputs`, which is also the SSE, A2A peer-response, GDPR-export and MCP payload channel.
+
+> **Status (2026-11-30) — history half done, opt-in.** `LlmConfiguration.Task.toolContext` (null = off, prompts byte-identical) adds a deterministic digest of the task's own earlier `langchain:trace:<type>:<taskId>` entries to the system message, after the rolling summary: `ToolContextBuilder` pairs calls and results by `callId`, pins mutations beyond `maxTurns`, packs to a token budget; `ToolResultDigester` reduces each result. Read from the step stack at prompt-build time as this note asked; nothing is written to `conversationOutputs`. Native tool-message replay was rejected for now (lazy tool loading can replay a call to an undeclared tool; Gemini's handling of replayed calls without signatures is unverified), so the eviction invariant above stays relevant only if that is reconsidered. See `docs/langchain.md` → *Tool Activity From Earlier Turns*. **The in-turn half is a separate item and is not closed by this.**
 
 **D14 · RAG fan-out is serial.** `RagContextProvider.retrieveContext` iterates KBs in a strict `for` loop, each doing an embedding call plus a vector query, additive on the critical path of every turn. `[src]` ~15 lines with Quarkus `ManagedExecutor`, keeping the per-KB `try/catch` inside each task — captures the one real benefit of `DefaultRetrievalAugmentor` without its fail-fast composite-future defect.
 

@@ -657,9 +657,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // maxContextTokens covers. Opt-in (-1 by default).
         systemMessage = capSystemPrompt(systemMessage, task.getMaxSystemPromptChars(), taskId);
 
+        // Cross-turn tool context (planning D6): what this task's tools did in earlier
+        // turns, built from the stored traces. Off (Block.NONE, nothing changes) unless
+        // the task configures toolContext; its tokens come out of the history budget.
+        ToolContextBuilder.Block toolContext = ToolContextBuilder.build(memory, task, () -> {
+            String type = globalVariableResolver.resolveValue(task.getType());
+            return tokenCounterFactory.getEstimator(type, resolveModelNameOf(processedParams, type));
+        });
+        ToolContextBuilder.record(toolContext, currentStep, task);
+
         // Build conversation messages — token-aware or step-count
         // If rolling summary is active, inject summary prefix and skip summarized steps
-        Integer maxContextTokens = task.getMaxContextTokens();
+        Integer maxContextTokens = toolContext.historyBudget(task.getMaxContextTokens());
         int anchorFirstSteps = task.getAnchorFirstSteps() != null ? task.getAnchorFirstSteps() : 2;
 
         String summaryPrefix = null;
@@ -672,14 +681,27 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // Marked like retrieved context: the summary is derived from user and tool
                 // text (a model's condensation of it), not the designer's instructions, and
                 // it sits in the system role on every later turn.
+                // The recall tool is named only to a task that is offered it: built-in
+                // tools off (or a whitelist without conversationRecall) never attach it.
                 summaryPrefix = "## CONVERSATION SUMMARY (turns 1-" + throughStep + " condensed)\n"
-                        + markRetrievedContext(task, "conversation-summary", existingSummary) + "\n\n"
-                        + "[You can use the recallConversationDetail tool to access full details from these summarized turns.]";
+                        + markRetrievedContext(task, "conversation-summary", existingSummary)
+                        + (ContextualToolsProvider.offersRecallTool(task)
+                                ? "\n\n[You can use the recallConversationDetail tool to access full details from these summarized turns.]"
+                                : "");
                 skipSteps = throughStep;
                 LOGGER.debugf("[SUMMARY] Using rolling summary for task '%s': covers turns 1-%d, recent window from step %d", taskId, throughStep,
                         throughStep + 1);
             }
         }
+
+        // The tool context follows the summary in the system message. Folded into the
+        // summary prefix so the three consumers (the history builders, the agent
+        // path's system message and the context shrinker) all carry the same text;
+        // without a block this is the same reference.
+        // The context shrinker (onContextTooLong) rebuilds without the block: a retry
+        // after the provider refused the prompt has to be smaller to help.
+        final String shrinkSummaryPrefix = summaryPrefix;
+        summaryPrefix = toolContext.appendTo(summaryPrefix);
 
         // Resolve global variable references in task type BEFORE any model
         // lookups — used by token estimator, sync model, and streaming model.
@@ -755,7 +777,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // gets the input guardrails' rewrites again — it is built from memory, which
         // holds the messages as the user sent them.
         final String shrinkSystemMessage = systemMessage;
-        final String shrinkSummaryPrefix = summaryPrefix;
         final int shrinkSkipSteps = skipSteps;
         final int shrinkLogSizeLimit = logSizeLimit;
         FormatRetryRunner.ContextShrinker contextShrinker = () -> reapplyInputScreening(memory, task, screenedInput,
