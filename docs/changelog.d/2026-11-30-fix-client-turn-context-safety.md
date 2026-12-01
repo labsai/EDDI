@@ -112,6 +112,14 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   sheet and shared-string parsing checks the extraction deadline every 4,096 XML events. Word and
   PowerPoint still have no deadline of their own (bounded by the 64 MB decompression budget).
 
+- **ssrf-outbound-2: a MongoDB Atlas knowledge base cannot borrow the host's identity.** The
+  factory checked only the hosts of `storeParameters.connectionString` and handed the rest to the
+  driver, so `authMechanism=MONGODB-OIDC` (with `ENVIRONMENT:azure|gcp|k8s`), `MONGODB-AWS`,
+  `GSSAPI` or `MONGODB-X509` would present the EDDI host's own workload identity to a server the
+  editor named. Only password mechanisms (SCRAM-SHA-1, SCRAM-SHA-256, PLAIN) pass now, and
+  `authMechanismProperties` is refused. Checked when the store is built (the saved string is
+  usually a vault reference, so a save-time check could not see it).
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 

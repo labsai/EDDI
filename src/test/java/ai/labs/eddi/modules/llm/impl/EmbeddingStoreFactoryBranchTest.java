@@ -14,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -361,6 +363,30 @@ class EmbeddingStoreFactoryBranchTest {
             var e = assertThrows(IllegalArgumentException.class, () -> guarded(policy).getOrCreate("kb-mongo-proxy", config));
             assertTrue(e.getMessage().contains("mongodb-atlas"), e.getMessage());
             verify(policy).validateHost("203.0.113.10:27017");
+        }
+
+        /**
+         * ssrf-outbound-2: the host check passed any public server, and the rest of the
+         * string went to the driver unchanged — including a credential mechanism that
+         * makes the driver present the EDDI host's own cloud identity there.
+         */
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {
+                "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-OIDC&authMechanismProperties=ENVIRONMENT:azure,TOKEN_RESOURCE:x",
+                "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-AWS",
+                "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-X509",
+                "mongodb://u@203.0.113.10:27017/?authMechanism=GSSAPI",
+                "mongodb://u:p@203.0.113.10:27017/?authMechanism=SCRAM-SHA-256&authMechanismProperties=SERVICE_NAME:x"})
+        void identityMechanismsAreRefused(String connectionString) {
+            var policy = mock(OutboundTargetPolicy.class);
+            var config = new RagConfiguration();
+            config.setStoreNamespace("id");
+            config.setStoreType("mongodb-atlas");
+            config.setStoreParameters(Map.of("connectionString", connectionString));
+
+            var e = assertThrows(IllegalArgumentException.class, () -> guarded(policy).getOrCreate("kb-mongo-auth", config));
+
+            assertTrue(e.getMessage().contains("mongodb-atlas connectionString refused"), e.getMessage());
         }
 
         @Test

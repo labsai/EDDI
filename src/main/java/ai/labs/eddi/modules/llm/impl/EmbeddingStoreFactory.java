@@ -27,8 +27,10 @@ import dev.langchain4j.store.embedding.elasticsearch.ElasticsearchEmbeddingStore
 import dev.langchain4j.store.embedding.mongodb.MongoDbEmbeddingStore;
 import dev.langchain4j.store.embedding.pgvector.PgVectorEmbeddingStore;
 import dev.langchain4j.store.embedding.qdrant.QdrantEmbeddingStore;
+import com.mongodb.AuthenticationMechanism;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoCredential;
 import com.mongodb.MongoDriverInformation;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -54,6 +56,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -1187,6 +1190,7 @@ public class EmbeddingStoreFactory {
         } catch (IllegalArgumentException e) {
             return;
         }
+        requirePasswordCredential(parsed, connectionString);
         for (String hostAndPort : parsed.getHosts()) {
             guardStoreHost(hostAndPort, "mongodb-atlas");
         }
@@ -1196,6 +1200,31 @@ public class EmbeddingStoreFactory {
         if (proxyHost != null && !proxyHost.isBlank()) {
             Integer proxyPort = parsed.getProxyPort();
             guardStoreHost(proxyPort != null ? proxyHost + ":" + proxyPort : proxyHost, "mongodb-atlas");
+        }
+    }
+
+    /**
+     * The credential mechanisms a knowledge base's connection string may name: the
+     * password ones, whose secret is the one written in the string. The others make
+     * the driver present an identity of the EDDI host itself — a cloud workload
+     * token ({@code MONGODB-OIDC} with {@code ENVIRONMENT:azure|gcp|k8s}), a
+     * request signed with the ambient AWS credentials ({@code MONGODB-AWS}), a
+     * Kerberos ticket ({@code GSSAPI}), the JVM's client certificate
+     * ({@code MONGODB-X509}) — to whatever server the editor named
+     * (ssrf-outbound-2).
+     */
+    private static final Set<AuthenticationMechanism> PASSWORD_MECHANISMS = Set.of(AuthenticationMechanism.SCRAM_SHA_1,
+            AuthenticationMechanism.SCRAM_SHA_256, AuthenticationMechanism.PLAIN);
+
+    private static void requirePasswordCredential(ConnectionString parsed, String connectionString) {
+        MongoCredential credential = parsed.getCredential();
+        AuthenticationMechanism mechanism = credential != null ? credential.getAuthenticationMechanism() : null;
+        if (mechanism != null && !PASSWORD_MECHANISMS.contains(mechanism)) {
+            throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanism=" + mechanism.getMechanismName()
+                    + " would authenticate with this server's own identity. Use a user name and password (SCRAM).");
+        }
+        if (connectionString.toLowerCase(Locale.ROOT).contains("authmechanismproperties")) {
+            throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanismProperties is not supported.");
         }
     }
 
