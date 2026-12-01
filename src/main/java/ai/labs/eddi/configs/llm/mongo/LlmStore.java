@@ -25,6 +25,7 @@ import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.pricing.ExplicitPrices;
 import ai.labs.eddi.modules.llm.tools.AnswerToolConfigValidator;
+import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
 import ai.labs.eddi.modules.llm.tools.ToolDisplayConfigValidator;
 import ai.labs.eddi.modules.llm.tools.guardrail.ToolCallGuardrailConfigValidator;
@@ -109,7 +110,8 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 SecretScopeValidation.validate(task.getPreRequest(), "langchain.task[" + i + "].preRequest");
                 SecretScopeValidation.validate(task.getPostResponse(), "langchain.task[" + i + "].postResponse");
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");
-                RescueOptions.validate(task.getResponseValidation(), task.getFieldAliases(), "langchain.task[" + i + "]");
+                RescueOptions.validate(task.getResponseValidation(), task.getFieldAliases(), "langchain.task[" + i + "]",
+                        convertsToObject(task));
                 warnStrictModeImplications(task.getToolApprovals(), fieldPath);
                 // answerMode: the terminal reply tool (convertToObject + object-root
                 // responseSchema, no name collision).
@@ -153,6 +155,18 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
             LOGGER.warnf("LLM config import, sync, upgrade or copy accepted with a problem that a new save would refuse: %s",
                     LogSanitizer.sanitize(problem));
         }
+    }
+
+    /**
+     * Whether the task's {@code convertToObject} parameter will turn the JSON parse
+     * on: a literal value must be exactly {@code true} (ignoring case, not
+     * trimmed), as the runtime reads it with {@code Boolean.parseBoolean}, so
+     * {@code "yes"} or an empty string is off; a templated value is given the
+     * benefit of the doubt, and an absent one is {@code false}.
+     */
+    private static boolean convertsToObject(LlmConfiguration.Task task) {
+        String value = task.getParameters() != null ? task.getParameters().get("convertToObject") : null;
+        return value != null && ("true".equalsIgnoreCase(value) || TemplatingEngine.containsTemplateExpression(value));
     }
 
     /**
