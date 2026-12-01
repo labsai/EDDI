@@ -50,7 +50,9 @@ public class DiscoverToolsTool {
      * @param allToolSpecs
      *            all available tool specifications for this agent
      * @param maxToolsInContext
-     *            maximum number of tools to return per discovery call
+     *            maximum number of tools to return per discovery call — and,
+     *            enforced by the tool loop, the most lazily-loaded tools active at
+     *            once
      */
     public DiscoverToolsTool(List<ToolSpecification> allToolSpecs, int maxToolsInContext) {
         this.allToolSpecs = allToolSpecs != null ? List.copyOf(allToolSpecs) : List.of();
@@ -170,8 +172,9 @@ public class DiscoverToolsTool {
      * tool.
      */
     public ToolSpecification groupedSpec() {
-        var description = new StringBuilder("Find the tools you need before you call them: only tools this returns can be called, "
-                + "and they stay callable afterwards. Ask for a whole group, or search by keywords (or both).");
+        var description = new StringBuilder("Find the tools you need before you call them: only tools this returns can be called. "
+                + "At most " + maxToolsInContext + " stay loaded at once; loading more unloads the ones loaded longest ago, and the "
+                + "result names them. Ask for a whole group, or search by keywords (or both).");
         var groups = groupSummaries();
         if (!groups.isEmpty()) {
             description.append(" Groups:");
