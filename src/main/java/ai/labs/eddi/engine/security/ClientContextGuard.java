@@ -309,6 +309,49 @@ public class ClientContextGuard {
         }
     }
 
+    /**
+     * Whether {@code root} holds a NUL character (U+0000) in any string or map key,
+     * at any depth. PostgreSQL cannot store one in text: a turn carrying one was
+     * answered {@code 200} and never stored, and its audit entries were dropped.
+     * Counted iteratively, like {@link #length}.
+     */
+    public static boolean containsNul(Object root) {
+        Deque<Object> pending = new ArrayDeque<>();
+        if (root != null) {
+            pending.push(root);
+        }
+        while (!pending.isEmpty()) {
+            Object item = pending.pop();
+            if (item instanceof CharSequence text) {
+                if (text.toString().indexOf('\0') >= 0) {
+                    return true;
+                }
+            } else if (item instanceof Map<?, ?> map) {
+                for (var entry : map.entrySet()) {
+                    if (entry.getKey() != null) {
+                        pending.push(String.valueOf(entry.getKey()));
+                    }
+                    if (entry.getValue() != null) {
+                        pending.push(entry.getValue());
+                    }
+                }
+            } else if (item instanceof Collection<?> collection) {
+                for (Object element : collection) {
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            } else if (item.getClass().isArray() && !item.getClass().getComponentType().isPrimitive()) {
+                for (Object element : (Object[]) item) {
+                    if (element != null) {
+                        pending.push(element);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean isAttachment(String key) {
         return key != null && key.startsWith(AttachmentContextExtractor.ATTACHMENT_PREFIX);
     }

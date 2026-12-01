@@ -176,6 +176,30 @@ class RestAgentEngineTurnContextTest {
         verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), eq(false), any());
     }
 
+    /**
+     * PostgreSQL cannot store U+0000 in text: a turn carrying one was answered 200
+     * READY, never stored, and its audit entries were dropped.
+     */
+    @Test
+    @DisplayName("turn: a NUL character in the input, or anywhere in a context value or key, is a 400 before the turn is queued")
+    void sayRefusesNul() throws Exception {
+        var input = assertThrows(BadRequestException.class, () -> restAgentEngine.sayWithinContext(CONV_ID, false, false, List.of(),
+                new InputData("hi\0there", Map.of()), mock(AsyncResponse.class)));
+        assertEquals("INVALID_INPUT", ((TurnError) ((Map<?, ?>) input.getResponse().getEntity()).get("error")).code());
+
+        Map<String, Context> nested = Map.of("profile",
+                new Context(Context.ContextType.object, Map.of("names", List.of("ok", "bad\0"))));
+        var value = assertThrows(BadRequestException.class, () -> restAgentEngine.sayWithinContext(CONV_ID, false, false, List.of(),
+                new InputData("hi", nested), mock(AsyncResponse.class)));
+        assertEquals("INVALID_CONTEXT", ((TurnError) ((Map<?, ?>) value.getResponse().getEntity()).get("error")).code());
+
+        Map<String, Context> key = Map.of("x\0", new Context(Context.ContextType.string, "v"));
+        assertThrows(BadRequestException.class, () -> restAgentEngine.sayWithinContext(CONV_ID, false, false, List.of(),
+                new InputData("hi", key), mock(AsyncResponse.class)));
+
+        verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), eq(false), any());
+    }
+
     // ---- streaming ----
 
     @Test
@@ -203,6 +227,8 @@ class RestAgentEngineTurnContextTest {
         assertInputFilesRefused(e);
         assertThrows(InputTooLargeException.class, () -> streaming.sayStreaming(CONV_ID, false, false, List.of(),
                 new InputData("hi", oversized()), eventSink, mock(Sse.class)));
+        assertThrows(BadRequestException.class, () -> streaming.sayStreaming(CONV_ID, false, false, List.of(),
+                new InputData("hi\0", Map.of()), eventSink, mock(Sse.class)));
 
         verify(conversationService, never()).sayStreaming(anyString(), any(), any(), any(), any(), any());
         verify(eventSink, never()).send(any());
