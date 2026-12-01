@@ -779,9 +779,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         final String shrinkSystemMessage = systemMessage;
         final int shrinkSkipSteps = skipSteps;
         final int shrinkLogSizeLimit = logSizeLimit;
+        final boolean shrinkDropsToolBlock = !toolContext.isEmpty();
         FormatRetryRunner.ContextShrinker contextShrinker = () -> reapplyInputScreening(memory, task, screenedInput,
                 rebuildWithHalvedWindow(memory, task, shrinkSystemMessage, processedParams.get(KEY_PROMPT), shrinkLogSizeLimit, maxContextTokens,
-                        anchorFirstSteps, includeFirstAgentMessage, resolvedType, processedParams, shrinkSummaryPrefix, shrinkSkipSteps));
+                        anchorFirstSteps, includeFirstAgentMessage, resolvedType, processedParams, shrinkSummaryPrefix, shrinkSkipSteps,
+                        shrinkDropsToolBlock));
         // A re-ask is checked against the conversation's ceiling and the tenant budget
         // before it starts, like the first call (reaskSpend).
         final FormatRetryRunner.ReaskSpend reaskSpend = FormatRetryRunner.ReaskSpend.of(spendGate, memory);
@@ -1566,7 +1568,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     private List<ChatMessage> rebuildWithHalvedWindow(IConversationMemory memory, Task task, String systemMessage, String prompt, int logSizeLimit,
                                                       Integer maxContextTokens, int anchorFirstSteps, boolean includeFirstAgentMessage,
                                                       String resolvedType, Map<String, String> processedParams, String summaryPrefix,
-                                                      int skipSteps) {
+                                                      int skipSteps, boolean dropToolBlock) {
         List<ChatMessage> smaller;
         if (maxContextTokens != null && maxContextTokens > 0) {
             int half = maxContextTokens / 2;
@@ -1579,7 +1581,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         } else {
             if (logSizeLimit == 0) {
-                return null; // the prompt carried no history: nothing to halve
+                if (!dropToolBlock) {
+                    return null; // the prompt carried no history and no tool block: nothing to shrink
+                }
+                // No history to halve, but the tool block can go: rebuild without it.
+                smaller = conversationHistoryBuilder.buildMessages(memory, systemMessage, prompt, 0, includeFirstAgentMessage, summaryPrefix,
+                        skipSteps, processedParams.get(KEY_EMPTY_INPUT_PROMPT));
+                forwardAttachments(smaller, memory, task, resolvedType, processedParams, true);
+                return smaller;
             }
             int window = logSizeLimit > 0 ? logSizeLimit : Math.max(0, memory.getConversationOutputs().size() - skipSteps);
             int half = window / 2;

@@ -10,7 +10,7 @@ reported them as "not found". Planning item D6, history half.
 **What changed.**
 
 - **`LlmConfiguration.Task.toolContext`** (new `ToolContextConfig`, model package): opt-in by
-  absence. Null is off and the prompt is byte-identical; a present object is on unless
+  absence. Null is off and the block adds nothing (apart from the recall-advert fix below, which changes the prompt of a rolling-summary task not offered `conversationRecall` whether or not `toolContext` is set); a present object is on unless
   `enabled: false`, every field a default (`maxTurns` 6, `maxTokens` 1500, `exclude`
   `["discover_tools"]`, `argumentsOnly`, `pin` = the http mutations, `maxPinned` 20,
   `includeFailed`, and `result` caps and field globs). `ToolContextConfigValidator` refuses

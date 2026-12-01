@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { History } from "lucide-react";
 import { NumberInput } from "@eddi/app-kit/components/editors/number-input";
@@ -55,6 +55,7 @@ function PatternList({
  */
 export function TaskToolContextSection({ task, onChange, readOnly }: TaskSectionProps) {
   const { t } = useTranslation();
+  const uid = useId();
   const config = task.toolContext;
   const on = config != null && config.enabled !== false;
 
@@ -98,18 +99,18 @@ export function TaskToolContextSection({ task, onChange, readOnly }: TaskSection
           <div className="space-y-3 rounded-lg border border-sky-500/20 bg-sky-500/5 p-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
               <div>
-                <label className={labelClass}>{t("llmEditor.toolContextMaxTurns", "Earlier turns shown")}</label>
-                <NumberInput placeholder="6" integer min={1} max={50} value={config?.maxTurns} onChange={(v) => set({ maxTurns: v })}
+                <label htmlFor={`${uid}-MaxTurns`} className={labelClass}>{t("llmEditor.toolContextMaxTurns", "Earlier turns shown")}</label>
+                <NumberInput id={`${uid}-MaxTurns`} placeholder="6" integer min={1} max={50} value={config?.maxTurns} onChange={(v) => set({ maxTurns: v })}
                   readOnly={readOnly} className={numberClass} data-testid="tool-context-max-turns" />
               </div>
               <div>
-                <label className={labelClass}>{t("llmEditor.toolContextMaxTokens", "Token budget")}</label>
-                <NumberInput placeholder="1500" integer min={100} max={20000} value={config?.maxTokens} onChange={(v) => set({ maxTokens: v })}
+                <label htmlFor={`${uid}-MaxTokens`} className={labelClass}>{t("llmEditor.toolContextMaxTokens", "Token budget")}</label>
+                <NumberInput id={`${uid}-MaxTokens`} placeholder="1500" integer min={100} max={20000} value={config?.maxTokens} onChange={(v) => set({ maxTokens: v })}
                   readOnly={readOnly} className={numberClass} data-testid="tool-context-max-tokens" />
               </div>
               <div>
-                <label className={labelClass}>{t("llmEditor.toolContextMaxPinned", "Most pinned calls")}</label>
-                <NumberInput placeholder="20" integer min={0} max={200} value={config?.maxPinned} onChange={(v) => set({ maxPinned: v })}
+                <label htmlFor={`${uid}-MaxPinned`} className={labelClass}>{t("llmEditor.toolContextMaxPinned", "Most pinned calls")}</label>
+                <NumberInput id={`${uid}-MaxPinned`} placeholder="20" integer min={0} max={200} value={config?.maxPinned} onChange={(v) => set({ maxPinned: v })}
                   readOnly={readOnly} className={numberClass} data-testid="tool-context-max-pinned" />
               </div>
             </div>
@@ -157,25 +158,25 @@ export function TaskToolContextSection({ task, onChange, readOnly }: TaskSection
               </p>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 *:min-w-0">
                 <div>
-                  <label className={labelClass}>{t("llmEditor.toolContextMaxChars", "Characters per result")}</label>
-                  <NumberInput placeholder="600" integer min={50} max={10000} value={config?.result?.maxChars} onChange={(v) => setResult({ maxChars: v })}
+                  <label htmlFor={`${uid}-MaxChars`} className={labelClass}>{t("llmEditor.toolContextMaxChars", "Characters per result")}</label>
+                  <NumberInput id={`${uid}-MaxChars`} placeholder="600" integer min={50} max={10000} value={config?.result?.maxChars} onChange={(v) => setResult({ maxChars: v })}
                     readOnly={readOnly} className={numberClass} data-testid="tool-context-max-chars" />
                 </div>
                 <div>
-                  <label className={labelClass}>{t("llmEditor.toolContextMaxArrayItems", "Items per array")}</label>
-                  <NumberInput placeholder="20" integer min={1} max={200} value={config?.result?.maxArrayItems}
+                  <label htmlFor={`${uid}-MaxArrayItems`} className={labelClass}>{t("llmEditor.toolContextMaxArrayItems", "Items per array")}</label>
+                  <NumberInput id={`${uid}-MaxArrayItems`} placeholder="20" integer min={1} max={200} value={config?.result?.maxArrayItems}
                     onChange={(v) => setResult({ maxArrayItems: v })} readOnly={readOnly} className={numberClass}
                     data-testid="tool-context-max-array-items" />
                 </div>
                 <div>
-                  <label className={labelClass}>{t("llmEditor.toolContextMaxStringChars", "Characters per value")}</label>
-                  <NumberInput placeholder="80" integer min={8} max={2000} value={config?.result?.maxStringChars}
+                  <label htmlFor={`${uid}-MaxStringChars`} className={labelClass}>{t("llmEditor.toolContextMaxStringChars", "Characters per value")}</label>
+                  <NumberInput id={`${uid}-MaxStringChars`} placeholder="80" integer min={8} max={2000} value={config?.result?.maxStringChars}
                     onChange={(v) => setResult({ maxStringChars: v })} readOnly={readOnly} className={numberClass}
                     data-testid="tool-context-max-string-chars" />
                 </div>
                 <div>
-                  <label className={labelClass}>{t("llmEditor.toolContextMaxDepth", "Nesting depth")}</label>
-                  <NumberInput placeholder="4" integer min={1} max={10} value={config?.result?.maxDepth} onChange={(v) => setResult({ maxDepth: v })}
+                  <label htmlFor={`${uid}-MaxDepth`} className={labelClass}>{t("llmEditor.toolContextMaxDepth", "Nesting depth")}</label>
+                  <NumberInput id={`${uid}-MaxDepth`} placeholder="4" integer min={1} max={10} value={config?.result?.maxDepth} onChange={(v) => setResult({ maxDepth: v })}
                     readOnly={readOnly} className={numberClass} data-testid="tool-context-max-depth" />
                 </div>
               </div>

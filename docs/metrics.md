@@ -745,6 +745,9 @@ eddi_llm_recovery_total                     # Recovery actions of the LLM task; 
 eddi_llm_streaming_no_partials_total        # Provider streamed, but emitted no partial tokens
 eddi_llm_stream_timeouts_total              # EDDI abandoned a stream at its own backstop; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)
+eddi_llm_tool_context_entries               # toolContext block: earlier tool calls shown per turn (distribution summary — `_count`/`_sum`/`_max`)
+eddi_llm_tool_context_tokens                # toolContext block: estimated tokens per turn (distribution summary)
+eddi_llm_tool_context_dropped               # toolContext block: earlier tool calls that did not fit the budget per turn (distribution summary)
 ```
 
 `still_over_budget` means eviction ran and the context *remains* too large — the

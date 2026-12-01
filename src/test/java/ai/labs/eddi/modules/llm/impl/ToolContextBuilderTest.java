@@ -71,6 +71,9 @@ class ToolContextBuilderTest {
     }
 
     private static Map<String, Object> entry(Object... kv) {
+        if (kv.length % 2 != 0) {
+            throw new IllegalArgumentException("entry() needs key/value pairs, got " + kv.length + " arguments");
+        }
         Map<String, Object> m = new LinkedHashMap<>();
         for (int i = 0; i < kv.length; i += 2) {
             m.put((String) kv[i], kv[i + 1]);
@@ -114,7 +117,7 @@ class ToolContextBuilderTest {
         @Test
         @DisplayName("without a block the summary prefix and the history budget come back unchanged")
         void appendToIsIdentity() {
-            String prefix = new String("## CONVERSATION SUMMARY");
+            String prefix = "## CONVERSATION SUMMARY";
             assertSame(prefix, ToolContextBuilder.Block.NONE.appendTo(prefix));
             assertNull(ToolContextBuilder.Block.NONE.appendTo(null));
             Integer budget = 4000;

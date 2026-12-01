@@ -121,9 +121,9 @@ final class ToolResultDigester {
             code = Integer.toString(httpCode.asInt());
         }
         JsonNode root = unwrapBody(parsed);
-        String message = firstText(root, "message", 0);
+        String message = firstText(root, "message", 0, cfg);
         if (message == null) {
-            message = firstText(root, "error", 0);
+            message = firstText(root, "error", 0, cfg);
         }
         if (code == null && message == null) {
             return null;
@@ -139,24 +139,32 @@ final class ToolResultDigester {
         return sb.toString();
     }
 
-    private static String firstText(JsonNode node, String field, int depth) {
+    private static String firstText(JsonNode node, String field, int depth, ResultDigest cfg) {
         if (node == null || depth > 6) {
             return null;
         }
         if (node.isObject()) {
-            JsonNode value = node.get(field);
-            if (value != null && value.isTextual() && !value.asText().isBlank()) {
-                return value.asText();
+            // A field the designer dropped is neither read nor searched below, so the
+            // reason cannot carry what dropFields keeps out of the digest.
+            if (!matchesAny(field, cfg.resolvedDropFields())) {
+                JsonNode value = node.get(field);
+                if (value != null && value.isTextual() && !value.asText().isBlank()) {
+                    return value.asText();
+                }
             }
-            for (Iterator<JsonNode> it = node.elements(); it.hasNext();) {
-                String found = firstText(it.next(), field, depth + 1);
+            for (Iterator<Map.Entry<String, JsonNode>> it = node.fields(); it.hasNext();) {
+                Map.Entry<String, JsonNode> child = it.next();
+                if (matchesAny(child.getKey(), cfg.resolvedDropFields())) {
+                    continue;
+                }
+                String found = firstText(child.getValue(), field, depth + 1, cfg);
                 if (found != null) {
                     return found;
                 }
             }
         } else if (node.isArray()) {
             for (JsonNode element : node) {
-                String found = firstText(element, field, depth + 1);
+                String found = firstText(element, field, depth + 1, cfg);
                 if (found != null) {
                     return found;
                 }

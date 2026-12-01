@@ -2255,7 +2255,7 @@ turn 5 · 2026-11-24T20:05Z · get_api_parents_parentId_items {"search":"Onboard
 [end of retrieved context]
 ```
 
-**Shape: off by absence.** Without `toolContext` nothing changes, byte for byte. A present object is
+**Shape: off by absence.** Without `toolContext` the block is absent and nothing it adds changes the prompt, byte for byte (the one other prompt change in this release is the recall-advert fix below: a task with a rolling summary that is not offered `conversationRecall` no longer carries the advert line, with or without `toolContext`). A present object is
 on unless `"enabled": false`, and every field in it is a default: `"toolContext": {}` turns it on with
 the values above. A value below a field's minimum (`maxTurns` 0, `maxTokens` under 100, a malformed
 pattern) is refused when the configuration is saved; a value above its maximum is capped at run time.
@@ -2316,6 +2316,16 @@ replaced — so a result cannot forge an entry.
 A value resolved from the [secrets vault](secrets-vault.md) that a tool echoes back in an innocuous
 field is not recognised, so it can reach the block — as it already reaches the stored trace. Keep
 such tools in `exclude` or `argumentsOnly`.
+
+**Other known limits.** The block replays text from earlier results, so a result that contains
+instruction-like text can influence later turns; the provenance envelope marks it as data, but a model
+may still follow it, so keep tools that return untrusted text in `argumentsOnly`. Which calls `pin`,
+`exclude` and `argumentsOnly` match in earlier turns depends on addresses reconstructed from the stored
+trace (older traces carry no `source`/`endpoint`), and a HITL resume annotates a call with the tool
+catalog of the time of the resume, not of the original call. And a turn that fails *inside the model
+phase* after a tool call succeeded stores no trace at all, so a write made in that turn is not shown to
+the next one; the pinned-write exception covers only turns whose trace was stored and later marked
+uncommitted.
 
 **Counting.** Each turn with `toolContext` records `llm:toolContext:<taskId>` on its step — the number
 of calls shown, the block's tokens and the calls dropped, never content — and the metrics

@@ -8,6 +8,7 @@ import ai.labs.eddi.modules.llm.model.ToolContextConfig.ResultDigest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -166,6 +167,19 @@ class ToolResultDigesterTest {
         assertEquals("\"boom\"", ToolResultDigester.failureReason("{\"error\":\"boom\"}", defaults()));
         assertNull(ToolResultDigester.failureReason("plain text", defaults()));
         assertNull(ToolResultDigester.failureReason("{\"ok\":false}", defaults()));
+    }
+
+    @Test
+    @DisplayName("a failure's reason honours dropFields: a dropped message is not read, the status stays")
+    void failureReasonHonoursDropFields() {
+        String raw = "{\"httpCode\":400,\"body\":{\"message\":\"internal diagnostic\"}}";
+        assertEquals("400 \"internal diagnostic\"", ToolResultDigester.failureReason(raw, defaults()));
+        var cfg = new ResultDigest();
+        cfg.setDropFields(List.of("message"));
+        assertEquals("400", ToolResultDigester.failureReason(raw, cfg));
+        var subtree = new ResultDigest();
+        subtree.setDropFields(List.of("body"));
+        assertEquals("400", ToolResultDigester.failureReason(raw, subtree));
     }
 
     @Test

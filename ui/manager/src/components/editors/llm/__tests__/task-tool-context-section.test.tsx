@@ -106,6 +106,17 @@ describe("TaskToolContextSection", () => {
     expect(screen.getByTestId("tool-context-enable")).not.toBeChecked();
   });
 
+  it.each([false, true])("every number field has an accessible name (readOnly: %s)", (readOnly) => {
+    renderWithProviders(<TaskToolContextSection task={taskWithToolContext} onChange={onChange} readOnly={readOnly} />);
+    expect(screen.getByLabelText("Earlier turns shown")).toBe(screen.getByTestId("tool-context-max-turns"));
+    expect(screen.getByLabelText("Token budget")).toBe(screen.getByTestId("tool-context-max-tokens"));
+    expect(screen.getByLabelText("Most pinned calls")).toBe(screen.getByTestId("tool-context-max-pinned"));
+    expect(screen.getByLabelText("Characters per result")).toBe(screen.getByTestId("tool-context-max-chars"));
+    expect(screen.getByLabelText("Items per array")).toBeInTheDocument();
+    expect(screen.getByLabelText("Characters per value")).toBe(screen.getByTestId("tool-context-max-string-chars"));
+    expect(screen.getByLabelText("Nesting depth")).toBeInTheDocument();
+  });
+
   it("is read-only when asked", () => {
     renderWithProviders(<TaskToolContextSection task={taskWithToolContext} onChange={onChange} readOnly />);
     expect(screen.getByTestId("tool-context-enable")).toBeDisabled();
