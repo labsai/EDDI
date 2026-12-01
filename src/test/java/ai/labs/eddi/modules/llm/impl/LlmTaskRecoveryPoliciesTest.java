@@ -227,7 +227,7 @@ class LlmTaskRecoveryPoliciesTest {
     @DisplayName("wrap + onUnwrappable=retry + onEmpty=warn: broken JSON, then an empty re-ask, still ends in the fallback")
     void unwrappableRetryThenEmptyFallsBack() throws Exception {
         var model = FaultInjectingChatModel.script(Step.text("{\"answer\": [1, 2"), Step.text("")).repeatLast();
-        when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
 
         run(task(v -> {
             v.setOnInvalidJson("wrap");
