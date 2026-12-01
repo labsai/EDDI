@@ -38,8 +38,11 @@ These are properties of EDDI's code on `main`, not of any provider:
 - **No per-person grants.** A mailbox poll runs as no verified user, so a `PER_USER` connection is refused for a mailbox
   at save time (`ConnectionResolver`). An `OAUTH2_AUTHORIZATION_CODE` connection reaches a mailbox only bound `MAILBOX`:
   an administrator links each dedicated mailbox once, and the grant is spent only by the email channel's login
-  ([Email Integration](email-integration.md#google-workspace-a-dedicated-mailbox-linked-once-by-an-administrator)). A
-  person's own mailbox (personal Gmail, Outlook.com) has no OAuth path.
+  ([Email Integration](email-integration.md#google-workspace-a-dedicated-mailbox-linked-once-by-an-administrator)). What
+  EDDI enforces when linking is narrower than "dedicated": it refuses the linking administrator's own address (the
+  token's `email` claim) and checks that the account that consented is the address being linked. It cannot tell a
+  dedicated mailbox from another person's account, a personal Gmail included, that the administrator can sign in to, so
+  linking only dedicated mailboxes is an operator policy, not a check.
 - **Ports.** IMAP `993` (TLS) or `143` (STARTTLS, required); SMTP `587` (STARTTLS, required) or `465` (TLS). A plaintext
   login is never attempted.
 - **Marking processed mail.** `processedAction: flag` sets the keyword `$EddiProcessed`. A folder whose
