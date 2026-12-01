@@ -534,8 +534,9 @@ public class WebScraperTool {
         if (hasWalksInsideHas(cssSelector)) {
             return "Error: inside :has() only tag, class, id and attribute selectors are supported - no nested :has(), "
                     + "no :contains() and no positional pseudo (:eq, :nth-*, :first-of-type ...). Use one :has() with a plain "
-                    + "argument, or select by the text directly (e.g. 'tr:contains(Total)' instead of "
-                    + "'tr:has(td:contains(Total))').";
+                    + "argument in the last part of the selector (nothing after it but ':' pseudos), or select by the text "
+                    + "directly (e.g. 'tr:contains(Total)' instead of 'tr:has(td:contains(Total))', 'tr:has(td.price) td' "
+                    + "becomes 'td.price').";
         }
         return null;
     }
@@ -564,11 +565,54 @@ public class WebScraperTool {
                 return true;
             }
             String argument = syntax.substring(open + 1, end - 1);
-            if (SUBTREE_WALK_IN_HAS.matcher(argument).find() || POSITIONAL_PSEUDO.matcher(argument).find()) {
+            if (SUBTREE_WALK_IN_HAS.matcher(argument).find() || POSITIONAL_PSEUDO.matcher(argument).find()
+                    || combinatorFollows(syntax, end)) {
                 return true;
             }
             from = end;
         }
+    }
+
+    /**
+     * Whether a combinator follows position {@code from} within the same selector:
+     * before the next {@code ,} at this level or the {@code )} that closes the
+     * enclosing pseudo. A {@code :has()} left of a combinator is evaluated again
+     * for every candidate it is the ancestor or parent of, with nothing kept in
+     * between: {@code *:has(zzz) > p} on 20,000 paragraphs ran 13 seconds, growing
+     * with the square of the page's width.
+     */
+    private static boolean combinatorFollows(String syntax, int from) {
+        int depth = 0;
+        char previous = from > 0 ? syntax.charAt(from - 1) : 0;
+        for (int i = from; i < syntax.length(); i++) {
+            char c = syntax.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                if (depth == 0) {
+                    return false;
+                }
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                return false;
+            } else if (depth == 0 && (c == '>' || c == '~' || c == '+')) {
+                return true;
+            } else if (depth == 0 && Character.isWhitespace(c)) {
+                // A descendant combinator: whitespace between two parts of a compound
+                // chain, not around a ',' or ')' or another combinator.
+                int next = i;
+                while (next < syntax.length() && Character.isWhitespace(syntax.charAt(next))) {
+                    next++;
+                }
+                if (next < syntax.length() && previous != 0 && ",)>~+(".indexOf(syntax.charAt(next)) < 0 && ",(>~+".indexOf(previous) < 0) {
+                    return true;
+                }
+                i = next - 1;
+                continue;
+            }
+            previous = c;
+        }
+        return false;
     }
 
     /**

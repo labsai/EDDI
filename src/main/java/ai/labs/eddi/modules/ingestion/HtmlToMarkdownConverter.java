@@ -495,9 +495,6 @@ public class HtmlToMarkdownConverter {
 
             String marker = ordered ? number + "." : "-";
             int itemStart = output.length();
-            // The prefix is output like text, and charged like it: it is what an empty
-            // item amounts to.
-            walk.chargeMarkup(indent.length() + marker.length() + 1);
             output.append(indent).append(marker).append(" ");
             int contentStart = output.length();
             List<Element> nestedLists = new ArrayList<>();
@@ -520,6 +517,11 @@ public class HtmlToMarkdownConverter {
                 // An item that renders nothing is dropped, marker and all: it adds no
                 // text to embed, only output a page of empty items could multiply.
                 output.setLength(itemStart);
+            } else {
+                // The prefix of an item that stays is output like text, and charged
+                // like it. Not before the item is known to stay: empty items would then
+                // spend a small cap before the content that follows them.
+                walk.chargeMarkup(indent.length() + marker.length() + 1);
             }
 
             for (Element nested : nestedLists) {
@@ -574,8 +576,26 @@ public class HtmlToMarkdownConverter {
      */
     private void appendDefinitionList(StringBuilder output, Element element, Walk walk, int depth) {
         output.append("\n");
-        for (Element child : element.children()) {
+        appendDefinitionItems(output, element, walk, depth, true);
+        output.append("\n");
+    }
+
+    /**
+     * The {@code dt} and {@code dd} children of {@code container}. HTML lets a
+     * {@code dl} group each term with its definitions in a {@code div}, which many
+     * documentation themes do; such a group is read for its own
+     * {@code dt}/{@code dd} children, one level deep as HTML allows. It used to be
+     * skipped, and with it every term and definition of the list.
+     */
+    private void appendDefinitionItems(StringBuilder output, Element container, Walk walk, int depth, boolean groupsAllowed) {
+        for (Element child : container.children()) {
             String tag = child.tagName().toLowerCase();
+            if (groupsAllowed && tag.equals("div")) {
+                if (walk.visit()) {
+                    appendDefinitionItems(output, child, walk, depth + 1, false);
+                }
+                continue;
+            }
             StringBuilder inner = new StringBuilder();
             appendInline(inner, child, walk, depth + 1);
             String text = inner.toString().trim();
@@ -588,7 +608,6 @@ public class HtmlToMarkdownConverter {
                 output.append(": ").append(text).append("\n");
             }
         }
-        output.append("\n");
     }
 
     /** {@code <details>}: the summary is the label, the rest the content. */

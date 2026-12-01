@@ -386,7 +386,7 @@ public final class HiddenContentFilter {
             return result;
         }
         // Comments first: one may hold a ';' or a ':' and would split a declaration.
-        for (String declaration : withoutComments(style).split(";")) {
+        for (String declaration : splitDeclarations(withoutComments(style))) {
             int colon = declaration.indexOf(':');
             if (colon <= 0) {
                 continue;
@@ -438,6 +438,43 @@ public final class HiddenContentFilter {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * {@code css} split at each {@code ;} that ends a declaration: not one inside a
+     * string, escaped, or inside parentheses. Split on every {@code ;},
+     * {@code display:none;content:';display:block'} read as display:block, which no
+     * browser does.
+     */
+    static List<String> splitDeclarations(String css) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        int i = 0;
+        while (i < css.length()) {
+            char c = css.charAt(i);
+            if (c == '"' || c == '\'') {
+                i = skipString(css, i);
+                continue;
+            }
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            } else if (c == ';' && depth == 0) {
+                parts.add(css.substring(start, i));
+                start = i + 1;
+            }
+            i++;
+        }
+        if (start < css.length()) {
+            parts.add(css.substring(start));
+        }
+        return parts;
     }
 
     /**

@@ -15,10 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>
  * Every item was written behind four spaces per nesting level, up to about 198
- * levels, and the indent was charged to no budget: an empty {@code
- * <li>} of four input bytes cost about 800 output characters, so a few
- * megabytes of nested lists built several hundred megabytes (the mail parser
- * converts with no character cap) before anything was truncated.
+ * levels, and the indent was charged to no budget: an empty list item of four
+ * input bytes cost about 800 output characters, so a few megabytes of nested
+ * lists built several hundred megabytes (the mail parser converts with no
+ * character cap) before anything was truncated.
  */
 class HtmlToMarkdownConverterListIndentTest {
 
@@ -57,5 +57,24 @@ class HtmlToMarkdownConverterListIndentTest {
 
         assertTrue(out.contains("1. one\n    - a\n        - deep"), out);
         assertTrue(out.contains("3. three"), "an empty item keeps its number, as a browser shows it: " + out);
+    }
+
+    @Test
+    @DisplayName("dropped empty items spend no budget: the content after them is still reached under a small cap")
+    void emptyItemsDoNotSpendTheBudget() {
+        String html = "<html><body><ul>" + "<li></li>".repeat(5_000) + "</ul><p>The answer is here.</p></body></html>";
+
+        String out = converter.convert(html, null, 1_000);
+
+        assertTrue(out.contains("The answer is here."), out);
+    }
+
+    @Test
+    @DisplayName("a definition list whose terms are grouped in div keeps its terms and definitions")
+    void groupedDefinitionListIsKept() {
+        String out = converter.convert("<main><dl><div><dt>SLA</dt><dd>99.9% uptime</dd></div><dt>RPO</dt><dd>1 hour</dd></dl></main>", null, 0);
+
+        assertTrue(out.contains("**SLA**") && out.contains("uptime"), out);
+        assertTrue(out.contains("**RPO**") && out.contains(": 1 hour"), out);
     }
 }

@@ -61,6 +61,13 @@ class WebScraperToolHasSelectorTest {
             "div:has(p:eq(1))",
             "div:has(li:nth-child(2))",
             "div:has(:first-of-type)",
+            // Left of a combinator a :has() is evaluated again for every candidate below
+            // it.
+            "*:has(zzz) > p",
+            "*:has(zzz) p",
+            "*:has(zzz)   p",
+            "ul, *:has(zzz) li",
+            "*:is(div:has(x) > p)",
             "div:has(p"})
     @DisplayName("a :has() whose argument walks a subtree or siblings itself is refused without fetching the page")
     void walksInsideHasAreRefused(String selector) throws Exception {
@@ -85,7 +92,11 @@ class WebScraperToolHasSelectorTest {
             "p:contains(:has(x:has(y)))",
             "div:has(a[title=':has(b:has(c))'])",
             "div:has(a[data-x=\":eq(1)\"])",
-            "tr:contains(Total)"})
+            "tr:contains(Total)",
+            "div > ul li:has(a)",
+            "div:has(a) , p",
+            "div:has(a):not(.x)",
+            "div:has(a) "})
     @DisplayName("a :has() with a plain argument is not refused")
     void plainHasIsAllowed(String selector) {
         assertNull(WebScraperTool.rejectSelector(selector));

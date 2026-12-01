@@ -313,6 +313,15 @@ final class HiddenStylesheetRules {
         int i = keywordEnd[0];
         while (i < length) {
             char c = css.charAt(i);
+            if (c == '"' || c == '\'') {
+                // @import "{"; - the brace is the string's, not a block's.
+                i = HiddenContentFilter.skipString(css, i);
+                continue;
+            }
+            if (c == '(') {
+                i = skipParentheses(css, i);
+                continue;
+            }
             if (c == ';') {
                 return i + 1;
             }
@@ -403,6 +412,12 @@ final class HiddenStylesheetRules {
                 i += 2;
                 continue;
             }
+            if (c == '(') {
+                // A parenthesised part - url({), a function's arguments - is one token
+                // to CSS, braces and all.
+                i = skipParentheses(css, i);
+                continue;
+            }
             if (c == '/' && i + 1 < length && css.charAt(i + 1) == '*') {
                 int end = css.indexOf("*/", i + 2);
                 i = end < 0 ? length : end + 2;
@@ -416,6 +431,34 @@ final class HiddenStylesheetRules {
             i++;
         }
         return length;
+    }
+
+    /**
+     * The index after the parenthesised part that opens at {@code open}, nested
+     * parentheses, strings and escapes honoured; the end of {@code css} when it is
+     * never closed, as in CSS.
+     */
+    private static int skipParentheses(String css, int open) {
+        int depth = 0;
+        int i = open;
+        while (i < css.length()) {
+            char c = css.charAt(i);
+            if (c == '"' || c == '\'') {
+                i = HiddenContentFilter.skipString(css, i);
+                continue;
+            }
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return i + 1;
+            }
+            i++;
+        }
+        return css.length();
     }
 
     /**

@@ -669,7 +669,10 @@ Changing `host`, `port` or `database` (pgvector), `connectionString` or `databas
 Atlas), `serverUrl` (Elasticsearch), `host` or `port` (Qdrant), or `baseUrl`, `tenantName` or
 `databaseName` (Chroma) sends retrieval to a store that may hold nothing, so the next run of each
 source ingests every document again instead of reporting it unchanged. A document that is already in
-the new store (after a dump and restore) is replaced, not duplicated. A changed user or password,
+the new store (after a dump and restore) is replaced, not duplicated, where the store can delete by
+metadata; one that cannot is reported by the run. The parameters are compared as written, so
+`localhost` for `127.0.0.1`, or an added query option, also counts as a move and re-embeds every
+document. A changed user or password,
 inside a connection string as well, is not a move and keeps the state. Documents pushed through
 `/ingest` belong to no source and are not ingested again: push them to the new store yourself.
 

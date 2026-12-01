@@ -1606,7 +1606,8 @@ over both.
   (four nested levels on 200 nested elements ran 49 seconds). So inside `:has()` only tag, class, id
   and attribute selectors are accepted: a nested `:has()` (also inside `:not()` or `:is()`),
   `:contains()`, `:containsWholeText()` and the positional pseudos are refused before the page is
-  fetched. Write `tr:contains(Total)` instead of `tr:has(td:contains(Total))`. One plain `:has()`
+  fetched. Write `tr:contains(Total)` instead of `tr:has(td:contains(Total))`. `:has()` is accepted only in the last part of a selector (`tr:has(td.price)`, not
+  `tr:has(td.price) td`): left of a combinator it is evaluated again for every element below it. One plain `:has()`
   costs one walk per element and is refused only on a page that is both very large and very deeply
   nested (more than 50 million element/descendant pairs per `:has()` in the selector).
 - **Parsing is contained.** Parsing the page and evaluating the selector run on a small pool of

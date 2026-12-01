@@ -69,7 +69,12 @@ class HiddenContentFilterCssSyntaxTest {
             "<style>.x{content:\"\\\"{\"} .a{display:none}</style><div class=\"a\">INJECTED</div>",
             "<style>.a{content:\"/*\"; display:none}</style><div class=\"a\">INJECTED</div>",
             "<style>[title=\"{\"] , .a{display:none}</style><div class=\"a\">INJECTED</div>",
-            "<div style=\"content:'/*'; display:none\">INJECTED</div>"})
+            "<div style=\"content:'/*'; display:none\">INJECTED</div>",
+            // A ';' inside a string or parentheses does not end the declaration.
+            "<div style=\"display:none;content:';display:block;'\">INJECTED</div>",
+            "<div style=\"display:none;x:(;display:block;)\">INJECTED</div>",
+            "<style>@import \"{\";.a{display:none}</style><div class=\"a\">INJECTED</div>",
+            "<style>.x{background:url({)} .a{display:none}</style><div class=\"a\">INJECTED</div>"})
     @DisplayName("mail: text a browser hides is removed, however the declaration is spelled")
     void mailHidesWhatABrowserHides(String body) {
         String result = mail(body);
