@@ -433,16 +433,32 @@ class LlmTaskStreamTextFieldTest {
         }
 
         @Test
-        @DisplayName("a client that cannot retract keeps the streamed text and gets no fallback appended to it")
-        void fallbackNotAppendedOnNonRetractingClient() throws Exception {
+        @DisplayName("a client that cannot retract gets a field task buffered: a fallback replaces nothing it was shown")
+        void fieldBufferedOnNonRetractingClient() throws Exception {
             when(sink.canRetractStreamedText()).thenReturn(false);
-            var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
 
             run(fallbackTask());
 
-            assertEquals(List.of("Hel", "lo"), tokens());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            assertEquals(List.of("Sorry, try again."), tokens());
             verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a client that cannot retract gets the field of a plain field task once, after the parse")
+        void plainFieldTaskBufferedOnNonRetractingClient() throws Exception {
+            when(sink.canRetractStreamedText()).thenReturn(false);
+            when(chatModelRegistry.getOrCreate(anyString(), any()))
+                    .thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\", \"quickReplies\": []}")));
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+
+            run(task);
+
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            assertEquals(List.of("Hello"), tokens());
         }
 
         @Test

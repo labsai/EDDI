@@ -93,6 +93,11 @@ and wanted the answer to appear as it is written.
   object without the field (and re-shows key-less braces of commentary); a lone
   surrogate is dropped; the retraction metric's `cause` maps an unregistered
   guardrail type to `other`.
+- CodeRabbit review: a field preview streams only to a client that can retract
+  (an opted-in `/stream` client). Any other client (`/v1`, A2A, a `/stream`
+  client without `retractable=true`) gets the field once, when the reply is
+  final: a fallback can replace a preview even without a re-ask policy, and such
+  a client would keep the abandoned preview as its answer.
 
 ### Known limitations / next
 

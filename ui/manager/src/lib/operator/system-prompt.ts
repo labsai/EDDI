@@ -2069,9 +2069,9 @@ your tool schemas do not cover it, not as a routine first step:
   prompt; a later field streams once reached. A field that never streamed
   (missing, renamed by fieldAliases, wrapped) is sent once after the parse.
   A re-ask (responseValidation retry) still streams to the platform's own chats: the
-  shown text is withdrawn with stream_retracted (reason retry) first; a /stream
-  client without ?retractable=true, the OpenAI /v1 API and A2A get such a task
-  buffered. The counter
+  shown text is withdrawn with stream_retracted (reason retry) first. A /stream
+  client without ?retractable=true, the OpenAI /v1 API and A2A get every
+  streamTextField task buffered (the field once, when final). The counter
   eddi.llm.stream.text_field has the tag outcome (streamed, single_chunk,
   not_found). Docs "langchain".
 - Structured answers through a reply tool: an LLM task's answerMode "tool"

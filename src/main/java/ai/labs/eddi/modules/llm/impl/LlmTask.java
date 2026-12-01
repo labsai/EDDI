@@ -3978,7 +3978,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         boolean canRetract = sink.canRetractStreamedText();
         boolean live;
         if (field != null) {
-            live = !guardrailBuffering && (!(mayReask || guardrailRetracts) || canRetract);
+            // A field preview is provisional even without a re-ask or a retracting
+            // guardrail: a fallback (responseValidation, onError) can still replace
+            // it after it streamed. Only a client that can take text back gets it
+            // live; any other gets the field once, when the reply is final.
+            live = !guardrailBuffering && canRetract;
         } else {
             live = !mayReask && !RescueOptions.of(task).rewritesReply() && !guardrailBuffering && !addToOutputExplicitlyFalse && canRetract;
         }
