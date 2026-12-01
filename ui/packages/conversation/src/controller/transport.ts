@@ -127,7 +127,8 @@ export function createConversationTransport(
     mode: "conversation",
     ...common(calls),
     start: () => calls().startConversation(target.environment, target.agentId, target.userId),
-    stream: (id, text, { context, signal }) => calls().sendMessageStreaming(id ?? "", text, { context, signal }),
+    // The controller handles stream_retracted (CLEAR_LAST_AGENT_TEXT), so it opts in.
+    stream: (id, text, { context, signal }) => calls().sendMessageStreaming(id ?? "", text, { context, signal, retractable: true }),
     say: (id, text, { context, signal }) =>
       calls().sendMessage(id ?? "", text, { userId: target.userId, context, signal }),
   };

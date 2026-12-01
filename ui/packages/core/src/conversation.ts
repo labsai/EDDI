@@ -72,6 +72,14 @@ export interface SendOptions {
 export interface StreamOptions {
   context?: ContextMap;
   signal?: AbortSignal;
+  /**
+   * The caller handles `stream_retracted` (it removes the event's `chars` from the
+   * reply it shows): sent as `?retractable=true`. Off by default — a caller that
+   * only appends tokens must not opt in, or a withdrawn draft would stay on screen
+   * with its replacement appended; without it the server buffers any answer that
+   * could still be replaced.
+   */
+  retractable?: boolean;
 }
 
 export interface RerunOptions {
@@ -193,11 +201,8 @@ export function createConversationApi(http: HttpClient) {
     const body: Record<string, unknown> = { input: message };
     if (hasContext(options.context)) body.context = options.context;
 
-    // `retractable=true`: this client handles `stream_retracted` (the controller
-    // trims the reply by its `chars`). Without it the server buffers any answer
-    // that could still be replaced after streaming.
     const res = await http.request(
-      `/agents/${encodeSegment(conversationId)}/stream?retractable=true`,
+      `/agents/${encodeSegment(conversationId)}/stream${options.retractable ? "?retractable=true" : ""}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

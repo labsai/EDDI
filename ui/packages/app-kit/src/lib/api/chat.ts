@@ -230,10 +230,13 @@ export async function* sendMessageStreaming(
   conversationId: string,
   inputData: InputData,
   signal?: AbortSignal,
+  options: { retractable?: boolean } = {},
 ): AsyncGenerator<SSEEvent> {
   yield* conversation.sendMessageStreaming(checkedId(conversationId), inputData.input, {
     context: inputData.context as ContextMap | undefined,
     signal,
+    // Only a caller that handles stream_retracted opts in (see StreamOptions).
+    retractable: options.retractable === true,
   });
 }
 

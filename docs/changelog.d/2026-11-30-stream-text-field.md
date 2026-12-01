@@ -38,8 +38,11 @@ and wanted the answer to appear as it is written.
   cannot recall text the user already read).
 - **Opt-in per client** (after review). The native SSE endpoints
   (`/stream`, `/resume/stream`) send `stream_retracted` only to a client that
-  passes the query parameter `retractable=true`; the EDDI clients (`@eddi/core`)
-  do. Any other client keeps the old behaviour: an answer that may still be
+  passes the query parameter `retractable=true`. In the UIs this is the
+  `retractable` option of `@eddi/core`'s `sendMessageStreaming`, off by default:
+  only the transports that feed the `AgentConversation` controller (Manager
+  chat, Workforce, Chat UI) set it; the Platform Operator chat, which only
+  appends tokens, does not. Any other client keeps the old behaviour: an answer that may still be
   replaced is buffered, so a client that ignores unknown events never shows a
   withdrawn attempt with its replacement appended.
 - **Sink capability.** `ConversationEventSink` / `StreamingResponseHandler` gained

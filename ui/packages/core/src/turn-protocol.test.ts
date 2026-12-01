@@ -233,9 +233,24 @@ describe("HttpClient — injected auth, transport and errors", () => {
 
     const error = await drain(createConversationApi(http).sendMessageStreaming("c1", "hi")).catch((e: unknown) => e);
 
-    expect(urls).toEqual(["https://eddi.example/agents/c1/stream?retractable=true"]);
+    expect(urls).toEqual(["https://eddi.example/agents/c1/stream"]);
     expect(error).toBeInstanceOf(AppError);
     expect((error as AppError).message).toBe("Streaming failed: Agent is not deployed");
+  });
+
+  it("opts in to stream_retracted only when the caller says it handles it", async () => {
+    const urls: string[] = [];
+    const http = new HttpClient({
+      baseUrl: "https://eddi.example/",
+      fetch: async (url) => {
+        urls.push(url);
+        return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      },
+    });
+    const api = createConversationApi(http);
+    await drain(api.sendMessageStreaming("c1", "hi"));
+    await drain(api.sendMessageStreaming("c1", "hi", { retractable: true }));
+    expect(urls).toEqual(["https://eddi.example/agents/c1/stream", "https://eddi.example/agents/c1/stream?retractable=true"]);
   });
 });
 

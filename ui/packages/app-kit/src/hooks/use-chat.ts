@@ -738,6 +738,8 @@ const chatTransport: AgentTransport = {
       conversationId ?? "",
       context ? { input: text, context } : { input: text },
       signal,
+      // This transport feeds the AgentConversation controller, which handles stream_retracted.
+      { retractable: true },
     ),
   say: (conversationId, text, { context }) =>
     (context
