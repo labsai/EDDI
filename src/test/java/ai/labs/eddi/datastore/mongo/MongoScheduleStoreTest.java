@@ -333,6 +333,17 @@ class MongoScheduleStoreTest extends MongoTestBase {
             assertTrue(store.recordOccurrenceConversation(id, id + "@2000", "conv-2", null, thirdFireId));
             store.markCompleted(id, thirdFireId, Instant.now().plusSeconds(3600));
             assertNull(store.readSchedule(id).getOccurrenceRunId());
+
+            // a failed run whose schedule is then re-enabled: a fresh start, no inherited
+            // record
+            store.markCompleted(id, null, Instant.now().minusSeconds(1));
+            Instant fourthTime = Instant.now().plusMillis(15);
+            assertTrue(store.tryClaim(id, "node-1", fourthTime, Duration.ofMinutes(5)));
+            String fourthFireId = IScheduleStore.fireIdOf(id, fourthTime);
+            assertTrue(store.recordOccurrenceConversation(id, id + "@3000#manual", "conv-3", null, fourthFireId));
+            store.markFailed(id, fourthFireId, Instant.now().plusSeconds(60));
+            store.setScheduleEnabled(id, true, Instant.now().plusSeconds(3600));
+            assertNull(store.readSchedule(id).getOccurrenceRunId(), "enable is a fresh start");
         }
 
         @Test

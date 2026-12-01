@@ -797,6 +797,28 @@ class ScheduleFireExecutorTest {
     }
 
     /**
+     * A stored turn that paused on an approval: the retry sends nothing and, as for
+     * the paused turn itself, announces no completed run.
+     */
+    @Test
+    void fire_retryWhoseStoredTurnIsAwaitingApproval_announcesNothing() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var publisher = mock(UserEventPublisher.class);
+        setField(executor, "userEventPublisher", publisher);
+        when(publisher.conversationOwner(any())).thenReturn(new UserEventPublisher.ConversationOwner("owner-1", "agent-1"));
+        var schedule = makeCronSchedule("sched-paused-ran", "persistent");
+        schedule.setPersistentConversationId("conv-paused-ran");
+        storedConversation("conv-paused-ran", ConversationState.AWAITING_HUMAN, 2);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(true);
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(publisher, never()).publish(any(), any());
+    }
+
+    /**
      * A retry continues the conversation an earlier attempt recorded without ever
      * starting one, so the reserved-user check that guards a new conversation is
      * not on its path: it is refused before the record is even looked at.

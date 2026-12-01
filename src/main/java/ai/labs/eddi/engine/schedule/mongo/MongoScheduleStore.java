@@ -348,6 +348,9 @@ public class MongoScheduleStore implements IScheduleStore {
                 updates.add(set(FIRE_STATUS, FireStatus.PENDING.name()));
                 updates.add(set(FAIL_COUNT, 0));
                 updates.add(set(NEXT_RETRY_AT, null));
+                // A fresh start: no earlier run's record may reach its retries.
+                updates.add(set(OCCURRENCE_RUN_ID, null));
+                updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
                 if (nextFire != null) {
                     updates.add(set(NEXT_FIRE, epochMillis(nextFire)));
                 }

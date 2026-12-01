@@ -140,8 +140,8 @@ public interface IScheduleStore {
      * its run here whatever its strategy, so that a polled retry of it keeps that
      * run ({@code ScheduleFireExecutor.runIdOf}). An occurrence that ends —
      * {@link #markCompleted}, {@link #markSkipped}, a requeued or dismissed dead
-     * letter — clears the record, so it never reaches the next occurrence; a failed
-     * attempt keeps it for its retry.
+     * letter, a re-enable — clears the record, so it never reaches the next
+     * occurrence; a failed attempt keeps it for its retry.
      *
      * @param runId
      *            the occurrence ({@code ScheduleFireExecutor.runIdOf})

@@ -362,7 +362,11 @@ public class ScheduleFireExecutor {
                 // run the message a second time.
                 LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s): an earlier attempt's turn is already stored in conversation %s",
                         schedule.getName(), schedule.getId(), conversationId);
-                announceFire(schedule, conversationId, ScheduleConfiguration.FireStatus.COMPLETED.name(), UserEvent.JOB_SCHEDULE);
+                if (!resolved.awaitingHuman()) {
+                    // As below: a run paused on an approval is not over, and the pause
+                    // announces itself.
+                    announceFire(schedule, conversationId, ScheduleConfiguration.FireStatus.COMPLETED.name(), UserEvent.JOB_SCHEDULE);
+                }
                 return recordFire(fireLogId, schedule, startedAt, ScheduleConfiguration.FireStatus.COMPLETED.name(), instanceId,
                         conversationId, null, attemptNumber, 0.0, "conversation", false);
             }
@@ -1208,10 +1212,15 @@ public class ScheduleFireExecutor {
      * belongs to this occurrence alone ({@code conversationStrategy=new}), so that
      * giving up on the fire may cancel the conversation as a whole.
      */
-    record ResolvedConversation(String id, boolean created, boolean owned, boolean alreadyRan) {
+    record ResolvedConversation(String id, boolean created, boolean owned, boolean alreadyRan, boolean awaitingHuman) {
 
         ResolvedConversation(String id, boolean created, boolean owned) {
-            this(id, created, owned, false);
+            this(id, created, owned, false, false);
+        }
+
+        /** A conversation in which a turn of this occurrence is already stored. */
+        static ResolvedConversation alreadyRanIn(String id, boolean owned, ConversationMemorySnapshot conversation) {
+            return new ResolvedConversation(id, false, owned, true, conversation.getConversationState() == ConversationState.AWAITING_HUMAN);
         }
     }
 
@@ -1258,7 +1267,9 @@ public class ScheduleFireExecutor {
             if (canContinueOccurrence(schedule, existing, runId)) {
                 LOGGER.infof("[SCHEDULE] Fire of schedule %s continues conversation %s, which an earlier attempt of this occurrence started",
                         sanitize(schedule.getId()), sanitize(recorded));
-                return new ResolvedConversation(recorded, false, true, occurrenceRecordedIn(existing, runId));
+                return occurrenceRecordedIn(existing, runId)
+                        ? ResolvedConversation.alreadyRanIn(recorded, true, existing)
+                        : new ResolvedConversation(recorded, false, true);
             }
         } else {
             recorded = null;
@@ -1450,7 +1461,7 @@ public class ScheduleFireExecutor {
                 // turn that ended the conversation, or that took it to the rollover limit.
                 // Kept, neither replaced nor rolled over, and the turn is not sent again:
                 // a new conversation would run the input a second time.
-                return new ResolvedConversation(conversationId, false, false, true);
+                return ResolvedConversation.alreadyRanIn(conversationId, false, existing);
             } else if (existing != null) {
                 if (existing.getConversationState() == ConversationState.ENDED) {
                     // Every fire into an ended conversation was refused with "conversation
