@@ -148,8 +148,7 @@ final class GeminiToolChoiceGuard {
             if (budget <= 0) {
                 return requested;
             }
-            int estimate = ToolGrammarEstimator.estimate(specs, budget);
-            if (estimate <= budget) {
+            if (!ToolGrammarEstimator.overBudget(specs, budget)) {
                 return requested;
             }
             if (!logged) {
@@ -157,7 +156,7 @@ final class GeminiToolChoiceGuard {
                 AnswerTool.count(OUTCOME_DOWNGRADED);
                 LOGGER.debugf("LLM task '%s': the tool surface (%d tools, grammar estimate %d) is over toolChoiceGrammarBudget %d; "
                         + "Gemini is sent tool choice \"auto\" instead of \"required\"", sanitize(String.valueOf(task.getId())),
-                        specs != null ? specs.size() : 0, estimate, budget);
+                        specs != null ? specs.size() : 0, ToolGrammarEstimator.estimate(specs, budget), budget);
             }
             return ToolChoice.AUTO;
         }

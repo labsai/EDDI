@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -209,5 +210,22 @@ class ToolGrammarEstimatorTest {
 
         int estimate = assertTimeoutPreemptively(Duration.ofSeconds(2), () -> ToolGrammarEstimator.estimate(List.of(spec), 5000));
         assertTrue(estimate > 5000, "over budget: " + estimate);
+    }
+
+    @Test
+    @DisplayName("hitting the depth limit is over budget for every limit, Integer.MAX_VALUE included")
+    void depthLimitIsOverEvenTheLargestBudget() {
+        var definitions = new HashMap<String, JsonSchemaElement>();
+        for (int i = 0; i < 200; i++) {
+            definitions.put("D" + i, i == 199
+                    ? JsonEnumSchema.builder().enumValues("end").build()
+                    : JsonObjectSchema.builder().addProperty("n", JsonReferenceSchema.builder().reference("D" + (i + 1)).build()).build());
+        }
+        var deep = ToolSpecification.builder().name("deep").parameters(JsonObjectSchema.builder()
+                .addProperty("root", JsonReferenceSchema.builder().reference("D0").build()).definitions(definitions).build()).build();
+
+        assertTrue(ToolGrammarEstimator.overBudget(List.of(deep), Integer.MAX_VALUE));
+        assertTrue(ToolGrammarEstimator.overBudget(List.of(deep), 5000));
+        assertFalse(ToolGrammarEstimator.overBudget(List.of(ToolSpecification.builder().name("small").build()), Integer.MAX_VALUE));
     }
 }

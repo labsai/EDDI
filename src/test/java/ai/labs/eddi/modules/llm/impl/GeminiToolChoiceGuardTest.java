@@ -38,6 +38,11 @@ import dev.langchain4j.exception.HttpException;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.request.ToolChoice;
+import dev.langchain4j.model.chat.request.json.JsonEnumSchema;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import dev.langchain4j.model.chat.request.json.JsonReferenceSchema;
+import dev.langchain4j.model.chat.request.json.JsonSchemaElement;
+import dev.langchain4j.model.chat.request.json.JsonEnumSchema;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import io.micrometer.core.instrument.Metrics;
@@ -152,6 +157,21 @@ class GeminiToolChoiceGuardTest {
         assertEquals(ToolChoice.REQUIRED, GeminiToolChoiceGuard.forRun(task(0), "gemini").choose(ToolChoice.REQUIRED, surface(400)));
         assertEquals(ToolChoice.REQUIRED, GeminiToolChoiceGuard.forRun(task(-1), "gemini").choose(ToolChoice.REQUIRED, surface(400)));
         assertEquals(0.0, outcome(GeminiToolChoiceGuard.OUTCOME_DOWNGRADED));
+    }
+
+    @Test
+    @DisplayName("a surface past the depth limit is downgraded even with the largest budget")
+    void depthLimitDowngradesUnderTheLargestBudget() {
+        var definitions = new HashMap<String, JsonSchemaElement>();
+        for (int i = 0; i < 200; i++) {
+            definitions.put("D" + i, i == 199
+                    ? JsonEnumSchema.builder().enumValues("end").build()
+                    : JsonObjectSchema.builder().addProperty("n", JsonReferenceSchema.builder().reference("D" + (i + 1)).build()).build());
+        }
+        var deep = ToolSpecification.builder().name("deep").parameters(JsonObjectSchema.builder()
+                .addProperty("root", JsonReferenceSchema.builder().reference("D0").build()).definitions(definitions).build()).build();
+
+        assertEquals(ToolChoice.AUTO, GeminiToolChoiceGuard.forRun(task(Integer.MAX_VALUE), "gemini").choose(ToolChoice.REQUIRED, List.of(deep)));
     }
 
     // ─── reactive ───

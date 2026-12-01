@@ -67,9 +67,24 @@ final class ToolGrammarEstimator {
     /**
      * The estimate for a whole tool surface, stopping once the running total is
      * over {@code limit}: the result is then some value above it, not the exact
-     * size.
+     * size. Clamped to an int, so it cannot tell a surface that hit the depth limit
+     * from one that is merely as large as {@link Integer#MAX_VALUE}; use
+     * {@link #overBudget} to decide.
      */
     static int estimate(List<ToolSpecification> specs, int limit) {
+        return (int) Math.min(total(specs, limit), Integer.MAX_VALUE);
+    }
+
+    /**
+     * Whether the surface is over {@code limit}. A surface that hit the depth limit
+     * is over every int limit, {@link Integer#MAX_VALUE} included, because its size
+     * is carried as a long above any int.
+     */
+    static boolean overBudget(List<ToolSpecification> specs, int limit) {
+        return total(specs, limit) > limit;
+    }
+
+    private static long total(List<ToolSpecification> specs, int limit) {
         if (specs == null) {
             return 0;
         }
@@ -80,7 +95,7 @@ final class ToolGrammarEstimator {
                 break;
             }
         }
-        return (int) Math.min(total, Integer.MAX_VALUE);
+        return total;
     }
 
     /** The estimate for one tool: its name and its parameters. */
