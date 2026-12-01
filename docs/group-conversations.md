@@ -1315,6 +1315,16 @@ A new callee conversation's start turn and its message turn share one allowance:
 what the start turn spent is subtracted before the message turn is sent. A message
 that is skipped on a continued conversation is not charged. A delegation that times out is charged what the callee had recorded when the caller gave up, and the rest of the allowance it handed down is held for the remainder of that caller turn, so the same money is not handed out twice in the turn. That hold is not persisted: spend the callee makes after the caller's turn has ended is not charged back to the caller's conversation (it is still metered to the tenant, and the callee stays held to the allowance passed down).
 
+A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
+
+**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so three cases can exceed the caller's ceiling by at most the allowance of a delegation whose outcome the caller never saw:
+
+- a later caller turn, while a timed-out callee is still spending (above);
+- the caller's own next model round in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend while the callee may too;
+- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee.
+
+The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing the three gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation.
+
 #### Sub-agents outside a group discussion
 
 `create_sub_agent` also works in a standalone conversation. There, its agents are
@@ -1350,6 +1360,10 @@ expiry) could overlap a retain on another node. With clustering off, a per-node
 lock does the same job. The per-user cap, by contrast, stays
 best-effort across nodes (see `eddi.dynamic-agents.standalone.max-live-per-user`
 in the [configuration reference](configuration-reference.md)).
+
+A teardown skipped at purge time (the lease could not be taken) is not retried: the purge deletes the memory snapshot
+the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
+until an administrator undeploys and deletes it.
 
 **Only a vault reference is inherited, never a plaintext key.** When the vault is
 unconfigured, `vaultApiKey` falls back to storing the key in clear; copying such a

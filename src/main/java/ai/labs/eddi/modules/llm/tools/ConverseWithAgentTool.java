@@ -352,6 +352,10 @@ public class ConverseWithAgentTool {
                 } catch (Exception e) {
                     LOGGER.errorf("[CONVERSE] Failed to start conversation with agent '%s': %s",
                             agentId, e.getMessage());
+                    // No conversation id to read the start turn's spend from: a failure
+                    // after the start turn ran keeps the allowance held for this turn.
+                    DelegationBudget.settleFailedStart(hold, remaining, e);
+                    settled = true;
                     return "❌ Failed to start conversation with agent '%s': %s"
                             .formatted(agentId, e.getMessage());
                 }
@@ -396,7 +400,13 @@ public class ConverseWithAgentTool {
             CompletableFuture<SimpleConversationMemorySnapshot> responseFuture = new CompletableFuture<>();
             final AtomicBoolean skipped = new AtomicBoolean();
             final String convId = conversationId;
-            delegatedConversation = convId;
+            // Settled against this conversation from here on only if it was started here
+            // (its start turn is this delegation's spend) or once the message has been
+            // submitted: a continuation whose say(...) is refused ran nothing for this
+            // call, and the conversation-wide delta would charge other turns' spend.
+            if (startedHere) {
+                delegatedConversation = convId;
+            }
 
             // Finding H7: a busy-skip (onSkipped, e.g. IN_PROGRESS) must NOT be
             // treated as a fresh response — the default onSkipped→onComplete would
@@ -416,6 +426,7 @@ public class ConverseWithAgentTool {
                             responseFuture.complete(snapshot);
                         }
                     });
+            delegatedConversation = convId;
 
             int timeoutSeconds = config.getDelegationTimeoutSeconds();
             SimpleConversationMemorySnapshot snapshot = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS);

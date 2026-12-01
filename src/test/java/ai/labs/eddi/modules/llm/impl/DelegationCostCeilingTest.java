@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -17,6 +18,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import org.junit.jupiter.api.BeforeEach;
@@ -452,6 +454,55 @@ class DelegationCostCeilingTest {
         assertTrue(readUnderLock.get(), "spend read under the monitor");
         assertFalse(readOutsideLock.get(), "and nowhere else");
         assertEquals(0.1, reservations.heldUsd(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a continuation whose say() is refused before it runs charges nothing: other turns' spend is not this call's")
+    void refusedContinuationChargesNothing() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        // Recorded 0.10 at the ownership check; another turn of that conversation
+        // then spent 0.40 before this call's say() was refused.
+        var atCheck = spentSoFar(0.1);
+        atCheck.setUserId("user-1");
+        var later = spentSoFar(0.5);
+        later.setUserId("user-1");
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(atCheck, later);
+        doThrow(new IllegalStateException("refused")).when(conversationService)
+                .say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        tool().converseWithAgent("agent-b", "again", "conv-b");
+
+        assertNull(memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST), "no delegated turn ran for this call");
+        assertEquals(0.5, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "and the hold is released");
+    }
+
+    @Test
+    @DisplayName("a start that fails after it may have run keeps the allowance held: no id to read its spend from")
+    void failedStartAfterRunningKeepsTheHold() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        when(conversationService.startConversation(any(), anyString(), any(), anyMap()))
+                .thenThrow(new IResourceStore.ResourceStoreException("descriptor write failed"));
+
+        String result = tool().converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(result.contains("Failed to start"), result);
+        assertNull(memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST), "unknown is not charged");
+        assertEquals(0.0, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "the allowance stays held");
+    }
+
+    @Test
+    @DisplayName("a start refused before it ran releases the allowance")
+    void startRefusedBeforeRunningReleases() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        when(conversationService.startConversation(any(), anyString(), any(), anyMap()))
+                .thenThrow(new QuotaExceededException("over quota"));
+
+        tool().converseWithAgent("agent-b", "hello", null);
+
+        assertEquals(0.5, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "nothing ran, nothing held");
     }
 
     @Test

@@ -11,8 +11,11 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.engine.api.IRestAgentProfile;
 import ai.labs.eddi.engine.internal.RestAgentProfile;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
+import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.ratings.ConversationRatingPolicy;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.security.Principal;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -214,6 +219,52 @@ class ConversationReviewTest {
             conversation(AGENT_V1);
 
             assertThrows(ForbiddenException.class, () -> sut.requireConversationReader("c1"));
+        }
+
+        /**
+         * A legacy descriptor that records neither owner nor agent: the listing
+         * resolves both from the conversation memory and lists it for a reviewer, so
+         * opening it must resolve them the same way (list-then-read).
+         */
+        @SuppressWarnings("unchecked")
+        private void legacyConversation(String agentId, Integer agentVersion) throws Exception {
+            when(descriptors.readDescriptor(anyString(), eq(0))).thenReturn(new ConversationDescriptor());
+            var memoryStore = mock(IConversationMemoryStore.class);
+            when(memoryStore.loadListingSummaries(any())).thenReturn(Map.of("c1",
+                    new ConversationListingSummary("c1", "alice", Deployment.Environment.production, ConversationState.READY, agentId,
+                            agentVersion, 2)));
+            Instance<IConversationMemoryStore> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(memoryStore);
+            sut.conversationMemoryStoreInstance = instance;
+        }
+
+        @Test
+        @DisplayName("opens a legacy conversation the listing showed, resolving its agent and owner from memory")
+        void legacyDescriptorReadable() throws Exception {
+            legacyConversation(AGENT, 2);
+
+            var read = sut.requireConversationRead("c1");
+            assertTrue(read.review());
+            assertEquals("alice", read.ownerId());
+        }
+
+        @Test
+        @DisplayName("keeps the version-specific check for a legacy conversation")
+        void legacyDescriptorKeepsVersionCheck() throws Exception {
+            legacyConversation(AGENT, 1);
+            assertThrows(ForbiddenException.class, () -> sut.requireConversationRead("c1"));
+
+            legacyConversation(AGENT, null);
+            assertThrows(ForbiddenException.class, () -> sut.requireConversationRead("c1"), "no recorded version, no review");
+        }
+
+        @Test
+        @DisplayName("a legacy conversation stays owner-only for writes")
+        void legacyDescriptorReadOnly() throws Exception {
+            legacyConversation(AGENT, 2);
+
+            assertThrows(ForbiddenException.class, () -> sut.requireConversationOwner("c1"));
         }
 
         @Test

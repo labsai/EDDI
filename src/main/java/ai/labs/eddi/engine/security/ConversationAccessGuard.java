@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -444,16 +445,49 @@ public class ConversationAccessGuard {
             }
             try {
                 var descriptor = conversationDescriptorStore.readDescriptor(conversationId, 0);
-                if (descriptor != null && policy.mayReview(descriptor.getAgentResource())) {
+                URI agentResource = descriptor == null ? null : reviewedAgentResource(descriptor, conversationId);
+                if (agentResource != null && policy.mayReview(agentResource)) {
                     LOGGER.infof("[REVIEW] '%s' read conversation %s of agent %s (conversation review is enabled for it)",
                             sanitize(identity.getPrincipal() == null ? null : identity.getPrincipal().getName()), sanitize(conversationId),
-                            sanitize(String.valueOf(descriptor.getAgentResource())));
-                    return new ConversationRead(descriptor.getUserId(), true);
+                            sanitize(String.valueOf(agentResource)));
+                    return new ConversationRead(ownerOf(descriptor, conversationId, null), true);
                 }
             } catch (ResourceNotFoundException | ResourceStoreException e) {
                 LOGGER.debugf("Could not check review access to %s: %s", sanitize(conversationId), e.getMessage());
             }
             throw denied;
+        }
+    }
+
+    /**
+     * The agent resource a review read is checked against: the descriptor's, else —
+     * for a legacy descriptor an earlier 6.x rewrote without it — the agent and
+     * version the conversation memory records, built exactly as the listing builds
+     * it ({@code RestConversationStore.conversationAdmits}), so a conversation the
+     * listing showed a reviewer can also be opened. A version the memory does not
+     * record yields a URI without one, which the version-specific review check
+     * refuses. {@code null} when neither source names an agent.
+     */
+    private URI reviewedAgentResource(ConversationDescriptor descriptor, String conversationId) {
+        if (descriptor.getAgentResource() != null) {
+            return descriptor.getAgentResource();
+        }
+        if (conversationMemoryStoreInstance == null || !conversationMemoryStoreInstance.isResolvable()) {
+            return null;
+        }
+        try {
+            var summary = conversationMemoryStoreInstance.get().loadListingSummaries(List.of(conversationId)).get(conversationId);
+            if (summary == null || summary.agentId() == null || summary.agentId().isBlank()) {
+                return null;
+            }
+            return summary.agentVersion() == null
+                    ? RestUtilities.createURI(IRestAgentStore.resourceURI, summary.agentId())
+                    : RestUtilities.createURI(IRestAgentStore.resourceURI, summary.agentId(), IRestAgentStore.versionQueryParam,
+                            summary.agentVersion());
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the agent of conversation %s from its memory: %s", sanitize(conversationId),
+                    sanitize(e.getMessage()));
+            return null;
         }
     }
 

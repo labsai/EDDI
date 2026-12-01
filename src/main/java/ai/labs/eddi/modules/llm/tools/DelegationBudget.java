@@ -5,13 +5,16 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * The delegating conversation's cost ceiling, as the delegation tools see it
@@ -186,6 +189,42 @@ public interface DelegationBudget {
             }
         } else if (stillRunning && conversationId != null && rest > 0.0) {
             budget.reserve(rest);
+        }
+    }
+
+    /**
+     * Whether a failed {@code startConversation} provably refused before its start
+     * turn ran — the refusals it raises before any paid work: the agent is not
+     * ready, processing is restricted (GDPR Art. 18), the tenant quota or its
+     * accounting refused, the node is shutting down or at its in-flight turn limit.
+     * Any other failure (storing the memory, writing the descriptor, a runtime
+     * error) can come after the start turn ran and spent, and the service returns
+     * no conversation id to read that spend from.
+     */
+    static boolean startRefusedBeforeRunning(Throwable failure) {
+        // RejectedExecutionException: shutting down, the in-flight turn limit and an
+        // unreadable quota store, all raised before the start turn is admitted.
+        return failure instanceof IConversationService.AgentNotReadyException
+                || failure instanceof ProcessingRestrictedException
+                || failure instanceof QuotaRefusal
+                || failure instanceof RejectedExecutionException;
+    }
+
+    /**
+     * Settles a hold after {@code startConversation} failed: released when the
+     * start provably ran nothing ({@link #startRefusedBeforeRunning}), else kept at
+     * the whole allowance for the rest of this turn, as when the start turn's spend
+     * could not be read — nothing is charged, since an unknown spend is not a spent
+     * one, but the money cannot be handed out again.
+     */
+    static void settleFailedStart(Hold hold, OptionalDouble allowance, Throwable failure) {
+        if (hold == null) {
+            return;
+        }
+        if (!startRefusedBeforeRunning(failure) && allowance != null && allowance.isPresent() && allowance.getAsDouble() > 0.0) {
+            hold.keep(allowance.getAsDouble());
+        } else {
+            hold.release();
         }
     }
 

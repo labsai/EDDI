@@ -520,8 +520,17 @@ public class CreateSubAgentTool {
                     // first turn (and its start), as for converse_with_agent.
                     Map<String, Context> ceilingContext = new HashMap<>();
                     DelegationBudget.addCeiling(ceilingContext, remaining);
-                    ConversationResult convResult = conversationService.startConversation(
-                            DEFAULT_ENV, agentId, userId, ceilingContext.isEmpty() ? Collections.emptyMap() : ceilingContext);
+                    ConversationResult convResult;
+                    try {
+                        convResult = conversationService.startConversation(
+                                DEFAULT_ENV, agentId, userId, ceilingContext.isEmpty() ? Collections.emptyMap() : ceilingContext);
+                    } catch (Exception startFailure) {
+                        // No conversation id to read the start turn's spend from: a failure
+                        // after the start turn ran keeps the allowance held for this turn.
+                        DelegationBudget.settleFailedStart(hold, remaining, startFailure);
+                        charged = true;
+                        throw startFailure;
+                    }
                     conversationId = convResult.conversationId();
 
                     // One allowance for both turns: the start turn's spend is not handed to
