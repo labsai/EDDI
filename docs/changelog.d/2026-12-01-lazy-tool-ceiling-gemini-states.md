@@ -46,7 +46,7 @@ constraint that has too many states for serving"*. Two causes:
     The rest of the run stays on `auto`, including a resend by the outer retry after a 429 or 5xx, so the
     refused forced request goes out at most once per run.
   - metrics `eddi.llm.answer_tool{outcome="choice_downgraded"|"choice_downgrade_retry"}`.
-- Docs: [`docs/langchain.md`](../langchain.md) — lazy tool loading and the reply-tool section.
+- Docs: [`docs/langchain.md`](../langchain.md) (lazy tool loading and the reply-tool section), [`docs/metrics.md`](../metrics.md) and the full metrics dashboard (panel 325) for the new meters.
 
 ### Behaviour change
 
