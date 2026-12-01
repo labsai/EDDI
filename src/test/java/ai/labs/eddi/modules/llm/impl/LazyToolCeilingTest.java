@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.model.ToolRepeatGuardConfig;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
 import ai.labs.eddi.modules.llm.tools.impl.CalculatorTool;
@@ -513,11 +514,23 @@ class LazyToolCeilingTest {
     }
 
     @Test
-    @DisplayName("a resumed pause that recorded more than the ceiling starts within it, most recent kept")
-    void resumeOverCeilingIsTrimmed() throws Exception {
+    @DisplayName("with toolRepeatGuard.maxIdenticalCalls set, an unloaded group can still be reloaded by the identical discovery")
+    void reloadWithIdenticalCallLimit() throws Exception {
         var task = task();
-        task.setMaxToolsInContext(3);
-        var approved = call("c9", toolName(1, 1), "{\"resourceId\":\"7\"}");
+        var repeatGuard = new ToolRepeatGuardConfig();
+        repeatGuard.setMaxIdenticalCalls(1);
+        task.setToolRepeatGuard(repeatGuard);
+        var model = new ScriptedModel().then(discoverGroup("c1", 0)).then(discoverGroup("c2", 1)).then(discoverGroup("c3", 0))
+                .then(call("c4", toolName(0, 3), "{\"resourceId\":\"7\"}")).thenAnswer("ok");
+
+        run(model, task);
+
+        var results = model.toolResults();
+        assertFalse(results.get(2).contains("NOT_EXECUTED"), "the identical reload discovery is not refused: " + results.get(2));
+        assertEquals(List.of(toolName(0, 3)), executed);
+    }
+
+    private PendingToolCallBatch resumeBatch(ToolExecutionRequest approved, List<String> activatedToolNames) {
         var gated = new PendingToolCallBatch.PendingToolCall();
         gated.setCallId(approved.id());
         gated.setToolName(approved.name());
@@ -529,8 +542,7 @@ class LazyToolCeilingTest {
         batch.setLlmTaskId("llmTask-A");
         batch.setLlmTaskIndex(0);
         batch.setIterationIndex(0);
-        // Recorded before the ceiling existed: six loaded tools, oldest first.
-        batch.setActivatedToolNames(List.of(toolName(0, 0), toolName(0, 1), toolName(0, 2), toolName(1, 0), toolName(1, 1), toolName(1, 2)));
+        batch.setActivatedToolNames(activatedToolNames);
         batch.setPauseCountThisTurn(1);
         batch.setAutoApproveCount(0);
         batch.setCalls(List.of(gated));
@@ -541,14 +553,48 @@ class LazyToolCeilingTest {
         var serialized = new ChatTranscriptCodec().serialize(transcript, PendingToolCallBatch.TRANSCRIPT_MAX_BYTES_DEFAULT);
         batch.setChatTranscriptJson(serialized.json());
         batch.setTranscriptOmitted(serialized.omitted());
+        return batch;
+    }
+
+    private ScriptedModel resume(LlmConfiguration.Task task, PendingToolCallBatch batch) throws Exception {
         var decision = new HitlDecision();
         decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
         decision.setDecidedBy("reviewer-1");
         var model = new ScriptedModel().thenAnswer("done");
-
         orchestrator.resumeToolLoop(model, task, memory, batch, decision, true);
+        return model;
+    }
+
+    @Test
+    @DisplayName("a resumed pause that recorded more than the ceiling starts within it, most recent kept")
+    void resumeOverCeilingIsTrimmed() throws Exception {
+        var task = task();
+        task.setMaxToolsInContext(3);
+        // Recorded before the ceiling existed: six loaded tools, oldest first.
+        var batch = resumeBatch(call("c9", toolName(1, 1), "{\"resourceId\":\"7\"}"),
+                List.of(DiscoverToolsTool.NAME, toolName(0, 0), toolName(0, 1), toolName(0, 2), toolName(1, 0), toolName(1, 1), toolName(1, 2)));
+
+        var model = resume(task, batch);
 
         assertEquals(List.of(toolName(1, 0), toolName(1, 1), toolName(1, 2)),
                 model.requestNames(0).stream().filter(n -> n.startsWith("readArea")).toList());
+    }
+
+    @Test
+    @DisplayName("a resume keeps the recorded recency, not the catalog order, and persists what it trimmed to")
+    void resumeKeepsRecordedOrder() throws Exception {
+        var task = task();
+        task.setMaxToolsInContext(3);
+        // Recorded in the reverse of catalog order: group 1 was loaded first.
+        var batch = resumeBatch(call("c9", toolName(0, 0), "{\"resourceId\":\"7\"}"),
+                List.of(DiscoverToolsTool.NAME, toolName(1, 2), toolName(1, 1), toolName(1, 0), toolName(0, 2), toolName(0, 1), toolName(0, 0)));
+
+        var model = resume(task, batch);
+
+        var expected = List.of(toolName(0, 2), toolName(0, 1), toolName(0, 0));
+        assertEquals(expected, model.requestNames(0).stream().filter(n -> n.startsWith("readArea")).toList());
+        @SuppressWarnings("unchecked")
+        List<String> remembered = (List<String>) memory.getCurrentStep().getLatestData(LazyToolCatalog.activatedKey(task)).getResult();
+        assertEquals(expected, remembered, "the trimmed surface is what is persisted");
     }
 }

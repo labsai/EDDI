@@ -456,7 +456,12 @@ class ToolLoopRunner {
             // cascade step's activations, possibly recorded before the ceiling
             // existed) is held to maxToolsInContext as well.
             if (isLazy) {
-                LazyToolCeiling.enforce(activeSpecs, builtInSpecs, Set.of(), LazyToolCeiling.cap(task));
+                // Recorded at once, so what is persisted matches what is sent. The model is
+                // not told separately: a call to an unloaded tool is refused with a
+                // message pointing it back to discover_tools.
+                if (!LazyToolCeiling.enforce(activeSpecs, builtInSpecs, Set.of(), LazyToolCeiling.cap(task)).isEmpty()) {
+                    LazyToolCatalog.remember(memory, task, builtInSpecs, activeSpecs);
+                }
             }
             // Gemini under a forced tool call: the tool choice is decided per request
             // against the request's own surface (GeminiToolChoiceGuard).

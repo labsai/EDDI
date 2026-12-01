@@ -27,16 +27,24 @@ constraint that has too many states for serving"*. Two causes:
   HITL resume, cascade step). Metric `eddi.llm.lazy_tools.unloaded`.
 - **Recency**: a re-discovered tool becomes the most recent; `LazyToolCatalog.reactivate` restores tools in
   their recorded order (it used catalog order), and trims any record over the ceiling to its most recent.
+  `ToolLoopResumer.restoreActiveSpecs` likewise restores a paused batch in its recorded order, and a run
+  trimmed at its start records the trimmed set at once.
+- **`ToolRepeatGuard`**: `discover_tools` is exempt from `maxIdenticalCalls`, since an identical discovery
+  is how the model reloads unloaded tools.
+- **`ToolGrammarEstimator`** counts a definition once per `$ref` that uses it, and reads a raw schema by
+  keyword, so a property named `properties` or `enum` is not mistaken for one.
 - **`ToolLoopRunner`**: activation moved ahead of redaction and truncation, so the note is part of what the
-  model is sent. The `discover_tools` grouped description no longer says loaded tools "stay callable".
+  model is sent. Both `discover_tools` descriptions now say how many tools stay loaded and how to reload.
 - **`ToolGrammarEstimator`** (new): the sum of function-name, property-name (nested) and enum-value
   characters of a tool surface.
 - **`GeminiToolChoiceGuard`** (new), used by the tool loop and the final-answer re-ask:
   - proactive: on `gemini`, `REQUIRED` is sent only while the request's surface is under the new task field
-    **`toolChoiceGrammarBudget`** (default 6000; `0` or negative never downgrades), else `auto`;
+    **`toolChoiceGrammarBudget`** (default 5000, a heuristic margin below the smallest surface measured to fail;
+    `0` or negative never downgrades), else `auto`. Counted once per run;
   - reactive: a forced Gemini request refused with the "too many states" 400 is sent once more with `auto`
     inside the model call, before the retry/cascade machinery, so tools are not re-run by a cascade fallback.
-    The rest of the run stays on `auto`.
+    The rest of the run stays on `auto`, including a resend by the outer retry after a 429 or 5xx, so the
+    refused forced request goes out at most once per run.
   - metrics `eddi.llm.answer_tool{outcome="choice_downgraded"|"choice_downgrade_retry"}`.
 - Docs: [`docs/langchain.md`](../langchain.md) — lazy tool loading and the reply-tool section.
 
@@ -46,16 +54,20 @@ Existing LAZY configs now have their `maxToolsInContext` enforced per request: a
 accumulate more tools over several discoveries in a turn now holds at most that many, and the model is
 told which ones were unloaded. A single discovery result listing more than the ceiling now activates
 only the first `maxToolsInContext` of them (`ToolLoopRunnerToolPolicyTest` expects 20 of 30, not 30).
-No config change is needed. On Gemini with a forced reply tool, a surface
-over 6,000 grammar characters is now sent with `auto`, so the model may answer in plain text, which goes
-through `onInvalidJson` as with `answerToolChoice: "auto"`.
+No config change is needed.
+
+On Gemini with a forced reply tool, a surface over 5,000 grammar characters is now sent with `auto`, so the
+model may answer in plain text, which goes through `onInvalidJson` as with `answerToolChoice: "auto"`.
+This applies to **EAGER** configs as well: an EAGER Gemini agent whose tool surface sat between the new
+budget and Gemini's real limit used to get `REQUIRED` and now gets `auto`. Set `toolChoiceGrammarBudget` to
+`-1` to keep the old behaviour.
 
 ### Design decisions
 
 - The ceiling counts lazily managed tools only; the reply tool and eagerly loaded sources are always sent
   and stay outside it.
 - The proactive budget is a default, not a switch; the reactive retry is narrow (Gemini provider, a 400
-  whose message says "too many states", a request that actually carried `REQUIRED`), once per request.
+  whose message says "too many states", a request that actually carried `REQUIRED`), once per run.
 - `gemini-vertex` never receives a per-request forced mode, so it is unaffected.
 
 ### Open

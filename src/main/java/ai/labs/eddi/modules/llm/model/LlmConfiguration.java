@@ -691,8 +691,8 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * budget the request is sent with {@code auto} instead. Descriptions do not
          * count. Ignored for other providers and in {@code "text"} mode.
          * <p>
-         * Kind of absence: a <b>default</b> — null is 6000. {@code 0} or a negative
-         * value never downgrades.
+         * The estimate is a heuristic; a Gemini refusal is still retried once with
+         * {@code auto}. value never downgrades.
          *
          * @since 6.7.0
          */

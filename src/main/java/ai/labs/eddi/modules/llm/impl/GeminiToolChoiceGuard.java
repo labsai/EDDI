@@ -34,13 +34,16 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li><b>Proactive:</b> a request is sent with {@link ToolChoice#REQUIRED} only
  * while {@link ToolGrammarEstimator} puts its surface under the task's
  * {@code toolChoiceGrammarBudget} (default {@value #DEFAULT_BUDGET}); above it,
- * with {@link ToolChoice#AUTO}. Logged at DEBUG once per run.</li>
+ * with {@link ToolChoice#AUTO}. Logged at DEBUG and counted once per run. The
+ * estimate is a heuristic, which is why the reactive step exists.</li>
  * <li><b>Reactive:</b> a Gemini request sent with {@code REQUIRED} that fails
  * with that 400 is sent once more with {@code AUTO}, before the failure reaches
  * the retry or cascade machinery — a cascade fallback would run the turn's
- * tools again. The rest of the run then stays on {@code AUTO}. Any other
- * failure is rethrown untouched, and the second request is never retried
- * here.</li>
+ * tools again. The rest of the run then stays on {@code AUTO} — including a
+ * request the outer retry sends again after a transient failure, which goes out
+ * as {@code AUTO} directly, so the refused request is sent at most once per
+ * run. Any other failure is rethrown untouched, and the second request is never
+ * retried here.</li>
  * </ul>
  * With {@code AUTO} the model may answer in plain text; that reply goes through
  * {@code responseValidation.onInvalidJson}, exactly as with
@@ -57,8 +60,12 @@ final class GeminiToolChoiceGuard {
 
     private static final Logger LOGGER = Logger.getLogger(GeminiToolChoiceGuard.class);
 
-    /** The budget when {@code toolChoiceGrammarBudget} is null. */
-    static final int DEFAULT_BUDGET = 6000;
+    /**
+     * The budget when {@code toolChoiceGrammarBudget} is null. A heuristic: on the
+     * one deployment measured, a surface passed up to about 6,350 and failed from
+     * about 7,240, so this keeps a margin; the reactive retry backstops it.
+     */
+    static final int DEFAULT_BUDGET = 5000;
 
     /** Proactively sent with {@code auto}: the surface was over the budget. */
     static final String OUTCOME_DOWNGRADED = "choice_downgraded";
@@ -145,9 +152,9 @@ final class GeminiToolChoiceGuard {
             if (estimate <= budget) {
                 return requested;
             }
-            AnswerTool.count(OUTCOME_DOWNGRADED);
             if (!logged) {
                 logged = true;
+                AnswerTool.count(OUTCOME_DOWNGRADED);
                 LOGGER.debugf("LLM task '%s': the tool surface (%d tools, grammar estimate %d) is over toolChoiceGrammarBudget %d; "
                         + "Gemini is sent tool choice \"auto\" instead of \"required\"", sanitize(String.valueOf(task.getId())),
                         specs != null ? specs.size() : 0, estimate, budget);
@@ -160,6 +167,11 @@ final class GeminiToolChoiceGuard {
          * sends it once more with {@link ToolChoice#AUTO}.
          */
         ChatResponse chat(ChatModel model, ChatRequest request) {
+            // Already refused once in this run: a resend by the outer retry (a 429 or
+            // a 5xx on the auto request) must not try the forced call again.
+            if (downgraded && gemini && request.toolChoice() == ToolChoice.REQUIRED) {
+                return model.chat(request.toBuilder().toolChoice(ToolChoice.AUTO).build());
+            }
             try {
                 return model.chat(request);
             } catch (RuntimeException failure) {

@@ -60,7 +60,9 @@ public class DiscoverToolsTool {
     }
 
     @Tool(name = "discover_tools", value = "Discover available tools by category or keywords. " +
-            "Returns matching tool names and descriptions. Use this to find the right tool before calling it.")
+            "Returns matching tool names and descriptions. Use this to find the right tool before calling it. " +
+            "Only a limited number of discovered tools stay loaded at once; discovering more unloads the ones loaded longest ago, " +
+            "the result names them, and discovering them again reloads them.")
     public String discoverTools(
                                 @P("Optional category to filter tools (e.g., 'web', 'data', 'math', 'memory')") String category,
                                 @P("Optional keywords to search in tool names and descriptions") String keywords) {

@@ -11,11 +11,13 @@ import dev.langchain4j.model.chat.request.json.JsonEnumSchema;
 import dev.langchain4j.model.chat.request.json.JsonIntegerSchema;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.model.chat.request.json.JsonRawSchema;
+import dev.langchain4j.model.chat.request.json.JsonReferenceSchema;
 import dev.langchain4j.model.chat.request.json.JsonStringSchema;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -40,6 +42,35 @@ class ToolGrammarEstimatorTest {
         var spec = ToolSpecification.builder().name("update_ticket").parameters(parameters).build(); // 13
 
         assertEquals(13 + 16 + 16 + 9 + 7, ToolGrammarEstimator.estimate(spec));
+    }
+
+    @Test
+    @DisplayName("a definition is counted once per $ref that uses it, typed and raw")
+    void referencesCountPerUse() {
+        var typed = ToolSpecification.builder().name("t").parameters(JsonObjectSchema.builder()
+                .addProperty("from", JsonReferenceSchema.builder().reference("Address").build()) // 4
+                .addProperty("to", JsonReferenceSchema.builder().reference("Address").build()) // 2
+                .definitions(Map.of("Address", JsonObjectSchema.builder().addProperty("street", new JsonStringSchema()).build())) // 6
+                .build()).build();
+        assertEquals(1 + 4 + 6 + 2 + 6, ToolGrammarEstimator.estimate(typed));
+
+        var raw = ToolSpecification.builder().name("r").parameters(JsonObjectSchema.builder()
+                .addProperty("p", JsonRawSchema.from("{\"type\":\"object\",\"properties\":{\"a\":{\"$ref\":\"#/$defs/D\"},"
+                        + "\"b\":{\"$ref\":\"#/$defs/D\"}},\"$defs\":{\"D\":{\"type\":\"string\",\"enum\":[\"xyz\"]}}}"))
+                .build()).build();
+        // r 1 + p 1 + a 1 + xyz 3 + b 1 + xyz 3
+        assertEquals(10, ToolGrammarEstimator.estimate(raw));
+    }
+
+    @Test
+    @DisplayName("a property named 'properties' or 'enum' is a name, not a keyword")
+    void keywordNamedPropertiesAreNames() {
+        var raw = ToolSpecification.builder().name("r").parameters(JsonObjectSchema.builder()
+                .addProperty("p", JsonRawSchema.from("{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"object\","
+                        + "\"properties\":{\"x\":{\"type\":\"string\"}}},\"enum\":{\"type\":\"string\"}}}"))
+                .build()).build();
+        // r 1 + p 1 + properties 10 + x 1 + enum 4
+        assertEquals(17, ToolGrammarEstimator.estimate(raw));
     }
 
     @Test

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
@@ -127,12 +128,13 @@ class GeminiToolChoiceGuardTest {
     // ─── proactive ───
 
     @Test
-    @DisplayName("Gemini: REQUIRED under the budget, AUTO over it (default budget 6000)")
+    @DisplayName("Gemini: REQUIRED under the budget, AUTO over it (default budget 5000); counted once per run")
     void requiredUnderAutoOver() {
         var guard = GeminiToolChoiceGuard.forRun(task(null), "gemini");
-        assertEquals(ToolChoice.REQUIRED, guard.choose(ToolChoice.REQUIRED, surface(300))); // 6,000
-        assertEquals(ToolChoice.AUTO, guard.choose(ToolChoice.REQUIRED, surface(301))); // 6,020
-        assertEquals(1.0, outcome(GeminiToolChoiceGuard.OUTCOME_DOWNGRADED));
+        assertEquals(ToolChoice.REQUIRED, guard.choose(ToolChoice.REQUIRED, surface(250))); // 5,000
+        assertEquals(ToolChoice.AUTO, guard.choose(ToolChoice.REQUIRED, surface(251))); // 5,020
+        assertEquals(ToolChoice.AUTO, guard.choose(ToolChoice.REQUIRED, surface(400)));
+        assertEquals(1.0, outcome(GeminiToolChoiceGuard.OUTCOME_DOWNGRADED), "one run, one count");
 
         var configured = GeminiToolChoiceGuard.forRun(task(100), "gemini");
         assertEquals(ToolChoice.REQUIRED, configured.choose(ToolChoice.REQUIRED, surface(5)));
@@ -242,6 +244,35 @@ class GeminiToolChoiceGuardTest {
         assertThrows(HttpException.class, () -> GeminiToolChoiceGuard.forRun(task(null), "gemini").chat(notForced, autoRequest));
         assertEquals(1, notForced.requests.size());
         assertEquals(0.0, outcome(GeminiToolChoiceGuard.OUTCOME_DOWNGRADE_RETRY));
+    }
+
+    @Test
+    @DisplayName("under the outer retry, a transient failure of the auto resend does not send the forced request again")
+    void outerRetrySendsAutoDirectly() throws Exception {
+        int[] autoCalls = new int[1];
+        var model = new StubModel(request -> {
+            if (request.toolChoice() == ToolChoice.REQUIRED) {
+                throw new HttpException(400, TOO_MANY_STATES_BODY);
+            }
+            if (autoCalls[0]++ == 0) {
+                throw new HttpException(503, "{ \"error\": { \"code\": 503, \"message\": \"The model is overloaded.\" } }");
+            }
+            return text("ok");
+        });
+        var task = task(-1);
+        var retry = new RetryConfiguration();
+        retry.setMaxAttempts(3);
+        retry.setBackoffDelayMs(1L);
+        task.setRetry(retry);
+        var guard = GeminiToolChoiceGuard.forRun(task, "gemini");
+        var request = forcedRequest();
+
+        var response = AgentExecutionHelper.executeWithRetry(() -> guard.chat(model, request), task, "test");
+
+        assertEquals("ok", response.aiMessage().text());
+        assertEquals(List.of(ToolChoice.REQUIRED, ToolChoice.AUTO, ToolChoice.AUTO), model.requests.stream().map(ChatRequest::toolChoice).toList(),
+                "the refused forced request is sent once, not once per outer attempt");
+        assertEquals(1.0, outcome(GeminiToolChoiceGuard.OUTCOME_DOWNGRADE_RETRY));
     }
 
     @Test
