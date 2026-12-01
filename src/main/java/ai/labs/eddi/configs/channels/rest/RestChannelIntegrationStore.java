@@ -29,6 +29,7 @@ import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -497,9 +498,18 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         return rows;
     }
 
+    /**
+     * One ledger row as the mail log shows it. The reason goes through
+     * {@link SecretRedactionFilter}: a send failure stores the provider's exception
+     * text, which can quote a credential (a token or key in a relay's answer), and
+     * this view widens its audience from the logs to every editor of the channel.
+     * The category is read from the stored text, whose prefix the redaction never
+     * touches.
+     */
     static EmailLogView logView(IEmailMessageLedger.LedgerEntry row) {
-        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(), row.lastError(),
-                IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(), row.recipient(), row.attempts(),
+        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(),
+                SecretRedactionFilter.redact(row.lastError()), IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(),
+                row.recipient(), row.attempts(),
                 row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString());
     }
 

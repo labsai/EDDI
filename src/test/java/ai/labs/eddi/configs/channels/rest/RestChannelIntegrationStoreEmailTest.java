@@ -192,6 +192,20 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("mail log: a stored send error is redacted before an editor sees it; its category still reads from the stored text")
+    void mailLogRedactsTheReason() {
+        var row = new IEmailMessageLedger.LedgerEntry("row-2", ID, IEmailMessageLedger.Kind.REPLY, IEmailMessageLedger.Direction.OUT,
+                "<r@x.example>", null, null, "out:k", "bob@example.com", IEmailMessageLedger.State.FAILED, 3, null, null, null,
+                "SEND: relay answered 401 for Authorization: Bearer hunter2secretTokenValue0123456789", Instant.parse("2026-11-17T10:00:00Z"),
+                Instant.parse("2026-11-17T10:00:01Z"), Instant.parse("2026-12-17T10:00:00Z"));
+
+        EmailLogView view = RestChannelIntegrationStore.logView(row);
+
+        assertFalse(view.reason().contains("hunter2secret"), view.reason());
+        assertEquals("SEND", view.reasonCategory());
+    }
+
+    @Test
     @DisplayName("mail log: filters are parsed into the ledger query, rows mapped with their reason category, the cursor passed on")
     void mailLog() throws Exception {
         when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));

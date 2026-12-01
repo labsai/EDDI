@@ -376,7 +376,8 @@ so state written before opaque cursors loads unchanged. A changed `UIDVALIDITY` 
 
 Every mail the poll fetched has a ledger row for the ledger's retention (`eddi.email.ledger-retention`, 30 days), and
 a mail EDDI did not act on carries the reason. Nothing is ever sent back to the sender about it. Three ways to read
-the rows (none shows a subject or a body, since the ledger stores neither):
+the rows (none shows a subject or a body, since the ledger stores neither; a reason that quotes a provider's error
+is shown with credentials and connection-string passwords redacted):
 
 - **The Manager**: the **Mail log** section of the integration's page (`/manage/channels/<id>#mail-log`). It has
   filters by direction, state and reason category, and a "Look up Message-ID" box.

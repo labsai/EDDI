@@ -52,6 +52,11 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   granted: it only reads, but the gate decides by method and `READ_ENDPOINTS` means GETs — the listing's filters
   find the same row.
 
+- Review follow-up (CodeRabbit security review, retained concern): the mail log's `reason` is passed through
+  `SecretRedactionFilter` in `RestChannelIntegrationStore.logView`. A send failure stores the provider's exception
+  text, which can quote a credential (a token or key in a relay's answer), and the list and lookup show it to every editor of the
+  channel rather than only to whoever reads the logs. `reasonCategory` is still read from the stored text.
+
 **Design decisions**
 
 - The Manager link is `/manage/channels/<id>#mail-log` (a section of the channel page, which has no tabs) rather than
