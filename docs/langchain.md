@@ -3099,7 +3099,7 @@ request, where native JSON mode is not available (see the matrix above).
 | `answerMode` | `text` — the model writes the JSON as its reply (every existing config); `tool` — it calls the reply tool | `text` |
 | `answerToolName` | The reply tool's name, `[A-Za-z0-9_-]{1,64}` | `reply` |
 | `answerToolChoice` | `required` — the request forces a tool call (OpenAI/Azure `tool_choice: required`, Anthropic `any`, Gemini function-calling mode `ANY`, Mistral `any`); `auto` — the model chooses | `required` |
-| `toolChoiceGrammarBudget` | Gemini only: the largest tool surface (characters of function names, property names at every depth and enum values) sent with a forced call; above it the request is sent with `auto`. `0` or negative never downgrades | `5000` |
+| `toolChoiceGrammarBudget` | Gemini only: the largest tool surface (characters of function names, property names at every depth and enum values) sent with a forced call; above it the request is sent with `auto`. `0` or negative disables this proactive downgrade only; the refusal fallback below still applies | `5000` |
 
 **Gemini and large tool surfaces.** In function-calling mode `ANY` Gemini compiles every declared
 function into one constrained-decoding grammar, and refuses one that is too large with a 400: *"The

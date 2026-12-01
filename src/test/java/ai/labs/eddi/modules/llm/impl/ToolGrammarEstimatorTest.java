@@ -11,15 +11,20 @@ import dev.langchain4j.model.chat.request.json.JsonEnumSchema;
 import dev.langchain4j.model.chat.request.json.JsonIntegerSchema;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.model.chat.request.json.JsonRawSchema;
+import dev.langchain4j.model.chat.request.json.JsonSchemaElement;
 import dev.langchain4j.model.chat.request.json.JsonReferenceSchema;
 import dev.langchain4j.model.chat.request.json.JsonStringSchema;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("ToolGrammarEstimator — names, property names and enum values")
 class ToolGrammarEstimatorTest {
@@ -101,5 +106,71 @@ class ToolGrammarEstimatorTest {
         var plain = ToolSpecification.builder().name("plain").build();
         assertEquals(19 + 5, ToolGrammarEstimator.estimate(List.of(raw, plain)));
         assertEquals(0, ToolGrammarEstimator.estimate((List<ToolSpecification>) null));
+    }
+
+    @Test
+    @DisplayName("memoised per definition: shared references give the same count as walking each use")
+    void memoMatchesNaiveCount() {
+        // D0 {a,b,c -> D1}, D1 {a,b,c -> D2}, D2 enum "xy": s2 = 2, s1 = 3 * (1 + 2),
+        // s0 = 3 * (1 + 9)
+        var ref1 = JsonReferenceSchema.builder().reference("D1").build();
+        var ref2 = JsonReferenceSchema.builder().reference("D2").build();
+        var parameters = JsonObjectSchema.builder()
+                .addProperty("r", JsonReferenceSchema.builder().reference("D0").build())
+                .definitions(Map.of(
+                        "D0", JsonObjectSchema.builder().addProperty("a", ref1).addProperty("b", ref1).addProperty("c", ref1).build(),
+                        "D1", JsonObjectSchema.builder().addProperty("a", ref2).addProperty("b", ref2).addProperty("c", ref2).build(),
+                        "D2", JsonEnumSchema.builder().enumValues("xy").build()))
+                .build();
+        var spec = ToolSpecification.builder().name("t").parameters(parameters).build();
+
+        assertEquals(1 + 1 + 30, ToolGrammarEstimator.estimate(spec));
+    }
+
+    @Test
+    @DisplayName("a definition that refers to itself counts once and ends")
+    void cycleCountsOnce() {
+        var parameters = JsonObjectSchema.builder()
+                .addProperty("d", JsonReferenceSchema.builder().reference("Node").build())
+                .definitions(Map.of("Node", JsonObjectSchema.builder()
+                        .addProperty("next", JsonReferenceSchema.builder().reference("Node").build()).build()))
+                .build();
+        var spec = ToolSpecification.builder().name("c").parameters(parameters).build();
+
+        assertEquals(1 + 1 + 4, ToolGrammarEstimator.estimate(spec));
+    }
+
+    @Test
+    @DisplayName("an exponential reference fan-out finishes at once and saturates instead of overflowing")
+    void exponentialFanOutIsBounded() {
+        // Eight definitions of twenty properties, each referring to the next:
+        // walked per use that is about 20^8 visits.
+        var definitions = new HashMap<String, JsonSchemaElement>();
+        for (int level = 0; level < 8; level++) {
+            var object = JsonObjectSchema.builder();
+            for (int p = 0; p < 20; p++) {
+                object.addProperty("p" + p, level == 7
+                        ? JsonEnumSchema.builder().enumValues("x").build()
+                        : JsonReferenceSchema.builder().reference("D" + (level + 1)).build());
+            }
+            definitions.put("D" + level, object.build());
+        }
+        var spec = ToolSpecification.builder().name("big").parameters(JsonObjectSchema.builder()
+                .addProperty("root", JsonReferenceSchema.builder().reference("D0").build())
+                .definitions(definitions).build()).build();
+
+        int estimate = assertTimeoutPreemptively(Duration.ofSeconds(2),
+                () -> ToolGrammarEstimator.estimate(spec));
+        assertEquals(Integer.MAX_VALUE, estimate);
+        assertTrue(assertTimeoutPreemptively(Duration.ofSeconds(2),
+                () -> ToolGrammarEstimator.estimate(List.of(spec), 5000) > 5000));
+    }
+
+    @Test
+    @DisplayName("with a limit the walk over a surface stops once the total is over it")
+    void limitStopsTheSurfaceWalk() {
+        var ten = ToolSpecification.builder().name("0123456789").build();
+        assertEquals(20, ToolGrammarEstimator.estimate(List.of(ten, ten, ten, ten, ten), 15));
+        assertEquals(50, ToolGrammarEstimator.estimate(List.of(ten, ten, ten, ten, ten), 50));
     }
 }

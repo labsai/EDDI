@@ -285,7 +285,8 @@ final class LazyToolCatalog {
         // before the ceiling existed can hold more than it, so the most recent are
         // kept.
         int cap = LazyToolCeiling.cap(task);
-        if (names.size() > cap) {
+        boolean trimmed = names.size() > cap;
+        if (trimmed) {
             names = new ArrayList<>(names.subList(names.size() - cap, names.size()));
         }
         Map<String, ToolSpecification> byName = new HashMap<>();
@@ -300,9 +301,26 @@ final class LazyToolCatalog {
         // ceiling unloads by.
         for (String name : names) {
             ToolSpecification spec = byName.get(name);
-            if (spec != null && !DiscoverToolsTool.NAME.equals(name) && active.add(name)) {
-                activeSpecs.add(spec);
+            if (spec == null || DiscoverToolsTool.NAME.equals(name)) {
+                continue;
             }
+            if (active.add(name)) {
+                activeSpecs.add(spec);
+            } else {
+                // Already active (a resume's frozen snapshot): the record is newer, so
+                // its order is the recency, and a recently rediscovered tool must not
+                // keep an older position than the ceiling unloads by.
+                for (int i = 0; i < activeSpecs.size(); i++) {
+                    if (name.equals(activeSpecs.get(i).name())) {
+                        activeSpecs.add(activeSpecs.remove(i));
+                        break;
+                    }
+                }
+            }
+        }
+        if (trimmed) {
+            // What is stored matches what is sent, not the longer record it came from.
+            remember(memory, task, lazySpecs, activeSpecs);
         }
     }
 

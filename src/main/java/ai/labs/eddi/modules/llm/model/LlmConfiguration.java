@@ -691,8 +691,9 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * budget the request is sent with {@code auto} instead. Descriptions do not
          * count. Ignored for other providers and in {@code "text"} mode.
          * <p>
-         * The estimate is a heuristic; a Gemini refusal is still retried once with
-         * {@code auto}. value never downgrades.
+         * The estimate is a heuristic. {@code 0} or a negative value disables only this
+         * proactive downgrade: a Gemini "too many states" refusal is still retried once
+         * with {@code auto}, which beats failing the turn.
          *
          * @since 6.7.0
          */

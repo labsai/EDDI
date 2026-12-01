@@ -148,7 +148,7 @@ final class GeminiToolChoiceGuard {
             if (budget <= 0) {
                 return requested;
             }
-            int estimate = ToolGrammarEstimator.estimate(specs);
+            int estimate = ToolGrammarEstimator.estimate(specs, budget);
             if (estimate <= budget) {
                 return requested;
             }
