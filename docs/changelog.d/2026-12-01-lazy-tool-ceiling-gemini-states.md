@@ -44,7 +44,9 @@ constraint that has too many states for serving"*. Two causes:
 
 Existing LAZY configs now have their `maxToolsInContext` enforced per request: an agent that used to
 accumulate more tools over several discoveries in a turn now holds at most that many, and the model is
-told which ones were unloaded. No config change is needed. On Gemini with a forced reply tool, a surface
+told which ones were unloaded. A single discovery result listing more than the ceiling now activates
+only the first `maxToolsInContext` of them (`ToolLoopRunnerToolPolicyTest` expects 20 of 30, not 30).
+No config change is needed. On Gemini with a forced reply tool, a surface
 over 6,000 grammar characters is now sent with `auto`, so the model may answer in plain text, which goes
 through `onInvalidJson` as with `answerToolChoice: "auto"`.
 

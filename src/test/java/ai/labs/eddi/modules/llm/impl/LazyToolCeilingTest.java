@@ -13,7 +13,10 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
@@ -217,6 +220,7 @@ class LazyToolCeilingTest {
 
     private AgentOrchestrator orchestrator;
     private ConversationMemory memory;
+    private final List<String> executed = new ArrayList<>();
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -247,7 +251,10 @@ class LazyToolCeilingTest {
         when(converter.convert(any())).thenAnswer(inv -> new HashMap<String, Object>());
 
         IApiCallExecutor apiCallExecutor = mock(IApiCallExecutor.class);
-        when(apiCallExecutor.execute(any(ApiCall.class), any(), any(), any())).thenReturn(Map.of("status", 200));
+        when(apiCallExecutor.execute(any(ApiCall.class), any(), any(), any())).thenAnswer(inv -> {
+            executed.add(((ApiCall) inv.getArgument(0)).getName());
+            return Map.of("status", 200);
+        });
         when(apiCallExecutor.resolve(any(ApiCall.class), any(), any(), any())).thenAnswer(inv -> ResolvedRequest.of(
                 ((ApiCall) inv.getArgument(0)).getRequest().getMethod(), "http://api.example.com/x", Map.of(), Map.of(), "{}", true));
 
@@ -486,5 +493,62 @@ class LazyToolCeilingTest {
         assertTrue(active <= 2, last.toString());
         assertTrue(last.contains(builtins.get(2)), "the latest discovery is loaded: " + last);
         assertFalse(last.contains(builtins.get(0)), "the oldest is unloaded: " + last);
+    }
+
+    @Test
+    @DisplayName("an unloaded tool is refused until the model reloads it, and the identical reload discovery is not refused")
+    void reloadAfterEviction() throws Exception {
+        var model = new ScriptedModel().then(discoverGroup("c1", 0)).then(discoverGroup("c2", 1))
+                .then(call("c3", toolName(0, 3), "{\"resourceId\":\"7\"}")).then(discoverGroup("c4", 0))
+                .then(call("c5", toolName(0, 3), "{\"resourceId\":\"7\"}")).thenAnswer("ok");
+
+        run(model, task());
+
+        var results = model.toolResults();
+        assertEquals(5, results.size(), results.toString());
+        assertTrue(results.get(2).contains("NOT_EXECUTED"), "the unloaded tool is refused: " + results.get(2));
+        assertFalse(results.get(3).contains("NOT_EXECUTED"), "the reload is not refused as a repeat: " + results.get(3));
+        assertTrue(results.get(3).contains(toolName(0, 3)), results.get(3));
+        assertEquals(List.of(toolName(0, 3)), executed, "the reloaded tool runs, once");
+    }
+
+    @Test
+    @DisplayName("a resumed pause that recorded more than the ceiling starts within it, most recent kept")
+    void resumeOverCeilingIsTrimmed() throws Exception {
+        var task = task();
+        task.setMaxToolsInContext(3);
+        var approved = call("c9", toolName(1, 1), "{\"resourceId\":\"7\"}");
+        var gated = new PendingToolCallBatch.PendingToolCall();
+        gated.setCallId(approved.id());
+        gated.setToolName(approved.name());
+        gated.setSource("http");
+        gated.setArgumentsRaw(approved.arguments());
+        gated.setArgsTruncated(false);
+        var batch = new PendingToolCallBatch();
+        batch.setPauseEpoch("epoch-1");
+        batch.setLlmTaskId("llmTask-A");
+        batch.setLlmTaskIndex(0);
+        batch.setIterationIndex(0);
+        // Recorded before the ceiling existed: six loaded tools, oldest first.
+        batch.setActivatedToolNames(List.of(toolName(0, 0), toolName(0, 1), toolName(0, 2), toolName(1, 0), toolName(1, 1), toolName(1, 2)));
+        batch.setPauseCountThisTurn(1);
+        batch.setAutoApproveCount(0);
+        batch.setCalls(List.of(gated));
+        batch.setTraceSoFar(new ArrayList<>());
+        List<ChatMessage> transcript = new ArrayList<>();
+        transcript.add(UserMessage.from("check it"));
+        transcript.add(AiMessage.from(List.of(approved)));
+        var serialized = new ChatTranscriptCodec().serialize(transcript, PendingToolCallBatch.TRANSCRIPT_MAX_BYTES_DEFAULT);
+        batch.setChatTranscriptJson(serialized.json());
+        batch.setTranscriptOmitted(serialized.omitted());
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        decision.setDecidedBy("reviewer-1");
+        var model = new ScriptedModel().thenAnswer("done");
+
+        orchestrator.resumeToolLoop(model, task, memory, batch, decision, true);
+
+        assertEquals(List.of(toolName(1, 0), toolName(1, 1), toolName(1, 2)),
+                model.requestNames(0).stream().filter(n -> n.startsWith("readArea")).toList());
     }
 }
