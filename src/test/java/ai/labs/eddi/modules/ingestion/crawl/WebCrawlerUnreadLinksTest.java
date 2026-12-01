@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -38,7 +39,7 @@ class WebCrawlerUnreadLinksTest {
     /** A sink that has stored some documents on an earlier run. */
     private static final class KnowingSink implements CrawlSink {
         private final Set<String> known = new HashSet<>();
-        private final List<String> pages = new java.util.ArrayList<>();
+        private final List<String> pages = new ArrayList<>();
 
         KnowingSink knowing(String... documentIds) {
             known.addAll(List.of(documentIds));
