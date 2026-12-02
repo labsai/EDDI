@@ -3621,8 +3621,9 @@ class DeploymentManifestsTest {
         /** Dashboards copied to the component as they are. */
         private static final List<String> DASHBOARDS = List.of("eddi-operations-dashboard.json", "eddi-grafana-dashboard.json");
         /**
-         * Copied in two parts: minified, the Full Metrics Reference no longer fits the
-         * last-applied annotation (see {@link #dashboardConfigMapsFitClientSideApply}).
+         * Copied in two parts: unindented, the Full Metrics Reference no longer fits
+         * the last-applied annotation (see
+         * {@link #dashboardConfigMapsFitClientSideApply}).
          */
         private static final String SPLIT_DASHBOARD = "eddi-full-metrics-dashboard.json";
         private static final List<String> SPLIT_PARTS = List.of("eddi-full-metrics-dashboard-1.json",
