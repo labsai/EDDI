@@ -239,7 +239,7 @@ see the 2026-11-11 entry above) is gone.
 - The daily, dirty-day and change-marker stores hold counts, (agent, day) pairs and agent/version labels — no user or
   conversation id — so they take no part in erasure.
 - MCP: the three health tools join `McpToolTiers` (tier `HEALTH_READ`); 123 tools. Dashboard panels "Agent Health rollup
-  backlog/work" are 469/470 inside the Agent Health row (466). Operator revision 83.
+  backlog/work" are 469/470 inside the Agent Health row (466). Operator revision 84.
 
 ## 🐛 fix(health): erasure-relevant MongoDB reads go to the primary; a failed write's removal marks its day (2026-11-27)
 
@@ -280,4 +280,4 @@ see the 2026-11-11 entry above) is gone.
   parked in the cache instead of sleeping 500 ms.
 - Operator prompt (`system-prompt.ts`) matches the docs: the rollup interval is the cadence, not a lag bound, and
   failures are attributed by the agent's own failure classes, an incident day being supporting context only. The
-  revision stays 83 (this PR's bump); only its fingerprint changes.
+  revision stays 84 (this PR's bump); only its fingerprint changes.
