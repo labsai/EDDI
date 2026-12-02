@@ -58,6 +58,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -269,6 +270,20 @@ public class EmbeddingStoreFactory {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Credential mechanisms an operator allows for MongoDB Atlas knowledge bases
+     * besides the password ones
+     * ({@code eddi.rag.mongodb-atlas.allowed-auth-mechanisms}, e.g.
+     * {@code MONGODB-AWS,MONGODB-X509}). Empty by default: those mechanisms let the
+     * driver present the EDDI host's own identity to the server a knowledge base
+     * names, so only a deployment whose every knowledge-base editor is trusted
+     * should list one. Field-injected; empty in tests that construct the factory
+     * directly.
+     */
+    @Inject
+    @ConfigProperty(name = "eddi.rag.mongodb-atlas.allowed-auth-mechanisms")
+    Optional<List<String>> extraAtlasAuthMechanisms = Optional.empty();
 
     @Inject
     public EmbeddingStoreFactory(GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -1216,14 +1231,17 @@ public class EmbeddingStoreFactory {
     private static final Set<AuthenticationMechanism> PASSWORD_MECHANISMS = Set.of(AuthenticationMechanism.SCRAM_SHA_1,
             AuthenticationMechanism.SCRAM_SHA_256, AuthenticationMechanism.PLAIN);
 
-    private static void requirePasswordCredential(ConnectionString parsed, String connectionString) {
+    void requirePasswordCredential(ConnectionString parsed, String connectionString) {
         MongoCredential credential = parsed.getCredential();
         AuthenticationMechanism mechanism = credential != null ? credential.getAuthenticationMechanism() : null;
-        if (mechanism != null && !PASSWORD_MECHANISMS.contains(mechanism)) {
+        boolean operatorAllowed = mechanism != null && extraAtlasAuthMechanisms != null && extraAtlasAuthMechanisms.orElse(List.of()).stream()
+                .map(String::trim).anyMatch(mechanism.getMechanismName()::equalsIgnoreCase);
+        if (mechanism != null && !PASSWORD_MECHANISMS.contains(mechanism) && !operatorAllowed) {
             throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanism=" + mechanism.getMechanismName()
-                    + " would authenticate with this server's own identity. Use a user name and password (SCRAM).");
+                    + " would authenticate with this server's own identity. Use a user name and password (SCRAM), or have an "
+                    + "administrator allow it with eddi.rag.mongodb-atlas.allowed-auth-mechanisms.");
         }
-        if (connectionString.toLowerCase(Locale.ROOT).contains("authmechanismproperties")) {
+        if (!operatorAllowed && connectionString.toLowerCase(Locale.ROOT).contains("authmechanismproperties")) {
             throw new IllegalArgumentException("mongodb-atlas connectionString refused: authMechanismProperties is not supported.");
         }
     }

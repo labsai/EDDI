@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.mongodb.ConnectionString;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -20,7 +21,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -387,6 +390,25 @@ class EmbeddingStoreFactoryBranchTest {
             var e = assertThrows(IllegalArgumentException.class, () -> guarded(policy).getOrCreate("kb-mongo-auth", config));
 
             assertTrue(e.getMessage().contains("mongodb-atlas connectionString refused"), e.getMessage());
+        }
+
+        /**
+         * Branch review B-d5: the refusal also ended deployments that chose MONGODB-AWS
+         * or X.509 on purpose; an operator can allow them again.
+         */
+        @Test
+        @DisplayName("an operator-allowed mechanism passes the credential check; the default still refuses it")
+        void operatorAllowedMechanismPasses() {
+            var factory = guarded(mock(OutboundTargetPolicy.class));
+            String aws = "mongodb://AKIAFIXTURE:fixture@203.0.113.10:27017/?authMechanism=MONGODB-AWS";
+
+            assertThrows(IllegalArgumentException.class, () -> factory.requirePasswordCredential(new ConnectionString(aws), aws));
+
+            factory.extraAtlasAuthMechanisms = Optional.of(List.of(" mongodb-aws "));
+            assertDoesNotThrow(() -> factory.requirePasswordCredential(new ConnectionString(aws), aws));
+            String x509 = "mongodb://203.0.113.10:27017/?authMechanism=MONGODB-X509";
+            assertThrows(IllegalArgumentException.class, () -> factory.requirePasswordCredential(new ConnectionString(x509), x509),
+                    "only the listed mechanism");
         }
 
         @Test
