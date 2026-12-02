@@ -96,6 +96,8 @@ class ReservedPrincipalsTest {
             // features each adding their own "sha256:" broke class init.
             Map.entry("sha256:", "content hash prefix: brand image hash and ETag (BrandAssetValidator.hash); "
                     + "synthetic Message-ID / hash prefix (MimeMessageParser, email ledger)"),
+            Map.entry("dkim-signature:", "email ledger key of a DKIM signature's replay marker (EmailInboundProcessor.signatureKey), "
+                    + "a digest, never a principal"),
             Map.entry("retro:", "RETRO memory entry key"),
             Map.entry("rag-ingestion:", "schedule name"),
             Map.entry("audit-key-id:", "audit key id record"),
@@ -110,6 +112,7 @@ class ReservedPrincipalsTest {
             Map.entry("bounce:", "email suppression reason, e.g. bounce:5.1.1 (EmailReplySender)"),
             Map.entry("in:", "email ledger idempotency key of an inbound mail"),
             Map.entry("imap:", "email ledger sourceRef (IMAP folder:uidvalidity:uid)"),
+            Map.entry("signature-of:", "email ledger sourceRef of a DKIM replay marker, naming the mail's own row (EmailInboundProcessor)"),
             Map.entry("email-poll:", "schedule name (EmailPollSchedules)"),
             Map.entry("loop:", "inbound mail refusal reason"),
             Map.entry("unauthenticated:", "inbound mail refusal reason"),
