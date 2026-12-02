@@ -121,7 +121,9 @@ public class ApprovalDecisionProjector {
                     continue;
                 }
                 ApprovalDecision safe = masked(row);
-                if (!store.insertPendingIfAbsent(safe)) {
+                // The pending mark records whether the hand-off is owed, so a row a rebuild
+                // stored never reaches earned autonomy, even when it is settled later.
+                if (!store.insertPendingIfAbsent(safe, evaluate)) {
                     continue;
                 }
                 stored++;

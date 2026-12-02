@@ -142,6 +142,21 @@ public final class OversightStoreContracts {
         }
 
         @Test
+        default void pendingCheckReturnsWhetherAHandOffIsOwed_andSettlingClearsIt() {
+            ApprovalDecision live = decision("APPROVED", NOW.minusSeconds(60));
+            ApprovalDecision rebuilt = decision("APPROVED", NOW);
+            decisions().insertPendingIfAbsent(live, true);
+            decisions().insertPendingIfAbsent(rebuilt, false);
+
+            assertEquals(List.of(true, false), decisions().pendingCheck(null, 10).stream().map(IApprovalDecisionStore.Pending::handOff).toList());
+
+            assertTrue(decisions().updateIdentities(rebuilt.id(), 0, rebuilt.userId(), rebuilt.decidedBy(), true));
+            assertEquals(false, decisions().pendingCheck(live.id(), 10).getFirst().handOff(), "a pending write-back keeps it");
+            assertTrue(decisions().updateIdentities(rebuilt.id(), 1, rebuilt.userId(), rebuilt.decidedBy(), false));
+            assertTrue(decisions().pendingCheck(live.id(), 10).isEmpty());
+        }
+
+        @Test
         default void pendingCheckPagesInIdOrderAfterTheCursor() {
             ApprovalDecision a = decision("APPROVED", NOW.minusSeconds(120));
             ApprovalDecision b = decision("APPROVED", NOW.minusSeconds(60));

@@ -37,7 +37,20 @@ public interface IApprovalDecisionStore {
      *
      * @return whether it was inserted
      */
-    boolean insertPendingIfAbsent(ApprovalDecision decision);
+    default boolean insertPendingIfAbsent(ApprovalDecision decision) {
+        return insertPendingIfAbsent(decision, true);
+    }
+
+    /**
+     * As {@link #insertPendingIfAbsent(ApprovalDecision)}, recording whether
+     * settling the row owes earned autonomy a hand-off: true for a live decision,
+     * false for one stored by a rebuild of history, which must never reach earned
+     * autonomy. {@link #pendingCheck} returns it; clearing the pending mark clears
+     * it. A pending row stored without it (before it existed) reads as true.
+     *
+     * @return whether it was inserted
+     */
+    boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff);
 
     /**
      * The settlement version a row is inserted with. Every write of a row's
@@ -59,8 +72,15 @@ public interface IApprovalDecisionStore {
      */
     boolean updateIdentities(String id, long expectedVersion, String userId, String decidedBy, boolean pending);
 
-    /** A pending row and its settlement version. */
-    record Pending(ApprovalDecision row, long version) {
+    /**
+     * A pending row, its settlement version, and whether settling it owes earned
+     * autonomy a hand-off.
+     */
+    record Pending(ApprovalDecision row, long version, boolean handOff) {
+        /** A pending row of a live decision. */
+        public Pending(ApprovalDecision row, long version) {
+            this(row, version, true);
+        }
     }
 
     /**

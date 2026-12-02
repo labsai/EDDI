@@ -68,7 +68,9 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
             // Added after 6.7.0's first schema: rows awaiting the erased-subject check.
             "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS pending_check BOOLEAN",
             "CREATE INDEX IF NOT EXISTS idx_approval_decisions_pending_check ON approval_decisions (id) WHERE pending_check",
-            "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS settle_version BIGINT"
+            "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS settle_version BIGINT",
+            // Whether settling a pending row owes earned autonomy a hand-off (NULL: true).
+            "ALTER TABLE approval_decisions ADD COLUMN IF NOT EXISTS hand_off BOOLEAN"
     };
 
     /** Rows that are not pending — what every read sees. */
@@ -105,18 +107,18 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Override
     public boolean insertIfAbsent(ApprovalDecision d) {
-        return insert(d, false);
+        return insert(d, false, false);
     }
 
     @Override
-    public boolean insertPendingIfAbsent(ApprovalDecision d) {
-        return insert(d, true);
+    public boolean insertPendingIfAbsent(ApprovalDecision d, boolean handOff) {
+        return insert(d, true, handOff);
     }
 
-    private boolean insert(ApprovalDecision d, boolean pending) {
+    private boolean insert(ApprovalDecision d, boolean pending, boolean handOff) {
         ensureSchema();
-        String sql = "INSERT INTO approval_decisions (" + COLUMNS + ", pending_check, settle_version) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING";
+        String sql = "INSERT INTO approval_decisions (" + COLUMNS + ", pending_check, settle_version, hand_off) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, d.id());
             ps.setString(2, d.agentId());
@@ -140,6 +142,11 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
                 ps.setNull(13, Types.BOOLEAN);
             }
             ps.setLong(14, INITIAL_VERSION);
+            if (pending) {
+                ps.setBoolean(15, handOff);
+            } else {
+                ps.setNull(15, Types.BOOLEAN);
+            }
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to store approval decision", e);
@@ -201,14 +208,16 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
         params.add(decidedBy);
         params.add(id);
         params.add(expectedVersion);
-        return update("UPDATE approval_decisions SET user_id = ?, decided_by = ?, pending_check = " + (pending ? "TRUE" : "NULL") + ", "
+        return update("UPDATE approval_decisions SET user_id = ?, decided_by = ?, pending_check = " + (pending ? "TRUE" : "NULL")
+                + (pending ? "" : ", hand_off = NULL") + ", "
                 + BUMP + " WHERE id = ? AND COALESCE(settle_version, 0) = ?", params) > 0;
     }
 
     @Override
     public List<Pending> pendingCheck(String afterId, int limit) {
         ensureSchema();
-        String sql = "SELECT " + COLUMNS + ", COALESCE(settle_version, 0) AS settle_version FROM approval_decisions WHERE pending_check"
+        String sql = "SELECT " + COLUMNS + ", COALESCE(settle_version, 0) AS settle_version, "
+                + "COALESCE(hand_off, TRUE) AS hand_off FROM approval_decisions WHERE pending_check"
                 + (afterId != null ? " AND id > ?" : "") + " ORDER BY id LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             int i = 1;
@@ -222,7 +231,8 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
                     ApprovalDecision stored = OversightJson.read(rs.getString("data"), ApprovalDecision.class);
                     // COALESCE in the query: a wasNull() here would test the last column read.
                     long version = rs.getLong("settle_version");
-                    rows.add(new Pending(stored.withPersonalFields(rs.getString("user_id"), rs.getString("decided_by")), version));
+                    rows.add(new Pending(stored.withPersonalFields(rs.getString("user_id"), rs.getString("decided_by")), version,
+                            rs.getBoolean("hand_off")));
                 }
             }
             return rows;

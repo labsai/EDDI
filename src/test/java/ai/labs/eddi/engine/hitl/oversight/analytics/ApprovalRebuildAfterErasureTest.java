@@ -463,6 +463,27 @@ class ApprovalRebuildAfterErasureTest {
     }
 
     @Test
+    @DisplayName("a rebuild row left pending is settled by reconciliation without reaching earned autonomy; a live one still does")
+    void rebuildRowReconciledWithoutHandOff() {
+        ledger.add(entry("d1", "alice", "bob", DECIDED));
+        erasedStore.failReads = true;
+        backfill.rebuild(null, null);
+        assertEquals(Set.of(ApprovalDecision.idOf("d1", 0)), decisions.pending, "its settlement failed");
+
+        erasedStore.failReads = false;
+        assertEquals(1, backfill.reconcilePending());
+        assertTrue(decisions.pending.isEmpty());
+        verify(autonomyService, never()).onDecisions(anyList());
+
+        ledger.add(entry("d2", "alice", "bob", DECIDED));
+        erasedStore.failReads = true;
+        projector.project(HitlApprovalAudit.parse(ledger.getLast()), true);
+        erasedStore.failReads = false;
+        assertEquals(1, backfill.reconcilePending());
+        verify(autonomyService).onDecisions(List.of(decisions.rows.get(ApprovalDecision.idOf("d2", 0))));
+    }
+
+    @Test
     @DisplayName("rows that stay pending cannot starve later ones: each run moves past the rows it read")
     void unresolvablePendingRowsDoNotStarveLaterOnes() {
         // More stuck rows than one run reads, all ordered before the resolvable one:
@@ -538,6 +559,7 @@ class ApprovalRebuildAfterErasureTest {
     static final class InMemoryDecisions implements IApprovalDecisionStore {
         final Map<String, ApprovalDecision> rows = new LinkedHashMap<>();
         final Set<String> pending = new LinkedHashSet<>();
+        final Set<String> noHandOff = new LinkedHashSet<>();
         final Map<String, Long> versions = new LinkedHashMap<>();
         Consumer<ApprovalDecision> afterInsert = d -> {
         };
@@ -548,6 +570,7 @@ class ApprovalRebuildAfterErasureTest {
         void clear() {
             rows.clear();
             pending.clear();
+            noHandOff.clear();
             versions.clear();
         }
 
@@ -563,13 +586,16 @@ class ApprovalRebuildAfterErasureTest {
         }
 
         @Override
-        public boolean insertPendingIfAbsent(ApprovalDecision decision) {
+        public boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff) {
             if (rows.containsKey(decision.id())) {
                 return false;
             }
             rows.put(decision.id(), decision);
             versions.put(decision.id(), INITIAL_VERSION);
             pending.add(decision.id());
+            if (!handOff) {
+                noHandOff.add(decision.id());
+            }
             afterInsert.accept(decision);
             return true;
         }
@@ -592,6 +618,7 @@ class ApprovalRebuildAfterErasureTest {
                 afterWriteBack.accept(next);
             } else {
                 pending.remove(id);
+                noHandOff.remove(id);
             }
             return true;
         }
@@ -599,7 +626,8 @@ class ApprovalRebuildAfterErasureTest {
         @Override
         public List<Pending> pendingCheck(String afterId, int limit) {
             return pending.stream().filter(id -> afterId == null || id.compareTo(afterId) > 0).sorted()
-                    .map(id -> new Pending(rows.get(id), versions.getOrDefault(id, INITIAL_VERSION))).limit(limit).toList();
+                    .map(id -> new Pending(rows.get(id), versions.getOrDefault(id, INITIAL_VERSION), !noHandOff.contains(id))).limit(limit)
+                    .toList();
         }
 
         private List<ApprovalDecision> settled() {

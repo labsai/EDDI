@@ -290,7 +290,9 @@ erasure masked back to the very values it expected. A live decision is handed to
 mark is cleared, so the mark also records that the hand-off is owed: a demote-coded rejection resets the evidence
 window even when the hand-off failed or the process stopped, because the row is still pending and is handed over again
 when it is settled. A repeated hand-off counts nothing twice — a rejection the evidence was already reset at or past
-changes nothing. A failure or a crash at any step leaves the row pending and hidden; the hourly maintenance run and
+changes nothing. A row a rebuild stored is never handed over: its pending mark records that no hand-off is owed, so
+reconciling it later does not touch earned autonomy either (a row stored pending before this was recorded is treated as
+live). A failure or a crash at any step leaves the row pending and hidden; the hourly maintenance run and
 every rebuild settle pending rows again, reading their identities back from the ledger entry of their conversation.
 Each run takes the next 1,000 pending rows in id order after the last row the previous run read, and starts over at
 the end, so rows that stay pending cannot keep later ones waiting (the cursor is kept in memory, per node; a restart

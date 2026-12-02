@@ -68,6 +68,11 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     static final String DATA = "data";
     static final String PENDING_CHECK = "pendingCheck";
     static final String SETTLE_VERSION = "settleVersion";
+    /**
+     * Whether settling a pending row owes earned autonomy a hand-off (absent:
+     * true).
+     */
+    static final String HAND_OFF = "handOff";
     /** Rows that are not pending — what every read sees. */
     private static final Bson SETTLED = ne(PENDING_CHECK, true);
 
@@ -101,9 +106,10 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
-    public boolean insertPendingIfAbsent(ApprovalDecision decision) {
+    public boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff) {
         try {
-            collection.insertOne(toDocument(decision).append(PENDING_CHECK, true).append(SETTLE_VERSION, INITIAL_VERSION));
+            collection.insertOne(
+                    toDocument(decision).append(PENDING_CHECK, true).append(SETTLE_VERSION, INITIAL_VERSION).append(HAND_OFF, handOff));
             return true;
         } catch (MongoException e) {
             if (e.getCode() == DUPLICATE_KEY) {
@@ -152,7 +158,7 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Override
     public boolean updateIdentities(String id, long expectedVersion, String userId, String decidedBy, boolean pending) {
-        Bson mark = pending ? set(PENDING_CHECK, true) : unset(PENDING_CHECK);
+        Bson mark = pending ? set(PENDING_CHECK, true) : combine(unset(PENDING_CHECK), unset(HAND_OFF));
         // A document stored before the version existed has no field; pendingCheck reads
         // it
         // as the initial version, so the initial version must match it too.
@@ -169,7 +175,8 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
         Bson filter = afterId == null ? eq(PENDING_CHECK, true) : and(eq(PENDING_CHECK, true), gt(ID, afterId));
         for (Document doc : collection.find(filter).sort(Sorts.ascending(ID)).limit(Math.max(0, limit))) {
             Object version = doc.get(SETTLE_VERSION);
-            rows.add(new Pending(fromDocument(doc), version instanceof Number n ? n.longValue() : INITIAL_VERSION));
+            rows.add(new Pending(fromDocument(doc), version instanceof Number n ? n.longValue() : INITIAL_VERSION,
+                    !Boolean.FALSE.equals(doc.get(HAND_OFF))));
         }
         return rows;
     }

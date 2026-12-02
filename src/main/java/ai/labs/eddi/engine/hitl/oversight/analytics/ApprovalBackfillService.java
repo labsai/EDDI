@@ -107,11 +107,12 @@ public class ApprovalBackfillService {
                             + "it stays pending", sanitize(row.id()), LEDGER_LOOKUP_PAGES * PAGE_SIZE);
                     continue;
                 }
-                // Settling hands the row to earned autonomy before it clears the pending
-                // mark, so a rejection whose live hand-off failed reaches it here.
+                // Settling hands a live row to earned autonomy before it clears the pending
+                // mark, so a rejection whose live hand-off failed reaches it here; a row a
+                // rebuild stored is not owed one (its pending mark records that).
                 ApprovalDecision now = lookup.row() != null
-                        ? projector.settle(lookup.row(), row, p.version(), true)
-                        : projector.settleMasked(row, p.version(), true);
+                        ? projector.settle(lookup.row(), row, p.version(), p.handOff())
+                        : projector.settleMasked(row, p.version(), p.handOff());
                 if (now != null) {
                     settled.add(now);
                 }
