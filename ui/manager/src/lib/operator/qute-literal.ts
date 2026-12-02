@@ -136,7 +136,7 @@ interface Candidate {
   segment: number;
   index: number;
   text: string;
-  /** After a backslash: a literal brace to Qute, never a tag. */
+  /** After an odd run of backslashes: a literal brace to Qute, never a tag (an even run is plain backslashes). */
   escaped: boolean;
   live: boolean;
 }
@@ -156,7 +156,7 @@ function keepContextExpressions(parts: Segment[]): Segment[] {
     if (segment.kept) return;
     for (const match of segment.text.matchAll(CONTEXT_CANDIDATE)) {
       const at = match.index ?? 0;
-      const escaped = at > 0 && segment.text[at - 1] === "\\";
+      const escaped = isEscaped(segment.text, at);
       candidates.push({ segment: index, index: at, text: match[0], escaped, live: !escaped && CONTEXT_VALUES.has(match[0]) });
     }
   });

@@ -326,6 +326,36 @@
       "escaped": "Be brief.\n{#if context.screen}\nThe administrator is currently viewing: {context.screen}{#if context.agentId} (agent {context.agentId}){/if}{#if context.workflowId} (workflow {context.workflowId}){/if}{#if context.viewedGroupId} (group {context.viewedGroupId}){/if}{#if context.resourceId} ({context.resourceType} resource {context.resourceId}){/if}{#if context.conversationId} (conversation {context.conversationId}){/if}{#if context.channelId} (channel {context.channelId}){/if}{#if context.boardId} (workforce board {context.boardId}){/if}.\nIf a question about which agent, workflow, group, resource, conversation or\nboard is meant is ambiguous, prefer this one unless the admin says otherwise. A resource\nread by id also needs its version: find it before reading.\n{/if}\nAnswer in English."
     },
     {
+      "name": "one backslash before a context value: literal",
+      "text": "\\{context.screen}",
+      "kind": "expression",
+      "escaped": "{|\\{|}context.screen}"
+    },
+    {
+      "name": "two backslashes before a context value: plain backslashes, value live",
+      "text": "C:\\\\{context.screen}",
+      "kind": "context",
+      "escaped": "C:\\\\{context.screen}"
+    },
+    {
+      "name": "three backslashes before a context value: literal",
+      "text": "\\\\\\{context.screen}",
+      "kind": "expression",
+      "escaped": "{|\\\\\\{|}context.screen}"
+    },
+    {
+      "name": "two backslashes before context section tags: the section stays live",
+      "text": "\\\\{#if context.screen}on {context.screen}\\\\{/if}",
+      "kind": "context",
+      "escaped": "\\\\{#if context.screen}on {context.screen}\\\\{/if}"
+    },
+    {
+      "name": "one backslash before a context opener: literal, and its closer with it",
+      "text": "\\{#if context.screen}S{/if}",
+      "kind": "expression",
+      "escaped": "{|\\{|}#if context.screen}S{|{|}/if}"
+    },
+    {
       "name": "multi-pipe unparsed block holding a closer and an expression",
       "text": "{||before |} {input} after||} then {a}",
       "kind": "raw",

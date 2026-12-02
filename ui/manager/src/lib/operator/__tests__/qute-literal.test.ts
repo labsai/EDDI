@@ -187,7 +187,16 @@ The administrator is currently viewing: {context.screen}{#if context.agentId} (a
       expect(escaped.startsWith("{|{|}")).toBe(true);
       expect(findUnescapedBraces(escaped)).toEqual([]);
     }
+    // Backslash parity, as Qute reads it: an odd run escapes the brace, an even run is plain backslashes.
     expect(escapeQuteLiterals("\\{context.screen}")).toBe("{|\\{|}context.screen}");
+    expect(escapeQuteLiterals("\\\\{context.screen}")).toBe("\\\\{context.screen}");
+    expect(escapeQuteLiterals("\\\\\\{context.screen}")).toBe("{|\\\\\\{|}context.screen}");
+    expect(escapeQuteLiterals("\\\\{#if context.screen}S\\\\{/if}")).toBe(
+      "\\\\{#if context.screen}S\\\\{/if}",
+    );
+    expect(escapeQuteLiterals("\\{#if context.screen}S{/if}")).toBe(
+      "{|\\{|}#if context.screen}S{|{|}/if}",
+    );
   });
 
   it("is idempotent", () => {

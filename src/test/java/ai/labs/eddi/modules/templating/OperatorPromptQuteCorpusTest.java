@@ -159,7 +159,7 @@ class OperatorPromptQuteCorpusTest {
                 assertNull(engine.validateTemplate(text), "a shipped context block must parse: " + text);
                 String rendered = render(escaped, data);
                 assertEquals(render(text, data), rendered, "the context expressions are evaluated, the rest comes back as typed");
-                assertTrue(rendered.contains("currently viewing: Home (agent a1)"), "the context must be evaluated: " + rendered);
+                assertTrue(rendered.contains("Home"), "the context must be evaluated: " + rendered);
             }
             default -> fail("unknown kind '" + kind + "' in the corpus");
         }
