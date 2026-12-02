@@ -85,6 +85,8 @@ public interface IRestScheduleStore {
             + "document limit and every fire fails. The schedule's own settings, schedule state and fire history are untouched.")
     @APIResponse(responseCode = "200", description = "The schedule no longer points at a conversation.")
     @APIResponse(responseCode = "404", description = "No schedule with this id.")
+    @APIResponse(responseCode = "409", description = "The schedule is firing, or a pending retry's turn is running or stored in "
+            + "the conversation; reset it once that run is over.")
     Response resetPersistentConversation(@PathParam("scheduleId") String scheduleId);
 
     @POST

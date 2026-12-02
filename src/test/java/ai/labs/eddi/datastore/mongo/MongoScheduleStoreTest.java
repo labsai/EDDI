@@ -329,6 +329,24 @@ class MongoScheduleStoreTest extends MongoTestBase {
         }
 
         @Test
+        @DisplayName("clearPersistentConversation clears only the conversation and status that were read")
+        void clearPersistentConversationIsConditional() throws Exception {
+            var cfg = newSchedule("ResetCas", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            cfg.setFireStatus(FireStatus.PENDING);
+            String id = store.createSchedule(cfg);
+            store.setPersistentConversationId(id, "conv-1");
+
+            assertFalse(store.clearPersistentConversation(id, "conv-other", FireStatus.PENDING), "another conversation is recorded");
+            assertFalse(store.clearPersistentConversation(id, "conv-1", FireStatus.FAILED), "the status moved on");
+            assertEquals("conv-1", store.readSchedule(id).getPersistentConversationId());
+
+            assertTrue(store.clearPersistentConversation(id, "conv-1", FireStatus.PENDING));
+            assertNull(store.readSchedule(id).getPersistentConversationId());
+        }
+
+        @Test
         @DisplayName("tryClaim with the due time read refuses a row whose nextFire has moved")
         void tryClaimIsConditionalOnTheDueTimeRead() throws Exception {
             var cfg = newSchedule("DueRead", "a");

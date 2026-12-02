@@ -22,7 +22,10 @@ import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.configs.properties.model.Property;
@@ -1207,6 +1210,45 @@ class ScheduleFireExecutorTest {
         verify(conversationService).say(any(), any(), eq(conversationId), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(),
                 any());
         return ((Number) input.getValue().getContext().get(ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE).getValue()).doubleValue();
+    }
+
+    /**
+     * The startup step as the engine stores it: a context datum and the step's cost
+     * on a real memory step, converted to the stored snapshot shape.
+     */
+    @Test
+    void occurrenceStartupSpend_readsTheStartupStepAsTheEngineStoresIt() {
+        var memory = new ConversationMemory("conv-rt", "agent-1", 1, "user-1");
+        memory.getCurrentStep().storeData(new Data<>("context:" + ScheduleConfiguration.CONTEXT_FIRE_ID,
+                new Context(Context.ContextType.string, "sched-rt@1000")));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.4));
+        var snapshot = ConversationMemoryUtilities.convertConversationMemory(memory);
+
+        assertEquals(0.4, ScheduleFireExecutor.occurrenceStartupSpend(snapshot, "sched-rt@1000"), 1e-9);
+        assertEquals(0.0, ScheduleFireExecutor.occurrenceStartupSpend(snapshot, "sched-rt@2000"), 1e-9);
+    }
+
+    @Test
+    void occurrenceMayStillLandIn_aBusyConversationOrOneHoldingTheTurn() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-land", "persistent");
+        schedule.setFireStatus(FireStatus.FAILED);
+        schedule.setPersistentConversationId("conv-land");
+
+        storedConversation("conv-land", ConversationState.IN_PROGRESS, 1);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "a running turn may still commit");
+
+        storedConversation("conv-land", ConversationState.READY, 1);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf(ScheduleFireExecutor.runIdOf(schedule)))))
+                .thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "the run's turn is stored there");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "an idle conversation without the run's turn");
+
+        when(conversationMemoryStore.loadConversationMemorySnapshot("conv-land")).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "unreadable: refuse the reset rather than risk the retry");
     }
 
     /**

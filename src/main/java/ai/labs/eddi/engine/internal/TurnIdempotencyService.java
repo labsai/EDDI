@@ -86,6 +86,12 @@ public class TurnIdempotencyService {
     /** The step-data key under which a completed turn records its key. */
     public static final String STEP_KEY = "idempotency:key";
 
+    /**
+     * The prefix of a scheduled occurrence's key ({@code ScheduleFireExecutor}),
+     * reserved: {@link #validateKey} refuses it from a client.
+     */
+    public static final String SCHEDULE_KEY_PREFIX = "schedule:";
+
     /** Longest accepted key; longer is a 400. */
     public static final int MAX_KEY_LENGTH = 128;
 
@@ -407,6 +413,12 @@ public class TurnIdempotencyService {
     public static String validateKey(String raw) {
         if (raw == null) {
             return null;
+        }
+        if (raw.startsWith(SCHEDULE_KEY_PREFIX)) {
+            // The scheduler reads a stored key of this form as "this occurrence already
+            // ran" (ScheduleFireExecutor): a client turn carrying one in a persistent
+            // conversation would make the scheduler skip its input.
+            throw new InvalidIdempotencyKeyException("Idempotency keys starting with '" + SCHEDULE_KEY_PREFIX + "' are reserved for the scheduler");
         }
         if (raw.isBlank()) {
             throw new InvalidIdempotencyKeyException("The idempotency key must not be blank");

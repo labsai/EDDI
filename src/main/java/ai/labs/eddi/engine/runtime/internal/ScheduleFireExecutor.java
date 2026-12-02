@@ -629,11 +629,11 @@ public class ScheduleFireExecutor {
      * plus the run id, hashed when it would exceed the key limit.
      */
     static String idempotencyKeyOf(String runId) {
-        String key = "schedule:" + runId;
+        String key = TurnIdempotencyService.SCHEDULE_KEY_PREFIX + runId;
         if (key.length() <= TurnIdempotencyService.MAX_KEY_LENGTH) {
             return key;
         }
-        return "schedule:" + UUID.nameUUIDFromBytes(runId.getBytes(StandardCharsets.UTF_8));
+        return TurnIdempotencyService.SCHEDULE_KEY_PREFIX + UUID.nameUUIDFromBytes(runId.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -1326,7 +1326,7 @@ public class ScheduleFireExecutor {
         }
         LOGGER.infof("[SCHEDULE] Fire of schedule %s uses conversation %s, which a concurrent attempt of this occurrence recorded first",
                 sanitize(schedule.getId()), sanitize(winner));
-        return new ResolvedConversation(winner, false, true);
+        return ResolvedConversation.continuing(winner, true, occurrenceStartupSpend(loadPersistentConversation(schedule, winner), runId));
     }
 
     /**
@@ -1643,6 +1643,31 @@ public class ScheduleFireExecutor {
         }
         LOGGER.infof("[SCHEDULE] Persistent conversation %s no longer valid for schedule %s, creating new", conversationId, schedule.getId());
         return null;
+    }
+
+    /**
+     * Whether an attempt of the schedule's current occurrence may still land in its
+     * persistent conversation: a retry is pending ({@code FAILED}) and the
+     * conversation is running a turn or already holds the occurrence's turn. A
+     * reset then would send the retry into a new conversation, where the
+     * occurrence's key cannot find that turn, and the input would run twice. A
+     * conversation that cannot be read counts as "may" (the reset is refused, not
+     * the retry endangered). Never throws.
+     */
+    public boolean occurrenceMayStillLandIn(ScheduleConfiguration schedule) {
+        String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
+        if (conversationId == null || conversationId.isBlank()) {
+            return false;
+        }
+        try {
+            ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
+            return existing != null && (existing.getConversationState() == ConversationState.IN_PROGRESS
+                    || occurrenceRecordedIn(existing, runIdOf(schedule)));
+        } catch (Exception e) {
+            LOGGER.warnf("[SCHEDULE] Could not read persistent conversation %s of schedule %s: %s", sanitize(conversationId),
+                    sanitize(schedule.getId()), e.getMessage());
+            return true;
+        }
     }
 
     /**

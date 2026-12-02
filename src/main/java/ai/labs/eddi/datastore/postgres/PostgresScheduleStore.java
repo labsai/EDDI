@@ -484,6 +484,27 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     /**
+     * Conditional one-column clear — see
+     * {@link IScheduleStore#clearPersistentConversation}.
+     */
+    @Override
+    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("UPDATE eddi_schedules SET persistent_conversation_id=NULL, updated_at=? "
+                        + "WHERE id=? AND persistent_conversation_id=? AND fire_status IS NOT DISTINCT FROM ?")) {
+            ps.setLong(1, Instant.now().toEpochMilli());
+            ps.setString(2, scheduleId);
+            ps.setString(3, expectedConversationId);
+            ps.setString(4, expectedFireStatus == null ? null : expectedFireStatus.name());
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to clear the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
      * Two columns, conditional in the WHERE clause — see
      * {@link IScheduleStore#recordOccurrenceConversation}. {@code IS DISTINCT FROM}
      * treats a NULL column (a row written before it existed) as "not this run".

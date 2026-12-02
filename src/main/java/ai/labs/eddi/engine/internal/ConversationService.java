@@ -1796,6 +1796,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             // fault worth an ERROR stack trace.
             releaseTurn(admittedTurn);
             throw e;
+        } catch (TurnIdempotencyService.TurnAlreadyRecordedException e) {
+            // A permanent key already stored (a scheduled retry whose earlier attempt's
+            // turn committed): an expected answer to the caller, not a fault.
+            releaseTurn(admittedTurn);
+            throw e;
         } catch (Exception e) {
             LOGGER.error(e.getLocalizedMessage(), e);
             releaseTurn(admittedTurn);

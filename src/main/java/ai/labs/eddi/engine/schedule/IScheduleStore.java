@@ -143,6 +143,21 @@ public interface IScheduleStore {
             throws IResourceStore.ResourceStoreException;
 
     /**
+     * Clears the persistent conversation of a schedule
+     * ({@code reset-conversation}), only while the row still names
+     * {@code expectedConversationId} and is still in {@code expectedFireStatus} —
+     * what the caller read and judged safe. A fire that claimed the row since, or
+     * that recorded another conversation, makes this a no-op, so its retry keeps
+     * the conversation that holds its turn.
+     *
+     * @param expectedFireStatus
+     *            the status read; {@code null} matches a row that has none
+     * @return whether this call cleared it
+     */
+    boolean clearPersistentConversation(String scheduleId, String expectedConversationId, ScheduleConfiguration.FireStatus expectedFireStatus)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
      * Records the conversation an attempt of one due occurrence started
      * ({@code conversationStrategy=new}), so every later attempt of that occurrence
      * continues it instead of starting another. Writes those two fields and nothing

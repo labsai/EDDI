@@ -219,6 +219,19 @@ class TurnIdempotencyServiceTest {
         assertThrows(InvalidIdempotencyKeyException.class, () -> TurnIdempotencyService.validateKey("café"));
     }
 
+    /**
+     * The scheduler reads a stored {@code schedule:} key as "this occurrence ran";
+     * a client must not be able to plant one in a conversation it shares with a
+     * persistent schedule.
+     */
+    @Test
+    @DisplayName("keys: the scheduler's prefix is reserved")
+    void schedulePrefixIsReserved() {
+        assertThrows(InvalidIdempotencyKeyException.class, () -> TurnIdempotencyService.validateKey("schedule:s1@1700000000000"));
+        assertEquals("my-schedule:1", TurnIdempotencyService.validateKey("my-schedule:1"));
+        assertEquals("Schedule:1", TurnIdempotencyService.validateKey("Schedule:1"), "keys are compared exactly; only the exact prefix");
+    }
+
     @Test
     @DisplayName("the header reader prefers Idempotency-Key over the alias and rejects a bad key")
     void headerReader() {

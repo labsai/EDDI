@@ -324,6 +324,24 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     /**
+     * Conditional single-field clear — see
+     * {@link IScheduleStore#clearPersistentConversation}.
+     */
+    @Override
+    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            UpdateResult result = scheduleCollection.updateOne(
+                    and(eq(ID, scheduleId), eq(PERSISTENT_CONVERSATION_ID, expectedConversationId),
+                            eq(FIRE_STATUS, expectedFireStatus == null ? null : expectedFireStatus.name())),
+                    combine(set(PERSISTENT_CONVERSATION_ID, null), set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getMatchedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to clear the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
      * Two-field {@code $set}, conditional in the filter — see
      * {@link IScheduleStore#recordOccurrenceConversation}. {@code ne} also matches
      * a row that has no such field yet (written before it existed).

@@ -1574,9 +1574,23 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (stored.getPersistentConversationId() == null || stored.getPersistentConversationId().isBlank()) {
                 return Response.ok().build();
             }
+            // Not while an occurrence may still land in the old conversation: a fire in
+            // flight, or a pending retry whose turn is running there or already stored
+            // there. Its retry would go to a new conversation, where the occurrence's
+            // key cannot find that turn, and run the input a second time. A retry whose
+            // turn never reached the conversation (the conversation outgrew the document
+            // limit, say) may be reset: that is what the reset is for.
+            ScheduleConfiguration.FireStatus status = stored.getFireStatus();
+            if (status == ScheduleConfiguration.FireStatus.CLAIMED
+                    || (status == ScheduleConfiguration.FireStatus.FAILED && fireExecutor.occurrenceMayStillLandIn(stored))) {
+                return resetRefused();
+            }
             // Detach first: the next fire must not meet the old conversation whatever
-            // happens to it. A fire already in flight keeps the one it resolved.
-            scheduleStore.setPersistentConversationId(scheduleId, null);
+            // happens to it. Conditional on what was just read and judged, so a fire that
+            // claimed the row or recorded another conversation since is not cut off.
+            if (!scheduleStore.clearPersistentConversation(scheduleId, stored.getPersistentConversationId(), status)) {
+                return resetRefused();
+            }
             fireExecutor.endPersistentConversation(stored);
             return Response.ok().build();
         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -1587,6 +1601,13 @@ public class RestScheduleStore implements IRestScheduleStore {
             LOGGER.error("Failed to reset the persistent conversation of schedule " + sanitize(scheduleId), e);
             throw new InternalServerErrorException("Failed to reset the persistent conversation");
         }
+    }
+
+    private static Response resetRefused() {
+        return Response.status(Response.Status.CONFLICT)
+                .entity("This schedule is firing, or a retry of its current run may still land in its conversation. "
+                        + "Reset it once that run has completed or failed for good.")
+                .build();
     }
 
     /** The stored schedule, or {@code null} when it is absent or unreadable. */
