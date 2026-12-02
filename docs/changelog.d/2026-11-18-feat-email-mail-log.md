@@ -48,7 +48,7 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
 - IMAP: a refused login names the server's own reply (e.g. Gmail's `[AUTHENTICATIONFAILED] Invalid credentials`)
   in the poll failure.
 - Platform Operator: `GET /channelstore/channels/{id}/email-log` on the read allow-list and a "why didn't the
-  platform answer my mail?" paragraph in the prompt; revision 83 → 84. The `POST …/lookup` is deliberately not
+  platform answer my mail?" paragraph in the prompt (condensed to fit the prompt cost budget of #1481 when main was merged); revision 85. The `POST …/lookup` is deliberately not
   granted: it only reads, but the gate decides by method and `READ_ENDPOINTS` means GETs — the listing's filters
   find the same row.
 
