@@ -387,6 +387,27 @@ class AutonomyServiceBranchesTest {
         }
 
         @Test
+        @DisplayName("a rejection handed over again changes nothing: a promotion opened since its reset stays open")
+        void repeatedHandOffIsANoOp() {
+            service.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, NOW.minusSeconds(10))));
+            AutonomyState afterFirst = stateStore.read(AGENT, CATEGORY).orElseThrow();
+            stateStore.save(afterFirst.withRecommendation(rec(Recommendation.Kind.PROMOTE, Recommendation.Status.OPEN, 3, PATTERN, true, null)),
+                    afterFirst.version()).orElseThrow();
+            AutonomyState before = stateStore.read(AGENT, CATEGORY).orElseThrow();
+
+            service.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, NOW.minusSeconds(10))));
+
+            assertEquals(before, stateStore.read(AGENT, CATEGORY).orElseThrow());
+        }
+
+        @Test
+        @DisplayName("a rejection whose reset cannot be written throws, so the caller hands it over again")
+        void unwritableResetThrows() {
+            AutonomyService failing = serviceOver(failingSaves());
+            assertThrows(IllegalStateException.class, () -> failing.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, NOW))));
+        }
+
+        @Test
         @DisplayName("an open REVERT recommendation survives a rejection that resets the evidence")
         void revertSurvives() {
             seed(AutonomyState.initial(AGENT, CATEGORY)

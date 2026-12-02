@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -50,6 +51,8 @@ public class ApprovalBackfillService {
 
     private final IAuditStore auditStore;
     private final ApprovalDecisionProjector projector;
+    /** Id of the last pending row the previous reconciliation read; null: start. */
+    private final AtomicReference<String> reconcileCursor = new AtomicReference<>();
     private final AtomicBoolean running = new AtomicBoolean();
 
     @Inject
@@ -64,23 +67,36 @@ public class ApprovalBackfillService {
 
     /**
      * Settles rows a projection left pending (it failed, or the process stopped,
-     * before it confirmed the row against the erased-subject record), at most
-     * {@value #RECONCILE_LIMIT}. A pending row is stored masked, so its identities
-     * are read back from its ledger entry (by conversation) and settled through the
-     * same two checks as a fresh projection; a row whose entry is gone or redacted
-     * keeps its masked identities. Run by the hourly HITL maintenance and after
-     * every rebuild; a row that cannot be settled now stays pending.
+     * before it confirmed the row against the erased-subject record or handed it to
+     * earned autonomy), at most {@value #RECONCILE_LIMIT}. A pending row is stored
+     * masked, so its identities are read back from its ledger entry (by
+     * conversation) and settled through the same two checks as a fresh projection;
+     * a row whose entry is gone or redacted keeps its masked identities. Run by the
+     * hourly HITL maintenance and after every rebuild; a row that cannot be settled
+     * now stays pending.
+     * <p>
+     * Each run reads the next {@value #RECONCILE_LIMIT} pending rows in id order
+     * after the last row the previous run read, and starts from the first again
+     * once it reaches the end, so rows that stay pending (their ledger entry is
+     * beyond the lookup bound) cannot keep later rows from being settled. The
+     * cursor is held in memory, per node; after a restart a node starts from the
+     * first pending row.
      *
      * @return how many rows were settled
      */
     public int reconcilePending() {
+        String after = reconcileCursor.get();
         List<IApprovalDecisionStore.Pending> pending;
         try {
-            pending = projector.pendingRows(RECONCILE_LIMIT);
+            pending = projector.pendingRows(after, RECONCILE_LIMIT);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read approval decisions pending the erased-subject check: %s", e.getMessage());
             return 0;
         }
+        // Rotate past the rows read, settled or not, so rows that stay pending cannot
+        // hold the next run on the same batch; a short batch reached the end.
+        String next = pending.size() < RECONCILE_LIMIT ? null : pending.getLast().row().id();
+        reconcileCursor.compareAndSet(after, next);
         List<ApprovalDecision> settled = new ArrayList<>();
         for (IApprovalDecisionStore.Pending p : pending) {
             ApprovalDecision row = p.row();
@@ -91,9 +107,11 @@ public class ApprovalBackfillService {
                             + "it stays pending", sanitize(row.id()), LEDGER_LOOKUP_PAGES * PAGE_SIZE);
                     continue;
                 }
+                // Settling hands the row to earned autonomy before it clears the pending
+                // mark, so a rejection whose live hand-off failed reaches it here.
                 ApprovalDecision now = lookup.row() != null
-                        ? projector.settle(lookup.row(), row, p.version())
-                        : projector.settleMasked(row, p.version());
+                        ? projector.settle(lookup.row(), row, p.version(), true)
+                        : projector.settleMasked(row, p.version(), true);
                 if (now != null) {
                     settled.add(now);
                 }
@@ -101,8 +119,6 @@ public class ApprovalBackfillService {
                 LOGGER.warnf("Pending approval decision %s could not be settled yet: %s", sanitize(row.id()), e.getMessage());
             }
         }
-        // A rejection whose live settlement failed reaches earned autonomy here.
-        projector.evaluate(settled);
         if (!settled.isEmpty()) {
             LOGGER.infof("Settled %d approval decision row(s) left pending the erased-subject check", settled.size());
         }

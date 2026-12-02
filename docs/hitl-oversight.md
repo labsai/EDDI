@@ -286,10 +286,15 @@ GDPR export (`readByUser`). It is then settled: a fresh check says which identit
 that row alone with a compare-and-set (still pending), a second fresh check confirms them or reverts the row if an
 erasure was recorded in between, and only then is the pending mark cleared. Every compare-and-set is bound to a
 settlement version that each identity write increments, erasure's included, so a stale settler cannot match a row that
-erasure masked back to the very values it expected. A settled row also reaches earned autonomy, so a demote-coded
-rejection resets the evidence window even when it was settled late. A failure or a crash at any step leaves the
-row pending and hidden; the hourly maintenance run and every rebuild settle pending rows again (at most 1,000 per run),
-reading their identities back from the ledger entry of their conversation. A pending row whose entry is gone or redacted
+erasure masked back to the very values it expected. A live decision is handed to earned autonomy *before* its pending
+mark is cleared, so the mark also records that the hand-off is owed: a demote-coded rejection resets the evidence
+window even when the hand-off failed or the process stopped, because the row is still pending and is handed over again
+when it is settled. A repeated hand-off counts nothing twice — a rejection the evidence was already reset at or past
+changes nothing. A failure or a crash at any step leaves the row pending and hidden; the hourly maintenance run and
+every rebuild settle pending rows again, reading their identities back from the ledger entry of their conversation.
+Each run takes the next 1,000 pending rows in id order after the last row the previous run read, and starts over at
+the end, so rows that stay pending cannot keep later ones waiting (the cursor is kept in memory, per node; a restart
+starts from the first). A pending row whose entry is gone or redacted
 settles in its masked form; one whose entry is not found within the lookup bound (10,000 entries of its conversation)
 stays pending. Only a failure in the moment between writing an identity back and confirming it leaves that
 identity at rest, still pending and hidden, until the next maintenance run.

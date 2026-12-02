@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,8 +43,10 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,6 +72,7 @@ class ApprovalRebuildAfterErasureTest {
     private ApprovalBackfillService backfill;
     private ApprovalDecisionProjector projector;
     private AutonomyService autonomyService;
+    private IAuditStore auditStore;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -86,7 +90,7 @@ class ApprovalRebuildAfterErasureTest {
         when(autonomy.get()).thenReturn(autonomyService);
         projector = new ApprovalDecisionProjector(decisions, metrics, autonomy, erasedSubjects);
 
-        IAuditStore auditStore = mock(IAuditStore.class);
+        auditStore = mock(IAuditStore.class);
         when(auditStore.getEntriesByTask(eq(HitlApprovalAudit.TASK_ID), isNull(), anyInt(), anyInt())).thenAnswer(inv -> {
             int skip = inv.getArgument(2);
             int limit = inv.getArgument(3);
@@ -121,11 +125,18 @@ class ApprovalRebuildAfterErasureTest {
      * {@code decider}.
      */
     private static AuditEntry entry(String id, String owner, String decider, Instant at) {
+        return entry(id, "conv-" + id, owner, decider, at);
+    }
+
+    /**
+     * As {@link #entry(String, String, String, Instant)}, in a given conversation.
+     */
+    private static AuditEntry entry(String id, String conversationId, String owner, String decider, Instant at) {
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("verdict", "APPROVED");
         output.put("decidedBy", decider);
         output.put("automated", false);
-        return new AuditEntry(id, "conv-" + id, "agent-1", 2, owner, "production", -1, HitlApprovalAudit.TASK_ID, "hitl", -1, 0L, Map.of(),
+        return new AuditEntry(id, conversationId, "agent-1", 2, owner, "production", -1, HitlApprovalAudit.TASK_ID, "hitl", -1, 0L, Map.of(),
                 output, null, null, List.of(), 0.0, at, null, null);
     }
 
@@ -406,16 +417,76 @@ class ApprovalRebuildAfterErasureTest {
     }
 
     @Test
-    @DisplayName("a rejection settled by reconciliation reaches earned autonomy, so its demote code still resets the evidence")
-    void reconciledRowsReachEarnedAutonomy() {
+    @DisplayName("a failed hand-off to earned autonomy leaves the row pending, and reconciliation hands it over and settles it")
+    void failedHandOffReconciled() {
         ledger.add(entry("d1", "alice", "bob", DECIDED));
-        decisions.failConfirmations = 1;
-        projectLive(ledger.getFirst());
-        verify(autonomyService, never()).onDecisions(anyList());
+        doThrow(new IllegalStateException("autonomy down")).doNothing().when(autonomyService).onDecisions(anyList());
+
+        projector.project(HitlApprovalAudit.parse(ledger.getFirst()), true);
+        assertEquals(Set.of(ApprovalDecision.idOf("d1", 0)), decisions.pending, "the pending mark records the owed hand-off");
+        assertTrue(decisions.query(null, 0, 10).isEmpty());
 
         assertEquals(1, backfill.reconcilePending());
 
-        verify(autonomyService).onDecisions(List.of(decisions.rows.get(ApprovalDecision.idOf("d1", 0))));
+        ApprovalDecision settled = decisions.rows.get(ApprovalDecision.idOf("d1", 0));
+        verify(autonomyService, times(2)).onDecisions(List.of(settled));
+        assertTrue(decisions.pending.isEmpty());
+        assertEquals(0, backfill.reconcilePending(), "handed over once it succeeded, not again");
+        verify(autonomyService, times(2)).onDecisions(anyList());
+    }
+
+    @Test
+    @DisplayName("a crash after the hand-off and before the pending mark is cleared hands the row over again on reconciliation")
+    void crashAfterHandOffReconciled() {
+        ledger.add(entry("d1", "alice", "bob", DECIDED));
+        decisions.failConfirmations = 1;
+
+        projector.project(HitlApprovalAudit.parse(ledger.getFirst()), true);
+        verify(autonomyService).onDecisions(anyList());
+        assertEquals(Set.of(ApprovalDecision.idOf("d1", 0)), decisions.pending);
+
+        assertEquals(1, backfill.reconcilePending());
+
+        verify(autonomyService, times(2)).onDecisions(List.of(decisions.rows.get(ApprovalDecision.idOf("d1", 0))));
+        assertTrue(decisions.pending.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a rebuild's projection does not hand rows to earned autonomy")
+    void rebuildDoesNotHandOff() {
+        ledger.add(entry("d1", "alice", "bob", DECIDED));
+
+        backfill.rebuild(null, null);
+
+        assertTrue(decisions.pending.isEmpty());
+        verify(autonomyService, never()).onDecisions(anyList());
+    }
+
+    @Test
+    @DisplayName("rows that stay pending cannot starve later ones: each run moves past the rows it read")
+    void unresolvablePendingRowsDoNotStarveLaterOnes() {
+        // More stuck rows than one run reads, all ordered before the resolvable one:
+        // their conversation holds more entries than a lookup reads, none of them
+        // theirs.
+        AuditEntry noise = new AuditEntry("n", "conv-stuck", "agent-1", 2, "alice", "production", -1, "other.task", "x", -1, 0L, Map.of(),
+                Map.of("note", "x"), null, null, List.of(), 0.0, DECIDED, null, null);
+        when(auditStore.getEntries(eq("conv-stuck"), anyInt(), anyInt()))
+                .thenReturn(Collections.nCopies(ApprovalBackfillService.PAGE_SIZE, noise));
+        for (int i = 0; i < ApprovalBackfillService.RECONCILE_LIMIT; i++) {
+            AuditEntry stuck = entry(String.format("a%04d", i), "conv-stuck", "alice", "bob", DECIDED);
+            ApprovalDecision row = ApprovalDecision.of(HitlApprovalAudit.parse(stuck).getFirst(), 0);
+            decisions.insertPendingIfAbsent(row.withPersonalFields(null, pseudonym("bob")));
+        }
+        ledger.add(entry("z1", "alice", "bob", DECIDED));
+        ApprovalDecision later = ApprovalDecision.of(HitlApprovalAudit.parse(ledger.getLast()).getFirst(), 0);
+        decisions.insertPendingIfAbsent(later.withPersonalFields(null, pseudonym("bob")));
+
+        assertEquals(0, backfill.reconcilePending(), "the first run reads only stuck rows");
+        assertEquals(1, backfill.reconcilePending(), "the next run starts after them");
+
+        assertTrue(!decisions.pending.contains(later.id()));
+        assertEquals("bob", decisions.rows.get(later.id()).decidedBy());
+        assertEquals(ApprovalBackfillService.RECONCILE_LIMIT, decisions.pending.size(), "the stuck rows stay pending");
     }
 
     @Test
@@ -526,8 +597,9 @@ class ApprovalRebuildAfterErasureTest {
         }
 
         @Override
-        public List<Pending> pendingCheck(int limit) {
-            return pending.stream().map(id -> new Pending(rows.get(id), versions.getOrDefault(id, INITIAL_VERSION))).limit(limit).toList();
+        public List<Pending> pendingCheck(String afterId, int limit) {
+            return pending.stream().filter(id -> afterId == null || id.compareTo(afterId) > 0).sorted()
+                    .map(id -> new Pending(rows.get(id), versions.getOrDefault(id, INITIAL_VERSION))).limit(limit).toList();
         }
 
         private List<ApprovalDecision> settled() {

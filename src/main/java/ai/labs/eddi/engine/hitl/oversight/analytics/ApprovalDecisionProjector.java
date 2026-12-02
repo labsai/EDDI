@@ -48,10 +48,15 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * identity written back before the record is reached by erasure's own pass, and
  * one written back after it is seen by the confirming check.
  * <p>
- * A failure or a crash at any step leaves the row pending, hidden from reads,
- * and in the masked state unless it failed between writing an identity back and
- * confirming it. {@link ApprovalBackfillService#reconcilePending} settles
- * pending rows again from the ledger, hourly and after every rebuild.
+ * A live decision is handed to earned autonomy inside the settlement, after the
+ * identities are written back and before the pending mark is cleared, so the
+ * pending mark also records that the hand-off is still owed.
+ * <p>
+ * A failure or a crash at any step, the hand-off included, leaves the row
+ * pending, hidden from reads, and in the masked state unless it failed after
+ * writing an identity back and before confirming it.
+ * {@link ApprovalBackfillService#reconcilePending} settles pending rows again
+ * from the ledger, and hands them over, hourly and after every rebuild.
  *
  * @since 6.7.0
  */
@@ -122,14 +127,14 @@ public class ApprovalDecisionProjector {
                 stored++;
                 metrics.decisionProjected(row.surface(), row.pauseType(), row.latencyMs());
                 try {
-                    ApprovalDecision now = settle(row, safe, IApprovalDecisionStore.INITIAL_VERSION);
-                    if (now != null) {
-                        settled.add(now);
-                    }
+                    // The hand-off to earned autonomy happens inside the settlement, before
+                    // the pending mark is cleared, so a failure or a crash leaves it to the
+                    // next reconciliation.
+                    settle(row, safe, IApprovalDecisionStore.INITIAL_VERSION, evaluate);
                 } catch (RuntimeException e) {
                     metrics.projectionFailed();
-                    LOGGER.warnf("Approval decision %s#%d is stored but not yet checked against the erased-subject record; it stays "
-                            + "hidden until maintenance settles it: %s", sanitize(unit.decisionId()), i, e.getMessage());
+                    LOGGER.warnf("Approval decision %s#%d is stored but not yet settled (erased-subject check or earned autonomy); it "
+                            + "stays hidden until maintenance settles it: %s", sanitize(unit.decisionId()), i, e.getMessage());
                 }
             } catch (RuntimeException e) {
                 metrics.projectionFailed();
@@ -144,8 +149,9 @@ public class ApprovalDecisionProjector {
     }
 
     /**
-     * Hands settled rows to earned autonomy, whose demote-coded rejections reset
-     * the evidence window. Idempotent, so a row handed over twice is harmless.
+     * Hands rows stored settled straight away (they carry no personal identity) to
+     * earned autonomy, whose demote-coded rejections reset the evidence window. A
+     * failure is logged, not retried: such a row is never pending.
      */
     void evaluate(List<ApprovalDecision> settled) {
         if (settled.isEmpty() || autonomy == null || !autonomy.isResolvable()) {
@@ -171,13 +177,16 @@ public class ApprovalDecisionProjector {
      *            its settlement version, which every compare-and-set is bound to
      *            (an erasure increments it, so a stale settler cannot match a row
      *            erasure has rewritten, even to the same values)
+     * @param handOff
+     *            whether the row is handed to earned autonomy ({@link #handOff})
+     *            before its pending mark is cleared
      * @return the row as finally stored, or null when another writer changed it
      *         first (it stays pending and is settled again later)
      * @throws RuntimeException
-     *             the record or the store could not be read or written; the row
-     *             stays pending
+     *             the record or the store could not be read or written, or earned
+     *             autonomy failed; the row stays pending
      */
-    ApprovalDecision settle(ApprovalDecision raw, ApprovalDecision current, long version) {
+    ApprovalDecision settle(ApprovalDecision raw, ApprovalDecision current, long version, boolean handOff) {
         long expected = version;
         ApprovalDecision allowed = withoutErasedIdentities(raw);
         if (!sameIdentities(allowed, current)) {
@@ -185,6 +194,9 @@ public class ApprovalDecisionProjector {
                 return null;
             }
             expected++;
+        }
+        if (handOff) {
+            handOff(allowed);
         }
         // Confirm with a second fresh read: an erasure recorded since the first one
         // reverts what was written back. An erasure's own pass bumped the version, so
@@ -200,16 +212,39 @@ public class ApprovalDecisionProjector {
      * Settles a pending row whose ledger entry is gone or no longer names anyone
      * (redacted): it keeps the masked identities, and the pending mark is cleared.
      *
+     * @param handOff
+     *            whether the row is handed to earned autonomy ({@link #handOff})
+     *            before its pending mark is cleared
      * @return the row as settled, or null when another writer changed it first
      */
-    ApprovalDecision settleMasked(ApprovalDecision current, long version) {
+    ApprovalDecision settleMasked(ApprovalDecision current, long version, boolean handOff) {
         ApprovalDecision safe = masked(current);
+        if (handOff) {
+            handOff(safe);
+        }
         return store.updateIdentities(current.id(), version, safe.userId(), safe.decidedBy(), false) ? safe : null;
     }
 
-    /** Up to {@code limit} rows still pending, with their versions. */
-    List<IApprovalDecisionStore.Pending> pendingRows(int limit) {
-        return store.pendingCheck(limit);
+    /**
+     * Hands one row to earned autonomy while it is still pending. The pending mark
+     * is the durable record that the hand-off is owed: it is cleared only after
+     * this returns, so a failure (thrown) or a crash leaves the row to
+     * {@link ApprovalBackfillService#reconcilePending}, which hands it over again.
+     * {@link AutonomyService#onDecisions} is a no-op for a rejection it has already
+     * counted, so a repeated hand-off counts nothing twice.
+     */
+    private void handOff(ApprovalDecision row) {
+        if (autonomy != null && autonomy.isResolvable()) {
+            autonomy.get().onDecisions(List.of(row));
+        }
+    }
+
+    /**
+     * Up to {@code limit} rows still pending, in id order, after {@code afterId}
+     * (null: from the first).
+     */
+    List<IApprovalDecisionStore.Pending> pendingRows(String afterId, int limit) {
+        return store.pendingCheck(afterId, limit);
     }
 
     /**

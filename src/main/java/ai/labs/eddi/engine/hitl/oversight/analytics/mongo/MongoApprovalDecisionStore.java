@@ -27,6 +27,7 @@ import java.util.List;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.ne;
@@ -82,7 +83,8 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
         collection.createIndex(Indexes.descending(DECIDED_AT), new IndexOptions().name("idx_decision_decided"));
         collection.createIndex(Indexes.ascending(USER_ID), new IndexOptions().name("idx_decision_user").sparse(true));
         collection.createIndex(Indexes.ascending(DECIDED_BY), new IndexOptions().name("idx_decision_decider"));
-        collection.createIndex(Indexes.ascending(PENDING_CHECK), new IndexOptions().name("idx_decision_pending_check").sparse(true));
+        collection.createIndex(Indexes.ascending(PENDING_CHECK, ID),
+                new IndexOptions().name("idx_decision_pending").partialFilterExpression(eq(PENDING_CHECK, true)));
     }
 
     @Override
@@ -162,9 +164,10 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
-    public List<Pending> pendingCheck(int limit) {
+    public List<Pending> pendingCheck(String afterId, int limit) {
         List<Pending> rows = new ArrayList<>();
-        for (Document doc : collection.find(eq(PENDING_CHECK, true)).limit(Math.max(0, limit))) {
+        Bson filter = afterId == null ? eq(PENDING_CHECK, true) : and(eq(PENDING_CHECK, true), gt(ID, afterId));
+        for (Document doc : collection.find(filter).sort(Sorts.ascending(ID)).limit(Math.max(0, limit))) {
             Object version = doc.get(SETTLE_VERSION);
             rows.add(new Pending(fromDocument(doc), version instanceof Number n ? n.longValue() : INITIAL_VERSION));
         }

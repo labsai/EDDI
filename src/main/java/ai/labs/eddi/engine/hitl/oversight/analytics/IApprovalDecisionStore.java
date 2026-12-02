@@ -63,8 +63,12 @@ public interface IApprovalDecisionStore {
     record Pending(ApprovalDecision row, long version) {
     }
 
-    /** Up to {@code limit} pending rows. */
-    List<Pending> pendingCheck(int limit);
+    /**
+     * Up to {@code limit} pending rows with an id greater than {@code afterId}
+     * (null: from the first), in ascending id order — a stable cursor, so a caller
+     * can move past rows that stay pending.
+     */
+    List<Pending> pendingCheck(String afterId, int limit);
 
     /**
      * Matching settled rows (pending ones are left out), newest {@code decidedAt}

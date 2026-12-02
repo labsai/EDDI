@@ -84,10 +84,10 @@ class PostgresOversightStoresIT extends PostgresTestBase {
                 stmt.execute("UPDATE approval_decisions SET settle_version = NULL");
             }
 
-            IApprovalDecisionStore.Pending pending = store.pendingCheck(10).getFirst();
+            IApprovalDecisionStore.Pending pending = store.pendingCheck(null, 10).getFirst();
             assertEquals(IApprovalDecisionStore.INITIAL_VERSION, pending.version());
             assertTrue(store.updateIdentities(row.id(), pending.version(), null, null, false));
-            assertTrue(store.pendingCheck(10).isEmpty());
+            assertTrue(store.pendingCheck(null, 10).isEmpty());
         }
     }
 

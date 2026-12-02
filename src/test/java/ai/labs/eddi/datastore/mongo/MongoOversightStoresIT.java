@@ -70,13 +70,13 @@ class MongoOversightStoresIT extends MongoTestBase {
             getDatabase().getCollection("approval_decisions").updateOne(new Document("_id", row.id()),
                     new Document("$unset", new Document("settleVersion", "")));
 
-            IApprovalDecisionStore.Pending pending = store.pendingCheck(10).getFirst();
+            IApprovalDecisionStore.Pending pending = store.pendingCheck(null, 10).getFirst();
             assertEquals(IApprovalDecisionStore.INITIAL_VERSION, pending.version());
             assertTrue(store.updateIdentities(row.id(), pending.version(), "user-1", "alice", true), "the initial version matches a missing field");
             assertFalse(store.updateIdentities(row.id(), IApprovalDecisionStore.INITIAL_VERSION, "user-1", "alice", false),
                     "once versioned, the initial version no longer matches");
             assertTrue(store.updateIdentities(row.id(), 1, "user-1", "alice", false));
-            assertTrue(store.pendingCheck(10).isEmpty());
+            assertTrue(store.pendingCheck(null, 10).isEmpty());
         }
     }
 

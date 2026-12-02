@@ -126,7 +126,8 @@ public final class OversightStoreContracts {
             assertTrue(decisions().query(all, 0, 10).isEmpty(), "analytics never read a pending row");
             assertEquals(0, decisions().count(all));
             assertTrue(decisions().readByUser("gdpr:alice", 10).isEmpty(), "nor does the export");
-            assertEquals(List.of(new IApprovalDecisionStore.Pending(masked, IApprovalDecisionStore.INITIAL_VERSION)), decisions().pendingCheck(10));
+            assertEquals(List.of(new IApprovalDecisionStore.Pending(masked, IApprovalDecisionStore.INITIAL_VERSION)),
+                    decisions().pendingCheck(null, 10));
 
             // Write the confirmed identity back, still pending: still hidden.
             assertTrue(decisions().updateIdentities(masked.id(), 0, "user-1", "alice", true));
@@ -137,7 +138,22 @@ public final class OversightStoreContracts {
             assertTrue(decisions().updateIdentities(masked.id(), 1, "user-1", "alice", false));
             assertEquals(List.of(decision("APPROVED", NOW)), decisions().query(all, 0, 10));
             assertEquals(1, decisions().readByUser("alice", 10).size());
-            assertTrue(decisions().pendingCheck(10).isEmpty());
+            assertTrue(decisions().pendingCheck(null, 10).isEmpty());
+        }
+
+        @Test
+        default void pendingCheckPagesInIdOrderAfterTheCursor() {
+            ApprovalDecision a = decision("APPROVED", NOW.minusSeconds(120));
+            ApprovalDecision b = decision("APPROVED", NOW.minusSeconds(60));
+            ApprovalDecision c = decision("APPROVED", NOW);
+            decisions().insertPendingIfAbsent(c);
+            decisions().insertIfAbsent(decision("REJECTED", NOW)); // settled: never listed
+            decisions().insertPendingIfAbsent(a);
+            decisions().insertPendingIfAbsent(b);
+
+            assertEquals(List.of(a.id(), b.id()), decisions().pendingCheck(null, 2).stream().map(p -> p.row().id()).toList());
+            assertEquals(List.of(c.id()), decisions().pendingCheck(b.id(), 2).stream().map(p -> p.row().id()).toList());
+            assertTrue(decisions().pendingCheck(c.id(), 2).isEmpty());
         }
 
         @Test
@@ -167,7 +183,7 @@ public final class OversightStoreContracts {
 
             assertFalse(decisions().updateIdentities(raw.id(), 0, "user-1", "alice", false),
                     "a settlement that read before the erasure must not restore the raw id");
-            ApprovalDecision stored = decisions().pendingCheck(10).getFirst().row();
+            ApprovalDecision stored = decisions().pendingCheck(null, 10).getFirst().row();
             assertEquals("gdpr:alice", stored.decidedBy());
         }
 
@@ -182,15 +198,15 @@ public final class OversightStoreContracts {
             assertTrue(decisions().updateIdentities(masked.id(), 0, "user-1", null, true));
             assertTrue(decisions().updateIdentities(masked.id(), 1, null, null, true));
 
-            IApprovalDecisionStore.Pending pending = decisions().pendingCheck(10).getFirst();
+            IApprovalDecisionStore.Pending pending = decisions().pendingCheck(null, 10).getFirst();
             assertNull(pending.row().decidedBy());
             assertEquals(2, pending.version(), "the version, not whether decided_by was null");
 
             // A settler interrupted after reading version 1 resumes: its write loses.
             assertFalse(decisions().updateIdentities(masked.id(), 1, "user-1", null, false));
-            assertEquals(2, decisions().pendingCheck(10).getFirst().version());
+            assertEquals(2, decisions().pendingCheck(null, 10).getFirst().version());
             assertTrue(decisions().updateIdentities(masked.id(), pending.version(), null, null, false));
-            assertTrue(decisions().pendingCheck(10).isEmpty());
+            assertTrue(decisions().pendingCheck(null, 10).isEmpty());
             assertEquals(1, decisions().count(new DecisionFilter(null, null, null, null, null, null, null, null, null)));
         }
 
@@ -212,7 +228,7 @@ public final class OversightStoreContracts {
             assertFalse(decisions().updateIdentities(masked.id(), 0, "bob", "bob", true), "settler B's stale write-back");
             assertFalse(decisions().updateIdentities(masked.id(), 1, "bob", "bob", false), "settler A's stale confirmation");
 
-            IApprovalDecisionStore.Pending stored = decisions().pendingCheck(10).getFirst();
+            IApprovalDecisionStore.Pending stored = decisions().pendingCheck(null, 10).getFirst();
             assertNull(stored.row().userId());
             assertEquals("gdpr:bob", stored.row().decidedBy());
             assertTrue(stored.version() > 1, "erasure moved the version on");
@@ -289,7 +305,7 @@ public final class OversightStoreContracts {
             assertEquals("carol", carolNow.decidedBy(), "not erased: upgraded to the identity in the ledger");
             assertEquals("user-1", carolNow.userId());
             assertEquals("gdpr-erased:k1:bob", bobNow.decidedBy(), "erased meanwhile: reverted to the erased form");
-            assertTrue(decisions().pendingCheck(10).isEmpty());
+            assertTrue(decisions().pendingCheck(null, 10).isEmpty());
             assertTrue(decisions().readByUser("bob", 10).isEmpty());
         }
 

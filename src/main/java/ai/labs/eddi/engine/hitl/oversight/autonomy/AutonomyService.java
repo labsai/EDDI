@@ -227,7 +227,15 @@ public class AutonomyService {
     /**
      * A rejection carrying one of the category's demote reason codes resets its
      * evidence and makes an open promotion stale. Called by the projector for the
-     * rows it inserted.
+     * rows it stores, and again for a row whose hand-off was interrupted.
+     * <p>
+     * Idempotent: a rejection the evidence was already reset at or past changes
+     * nothing (that reset already accounts for it, and a promotion opened since was
+     * computed without it), so a row handed over twice is counted once.
+     *
+     * @throws IllegalStateException
+     *             the state could not be written (concurrent changes); the caller
+     *             may hand the row over again
      */
     public void onDecisions(List<ApprovalDecision> rows) {
         for (ApprovalDecision row : rows) {
@@ -238,14 +246,20 @@ public class AutonomyService {
             if (policy == null || !policy.demoteOnReasonCodes().contains(row.reasonCode())) {
                 continue;
             }
-            Instant at = row.decidedAt() != null ? row.decidedAt() : clock.instant();
-            update(row.agentId(), row.category(), s -> {
-                AutonomyState next = s.evidenceResetAt() == null || s.evidenceResetAt().isBefore(at) ? s.withEvidenceResetAt(at) : s;
+            Instant at = row.decidedAt() != null ? row.decidedAt() : row.pausedAt() != null ? row.pausedAt() : clock.instant();
+            Optional<AutonomyState> saved = update(row.agentId(), row.category(), s -> {
+                if (s.evidenceResetAt() != null && !s.evidenceResetAt().isBefore(at)) {
+                    return s;
+                }
+                AutonomyState next = s.withEvidenceResetAt(at);
                 if (next.hasOpenRecommendation() && next.recommendation().kind() == Recommendation.Kind.PROMOTE) {
                     next = next.withRecommendation(next.recommendation().withStatus(Recommendation.Status.STALE));
                 }
                 return next;
             });
+            if (saved.isEmpty()) {
+                throw new IllegalStateException("Could not reset the evidence of agent " + row.agentId() + " category " + row.category());
+            }
             LOGGER.infof("Earned autonomy: rejection with %s reset the evidence of agent %s category %s", sanitize(row.reasonCode()),
                     sanitize(row.agentId()), sanitize(row.category()));
         }
