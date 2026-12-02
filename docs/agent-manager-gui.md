@@ -44,7 +44,7 @@ The **backend** decides what each request may do; the Manager only stops offerin
 | `eddi-editor` | Authoring agents, workflows and resources; global variables, schedules, import/export |
 | `eddi-approver` | Deciding human-in-the-loop approvals across all conversations |
 | `eddi-user` | Talking to agents and handling their own conversations and approvals |
-| `eddi-viewer` | One screen of its own in the Manager: the Cluster screen (the cluster console, read-only), which is where a viewer lands. Realm accounts also hold `eddi-user`, so a viewer additionally gets what a user gets (Approvals, User Data, Workforce). The role is accepted by the MCP read tools and by only a few REST endpoints (documentation, usage, its own conversations — read, rename, pin and delete, owner-checked —, workspace info and notifications, access requests, team budgets, cluster status, update check), not by the configuration stores, so every other screen shows a "not available for your role" page |
+| `eddi-viewer` | One screen of its own in the Manager: the Cluster screen (the cluster console, read-only), which is where a viewer lands. Realm accounts also hold `eddi-user`, so a viewer additionally gets what a user gets (Approvals, User Data, Workforce). The role is accepted by the MCP read tools and by only a few REST endpoints — among them its own conversations (read, rename, pin and delete, owner-checked) and the cluster status; the complete list is in [Security → Role Tiers](security.md#role-tiers) — not by the configuration stores, so every other screen shows a "not available for your role" page |
 
 There is no role hierarchy on the REST API: `eddi-admin` does not imply the others. See [Security](security.md) for the role model.
 
