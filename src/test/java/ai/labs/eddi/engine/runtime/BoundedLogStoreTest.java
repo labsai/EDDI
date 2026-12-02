@@ -129,6 +129,44 @@ class BoundedLogStoreTest {
         }
 
         @Test
+        void theRewriteReplacesOnlyTheUserId_theExceptionTextAndEveryOtherFieldStay() {
+            BoundedLogStore dbStore = BoundedLogStore.createForTesting(instanceIdProducer, databaseLogs, 5, true, 3600, "WARN");
+            List<LogEntry> delivered = new ArrayList<>();
+            dbStore.addListener(delivered::add);
+            LogEntry held = withException("alice", 1L, "java.lang.IllegalStateException: boom\n\tat a.B.c(B.java:1)");
+            LogEntry raw = withException("alice", 2L, "java.io.IOException: late");
+            LogEntry later = withException("alice", 3L, "java.lang.RuntimeException: after");
+
+            // in the ring buffer and the DB queue when the mark rewrites them
+            dbStore.publish(held);
+            dbStore.markUserErased("alice", "gdpr-erased:k1:abc");
+            // delivered to the live tail after the mark
+            dbStore.notifyListeners(raw);
+            // logged during the window
+            dbStore.publish(later);
+            dbStore.flushToDb();
+
+            String pseudonym = "gdpr-erased:k1:abc";
+            assertEquals(List.of(pseudonymised(later, pseudonym), pseudonymised(held, pseudonym)), dbStore.getEntries(null, null, null, 10));
+            // the first delivery ran before the mark; the two after it are pseudonymised
+            assertEquals(List.of(pseudonymised(raw, pseudonym), pseudonymised(later, pseudonym)), delivered.subList(1, delivered.size()));
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            ArgumentCaptor<List<LogEntry>> captor = (ArgumentCaptor) ArgumentCaptor.forClass(List.class);
+            verify(databaseLogs).addLogsBatch(captor.capture());
+            assertEquals(List.of(pseudonymised(held, pseudonym), pseudonymised(later, pseudonym)), captor.getValue());
+        }
+
+        private LogEntry withException(String userId, long timestamp, String exception) {
+            return new LogEntry(timestamp, "ERROR", "test.Logger", "m", "production", "agent-1", 1, "conv-1", userId, "test-host-abcd",
+                    exception);
+        }
+
+        private LogEntry pseudonymised(LogEntry entry, String pseudonym) {
+            return new LogEntry(entry.timestamp(), entry.level(), entry.loggerName(), entry.message(), entry.environment(), entry.agentId(),
+                    entry.agentVersion(), entry.conversationId(), pseudonym, entry.instanceId(), entry.exception());
+        }
+
+        @Test
         void theStoreKeepsOnlyTheHashOfAnErasedUser_neverTheRawId() {
             store.markUserErased("alice@example.com", "gdpr-erased:k1:abc");
 

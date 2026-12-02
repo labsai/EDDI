@@ -460,9 +460,16 @@ public class BoundedLogStore {
         return withUserId(entry, replacement);
     }
 
+    /**
+     * {@code entry} with only its user id replaced. Every other field, the
+     * exception text included, is copied: the erasure pseudonymises the user id and
+     * leaves message and exception text as the persisted-log sweep
+     * ({@code IDatabaseLogs.pseudonymizeByUserId}) leaves them, so the buffer, the
+     * live tail and the database stay consistent.
+     */
     private static LogEntry withUserId(LogEntry entry, String userId) {
         return new LogEntry(entry.timestamp(), entry.level(), entry.loggerName(), entry.message(), entry.environment(), entry.agentId(),
-                entry.agentVersion(), entry.conversationId(), userId, entry.instanceId());
+                entry.agentVersion(), entry.conversationId(), userId, entry.instanceId(), entry.exception());
     }
 
     /**

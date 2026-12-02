@@ -182,8 +182,11 @@ Persisted entries carry the user id of the turn that produced them, and a GDPR
 erasure only pseudonymizes that id — the message text stays. The same erasure
 also rewrites the id in the in-memory ring buffer and in the entries still
 waiting for the database writer, on every replica the cluster stop reaches, and
-for an hour afterwards in new entries of that user (a replica that heard of the
-erasure only by hash writes `gdpr-erased`). If a retention
+for an hour afterward in new entries of that user (a replica that heard of the
+erasure only by hash writes `gdpr-erased`). The hour starts when each replica
+marks the user, not when the erasure completes, so time the remaining erasure
+steps take counts toward it. Only the id is replaced: the message and the
+exception text of a rewritten entry stay as they were. If a retention
 policy applies to your deployment, this is the setting that enforces it for the
 logs. (Earlier releases described this retention as configurable without any
 code that applied it.)
