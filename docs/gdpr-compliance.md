@@ -152,7 +152,12 @@ each of their conversations, and every node drains its asynchronous writers — 
    waiting for the database writer, and for an hour in new log entries of that
    user (counted from when each replica marks the user, not from when the erasure
    completes), so a queued entry cannot reach the database behind step 13 with the
-   raw id. Only the id is replaced; message and exception text stay. On the erasing node the replacement is the same keyed pseudonym step 13
+   raw id. Only the id is replaced; message and exception text stay. The marks
+   are held in memory only and nothing re-marks the user on startup: a replica
+   that restarts during the hour (or was not running when the cluster stop went
+   out) has no mark, so a log entry it writes for that user afterward reaches the
+   database with the raw id. Re-run the erasure if a replica restarted within the
+   hour; the persisted-log sweep (step 13) pseudonymises what reached the database. On the erasing node the replacement is the same keyed pseudonym step 13
    writes; a replica that hears of the erasure by hash writes `gdpr-erased`.
 1. User memories — **permanently deleted**
 2. Binary attachments of the user's conversations — **permanently deleted**. This

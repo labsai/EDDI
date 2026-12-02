@@ -186,7 +186,11 @@ for an hour afterward in new entries of that user (a replica that heard of the
 erasure only by hash writes `gdpr-erased`). The hour starts when each replica
 marks the user, not when the erasure completes, so time the remaining erasure
 steps take counts toward it. Only the id is replaced: the message and the
-exception text of a rewritten entry stay as they were. If a retention
+exception text of a rewritten entry stay as they were. The marks are held in
+memory only and nothing re-marks the user on startup, so a replica that restarts
+during the hour, or was not running when the erasure went out, writes that
+user's new entries with the raw id; re-running the erasure pseudonymises the
+persisted ones. If a retention
 policy applies to your deployment, this is the setting that enforces it for the
 logs. (Earlier releases described this retention as configurable without any
 code that applied it.)
