@@ -286,6 +286,13 @@ public class RagConfiguration {
         if (embeddingProblem != null) {
             throw new IllegalArgumentException(embeddingProblem);
         }
+        // The same rule for the vector store: a vault reference only in a parameter the
+        // store takes as a credential. Lenient or not, like the embedding rule above:
+        // it keeps a secret out of the store's own error.
+        String misplacedStoreReference = StoreParameters.findMisplacedVaultReference(storeType, storeParameters);
+        if (misplacedStoreReference != null) {
+            throw new IllegalArgumentException(misplacedStoreReference);
+        }
         if (interactive) {
             // What can only fail later — a store type nothing implements, a port that is
             // not

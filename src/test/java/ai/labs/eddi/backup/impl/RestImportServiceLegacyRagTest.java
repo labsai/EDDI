@@ -49,6 +49,7 @@ import static org.mockito.Mockito.when;
  * archive cannot be edited first.
  */
 @DisplayName("RestImportService — an older knowledge base configuration")
+@SharedWorkingDirTmp
 class RestImportServiceLegacyRagTest {
 
     private RestImportService importService;

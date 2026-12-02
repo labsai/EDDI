@@ -20,6 +20,7 @@ import ai.labs.eddi.modules.ingestion.PreviewBusyException;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
+import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
 import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.RagIngestionService;
@@ -72,6 +73,14 @@ public class RestRagIngestion implements IRestRagIngestion {
 
     @Inject
     KnowledgeBaseReembedService reembedService;
+
+    /**
+     * Redacts a provider's failure for the server log; the caller gets a fixed
+     * sentence ({@link RagFailures}). Field-injected; null in tests built with
+     * {@code new}, which then redact credential shapes only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
 
     @Inject
     public RestRagIngestion(IRestRagStore restRagStore, RagIngestionService ragIngestionService,
@@ -509,7 +518,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         } catch (UnsupportedOperationException e) {
             return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
         } catch (RuntimeException e) {
-            return inspectionFailed(ragConfigId, e);
+            return inspectionFailed(ragConfigId, resolved.knowledgeBase(), e);
         }
     }
 
@@ -550,7 +559,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         } catch (UnsupportedOperationException e) {
             return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
         } catch (RuntimeException e) {
-            return inspectionFailed(ragConfigId, e);
+            return inspectionFailed(ragConfigId, knowledgeBase, e);
         }
     }
 
@@ -623,7 +632,7 @@ public class RestRagIngestion implements IRestRagIngestion {
             } catch (UnsupportedOperationException e) {
                 return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
             } catch (RuntimeException e) {
-                LOGGER.warnf(e, "Evaluating knowledge base %s failed at query %d", sanitize(ragConfigId), i);
+                logFailure("Evaluating knowledge base " + sanitize(ragConfigId) + " failed at query " + i, knowledgeBase, e);
                 if (e instanceof VectorSpaceMismatchException mismatch) {
                     return mismatchResponse(mismatch);
                 }
@@ -805,13 +814,13 @@ public class RestRagIngestion implements IRestRagIngestion {
     /**
      * An embedding provider or vector store that failed: 502, with a fixed sentence
      * for the kind of failure (rejected credentials, unknown model, a store error)
-     * and never the provider's or the driver's own text, which can hold SQL and
-     * host names. The whole exception is in the server log under the knowledge
-     * base's id. A refused vector space is the caller's to resolve, so it is a 409
-     * with a stable {@code code}.
+     * and never the provider's or the driver's own text, which can hold SQL, host
+     * names or an echoed secret. The failure is in the server log under the
+     * knowledge base's id, redacted (see {@link #logFailure}). A refused vector
+     * space is the caller's to resolve, so it is a 409 with a stable {@code code}.
      */
-    private static Response inspectionFailed(String ragConfigId, RuntimeException e) {
-        LOGGER.warnf(e, "Inspecting knowledge base %s failed", sanitize(ragConfigId));
+    private Response inspectionFailed(String ragConfigId, RagConfiguration knowledgeBase, RuntimeException e) {
+        logFailure("Inspecting knowledge base " + sanitize(ragConfigId) + " failed", knowledgeBase, e);
         if (e instanceof VectorSpaceMismatchException mismatch) {
             return mismatchResponse(mismatch);
         }
@@ -1021,6 +1030,18 @@ public class RestRagIngestion implements IRestRagIngestion {
         body.put("tableRecreated", result.tableRecreated());
         body.put("warnings", result.warnings());
         return Response.accepted(body).build();
+    }
+
+    /**
+     * Logs a model or store failure of {@code knowledgeBase}, redacted of its
+     * secrets. The log gets the redacted cause chain (or only its classes), never
+     * the exception object: causes beyond the inspected depth and suppressed
+     * exceptions would carry text nothing checked. The caller's answer is a fixed
+     * sentence and never draws on this text.
+     */
+    private void logFailure(String what, RagConfiguration knowledgeBase, RuntimeException e) {
+        var redacted = KnowledgeBaseFailureRedactor.redactFailure(failureRedactor, knowledgeBase, e);
+        LOGGER.warnf("%s: %s", what, redacted.logText());
     }
 
     private static Map<String, Object> describeDocument(KnowledgeBaseInspector.DocumentSummary document) {

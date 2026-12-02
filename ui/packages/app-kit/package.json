@@ -62,7 +62,7 @@
     "lucide-react": "^1.59.0",
     "monaco-editor": "^0.57.0",
     "react-i18next": "^17.0.21",
-    "react-router-dom": "^7.18.4",
+    "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
     "zustand": "^5.0.15"
   },

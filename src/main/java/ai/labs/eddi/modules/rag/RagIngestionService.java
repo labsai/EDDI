@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.DocumentSplitter;
 import dev.langchain4j.data.document.Metadata;
@@ -34,7 +35,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -116,6 +119,18 @@ public class RagIngestionService {
      */
     @Inject
     VectorSpaceGuard vectorSpaceGuard;
+
+    /**
+     * Redacts a failed ingestion for the server log; the status a caller reads is a
+     * fixed sentence ({@link RagFailures}). Field-injected; null in tests built
+     * with {@code new}, which then redact credential shapes only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
+
+    /** Field-injected; null in tests built with {@code new}. */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
 
     private final IConversationLeaseManager leases;
 
@@ -226,6 +241,10 @@ public class RagIngestionService {
 
     private void processIngestion(String ragConfigId, String kbId, String ingestionId, String documentContent, String documentName,
                                   RagConfiguration ragConfig, boolean replace) {
+        // What the clients this run uses were built with, read while holding them: a
+        // failure is scrubbed of exactly these, even if a rotation has since evicted
+        // the clients and their references resolve to something else.
+        Set<String> clientCredentials = new HashSet<>();
         try {
             ingestionState.put(statusKey(ragConfigId, ingestionId), "processing");
             LOGGER.infof("Starting ingestion %s for KB '%s', document '%s' (replace=%b)", ingestionId, sanitize(kbId), sanitize(documentName),
@@ -253,6 +272,7 @@ public class RagIngestionService {
             // DOCUMENT: these vectors are being stored. An asymmetric model embeds a
             // document differently from a query, and gets to know which.
             EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT);
+            clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
             Embedder ingestor = new Embedder(splitter, model, ragConfigId, ragConfig);
             if (replace) {
                 // The lease is held from before embedding until the cleanup is done, so
@@ -264,6 +284,7 @@ public class RagIngestionService {
                     // under another embedding configuration this replaces it, which a
                     // replacement that is then refused the lease must not have done.
                     EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
+                    clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
                     storeAndReplace(ingestor, document, store, ragConfigId, kbId, documentName, ingestionId, lease);
                     return null;
                 });
@@ -271,6 +292,7 @@ public class RagIngestionService {
                 // For writing: an in-memory store built under another embedding
                 // configuration is replaced rather than mixed with these vectors.
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
+                clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
                 storeAndReplace(ingestor, document, store, ragConfigId, kbId, documentName, ingestionId, null);
             }
 
@@ -281,10 +303,15 @@ public class RagIngestionService {
             ingestionState.put(statusKey(ragConfigId, ingestionId), "failed: " + e.getMessage());
             LOGGER.warnf("Ingestion %s for KB '%s' did not run: %s", ingestionId, sanitize(kbId), sanitize(e.getMessage()));
         } catch (Exception e) {
-            // The full failure — driver text, SQL — goes to the log only; the status is
-            // read by whoever can poll it.
+            // The status is returned to anyone with VIEW on the knowledge base — on any
+            // node, the cache being shared — so it is a fixed sentence, never the
+            // provider's or the driver's text (SQL, host names, echoed input).
             ingestionState.put(statusKey(ragConfigId, ingestionId), "failed: " + RagFailures.clientMessage(e));
-            LOGGER.errorf(e, "Ingestion %s failed for KB '%s': %s", ingestionId, sanitize(kbId), e.getMessage());
+            // Never the exception object: the log gets the cause chain redacted of the
+            // knowledge base's secrets (or only its classes), and causes or suppressed
+            // exceptions nothing inspected are named, not printed.
+            var redacted = KnowledgeBaseFailureRedactor.redactFailure(failureRedactor, ragConfig, e, clientCredentials);
+            LOGGER.errorf("Ingestion %s failed for KB '%s': %s", ingestionId, sanitize(kbId), redacted.logText());
         }
     }
 

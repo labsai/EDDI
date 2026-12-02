@@ -276,3 +276,23 @@ this branch.
   store). After `main` was merged in, `StoreParameterChecksTablesTest.everyCreatedTableIsListed` found it missing from
   `StoreParameterChecks.EDDI_TABLES`, so a knowledge base could have named it as its pgvector table. It is now listed, and such a
   knowledge base is refused at save.
+
+**Merge of `main` (2026-12-02):**
+
+- **The error policy of this PR supersedes `main`'s `KnowledgeBaseFailureRedactor` for clients.** `main` (#1397) returned the
+  provider's text, redacted, from the inspection, search, chunk and evaluation endpoints and stored it as the ingestion status.
+  Here those answer with a fixed `RagFailures` sentence instead, so no provider or driver text reaches a client at all. The
+  redactor stays for the server log only: `RestRagIngestion.logFailure` and `RagIngestionService` log its `logText()` (the
+  redacted cause chain, or only its classes for a knowledge base with a short credential), never the exception object. Its
+  `text()` and `redact(...)` have no production caller any more. `RagIngestionServiceTest`'s rotation cases now expect the
+  fixed status and still check the secret is absent from status and log. [`secrets-vault.md`](../secrets-vault.md) no longer
+  promises redacted provider text to a caller.
+- **Kept from `main`:** credential capture (`SecretCapture`, `ResolvedCredentials` pinned in `KnowledgeBaseInspector.search`
+  and collected in `RagIngestionService`), `StoreParameters.requireCredentialsOnly` on every store build, the PR's
+  `pgVectorTarget` included, and `StoreParameters.findMisplacedVaultReference` in `RagConfiguration.validate`, which runs for
+  lenient writes (imports, upgrades) as well, like the embedding rule. The pgvector store's `TableMissingTolerantStore` wrapper
+  is what the captured credentials are recorded against.
+
+```decision-log
+| 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
+```
