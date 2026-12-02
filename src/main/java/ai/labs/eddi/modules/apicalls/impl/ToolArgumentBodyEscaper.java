@@ -958,7 +958,7 @@ public final class ToolArgumentBodyEscaper {
      * argument's escaped twin.
      */
     private static boolean readsTaintedName(String text, Deque<Section> sections) {
-        if (readsWholeDataMap(text)) {
+        if (readsWholeDataMap(text) || anyNonPlainLocal(text, sections, word -> localIsTainted(word, sections))) {
             return true;
         }
         int i = 0;
@@ -971,13 +971,47 @@ public final class ToolArgumentBodyEscaper {
                 }
                 String word = text.substring(i, end);
                 boolean namespaceName = end < text.length() && text.charAt(end) == ':';
-                if (!namespaceName && ("this".equals(word) || localIsTainted(word, sections))) {
+                // a named data: read resolves against the root data, never a local or a
+                // with-scope; the whole-map views were judged above
+                // a name right after a namespace (json:serialize, str:concat) is that
+                // namespace's function, not a variable
+                if (!namespaceName && !afterNamespace(text, i) && ("this".equals(word) || localIsTainted(word, sections))) {
                     return true;
                 }
                 i = end;
                 continue;
             }
             i++;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a variable of an enclosing section whose name is not a plain
+     * identifier ({@code item-label}) stands whole in {@code text} and passes
+     * {@code test}. Qute reads such a name as one identifier — a part runs to
+     * whitespace, a dot, a bracket, a parenthesis or a comma — so a scan by
+     * identifier characters would split it into names that match nothing. An
+     * occurrence counts at any start not after an identifier character, a dot or a
+     * {@code data:} namespace; one inside a quoted literal counts too, which can
+     * only refuse.
+     */
+    private static boolean anyNonPlainLocal(String text, Deque<Section> sections, Predicate<String> test) {
+        for (Section section : sections) {
+            for (String alias : section.aliases) {
+                if (isPlainIdentifier(alias)) {
+                    continue;
+                }
+                for (int at = text.indexOf(alias); at >= 0; at = text.indexOf(alias, at + 1)) {
+                    int after = at + alias.length();
+                    boolean startOk = at == 0
+                            || !isIdentifierPart(text.charAt(at - 1)) && text.charAt(at - 1) != '.' && !afterDataNamespace(text, at);
+                    boolean endOk = after == text.length() || endsQutePart(text.charAt(after));
+                    if (startOk && endOk && test.test(alias)) {
+                        return true;
+                    }
+                }
+            }
         }
         return false;
     }
@@ -1138,9 +1172,10 @@ public final class ToolArgumentBodyEscaper {
         boolean shadowsAll = false;
         switch (sectionName) {
             case "for" -> {
-                String alias = leadingIdentifier(params);
-                if (!alias.isEmpty()) {
-                    aliases.add(alias);
+                // Qute takes the alias as the whole first token ({#for item-x in items})
+                List<String> tokens = splitParams(params);
+                if (!tokens.isEmpty() && !"in".equals(tokens.get(0))) {
+                    aliases.add(tokens.get(0));
                 }
             }
             case "each" -> aliases.add("it");
@@ -1299,6 +1334,9 @@ public final class ToolArgumentBodyEscaper {
      * and is rewritten to the raw value instead.
      */
     private static boolean readsArgumentThroughVariable(String expression, Set<String> names, Deque<Section> sections) {
+        if (anyNonPlainLocal(expression, sections, word -> variableMayHoldArgument(word, names, sections))) {
+            return true;
+        }
         int i = 0;
         char quote = 0;
         while (i < expression.length()) {
@@ -1328,7 +1366,9 @@ public final class ToolArgumentBodyEscaper {
                     // data:this, data:values, data:get(...): the escaped twins in the whole map
                     return true;
                 }
-                if (!namespaceName && !afterDataNamespace(expression, i)) {
+                // a name right after a namespace (json:serialize) is that namespace's
+                // function, not a variable; data: was judged above
+                if (!namespaceName && !afterNamespace(expression, i)) {
                     if ("this".equals(word) && !shadowed(word, sections)) {
                         return true;
                     }
@@ -1360,6 +1400,15 @@ public final class ToolArgumentBodyEscaper {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether the word at {@code at} directly follows a namespace's colon
+     * ({@code json:serialize}, {@code data:name}).
+     */
+    private static boolean afterNamespace(String text, int at) {
+        // the colon of an elvis ?: is not a namespace's
+        return at > 1 && text.charAt(at - 1) == ':' && isIdentifierPart(text.charAt(at - 2));
     }
 
     /**

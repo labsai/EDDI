@@ -237,3 +237,18 @@ Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. CodeRabbit and
 - Docs: `docs/httpcalls.md` states that two finite fragments joined into one out-of-range number are not caught, and
   the ambiguous-placement refusal; `docs/metrics.md` describes the counter as refused request attempts (retries
   included, `raw_alias` regardless of value) labelled by `reason`, not `tool`.
+
+## 🔒 fix(httpcalls): third review round, hyphenated variables and named data: reads (2026-12-02)
+
+Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. CodeRabbit on `7e870368fa`.
+
+- **Hyphenated section variables are matched whole**: Qute reads `item-label` as one identifier (a part runs to
+  whitespace, a dot, a bracket, a parenthesis or a comma), but the taint scans split it into `item` and `label`, so
+  `{#let item-label=name}{json:serialize(item-label)}` escaped the argument twice unrefused. Every enclosing variable
+  whose name is not a plain identifier is now searched for whole, in `json:` expressions and in section reads (alias
+  chains), and a `{#for}` alias is the whole first token. A match inside a quoted literal also counts, which can only
+  refuse.
+- **A named `data:` read ignores local taint**: `data:properties.label` inside a tainted `{#with}` resolves against the
+  root data, so it no longer taints the `let` variable bound from it. Whole-map views stay tainted.
+- The function name after a namespace (`serialize` in `json:serialize`, `concat` in `str:concat`) is no longer taken for
+  a variable, which inside a tainted `{#with}` refused every `json:` read, `json:serialize(data:x)` included.

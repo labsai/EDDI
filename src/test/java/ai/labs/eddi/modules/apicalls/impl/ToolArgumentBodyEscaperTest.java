@@ -635,6 +635,37 @@ class ToolArgumentBodyEscaperTest {
     }
 
     @Test
+    void aHyphenatedVariableIsMatchedWholeAndANamedDataReadIgnoresTheScope() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-iIrP: item-label was split into item and label,
+        // which matched no variable, so the escaped twin was serialised again.
+        // CodeRabbit PRRT_kwDOBDh3Hs6-iIrM: data:properties reads the root data, not
+        // the tainted with-scope around it.
+        var render = jsonRender();
+        Set<String> names = Set.of("name", "tags", "meta");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "a\"b");
+        data.put("tags", List.of("a\"b"));
+        data.put("meta", Map.of("x", "a\"b"));
+        data.put("properties", Map.of("label", "p\"q"));
+        for (String body : List.of("{\"v\":{#let item-label=name}{json:serialize(item-label)}{/let}}",
+                "{\"v\":{#let item-label=name}{#let w=item-label}{json:serialize(w)}{/let}{/let}}",
+                "{\"v\":{#let item-label=name}{json:serialize(item-label.toString)}{/let}}",
+                "{\"v\":[{#for item-x in tags}{json:serialize(item-x)},{/for}0]}")) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard(body, names).validate(data), body);
+            assertFalse(ToolArgumentBodyEscaper.rawAliasFindings(body, names).isEmpty(), body);
+        }
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> guard("{\"v\":{#let item=name}{json:serialize(item)}{/let}}", names).validate(data), "a plain alias as before");
+        for (String body : List.of("{\"v\":{#with meta}{#let label=data:properties.label}{json:serialize(label)}{/let}{/with}}",
+                "{\"v\":{#let item-label=properties.label}{json:serialize(item-label)}{/let},\"n\":\"{name}\"}",
+                "{\"v\":{#with meta}{json:serialize(data:properties.label)}{/with}}")) {
+            var guard = guard(body, names);
+            assertDoesNotThrow(() -> guard.validate(data), body);
+            assertEquals("p\"q", JSON.readTree(guard.renderBody(data, render)).get("v").asText(), body);
+        }
+    }
+
+    @Test
     void aTypedStringWhosePlacementIsUnknownIsRefused() throws Exception {
         // CodeRabbit PRRT_kwDOBDh3Hs6-fyWq: the quote state after the first if is
         // unknown, so {count} is not rewritten and "2" went out as the number 2.
