@@ -289,3 +289,15 @@ Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
 - `docs/rest-api-reference.md`: `507` `TURN_NOT_STORED` means storing the turn would have pushed the conversation over
   `eddi.conversations.max-document-bytes` (a smaller turn may still fit), distinct from the admission refusal row.
 - Test: `ConversationServiceTurnNotStoredTest.timeoutAfterThePauseWriteDeliversTheStoredPause`.
+
+## 🐛 fix(engine): an unreadable state does not settle a stored pause (2026-12-02)
+
+Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
+
+- When the turn is cancelled during a stored pause's deferred writes, it reads the store to tell the watchdog's cancel
+  (the pause stands) from a `/cancel` (the pause was converted). That read used `committedStateOrError`, which turns
+  a failed read into `ERROR`; the pause was then taken as settled, and its timeout, counter and commit event were
+  skipped while the store may still hold `AWAITING_HUMAN`. It now uses `committedStateOrNull`: only a state the store
+  confirms other than `AWAITING_HUMAN` suppresses the setup, and an unreadable one completes it (a timeout armed for a
+  pause that is gone finds nothing to decide) (CodeRabbit).
+- Test: `ConversationServiceTurnNotStoredTest.unreadableStateAfterTheWatchdogCancelCompletesThePauseSetup`.

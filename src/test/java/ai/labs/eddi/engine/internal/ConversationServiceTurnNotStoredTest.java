@@ -667,6 +667,54 @@ class ConversationServiceTurnNotStoredTest {
                 ConversationState.EXECUTION_INTERRUPTED);
     }
 
+    @Test
+    @Timeout(30)
+    @DisplayName("a pause whose state cannot be read after the watchdog's cancel still gets its timeout armed and its commit announced")
+    void unreadableStateAfterTheWatchdogCancelCompletesThePauseSetup() throws Exception {
+        conversationService = service(1);
+        pipelineWork = memory -> memory.setConversationState(ConversationState.AWAITING_HUMAN);
+        CountDownLatch release = new CountDownLatch(1);
+        when(conversationMemoryStore.storeConversationMemorySnapshotIfState(any(), eq(ConversationState.READY))).thenAnswer(inv -> {
+            // Stored: the watchdog reads the pause and leaves it alone.
+            when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.AWAITING_HUMAN);
+            return true;
+        });
+        when(userMemoryStore.upsert(any())).thenAnswer(inv -> {
+            long until = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < until) {
+                try {
+                    if (release.await(50, TimeUnit.MILLISECONDS)) {
+                        break;
+                    }
+                } catch (InterruptedException swallowed) {
+                    // a driver that swallows the interrupt: the write goes on
+                }
+            }
+            // The turn's own read after the watchdog's cancel fails.
+            when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenThrow(new IllegalStateException("store down"));
+            return "entry-1";
+        });
+
+        AtomicReference<SimpleConversationMemorySnapshot> delivered = new AtomicReference<>();
+        try {
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(), new InputData("hello", Map.of()), false,
+                    handler(delivered));
+            runQueuedTurn();
+        } finally {
+            release.countDown();
+        }
+
+        assertEquals(ConversationState.AWAITING_HUMAN, delivered.get().getConversationState());
+        // The counter is incremented with the timeout and the commit event (M1): the
+        // pause setup ran although the state could not be read.
+        long until = System.currentTimeMillis() + 10_000;
+        while (meterRegistry.counter("eddi_hitl_pause_count", "surface", "regular").count() < 1 && System.currentTimeMillis() < until) {
+            Thread.sleep(50);
+        }
+        assertEquals(1.0, meterRegistry.counter("eddi_hitl_pause_count", "surface", "regular").count(),
+                "the pause setup completes when the state cannot be read");
+    }
+
     // ─── M1: the conversation's start turn ───
 
     @Test

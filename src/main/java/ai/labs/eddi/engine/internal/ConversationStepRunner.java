@@ -1163,9 +1163,16 @@ class ConversationStepRunner {
                                     // watchdog (the pause stands) or by a /cancel, which converts a
                                     // committed pause itself. Only the store knows which; nothing is
                                     // armed for a pause that is gone, and an undelivered answer
-                                    // carries the state the store holds.
-                                    ConversationState settled = committedStateOrError(conversationId);
-                                    if (settled != ConversationState.AWAITING_HUMAN) {
+                                    // carries the state the store holds. Only a state the store
+                                    // confirms counts: an unreadable one completes the pause setup
+                                    // (an armed timeout whose pause is gone finds nothing to decide),
+                                    // since skipping it could strand a pause that still stands.
+                                    ConversationState settled = committedStateOrNull(conversationId);
+                                    if (settled == null) {
+                                        conversationService.contextLogger.setLoggingContext(loggingContext);
+                                        LOGGER.warnf("Pause of conversation %s: its state could not be read after a cancel during its "
+                                                + "deferred writes — completing the pause setup", sanitize(conversationId));
+                                    } else if (settled != ConversationState.AWAITING_HUMAN) {
                                         if (processingTurn != null) {
                                             processingTurn.deferredDelivery.markStored(settled);
                                         }
@@ -1379,16 +1386,23 @@ class ConversationStepRunner {
      * pause was not committed.
      */
     ConversationState committedStateOrError(String conversationId) {
+        ConversationState state = committedStateOrNull(conversationId);
+        return state != null ? state : ConversationState.ERROR;
+    }
+
+    /**
+     * The state the store holds for the conversation, or {@code null} when it could
+     * not be read (or holds none) — for a caller that must tell an unknown state
+     * from a confirmed {@code ERROR}.
+     */
+    ConversationState committedStateOrNull(String conversationId) {
         try {
-            ConversationState state = conversationMemoryStore.getConversationState(conversationId);
-            if (state != null) {
-                return state;
-            }
+            return conversationMemoryStore.getConversationState(conversationId);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read the committed state of conversation %s while completing a paused turn: %s",
                     sanitize(conversationId), e.getMessage());
+            return null;
         }
-        return ConversationState.ERROR;
     }
 
     /**
