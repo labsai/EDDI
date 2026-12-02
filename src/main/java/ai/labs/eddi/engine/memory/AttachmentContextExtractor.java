@@ -288,7 +288,8 @@ public final class AttachmentContextExtractor {
      * document is reported in {@link ExtractionResult#errors()} and the attachment
      * is dropped; it never falls back to the whole file. Without a resolver, any
      * part is dropped the same way. A part counts as one attachment against
-     * {@code maxPerTurn}, like any other.
+     * {@code maxPerTurn} whether or not it resolves: resolving one may load and
+     * parse the whole file, so a refused part uses its slot too.
      *
      * @param partResolver
      *            resolves parts; {@code null} refuses every part
@@ -298,11 +299,19 @@ public final class AttachmentContextExtractor {
         List<Attachment> out = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         int cap = maxPerTurn > 0 ? maxPerTurn : Integer.MAX_VALUE;
+        // Slots used: every attachment passed on, and every part that was tried and
+        // refused. Resolving a part can load and parse the whole file, so a refused
+        // part must cost a slot too, or one request naming the same broken file fifty
+        // thousand times would parse it fifty thousand times.
+        int used = 0;
+        int skipped = 0;
 
         for (Attachment att : parsed) {
-            if (out.size() >= cap) {
-                errors.add("Attachment '" + displayName(att) + "' skipped: per-turn limit of "
-                        + maxPerTurn + " attachment(s) reached.");
+            if (used >= cap) {
+                if (skipped++ < MAX_SKIP_NOTES) {
+                    errors.add("Attachment '" + displayName(att) + "' skipped: per-turn limit of "
+                            + maxPerTurn + " attachment(s) reached.");
+                }
                 continue;
             }
             if (att.getContentSource() == Attachment.ContentSource.STORED) {
@@ -321,22 +330,34 @@ public final class AttachmentContextExtractor {
                     if (hasPart(att)) {
                         String refusal = resolvePart(att, conversationId, partResolver);
                         if (refusal != null) {
+                            used++;
                             errors.add("Stored attachment '" + att.getStorageRef() + "': the requested part was not sent: "
                                     + refusal + ".");
                             continue;
                         }
                     }
                     out.add(att);
+                    used++;
                 } catch (IAttachmentStore.AttachmentStoreException e) {
                     errors.add("Stored attachment '" + att.getStorageRef()
                             + "' could not be resolved: " + e.getMessage());
                 }
             } else {
                 out.add(att);
+                used++;
             }
+        }
+        if (skipped > MAX_SKIP_NOTES) {
+            errors.add((skipped - MAX_SKIP_NOTES) + " more attachment(s) skipped: per-turn limit of " + maxPerTurn
+                    + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
     }
+
+    /**
+     * Skipped attachments named one by one before the rest are counted in one note.
+     */
+    private static final int MAX_SKIP_NOTES = 20;
 
     /**
      * Replaces the part fields of {@code att} with the resolved selector's.
