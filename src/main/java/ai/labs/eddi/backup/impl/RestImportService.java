@@ -88,6 +88,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.FileUtilities;
 import ai.labs.eddi.utils.RestUtilities;
@@ -218,6 +219,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Refuses a {@code ${vault:…}} outside a model's credential parameters. Null
+     * when built outside the container, where the check is skipped (the runtime
+     * check still applies). Updates go through the REST stores, which apply it; the
+     * direct creates below apply it here.
+     */
+    private VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    @Inject
+    void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
+        this.vaultReferencePlacementGuard = guard;
     }
 
     /**
@@ -1590,6 +1604,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // of leaving a rollback that cannot run.
                 callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
             }
+            if (vaultReferencePlacementGuard != null) {
+                // Likewise a stored document that breaks the vault-reference placement
+                // rule: the store would refuse it on the way back.
+                vaultReferencePlacementGuard.requireNone(previous);
+            }
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
                 LOGGER.warnf("Merge updates %s '%s' without a readable descriptor; a failed import restores its content but not its name",
@@ -1763,6 +1782,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Outside the try, like the caller-token check: a refusal must fail (and roll
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
+        if (vaultReferencePlacementGuard != null) {
+            // Outside the try too, like the checks around it.
+            vaultReferencePlacementGuard.requireNone(document);
+        }
         if (callerTokenAuthorPolicy != null) {
             // Outside the try: a 403 must fail the import (and roll it back), not be
             // reported as a store failure.
@@ -2039,9 +2062,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private List<URI> createNewBehaviors(List<RuleSetConfiguration> configs, ImportTransaction transaction) {
         // An imported ruleset exists already (it was exported from a working agent):
-        // a retired condition config is accepted with a WARN, as on deploy.
+        // a retired condition config is accepted with a WARN, as on deploy, and the
+        // graph checks of a save only warn.
         return configs.stream()
-                .map(c -> ExistingRuleSetWrite.call(() -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction)))
+                .map(c -> ExistingRuleSetWrite.call(() -> LenientConfigWrite
+                        .call(() -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction))))
                 .toList();
     }
 
@@ -2063,7 +2088,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewOutputs(List<OutputConfigurationSet> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(IOutputStore.class, c, IRestOutputStore.resourceURI, transaction)).toList();
+        return configs.stream()
+                .map(c -> LenientConfigWrite.call(() -> createResourceDirect(IOutputStore.class, c, IRestOutputStore.resourceURI, transaction)))
+                .toList();
     }
 
     // ==================== Resource Update (merge logic) ====================
@@ -2079,7 +2106,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // The scope is entered inside the callback: updateTracked also calls it for
         // the compensation, which runs after this method has returned.
         return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config,
-                (id, version, document) -> ExistingRuleSetWrite.call(() -> store.updateRuleSet(id, version, document)), transaction);
+                (id, version, document) -> ExistingRuleSetWrite
+                        .call(() -> LenientConfigWrite.call(() -> store.updateRuleSet(id, version, document))),
+                transaction);
     }
 
     private URI updateApiCalls(ApiCallsConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
@@ -2104,8 +2133,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateOutput(OutputConfigurationSet config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestOutputStore store = getRestResourceStore(IRestOutputStore.class);
-        return updateTracked(IOutputStore.class, IRestOutputStore.resourceURI, localId, localVersion, config, store::updateOutputSet,
-                transaction);
+        return updateTracked(IOutputStore.class, IRestOutputStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateOutputSet(id, version, document)), transaction);
     }
 
     private List<URI> createNewMcpCalls(List<McpCallsConfiguration> configs, ImportTransaction transaction) {
