@@ -371,7 +371,9 @@ never sees the connecting IP). Details: [security.md → Mail Sender Authenticat
 authenticated mail, the headers that choose where it goes count only when its signature covers them: an unsigned
 `Subject` is no subject (no trigger-word routing), an unsigned `Reply-To` is ignored (the reply goes to the `From`),
 and only the signed `To`/`Cc` instances carry a plus-tag. `In-Reply-To` and `References` are used unsigned — Gmail does
-not sign them, and a continuation only ever reaches a conversation of the same authenticated sender. A
+not sign them, and a continuation only ever reaches a conversation that its authenticated sender started or — with
+`threadParticipants: anyAuthenticatedParticipant` — one that sent a reply to that address (see
+[Threads in conversation mode](#threads-in-conversation-mode)). A
 `Content-Type`, `Content-Transfer-Encoding` or `MIME-Version` added above the signed ones makes the mail
 unauthenticated; an unsigned `multipart/*` `Content-Type` (Gmail does not sign it) is accepted only when the signed
 body begins with its boundary, and `eddi.email.dkim.require-signed-content-headers=true` refuses it altogether — the

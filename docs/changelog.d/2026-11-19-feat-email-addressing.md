@@ -33,3 +33,12 @@
 | 2026-11-19 | Email addressing (`actWhen: addressed`) is a noise filter, not a security boundary; who may make an agent act stays with authentication, the sender lists and per-target `allowedSenders` | Email v2 plan §7: `In-Reply-To` is unsigned at Gmail | A default-on "must be addressed" check (aliases, lists and BCC deliver unaddressed mail) |
 | 2026-11-19 | `maxRepliesPerThreadPerHour` counts the mail thread and the conversation, refusing at whichever is reached first | Email v2 plan F2: N senders in one thread got N times the cap | Counting the thread key alone (its root comes from sender-controlled `References`) |
 ```
+
+## 📝 docs(email): who may continue a conversation, stated once and correctly (2026-12-02)
+
+Repo: EDDI, branch `feat/email-addressing`. Docs only.
+
+`docs/email-integration.md` ("A signature covers only some headers") said a continuation only reaches a conversation of
+the same authenticated sender. With `threadParticipants: anyAuthenticatedParticipant` an authenticated address a reply
+was sent to may continue it too (the `honorReplyTo` case the threads section already describes); the sentence now
+names both and links there (CodeRabbit).
