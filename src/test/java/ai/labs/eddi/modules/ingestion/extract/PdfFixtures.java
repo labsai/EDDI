@@ -21,6 +21,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.common.PDStream;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionGoTo;
@@ -801,6 +802,34 @@ public final class PdfFixtures {
      * document to {@code pages} times it — a document that only fits a decode
      * budget a window at a time.
      */
+    /**
+     * {@code pages} pages of text in PDFBox's bundled Liberation Sans, embedded in
+     * full (about 400 KB of font program) as an indirect font, each page setting it
+     * {@code tfPerPage} times: what a word processor's output looks like to a
+     * reader that would build the font again on every {@code Tf}.
+     */
+    public static byte[] embeddedFontPages(int pages, int tfPerPage) {
+        return build(document -> {
+            PDType0Font font;
+            try (var in = PDDocument.class.getResourceAsStream("/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
+                font = PDType0Font.load(document, in, false);
+            }
+            for (int p = 1; p <= pages; p++) {
+                var page = new PDPage();
+                document.addPage(page);
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.beginText();
+                    content.newLineAtOffset(40, 740);
+                    for (int t = 1; t <= tfPerPage; t++) {
+                        content.setFont(font, 9);
+                        content.showText("Page " + p + " run " + t + " ");
+                    }
+                    content.endText();
+                }
+            }
+        });
+    }
+
     public static byte[] heavyPages(int pages, int paddingBytes) {
         return build(document -> {
             var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);

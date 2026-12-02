@@ -25,6 +25,7 @@ import java.util.zip.Deflater;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
  * The file variant of the pre-scan decides exactly as the array variant does —
@@ -95,6 +96,38 @@ class PdfStreamBudgetFileTest {
         var refused = assertThrows(UnreadableDocumentException.class,
                 () -> PdfStreamBudgetFile.requireWithin(file, ONE_MEGABYTE, Instant.now().minusSeconds(1)));
         assertEquals(true, refused.getMessage().contains("too long"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("the deadline applies to a file of nothing but endstream keywords, on a file and on an array")
+    void deadlineOnEndstreams() throws IOException {
+        byte[] endstreams = ascii("endstream\n".repeat(10_000));
+        Path file = Files.write(dir.resolve("endstreams.pdf"), endstreams);
+
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> PdfStreamBudgetFile.requireWithin(file, ONE_MEGABYTE, Instant.now().minusSeconds(1), 64));
+        assertEquals(true, refused.getMessage().contains("too long"), refused.getMessage());
+        assertThrows(UnreadableDocumentException.class,
+                () -> PdfStreamBudget.requireWithin(endstreams, ONE_MEGABYTE, Instant.now().minusSeconds(1)));
+    }
+
+    @Test
+    @DisplayName("endstream keywords at the edge of the window do not refill it twice per keyword")
+    void endstreamsAtTheWindowEdgeAreLinear() throws IOException {
+        // A first window ending on the 's' of an endstream, then endstreams every 60
+        // bytes: each look-back used to refill a whole window, and the next forward
+        // step another
+        int window = 1024 * 1024;
+        var out = new ByteArrayOutputStream();
+        byte[] lead = new byte[window - 1];
+        Arrays.fill(lead, (byte) ' ');
+        out.writeBytes(lead);
+        String token = "endstream" + " ".repeat(51);
+        out.writeBytes(ascii(token.repeat(150_000)));
+        Path file = Files.write(dir.resolve("edge.pdf"), out.toByteArray());
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20),
+                () -> PdfStreamBudgetFile.requireWithin(file, ONE_MEGABYTE, later(), window));
     }
 
     @Test

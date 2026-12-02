@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -32,6 +33,9 @@ public final class PdfStreamBudgetFile {
 
     /** How much of the file one window of the scan holds. */
     static final int DEFAULT_WINDOW_BYTES = 1024 * 1024;
+
+    /** Buffer of a stream over a range of the file, handed to the filters. */
+    private static final int RANGE_BUFFER_BYTES = 64 * 1024;
 
     private PdfStreamBudgetFile() {
     }
@@ -87,10 +91,11 @@ public final class PdfStreamBudgetFile {
 
         /**
          * Loads the window around {@code position}. A miss below the current window
-         * comes from a backward search, so that window ends a little past the position
-         * — the search compares a keyword's bytes upwards from each candidate, and a
-         * window ending exactly at the candidate would be refilled for each of them;
-         * any other miss starts the window there.
+         * comes from a short look-back or a backward search, so that window is centred
+         * on the position: a backward search keeps half a window of room below it, and
+         * the forward search that usually follows a look-back keeps half a window above
+         * it — a window ending just past the position would be refilled by the very
+         * next forward step. Any other miss starts the window there.
          */
         private void fill(long position) throws IOException {
             if (position < 0 || position >= length) {
@@ -98,8 +103,7 @@ public final class PdfStreamBudgetFile {
             }
             long start = position;
             if (windowStart >= 0 && position < windowStart) {
-                int margin = Math.min(64, window.capacity() / 2);
-                start = Math.max(0, position - window.capacity() + margin);
+                start = Math.max(0, position - window.capacity() / 2);
             }
             window.clear();
             int read = 0;
@@ -121,7 +125,9 @@ public final class PdfStreamBudgetFile {
 
         @Override
         public InputStream range(long start, long end) {
-            return new RangeStream(channel, start, end);
+            // Buffered: a filter reading a byte at a time would otherwise cost one
+            // positional read per byte
+            return new BufferedInputStream(new RangeStream(channel, start, end), RANGE_BUFFER_BYTES);
         }
     }
 

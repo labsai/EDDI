@@ -75,16 +75,29 @@ class PdfWindowReaderTest {
     }
 
     @Test
-    @DisplayName("the document's resource cache keeps nothing")
-    void noResourceCache() {
+    @DisplayName("the document's resource cache is the window's own, keeping fonts only")
+    void windowResourceCache() {
         Path pdf = PdfFixtures.writeTo(dir.resolve("plain.pdf"), PdfFixtures.plain(2));
 
-        Object cache = reader.withWindow(pdf, 1, 2, (document, window) -> {
-            text(document, window);
-            return document.getResourceCache();
-        });
+        Object first = reader.withWindow(pdf, 1, 1, (document, window) -> document.getResourceCache());
+        Object second = reader.withWindow(pdf, 2, 2, (document, window) -> document.getResourceCache());
 
-        assertInstanceOf(PdfWindowReader.NoResourceCache.class, cache);
+        assertInstanceOf(PdfWindowReader.WindowResourceCache.class, first);
+        assertTrue(first != second, "a cache never outlives its window");
+    }
+
+    @Test
+    @DisplayName("an embedded font set on every text run is decoded once per window, not once per Tf")
+    void embeddedFontIsDecodedOncePerWindow() throws IOException {
+        // 400 Tf operators on a fully embedded 400 KB font: 160 MB of font program
+        // decoded again and again would pass the 128 MB window budget
+        byte[] bytes = PdfFixtures.embeddedFontPages(2, 200);
+        Path pdf = PdfFixtures.writeTo(dir.resolve("fonts.pdf"), bytes);
+
+        String windowed = reader.withWindow(pdf, 1, 2, (document, window) -> text(document, window));
+
+        assertTrue(windowed.contains("Page 1 run 1 "), windowed);
+        assertTrue(windowed.contains("Page 2 run 200"), windowed);
     }
 
     @Test
@@ -177,6 +190,48 @@ class PdfWindowReaderTest {
         var refused = assertTimeout(Duration.ofSeconds(30), () -> assertThrows(UnreadableDocumentException.class,
                 () -> reader.withWindow(pdf, 1, 1, (document, window) -> null)));
         assertTrue(refused.getMessage().contains("declares more than"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("a chain of more cross-reference sections than allowed is refused, though they hold no entry")
+    void xrefSectionsBounded() {
+        Path chain = PdfFixtures.writeTo(dir.resolve("chain.pdf"), xrefChain(PdfWindowReader.MAX_XREF_SECTIONS + 10));
+        Path short_ = PdfFixtures.writeTo(dir.resolve("short.pdf"), xrefChain(5));
+
+        for (var options : new PdfWindowReader.Options[]{reader.options(), reader.options().withLenientParseMaxBytes(16)}) {
+            var refused = assertThrows(UnreadableDocumentException.class,
+                    () -> new PdfWindowReader(options).withWindow(chain, 1, 1, (document, window) -> null));
+            assertTrue(refused.getMessage().contains("sections"), refused.getMessage());
+            new PdfWindowReader(options).withWindow(short_, 1, 1, (document, window) -> null);
+        }
+    }
+
+    /**
+     * One page, its objects in a first table, then {@code sections} empty
+     * {@code xref 0 0} sections chained by {@code /Prev}.
+     */
+    private static byte[] xrefChain(int sections) {
+        var file = new StringBuilder("%PDF-1.4\n");
+        long[] offsets = new long[4];
+        String[] objects = {"<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>"};
+        for (int i = 0; i < objects.length; i++) {
+            offsets[i + 1] = file.length();
+            file.append(i + 1).append(" 0 obj\n").append(objects[i]).append("\nendobj\n");
+        }
+        long previous = file.length();
+        file.append("xref\n0 4\n0000000000 65535 f \n");
+        for (int i = 1; i <= 3; i++) {
+            file.append(String.format("%010d 00000 n \n", offsets[i]));
+        }
+        file.append("trailer\n<</Size 4/Root 1 0 R>>\n");
+        for (int s = 0; s < sections; s++) {
+            long at = file.length();
+            file.append("xref\n0 0\ntrailer\n<</Size 4/Root 1 0 R/Prev ").append(previous).append(">>\n");
+            previous = at;
+        }
+        file.append("startxref\n").append(previous).append("\n%%EOF\n");
+        return file.toString().getBytes(StandardCharsets.ISO_8859_1);
     }
 
     @Test

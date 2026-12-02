@@ -29,6 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Reads a PDF that is a file, one window of pages at a time, without the file
@@ -42,10 +44,11 @@ import java.time.Instant;
  * document's resource cache, and both live as long as the document is open. So
  * every window opens the document afresh and closes it in {@code finally}; what
  * one window built is garbage before the next starts. The resource cache is
- * replaced by one that keeps nothing, so fonts and images are not retained
- * across pages either. <b>Nothing PDFBox-typed may escape a window</b>: an
- * operation returns plain data — counts, text, records — never a page, a stream
- * or a font.
+ * replaced by one that keeps only fonts, for the window's life, so images and
+ * the rest are not retained across pages; a font is, because PDFBox would
+ * otherwise decode its program again on every {@code Tf}. <b>Nothing
+ * PDFBox-typed may escape a window</b>: an operation returns plain data —
+ * counts, text, records — never a page, a stream or a font.
  *
  * <p>
  * <b>Bounds per window.</b> Each window arms its own {@link PdfDecodeBudget} on
@@ -99,6 +102,13 @@ public final class PdfWindowReader {
      */
     public static final int DEFAULT_MAX_PAGES = 10_000;
 
+    /**
+     * Cross-reference sections a document may chain through {@code /Prev}: one per
+     * incremental save, so a genuine file has a handful, and each costs heap even
+     * when it holds no entry.
+     */
+    static final int MAX_XREF_SECTIONS = 1_000;
+
     /** Heap the stream cache may use before it spills to the scratch directory. */
     static final long DEFAULT_MAIN_MEMORY_BYTES = 8L * 1024 * 1024;
 
@@ -111,8 +121,6 @@ public final class PdfWindowReader {
     static final String BROKEN_INDEX = "This large PDF's internal index (its cross-reference table) is damaged, and "
             + "repairing it would mean reading the whole file into memory. Open it in a PDF viewer, save a new copy, "
             + "and upload that.";
-
-    private static final ResourceCache NO_CACHE = new NoResourceCache();
 
     private final Options options;
     private final StreamCacheCreateFunction streamCache;
@@ -264,7 +272,7 @@ public final class PdfWindowReader {
         requireBefore(window.deadline());
         PDDocument document = parse(pdf);
         try (document) {
-            document.setResourceCache(NO_CACHE);
+            document.setResourceCache(new WindowResourceCache());
             if (document.isEncrypted()) {
                 throw new UnreadableDocumentException(ENCRYPTED);
             }
@@ -299,6 +307,11 @@ public final class PdfWindowReader {
             throw new UnreadableDocumentException("This PDF declares more than " + options.maxXrefEntries()
                     + " objects, more than one document may have. If the file is genuine, split it into smaller "
                     + "files and upload those.", e);
+        } catch (XrefSectionsExceeded e) {
+            closeQuietly(source, e);
+            throw new UnreadableDocumentException("This PDF's internal index has more than " + MAX_XREF_SECTIONS
+                    + " sections, more than one document may have. Open it in a PDF viewer, save a new copy, and "
+                    + "upload that.", e);
         } catch (InvalidPasswordException e) {
             closeQuietly(source, e);
             throw new UnreadableDocumentException(ENCRYPTED, e);
@@ -334,13 +347,27 @@ public final class PdfWindowReader {
         }
     }
 
-    /** Counts entries; past the cap it throws instead of storing. */
+    /**
+     * Counts entries and sections; past either cap it throws instead of storing. A
+     * section ({@code xref … trailer}, or a cross-reference stream, along the
+     * {@code /Prev} chain) costs a section object, its map and its trailer even
+     * when it holds no entry, so entries alone do not bound the heap.
+     */
     private static final class CountingResolver extends XrefTrailerResolver {
         private final long maxEntries;
         private long entries;
+        private long sections;
 
         CountingResolver(long maxEntries) {
             this.maxEntries = maxEntries;
+        }
+
+        @Override
+        public void nextXrefObj(long startBytePos, XRefType type) {
+            if (++sections > MAX_XREF_SECTIONS) {
+                throw new XrefSectionsExceeded();
+            }
+            super.nextXrefObj(startBytePos, type);
         }
 
         @Override
@@ -349,6 +376,13 @@ public final class PdfWindowReader {
                 throw new XrefLimitExceeded();
             }
             super.setXRef(objKey, offset);
+        }
+    }
+
+    /** Thrown out of PDFBox's parser past {@link #MAX_XREF_SECTIONS}. */
+    private static final class XrefSectionsExceeded extends RuntimeException {
+        XrefSectionsExceeded() {
+            super("cross-reference sections over the cap", null, false, false);
         }
     }
 
@@ -397,14 +431,29 @@ public final class PdfWindowReader {
     }
 
     /**
-     * A resource cache that keeps nothing: every font, image and color space is
-     * built again where it is used and dropped afterwards. Slower on a document
-     * that reuses one font on every page; bounded on one that does not.
+     * A window's resource cache: it keeps fonts, at most {@value #MAX_CACHED_FONTS}
+     * of them, and nothing else — images, color spaces and the rest are built again
+     * where they are used and dropped afterwards.
+     *
+     * <p>
+     * A font cannot be dropped like the rest: PDFBox looks an indirect font up on
+     * every {@code Tf} operator, and a font built again decodes and parses its
+     * embedded program again, which the window's decode budget is charged for. A
+     * document setting a 100 KB subset font 30 times a page would spend 150 MB of
+     * budget on one font in 50 pages. One cache lives as long as its window's
+     * document, which is closed when the window ends, so what it keeps is bounded
+     * by one window.
      */
-    static final class NoResourceCache implements ResourceCache {
+    static final class WindowResourceCache implements ResourceCache {
+
+        /** Fonts one window keeps; past that, a font is built where it is used. */
+        static final int MAX_CACHED_FONTS = 1_000;
+
+        private final Map<COSObject, PDFont> fonts = new HashMap<>();
+
         @Override
         public PDFont getFont(COSObject indirect) {
-            return null;
+            return fonts.get(indirect);
         }
 
         @Override
@@ -439,7 +488,9 @@ public final class PdfWindowReader {
 
         @Override
         public void put(COSObject indirect, PDFont font) {
-            // keeps nothing
+            if (indirect != null && font != null && fonts.size() < MAX_CACHED_FONTS) {
+                fonts.put(indirect, font);
+            }
         }
 
         @Override

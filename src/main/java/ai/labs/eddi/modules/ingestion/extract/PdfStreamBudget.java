@@ -108,10 +108,12 @@ public final class PdfStreamBudget {
         long lastDictionaryObj = -1;
         while ((keyword = indexOf(pdf, STREAM_KEYWORD, from, length)) >= 0) {
             from = keyword + STREAM_KEYWORD.length;
+            // Before the endstream test, not after it: a file of nothing but "endstream"s
+            // would otherwise never reach a deadline check
+            requireBefore(deadline);
             if (isEndstream(pdf, keyword)) {
                 continue;
             }
-            requireBefore(deadline);
             long start = dataStart(pdf, from);
             if (endstream != -1 && endstream < start) {
                 endstream = indexOf(pdf, ENDSTREAM_KEYWORD, start, length);
