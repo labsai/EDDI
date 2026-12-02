@@ -94,6 +94,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -613,6 +614,57 @@ class ConversationServiceTurnNotStoredTest {
         assertEquals(ConversationState.READY, delivered.get().getConversationState());
         assertFalse(delivered.get().getConversationOutputs().isEmpty(), "the stored turn's answer is delivered");
         assertEquals(0.0, meterRegistry.find("eddi.turn.not_stored").counters().stream().mapToDouble(c -> c.count()).sum());
+    }
+
+    @Test
+    @Timeout(30)
+    @DisplayName("a pause stored before its deadline ran out in the long-term write is delivered as AWAITING_HUMAN and left alone by the watchdog")
+    void timeoutAfterThePauseWriteDeliversTheStoredPause() throws Exception {
+        conversationService = service(1);
+        pipelineWork = memory -> memory.setConversationState(ConversationState.AWAITING_HUMAN);
+        when(conversationMemoryStore.storeConversationMemorySnapshotIfState(any(), eq(ConversationState.READY))).thenAnswer(inv -> {
+            events.add("pause stored");
+            when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.AWAITING_HUMAN);
+            return true;
+        });
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch writeDone = new CountDownLatch(1);
+        // The long-term write runs inside the pause's conditional store, outlasts the
+        // 1 s agent timeout and swallows the watchdog's interrupt.
+        when(userMemoryStore.upsert(any())).thenAnswer(inv -> {
+            long until = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < until) {
+                try {
+                    if (release.await(50, TimeUnit.MILLISECONDS)) {
+                        break;
+                    }
+                } catch (InterruptedException swallowed) {
+                    // a driver that swallows the interrupt: the write goes on
+                }
+            }
+            writeDone.countDown();
+            return "entry-1";
+        });
+
+        AtomicReference<SimpleConversationMemorySnapshot> delivered = new AtomicReference<>();
+        try {
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(), new InputData("hello", Map.of()), false,
+                    handler(delivered));
+            runQueuedTurn();
+        } finally {
+            release.countDown();
+        }
+
+        assertTrue(events.contains("pause stored"));
+        assertNotNull(delivered.get());
+        assertNull(delivered.get().getError(), "a stored pause is never answered as not stored");
+        assertEquals(ConversationState.AWAITING_HUMAN, delivered.get().getConversationState());
+        assertTrue(writeDone.await(10, TimeUnit.SECONDS));
+        // The watchdog's abandonment (it raised the cancel flag during the deferred
+        // write)
+        // is not a cancel that raced the commit: the delivered pause is not converted.
+        verify(conversationMemoryStore, after(1000).never()).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN,
+                ConversationState.EXECUTION_INTERRUPTED);
     }
 
     // ─── M1: the conversation's start turn ───

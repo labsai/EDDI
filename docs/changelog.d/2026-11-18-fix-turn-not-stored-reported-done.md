@@ -269,3 +269,23 @@ Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
 - Tests: `DeferredDeliveryTest` (stored, stored without a state, never stored) and
   `ConversationServiceTurnNotStoredTest.timeoutAfterTheWriteDeliversTheStoredTurn` (the race end to end: the long-term
   write outlasts the agent timeout and swallows its interrupt; it failed with `outcome_unknown` before the fix).
+
+## 🐛 fix(engine): a stored pause is recorded before its long-term writes (2026-12-02)
+
+Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
+
+- **The pause commit is recorded the moment the write lands.** The say path's pause store
+  (`storeConversationMemoryIfState`) runs the turn's deferred long-term writes before it returns, and the commit was
+  only recorded (`committed`, `DeferredDelivery#markStored`) afterwards. A write that outlasted the watchdog left the
+  backstop answering `outcome_unknown` for a stored pause. Both are now recorded in the helper's `onStored` hook, which
+  runs before the deferred work (CodeRabbit).
+- **The M2 cancel re-check samples the flag at the commit.** A cancel that raced the commit still converts the pause
+  to `EXECUTION_INTERRUPTED`, as before. The watchdog's own abandonment during the deferred writes no longer does: the
+  watchdog leaves a committed pause alone (`ABANDONED_WHILE_PAUSED`), and the backstop has delivered it as
+  `AWAITING_HUMAN`. A `/cancel` during the deferred writes converts the stored pause itself (its compare-and-set on
+  `AWAITING_HUMAN`); the turn then reads the store and arms nothing, and an answer not yet delivered carries that state.
+- The non-pause path did not have the problem: `storeOnly` does not run the deferred work, and the commit is recorded
+  before `runDeferredWork`.
+- `docs/rest-api-reference.md`: `507` `TURN_NOT_STORED` means storing the turn would have pushed the conversation over
+  `eddi.conversations.max-document-bytes` (a smaller turn may still fit), distinct from the admission refusal row.
+- Test: `ConversationServiceTurnNotStoredTest.timeoutAfterThePauseWriteDeliversTheStoredPause`.

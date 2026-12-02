@@ -1092,8 +1092,23 @@ class ConversationStepRunner {
                                 // miss, discard the pause outcome (no counter, no schedule) so
                                 // the terminal state stands — mirrors the resume path's
                                 // storeConversationMemoryIfState guard.
+                                // Recorded the moment the write lands, before the turn's deferred
+                                // long-term writes run inside the store call: those can outlast the
+                                // watchdog, and its backstop must then deliver the stored pause, not
+                                // outcome_unknown. The cancel flag is sampled at the same moment, so
+                                // the M2 re-check below sees only a cancel that raced the commit —
+                                // not the watchdog's own abandonment during the deferred writes,
+                                // which leaves a committed pause alone (awaitTurn).
+                                AtomicBoolean cancelRacedTheCommit = new AtomicBoolean();
                                 boolean persisted = storeConversationMemoryIfState(
-                                        conversationMemory, environment, preTurnPersistedState, true);
+                                        conversationMemory, environment, preTurnPersistedState, true, () -> {
+                                            committed.set(true);
+                                            if (conversationMemory.isCancelled()) {
+                                                cancelRacedTheCommit.set(true);
+                                            } else if (processingTurn != null) {
+                                                processingTurn.deferredDelivery.markStored(ConversationState.AWAITING_HUMAN);
+                                            }
+                                        });
                                 if (!persisted) {
                                     conversationService.contextLogger.setLoggingContext(loggingContext);
                                     LOGGER.infof("Pause of conversation %s not persisted: a concurrent writer moved it "
@@ -1115,7 +1130,6 @@ class ConversationStepRunner {
                                     return;
                                 }
                                 written = true;
-                                committed.set(true);
                                 // M2: close the cancel-during-commit window. A cancel that
                                 // signalled setCancelled(true) AFTER the top-of-onComplete
                                 // check but BEFORE the store above returned CANCELLED to its
@@ -1127,7 +1141,7 @@ class ConversationStepRunner {
                                 // if signalled, convert the committed AWAITING_HUMAN pause to
                                 // EXECUTION_INTERRUPTED and skip the counter/schedule so nothing
                                 // is armed and no approval is stranded.
-                                if (conversationMemory.isCancelled()) {
+                                if (cancelRacedTheCommit.get()) {
                                     conversationService.contextLogger.setLoggingContext(loggingContext);
                                     if (conversationMemoryStore.compareAndSetState(conversationId,
                                             ConversationState.AWAITING_HUMAN, ConversationState.EXECUTION_INTERRUPTED)) {
@@ -1144,11 +1158,24 @@ class ConversationStepRunner {
                                             conversationId);
                                     return;
                                 }
-                                pauseCommitted = true;
-                                // The backstop delivers the pause from now on, never "not stored".
-                                if (processingTurn != null) {
-                                    processingTurn.deferredDelivery.markStored(ConversationState.AWAITING_HUMAN);
+                                if (conversationMemory.isCancelled()) {
+                                    // Cancelled after the commit, during the deferred writes: by the
+                                    // watchdog (the pause stands) or by a /cancel, which converts a
+                                    // committed pause itself. Only the store knows which; nothing is
+                                    // armed for a pause that is gone, and an undelivered answer
+                                    // carries the state the store holds.
+                                    ConversationState settled = committedStateOrError(conversationId);
+                                    if (settled != ConversationState.AWAITING_HUMAN) {
+                                        if (processingTurn != null) {
+                                            processingTurn.deferredDelivery.markStored(settled);
+                                        }
+                                        conversationService.contextLogger.setLoggingContext(loggingContext);
+                                        LOGGER.infof("Pause of conversation %s was cancelled after its commit (now %s) — no counter, "
+                                                + "no timeout armed", conversationId, settled);
+                                        return;
+                                    }
                                 }
+                                pauseCommitted = true;
                                 // M1: a durably-committed pause is counted and its timeout armed.
                                 conversationService.counterHitlPause.increment();
                                 conversationService.conversationHitlService.scheduleHitlTimeout(conversationId, conversationMemory);
