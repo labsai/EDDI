@@ -3314,7 +3314,7 @@ class DeploymentManifestsTest {
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "2.14.2";
+        private static final String EXPECTED_CHART_VERSION = "2.14.4";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and
@@ -3571,8 +3571,9 @@ class DeploymentManifestsTest {
         /** Dashboards copied to the component as they are. */
         private static final List<String> DASHBOARDS = List.of("eddi-operations-dashboard.json", "eddi-grafana-dashboard.json");
         /**
-         * Copied in two parts: minified, the Full Metrics Reference no longer fits the
-         * last-applied annotation (see {@link #dashboardConfigMapsFitClientSideApply}).
+         * Copied in two parts: unindented, the Full Metrics Reference no longer fits
+         * the last-applied annotation (see
+         * {@link #dashboardConfigMapsFitClientSideApply}).
          */
         private static final String SPLIT_DASHBOARD = "eddi-full-metrics-dashboard.json";
         private static final List<String> SPLIT_PARTS = List.of("eddi-full-metrics-dashboard-1.json",
