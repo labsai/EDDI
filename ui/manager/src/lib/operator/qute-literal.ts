@@ -25,9 +25,13 @@ import { BODY_APP_CONTEXT } from "./context-block";
  * mirror drifts, and what it gets wrong is dropped silently. The rule is the
  * conservative one instead: every `{` is escaped, except in exactly three places.
  *
- * - the Manager's own per-turn context block ({@link BODY_APP_CONTEXT}), matched
- *   as that exact text and nothing looser. `{context.screen}` or `{#if …}`
- *   typed into the instructions is therefore literal text;
+ * - the Manager's per-turn context: its current block ({@link BODY_APP_CONTEXT}),
+ *   matched as that exact text, and wherever else the body has them, the exact
+ *   expressions a shipped block reads (`{context.screen}`, `{#if context.agentId}`
+ *   with its `{/if}`, … — see `keepContextExpressions`). An upgrade keeps a
+ *   customized body, older block or edited prose included, and its context has to
+ *   stay live. Any other `{context.…}` or `{#if …}` typed into the instructions is
+ *   literal text;
  * - a reference mention (`${vault:…}`, `${vars:…}`, `${connection:…}`,
  *   `${caller:…}`, legacy `${eddivault:…}`): `LlmTask.escapeConfigReferenceMentions`
  *   wraps those itself, and a second wrap would nest raw blocks and render their
@@ -99,6 +103,92 @@ function segments(text: string): Segment[] {
     out.push({ text: BODY_APP_CONTEXT, kept: true });
     rest = rest.slice(at + BODY_APP_CONTEXT.length);
   }
+  return keepContextExpressions(out);
+}
+
+/**
+ * Every `context.*` key a context block the Manager has shipped reads. An
+ * upgrade keeps an admin-customized body, which can hold an older block (the
+ * 2026-09 one read `groupId`) or the current one with its prose edited; neither
+ * is {@link BODY_APP_CONTEXT} verbatim, and before the escape existed both
+ * rendered. Exact strings, not a pattern: `{context}` and `{context.event}`
+ * appear in the documentation and must stay literal.
+ */
+const CONTEXT_KEYS = [
+  "screen",
+  "agentId",
+  "workflowId",
+  "viewedGroupId",
+  "groupId",
+  "resourceId",
+  "resourceType",
+  "conversationId",
+  "channelId",
+  "boardId",
+] as const;
+const CONTEXT_VALUES = new Set<string>(CONTEXT_KEYS.map((key) => `{context.${key}}`));
+const CONTEXT_OPENERS = new Set<string>(CONTEXT_KEYS.map((key) => `{#if context.${key}}`));
+const IF_CLOSER = "{/if}";
+/** Any `{#if …}` opener, an `{/if}`, or a `{context.…}` value; only allow-listed ones can stay live. */
+const CONTEXT_CANDIDATE = /\{#if\s[^{}]*\}|\{\/if\}|\{context\.[A-Za-z]+\}/g;
+
+interface Candidate {
+  segment: number;
+  index: number;
+  text: string;
+  /** After a backslash: a literal brace to Qute, never a tag. */
+  escaped: boolean;
+  live: boolean;
+}
+
+/**
+ * The context expressions a shipped context block uses, kept live wherever the
+ * body has them, and nothing else: an allow-listed `{context.<key>}`, and an
+ * allow-listed `{#if context.<key>}` together with the `{/if}` that closes it.
+ * Sections are paired across the whole text first, every `{#if …}` taking part,
+ * so a live opener whose `{/if}` is missing, a stray `{/if}`, and the `{/if}` of
+ * an admin's own `{#if properties.x}` are all escaped: a half-live section does
+ * not parse, and the whole prompt would go out unrendered.
+ */
+function keepContextExpressions(parts: Segment[]): Segment[] {
+  const candidates: Candidate[] = [];
+  parts.forEach((segment, index) => {
+    if (segment.kept) return;
+    for (const match of segment.text.matchAll(CONTEXT_CANDIDATE)) {
+      const at = match.index ?? 0;
+      const escaped = at > 0 && segment.text[at - 1] === "\\";
+      candidates.push({ segment: index, index: at, text: match[0], escaped, live: !escaped && CONTEXT_VALUES.has(match[0]) });
+    }
+  });
+  const open: Candidate[] = [];
+  for (const candidate of candidates) {
+    if (candidate.escaped) continue;
+    if (candidate.text === IF_CLOSER) {
+      const opener = open.pop();
+      if (opener && CONTEXT_OPENERS.has(opener.text)) {
+        opener.live = true;
+        candidate.live = true;
+      }
+    } else if (candidate.text.startsWith("{#if")) {
+      open.push(candidate);
+    }
+  }
+  const live = candidates.filter((candidate) => candidate.live);
+  if (live.length === 0) return parts;
+  const out: Segment[] = [];
+  parts.forEach((segment, index) => {
+    let last = 0;
+    let split = false;
+    for (const candidate of live) {
+      if (candidate.segment !== index) continue;
+      split = true;
+      if (candidate.index > last) out.push({ text: segment.text.slice(last, candidate.index), kept: false });
+      out.push({ text: candidate.text, kept: true });
+      last = candidate.index + candidate.text.length;
+    }
+    if (!split) out.push(segment);
+    else if (last < segment.text.length) out.push({ text: segment.text.slice(last), kept: false });
+  });
   return out;
 }
 

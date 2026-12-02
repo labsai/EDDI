@@ -151,6 +151,16 @@ class OperatorPromptQuteCorpusTest {
                 String expected = text.contains(blockAndNewline) ? text.replace(blockAndNewline, block) : text.replace(contextBlock, block);
                 assertEquals(expected, render(escaped, data), "the context block is evaluated, every other brace comes back as typed");
             }
+            case "context" -> {
+                // A customized body kept across an upgrade: an older context block, or the
+                // current one with its prose edited, renders exactly as it did before the
+                // escape.
+                Map<String, Object> data = Map.of("context", Map.of("screen", "Home", "agentId", "a1", "groupId", "g1"));
+                assertNull(engine.validateTemplate(text), "a shipped context block must parse: " + text);
+                String rendered = render(escaped, data);
+                assertEquals(render(text, data), rendered, "the context expressions are evaluated, the rest comes back as typed");
+                assertTrue(rendered.contains("currently viewing: Home (agent a1)"), "the context must be evaluated: " + rendered);
+            }
             default -> fail("unknown kind '" + kind + "' in the corpus");
         }
     }
@@ -161,7 +171,7 @@ class OperatorPromptQuteCorpusTest {
         for (JsonNode c : cases()) {
             kinds.add(c.get("kind").asText());
         }
-        assertEquals(Set.of("expression", "inert", "mention", "raw", "live"), kinds);
+        assertEquals(Set.of("expression", "inert", "mention", "raw", "live", "context"), kinds);
     }
 
     /**

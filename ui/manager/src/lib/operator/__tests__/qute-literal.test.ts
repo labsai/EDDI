@@ -26,7 +26,7 @@ import type { OperatorScope } from "../tool-scopes";
  *    remembering to escape it.
  */
 
-type Kind = "expression" | "inert" | "mention" | "raw" | "live";
+type Kind = "expression" | "inert" | "mention" | "raw" | "live" | "context";
 const cases = corpus.cases as { name: string; text: string; kind: Kind; escaped: string }[];
 
 describe("qute-literal corpus", () => {
@@ -46,7 +46,9 @@ describe("qute-literal corpus", () => {
   });
 
   it("covers every kind, so a rule cannot quietly lose its case", () => {
-    expect(new Set(cases.map((c) => c.kind))).toEqual(new Set(["expression", "inert", "mention", "raw", "live"]));
+    expect(new Set(cases.map((c) => c.kind))).toEqual(
+      new Set(["expression", "inert", "mention", "raw", "live", "context"]),
+    );
   });
 
   it("the live cases carry exactly the Manager's context block", () => {
@@ -99,17 +101,18 @@ describe("the operator system prompt", () => {
     }
   });
 
-  it("an edited body is literal text: only the Manager's own context block is evaluated", () => {
+  it("an edited body is literal text: only the context expressions a shipped block reads are evaluated", () => {
     // Pins a decision. Nothing documents template expressions in the operator
     // instructions (the editor hint says the text is sent as written), so every
-    // brace an admin types is escaped, `{context.*}` and `{#if …}` included.
+    // brace an admin types is escaped, any other `{context.*}` and `{#if …}`
+    // included. The exception is the context a shipped block reads: an upgrade
+    // keeps a customized body, and its context rendered before the escape existed.
     const body =
-      "Hi {properties.x} {snippets.s} {vars.v} {userInfo.userId} {memory.current.input} {context.screen} {#if properties.ready}OK{/if}";
+      "Hi {properties.x} {snippets.s} {vars.v} {userInfo.userId} {memory.current.input} {context.event} {#if properties.ready}OK{/if}";
     const prompt = buildOperatorSystemPrompt(body, "read_only");
     expect(findUnescapedBraces(prompt)).toEqual([]);
     for (const span of body.match(/\{[^{}]+\}/g) ?? []) expect(prompt).toContain(`{|{|}${span.slice(1)}`);
-    expect(prompt).not.toContain(" {context.screen}");
-    expect(prompt).toContain("{|{|}context.screen}");
+    expect(prompt).toContain("{|{|}context.event}");
   });
 
   it("an edited body ending in a backslash cannot leave the prompt ending in one", () => {
@@ -125,5 +128,72 @@ describe("the operator system prompt", () => {
     const prompt = buildOperatorSystemPrompt("Use the {forEach object", "read_only");
     expect(findUnescapedBraces(prompt)).toEqual([]);
     expect(prompt).toContain("{|{|}forEach object");
+  });
+});
+
+describe("a customized body kept across an upgrade", () => {
+  /** The block as it shipped on 2026-09-15: `groupId`, before it became `viewedGroupId`. */
+  const SEPTEMBER_BLOCK = `{#if context.screen}
+The administrator is currently viewing: {context.screen}{#if context.agentId} (agent {context.agentId}){/if}{#if context.workflowId} (workflow {context.workflowId}){/if}{#if context.groupId} (group {context.groupId}){/if}{#if context.boardId} (workforce board {context.boardId}){/if}.
+{/if}`;
+  const EDITED_BLOCK = BODY_APP_CONTEXT.replace("assume this one unless told otherwise", "prefer this one");
+  const unwrap = (text: string) => text.replace(/\{\|([\s\S]*?)\|\}/g, "$1");
+
+  it("keeps an older context block live", () => {
+    const body = `Be brief.\n${SEPTEMBER_BLOCK}\nAnswer in English.`;
+    const prompt = buildOperatorSystemPrompt(body, "read_only");
+    expect(prompt).toContain(body);
+    expect(findUnescapedBraces(prompt)).toEqual([]);
+  });
+
+  it("keeps the current block live when its prose was edited, and leaves the admin's text alone", () => {
+    expect(EDITED_BLOCK).not.toBe(BODY_APP_CONTEXT);
+    const body = `Use {a} here.\n${EDITED_BLOCK}\nThen {b}.`;
+    const escaped = escapeQuteLiterals(body);
+    expect(escaped).toContain(EDITED_BLOCK);
+    expect(escaped).toContain("{|{|}a} here.");
+    expect(escaped).toContain("Then {|{|}b}.");
+    expect(unwrap(escaped)).toBe(body);
+    expect(findUnescapedBraces(escaped)).toEqual([]);
+  });
+
+  it("escapes the whole section when the block lost its closing {/if}", () => {
+    // Half a live section does not parse, and the whole prompt would go out unrendered.
+    const body = SEPTEMBER_BLOCK.slice(0, -"{/if}".length);
+    const escaped = escapeQuteLiterals(body);
+    expect(escaped.startsWith("{|{|}#if context.screen}")).toBe(true);
+    // The inner pairs are complete, so they stay live; the outer opener does not.
+    expect(escaped).toContain("{#if context.agentId} (agent {context.agentId}){/if}");
+    expect(findUnescapedBraces(escaped)).toEqual([]);
+    expect(unwrap(escaped)).toBe(body);
+  });
+
+  it("escapes a stray {/if} and the closer of an admin's own section", () => {
+    expect(escapeQuteLiterals("done {/if}")).toBe("done {|{|}/if}");
+    expect(escapeQuteLiterals("{#if properties.ready}OK{/if}")).toBe("{|{|}#if properties.ready}OK{|{|}/if}");
+    // An admin section wrapped around a context one: only the context pair is live.
+    expect(escapeQuteLiterals("{#if properties.x}{#if context.screen}S{/if}{/if}")).toBe(
+      "{|{|}#if properties.x}{#if context.screen}S{/if}{|{|}/if}",
+    );
+    // A context opener around an admin section is not closed by the admin's {/if}.
+    expect(escapeQuteLiterals("{#if context.screen}{#if properties.x}{/if}")).toBe(
+      "{|{|}#if context.screen}{|{|}#if properties.x}{|{|}/if}",
+    );
+  });
+
+  it("matches only the exact expressions, not lookalikes", () => {
+    for (const text of ["{context.foo}", "{context.screen }", "{ context.screen}", "{context}", "{#if context.foo}x{/if}"]) {
+      const escaped = escapeQuteLiterals(text);
+      expect(escaped.startsWith("{|{|}")).toBe(true);
+      expect(findUnescapedBraces(escaped)).toEqual([]);
+    }
+    expect(escapeQuteLiterals("\\{context.screen}")).toBe("{|\\{|}context.screen}");
+  });
+
+  it("is idempotent", () => {
+    for (const body of [SEPTEMBER_BLOCK, EDITED_BLOCK, "{#if context.screen}{#if properties.x}{/if}", "{#if properties.x}{#if context.screen}S{/if}{/if}"]) {
+      const once = escapeQuteLiterals(body);
+      expect(escapeQuteLiterals(once)).toBe(once);
+    }
   });
 });

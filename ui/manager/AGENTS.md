@@ -429,7 +429,7 @@ what it finds. Off by default. Worth knowing before touching it:
   that looks like expressions (`metric_total{reason}`, `/agents/{agentId}`,
   `{input}`). `buildOperatorSystemPrompt` escapes every brace (`qute-literal.ts`),
   so write the text naturally and do not reword or hand-wrap braces; the only live
-  syntax is the per-turn context block (`context-block.ts`, matched as that exact text). `qute-literal.test.ts` fails on anything
+  syntax is the per-turn context: the block in `context-block.ts`, matched as that exact text, and the exact `{context.<key>}` / `{#if context.<key>}…{/if}` expressions any shipped block read, kept wherever a customized body has them (an allow-list in `qute-literal.ts`; add a key there when the block gains one). `qute-literal.test.ts` fails on anything
   else, and its rule is held to the real engine by the Java
   `OperatorPromptQuteCorpusTest` through `qute-literal-corpus.json`. Add a case
   there before changing the rule.
