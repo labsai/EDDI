@@ -247,7 +247,19 @@ public class ToolApprovalGateSupport {
      * every gated turn.
      */
     public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals) {
-        boolean gateActive = effectiveToolApprovals != null
+        return normalizeToolCallIds(aiMessage, effectiveToolApprovals, false);
+    }
+
+    /**
+     * As {@link #normalizeToolCallIds(AiMessage, ToolApprovalsConfig)}, with
+     * {@code alwaysGated} for a gate that is armed without any
+     * {@code requireApproval} pattern: the email approval gate gates calls of an
+     * agent that has no tool approvals of its own, and those calls need ids just
+     * the same (its reason, its expiry and the per-call decision are all keyed by
+     * them).
+     */
+    public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals, boolean alwaysGated) {
+        boolean gateActive = alwaysGated || effectiveToolApprovals != null
                 && effectiveToolApprovals.getRequireApproval() != null
                 && !effectiveToolApprovals.getRequireApproval().isEmpty();
         if (!gateActive || !aiMessage.hasToolExecutionRequests()) {

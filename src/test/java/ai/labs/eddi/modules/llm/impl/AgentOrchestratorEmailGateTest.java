@@ -44,6 +44,7 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -229,6 +230,35 @@ class AgentOrchestratorEmailGateTest {
 
         assertThrows(ToolApprovalRequiredException.class, () -> orchestrator.executeIfToolsEnabled(chatModel, "sys",
                 List.of(UserMessage.from("hi")), twoToolTask(), memory, null, 0));
+        verify(calculatorTool, never()).calculate(anyString());
+    }
+
+    /**
+     * An agent without toolApprovals leaves the call-id normaliser inert, and some
+     * providers send no id, a blank one or the same one twice. The email gate keys
+     * its reason (and with it the AUTO_REJECT expiry) and the per-call decision by
+     * id, so its calls are normalised whenever it is armed.
+     */
+    @Test
+    @DisplayName("actions without an agent gate: calls without an id, with a blank or a repeated one are each the email gate's own")
+    void idlessCallsAreAddressable() {
+        mailTurn();
+        ChatModel chatModel = mock(ChatModel.class);
+        var noId = ToolExecutionRequest.builder().name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var blank = ToolExecutionRequest.builder().id("").name("calculate").arguments("{\"expression\":\"1+1\"}").build();
+        var first = ToolExecutionRequest.builder().id("call_1").name("calculate").arguments("{\"expression\":\"2+2\"}").build();
+        var repeated = ToolExecutionRequest.builder().id("call_1").name("calculate").arguments("{\"expression\":\"3+3\"}").build();
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(noId, blank, first, repeated));
+
+        var pause = assertThrows(ToolApprovalRequiredException.class, () -> orchestrator.executeIfToolsEnabled(chatModel, "sys",
+                List.of(UserMessage.from("hi")), twoToolTask(), memory, null, 0));
+
+        var calls = pause.getBatch().getCalls();
+        assertEquals(4, calls.size());
+        assertTrue(calls.stream().allMatch(call -> call.getCallId() != null && !call.getCallId().isBlank()));
+        assertEquals(4, calls.stream().map(call -> call.getCallId()).distinct().count(), "each call can be decided on its own");
+        assertTrue(calls.stream().allMatch(call -> EmailApprovalGate.GATE_REASON.equals(call.getGateReason())),
+                "so the pause is recognised as the email gate's and gets its expiry");
         verify(calculatorTool, never()).calculate(anyString());
     }
 

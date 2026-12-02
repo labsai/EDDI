@@ -136,4 +136,63 @@ turn carried.
 - The IMAP `findByMessageId` rethrows a too-large fetch only when no other folder yields the message.
 - A held start that fails mid-settle goes back on the held-start sweep instead of being stranded.
 - Switching a channel away from email clears the per-target approval fields.
-- Known limit: a scheduled check-back that opens a new conversation does not carry the `everyTurn` gate yet.
+- Known limit: a scheduled check-back that opens a new conversation carries the turn origin but not the target's email gate, so
+  the email tool overlay and the rule-call refusal do not apply to that start at all (not only `everyTurn`). The agent's own
+  `toolApprovals` still apply. A fix must pass the recorded gate and request the pause explicitly, because
+  `EmailApprovalGate.preRunRequested` treats a recorded gate without `preRun` as fresh, and must keep the scheduled message if the start pauses.
+
+## Email approval gate: fixes from the review of #1519 (2026-12-02)
+
+**Repo:** EDDI. **Branch:** `feat/email-approval-gate` (#1519). Review findings 1519-1 to 1519-6.
+
+### What changed
+
+- **The gate is the conversation's, not the mail's routing (1519-1, high).** `EmailInboundProcessor` built the gate
+  from the target the mail was routed to. Routing is the sender's (plus-tag, subject word, else the default), while a
+  reply continues its thread's conversation whatever it routes to, so a reply to a thread of a gated target that fell
+  to a target on `none` ran the gated target's agent with no gate, and `EmailApprovalGate.record` then stored `none`
+  for the conversation's later turns. For a continued conversation the gate now comes from `gateTargetOf`: the routed
+  target when every agent target carries the same gate (no read) or when it is the conversation's agent; otherwise the
+  one target that names the conversation's agent; otherwise (agent unreadable, or no single target names it) the turn
+  fails closed with `actions` and no `readOnlyTools`. `firstContact`, `rejectedReply` and the pause reason follow
+  the same target. Two targets of the same agent are not told apart; that is the integration's own configuration.
+- **A rejected mail no longer reaches the model as history (1519-2).** `Conversation.rejectBeforeRun` left the
+  rejected input on the step, and `ConversationHistoryBuilder` sent it as a user message on the next turn. The step
+  now carries `llm:input_withheld:emailGate`, the flag an input guardrail's block sets, so the LLM history, the
+  rolling summary and the recall tool replace it. Not covered: a rule-based agent's `memory.last.input` template and
+  the attachments already stored for that mail.
+- **Call ids are normalised whenever the email gate is armed (1519-3).** `normalizeToolCallIds` acted only with a
+  non-empty `requireApproval`, so on an agent without tool approvals a call without an id got no email-gate reason
+  (and with it no `AUTO_REJECT` expiry), and calls sharing an id shared one decision. The loop passes
+  `alwaysGated` while the gate is armed.
+- **A held start is settled from its own decision (1519-4).** `settleHeldStart` read the step's `hitlDecision`, which
+  every later resume of the step overwrites, so rejecting a tool call of the approved `CONVERSATION_START` turn
+  dropped the approved mail as rejected. The pre-run approval is now recorded as conversation output
+  `emailGate: approved` (next to the existing `emailGate: rejected`) and read first.
+- **The held row names its conversation before the hold is recorded (1519-5).** A node stopping between the two
+  writes left a submitted row with a hold and no conversation, which the stranded sweep refused as lost while the
+  paused conversation stayed approvable. The conversation id is written first. A stop before the hold leaves a row
+  whose mail is only on the conversation's start step: the stranded sweep now hands that back (`resubmit`) instead of
+  closing it as answered, and its turn waits for approval in its own right.
+- **Templated URLs: `/`, `?` and `#` inside `{...}` are not URL syntax (1519-6).** The authority scan of
+  `HttpCallToolsProvider.normalizeEndpointPath` stopped at such a character inside a template expression in the host
+  (`https://{context.tenant ?: 'default'}.api.example.com/v1/orders` became `/`), so the endpoint key no longer
+  matched the agent's own `requireApproval` pattern. Both scans skip expressions; an expression that never closes
+  keeps the configured string as the key, as before this branch. Note for existing configurations: since this branch
+  an absolute URL with a templated host is keyed by its path (`http.post:/v1/orders`), not by the whole string.
+
+### Tests
+
+- `EmailInboundProcessorApprovalGateTest`: `continuedConversationKeepsItsOwnTargetsGate`,
+  `unknownConversationTargetFailsClosed`, `sameGateEverywhereNeedsNoLookup`.
+- `ConversationEmailPreRunTest`: `rejectedMailIsWithheldFromTheModel`, `approvedMailIsRecordedAndNotWithheld`.
+- `AgentOrchestratorEmailGateTest.idlessCallsAreAddressable`,
+  `EmailReplySenderApprovalGateTest.laterToolRejectionIsNotAMailRejection`,
+  `EmailInboundSweeperTest.unrecordedHeldStartIsHandedBack`,
+  `AgentOrchestratorTest.normalizeEndpointPath_templateExpressionsAreNotUrlSyntax`.
+
+### Not covered
+
+- The recorded gate is still replaced by the gate of the latest mail's target; with the change above that is always a
+  target of the conversation's own agent, but it can be the weaker of two targets of that agent.
+- The MongoDB and PostgreSQL ledger ITs were not run for this change (it uses existing ledger operations only).

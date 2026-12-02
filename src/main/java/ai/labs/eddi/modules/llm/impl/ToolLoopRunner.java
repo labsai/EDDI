@@ -578,7 +578,11 @@ class ToolLoopRunner {
                 // transcript (a pause freezes it, a cascade hands it on) never holds a
                 // call without a result.
                 AnswerTool.Extraction answerCall = AnswerTool.extract(
-                        ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals), answerToolName);
+                        // Also while only the email gate is armed: an agent without
+                        // requireApproval left the ids as the provider sent them (none,
+                        // blank or repeated), and the email gate records its reason per id.
+                        ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals, emailGate != null),
+                        answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
                     AnswerTool.duplicate(conversationId, answerCall.replyCalls());

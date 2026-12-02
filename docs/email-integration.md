@@ -528,7 +528,9 @@ everything the one before it does.
   should run freely.
 - **Timeout:** a pause the email gate caused is rejected automatically after `eddi.email.approval-gate.expiry`
   (default `PT72H`) — `AUTO_REJECT`, whatever the agent's policy says. Any other pause of a mail turn keeps the agent's
-  timeout policy, except that it never auto-approves (`AUTO_APPROVE` becomes `AUTO_REJECT`).
+  timeout policy, except that it never auto-approves (`AUTO_APPROVE` becomes `AUTO_REJECT`). While the gate is armed
+  every tool call gets an id of its own, also for an agent without `toolApprovals` and for a model that sends no id, a
+  blank one or the same one twice, so each gated call can be decided separately and the expiry applies to it.
 - **Rule-driven calls are refused.** `httpcalls` (`ApiCallsTask`), `mcpcalls` (`McpCallsTask`) and an LLM task's
   `httpCallRag` run from behavior rules, with no tool loop to pause in, so on a target with a policy a mail turn
   **refuses** them unless `readOnlyTools` names them — an httpcall as `http.<method>:<path>`, `http:<name>` or its
@@ -540,6 +542,14 @@ everything the one before it does.
 - **Refused** on GROUP targets (a group turn rejects tool approvals automatically, so the gate could not pause
   anything — gate the member agents instead) and on non-email integrations: `400`.
 - Saving warns `email.approval-policy-none` for a target on `none` whose agent has tools or rule-driven calls.
+- **A mail that continues a conversation is gated as that conversation's target.** Which target a mail is routed to is
+  the sender's choice (a plus-tag, a word of the subject, or neither), while a reply continues its thread's
+  conversation whatever it is routed to. So for a continued conversation the gate is taken from the target of the
+  conversation's own agent, not from the routed one: a reply that falls to a default target without a gate still
+  waits, pauses and is refused as the thread's target says. When the conversation's agent cannot be read, or no single
+  target of the integration names it (the target was removed), the turn **fails closed** as under `actions` with no
+  `readOnlyTools`. Targets that all carry the same policy and `readOnlyTools` need no lookup. Two targets of the
+  *same* agent are not told apart: either may run that agent.
 - **Later turns of the conversation.** The gate reaches a turn in the reserved context key `emailApproval`, which
   every mail turn carries — `policy: "none"` included. It is also **recorded on the conversation** (snapshot field
   `emailApprovalGate`, next to `origin`; the latest mail's gate wins), so a turn of that conversation that no mail
@@ -571,7 +581,10 @@ before its pipeline. It is an ordinary rule pause, so everything that handles ap
   and a mail that does not hash the same waits for approval again. The approval has its own ledger field
   (`approvalState`), so a deferral or a retry before the turn runs keeps it;
 - **rejected** (or timed out): nothing of the turn runs. In conversation mode the sender gets the target's
-  `rejectedReply` — default "Your request was not approved." — and in trigger mode, which never replies, nothing. A
+  `rejectedReply` — default "Your request was not approved." — and in trigger mode, which never replies, nothing. The
+  rejected mail stays on its step for the audit trail, but it is **withheld from every later model request** of the
+  conversation (the history, the rolling summary and the recall tool show `[earlier message withheld by a guardrail]`
+  in its place), so the next approved mail does not carry it to the agent. A
   rejected **start** also ends the new conversation: its `CONVERSATION_START` never ran, so a later mail of the thread
   starts a fresh one instead of continuing it.
 
