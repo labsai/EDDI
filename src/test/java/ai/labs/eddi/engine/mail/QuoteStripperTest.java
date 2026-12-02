@@ -236,6 +236,16 @@ class QuoteStripperTest {
             assertFalse(result.removed());
         }
 
+        /** Branch review B-d8: the HTML twin of the plain-text From/To/Date list. */
+        @Test
+        @DisplayName("a paragraph listing From, Date and To (no Subject) is the sender's text, not an Outlook header")
+        void htmlFromDateToParagraphIsKept() {
+            var result = QuoteStripper.stripHtml("<p>Please book:</p><p>From: Vienna<br>Date: 12 December<br>To: Berlin</p><p>Thanks</p>");
+
+            assertFalse(result.removed());
+            assertTrue(result.content().contains("Vienna") && result.content().contains("Thanks"), result.content());
+        }
+
         @Test
         @DisplayName("an unrecognised plain <blockquote> is kept")
         void plainBlockquoteKept() {

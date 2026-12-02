@@ -82,9 +82,14 @@ public final class QuoteStripper {
     private static final Pattern SUBJECT_LABEL = Pattern.compile(LABEL_PREFIX + "(subject|betreff|objet)" + LABEL_SUFFIX + ".*",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
-    /** Outlook's header block flattened into one paragraph, as in its HTML. */
+    /**
+     * Outlook's header block flattened into one paragraph, as in its HTML: From,
+     * Sent/Date, To and Subject, in that order. Without the Subject label a
+     * sender's own "From: Vienna / Date: 12 December / To: Berlin" paragraph
+     * matched and was cut with everything after it (branch review B-d8).
+     */
     private static final Pattern HEADER_BLOCK_TEXT = Pattern.compile(
-            "^\\s*(from|von|de)\\s*:.{1,400}?\\b(sent|date|gesendet|datum|envoy[ée])\\s*:.{1,400}?\\b(to|subject|an|betreff|objet|[àa])\\s*:.*",
+            "^\\s*(from|von|de)\\s*:.{1,400}?\\b(sent|date|gesendet|datum|envoy[ée])\\s*:.{1,400}?\\b(to|an|[àa])\\s*:.{1,400}?\\b(subject|betreff|objet)\\s*:.*",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
 
     private static final Pattern ORIGINAL_MESSAGE = Pattern.compile(
