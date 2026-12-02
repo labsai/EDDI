@@ -29,9 +29,14 @@ import java.util.regex.Pattern;
  * whoever saves the integration. Without a check an editor could declare
  * another integration's workspace, sign events naming any of its users, and run
  * turns — with their long-term memory — as them (inbound-channels-2). Slack
- * vouches for one thing the editor cannot choose: which workspace a bot token
- * was issued for, answered by {@code auth.test}. A declaration is honoured only
- * when the two agree.
+ * vouches for which workspace a bot token was issued for, answered by
+ * {@code auth.test}, and a declaration is honoured only when the two agree.
+ * <p>
+ * That alone is not enough: the token is a vault reference the editor writes,
+ * so naming another integration's reference would make Slack vouch for that
+ * integration's workspace. {@code RestChannelIntegrationStore} therefore
+ * refuses a save that declares another integration's {@code teamId}, or uses
+ * its {@code botToken} reference, unless the saver may edit that integration.
  * <p>
  * Answers are cached per token (by digest, never the token itself): a match for
  * an hour, a refusal for five minutes, so one {@code auth.test} is made per

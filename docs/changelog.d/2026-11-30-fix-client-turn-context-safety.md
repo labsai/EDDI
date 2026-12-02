@@ -172,6 +172,44 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   branch or after the email series lands: when a pass listed a full window and a deferred mail pins
   the cursor, list the next page after `batch.end()` (bounded) without moving the stored cursor.
 
+**Review of the branch before its push (2026-12-02).** A review on the stronger model found
+the fixes above partly open in four places and four smaller gaps:
+
+- **B-d2 (Slack):** the workspace check trusted `auth.test` with the integration's bot token, but
+  the token is a vault reference the editor writes, so naming another integration's reference
+  made Slack vouch for its workspace. `RestChannelIntegrationStore` now refuses a Slack save
+  that declares a `teamId`, or uses a `botToken` vault reference, that another Slack integration
+  already declares or uses, unless the caller may edit that integration (an admin always may,
+  and one team's channel integrations of one app are all editable by it). A workspace no
+  integration has declared yet can still be claimed first; an administrator resolves that.
+- **B-d4 (HITL email):** the placeholder insert is retried with a bounded backoff (2 s, 10 s,
+  30 s) and an ERROR names a notification lost when all attempts fail; the sweep keeps the
+  placeholder until every recipient has a row; a recipient row that fails on the first pass now
+  leaves a placeholder too. An outage longer than about 40 seconds at pause time, or a crash
+  before the async observer runs, can still lose the mail; the pause stays on the approvals page.
+- **B-d1 (growth):** a list element or map entry now counts 16 characters (`ELEMENT_WEIGHT`, about
+  what storing one costs) instead of one, so a value of empty containers can no longer weigh
+  far more stored than it counts. Not closed here: a conversation can still grow over many
+  turns, each within the limits, until MongoDB refuses the document or PostgreSQL runs out of
+  heap. That is the conversation-level limit of PR #1478, which should be merged with or before
+  this branch and tested together on both databases.
+- **B-d3 (NUL):** not changed here. PR #1477 replaces U+0000 at the PostgreSQL store for every
+  source (conversation, audit, logs); the 400 on the REST turn, start, stream and managed
+  endpoints is only the early refusal. Until #1477 lands, a NUL from an inline attachment's
+  text extract, /v1, MCP, a webhook, or model or tool output still makes PostgreSQL drop the turn.
+- **B-d5 (Atlas):** `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` lets an administrator
+  allow `MONGODB-AWS`, `MONGODB-X509` and the others again. **Upgrade note:** an existing
+  `mongodb-atlas` knowledge base whose connection string uses any mechanism but SCRAM or PLAIN
+  stops working until it uses a password or the mechanism is listed there.
+- **B-d6:** the BASIC same-mailbox rule now compares the folder too; two integrations polling
+  different folders of one account are allowed again.
+- **B-d7:** the upload probes of one request share a 60-second budget; the files left when it is
+  spent are refused unread, to be sent again.
+- **B-d8:** the HTML Outlook header pattern now needs From, Sent/Date, To and Subject as well.
+- **B-d9:** documented (passing-context-information.md) that a trigger's `initialContext`
+  follows the client rules; not changed, because the managed endpoint starts conversations
+  through the client entry point on purpose.
+
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
 
