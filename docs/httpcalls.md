@@ -279,6 +279,14 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   other text as a quoted string (`abc` becomes `"abc"`, `1,2` becomes `"1,2"`).
   A number too large for a double (`1e999`) is refused — in a plain slot and in
   any other use outside a string (`{n ?: 0}`) alike; inside a string it is text.
+  The check is per value: a template that joins two finite fragments into one
+  number (`{a ?: 0}{b ?: 0}`, two 155-digit integers) is not caught, and sends
+  that out-of-range number. Do not build a number from more than one argument.
+  A plain `{name}` whose position the guard cannot classify — sections before it
+  leave it inside a string in one branch and outside in another, as in
+  `{#if q}"{/if}{name}{#if q}"{/if}` — is refused when the schema declares
+  `name` a string, because it could go out as a number; put the quoted and the
+  bare read in separate branches.
 - **Anything else outside a string that reads an argument** — `{id ?: 0}`,
   `{n.or(10)}`, an alias like `[{#each ids}{it}…{/each}]` — is checked on every
   call: the body is rendered a second time with inert stand-ins and must parse
@@ -321,7 +329,11 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   Every call of such a template is refused (`reason=raw_alias`) and deploying the
   agent logs a warning naming the expression. Read the argument itself inside
   `json:` (`{json:serialize(name)}`, or `{json:serialize(data:name)}` inside a
-  `{#with}`).
+  `{#with}`). Each `{#let}` variable is judged on its own value
+  (`{#let v=name label=properties.label}` only taints `v`), and a `data:` read
+  of a named root that is not an argument (`data:properties.label`) is author
+  data; `data:this`, `data:values`, `data:entrySet`, `data:get(…)` and the other
+  views of the whole data map count as reading arguments.
 - **Headers**: a rendered header value that contains a control character (such
   as a line break) is refused, whichever way the template read the value. It is
   judged after `${vars:…}` expansion, so a variable an argument names cannot

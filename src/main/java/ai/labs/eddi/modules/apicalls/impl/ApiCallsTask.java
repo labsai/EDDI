@@ -243,6 +243,14 @@ public class ApiCallsTask implements ILifecycleTask {
                         + "containing a quote changes the JSON structure; write {json:serialize(...)} in place of the quoted "
                         + "expression instead (see docs/httpcalls.md).%s", call.getName(), uriObj, String.join(", ", spliced), rulePath);
             }
+            List<String> rawAliases = rawAliasFindings(call);
+            if (!rawAliases.isEmpty()) {
+                LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s serialise a tool argument through a section variable "
+                        + "(an alias, a loop item, a {#with} scope or this), which holds the escaped copy and would send it escaped "
+                        + "twice. Every tool call of it is refused (reason raw_alias). Read the argument by its own name inside "
+                        + "json: — {json:serialize(name)}, or {json:serialize(data:name)} inside a {#with} or under an alias (see "
+                        + "docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", rawAliases));
+            }
             List<String> checkedPerCall = toolArgumentFindings(call);
             if (!checkedPerCall.isEmpty()) {
                 LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s. Such a value is sent only when it renders as a single "
@@ -296,6 +304,16 @@ public class ApiCallsTask implements ILifecycleTask {
     }
 
     /**
+     * The {@code json:} expressions of the call's body that read a tool argument
+     * through a section variable: every tool call of it is refused.
+     */
+    static List<String> rawAliasFindings(ApiCall call) {
+        return escapesArguments(call)
+                ? ToolArgumentBodyEscaper.rawAliasFindings(call.getRequest().getBody(), declaredArgumentNames(call))
+                : List.of();
+    }
+
+    /**
      * The Qute expressions ({@code {name...}}) that sit inside a JSON string
      * literal of {@code body}, other than {@code json:} ones. A linear scan: string
      * literals are tracked by their unescaped quotes.
@@ -321,6 +339,16 @@ public class ApiCallsTask implements ILifecycleTask {
             char c = body.charAt(i);
             if (inString && c == '\\') {
                 i++;
+                continue;
+            }
+            if (c == '{' && i + 1 < body.length() && body.charAt(i + 1) == '!') {
+                // A Qute comment renders nothing: a section tag inside it opens or closes
+                // nothing either.
+                int close = body.indexOf("!}", i + 2);
+                if (close < 0) {
+                    break;
+                }
+                i = close + 1;
                 continue;
             }
             if (c == '{' && i + 1 < body.length() && (body.charAt(i + 1) == '#' || body.charAt(i + 1) == '/')) {

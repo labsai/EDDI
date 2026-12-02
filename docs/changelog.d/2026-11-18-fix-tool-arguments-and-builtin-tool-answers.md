@@ -217,3 +217,23 @@ Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. CodeRabbit's r
   refused before its first attempt counts as not executed; a refused retry keeps the attempt that was sent.
   `raw_alias` added to `docs/httpcalls.md`, `docs/metrics.md` and the dashboard (synced).
 - Tests: `ToolArgumentBodyEscaperTest` gains one test per finding; the whole-map test asserts each body per renderer.
+
+## 🔒 fix(httpcalls): second review round on the tool-argument guard (2026-12-02)
+
+Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. CodeRabbit and CodeQL on `142e9ce275`.
+
+- **A typed string in an unclassifiable position is refused**: a plain `{arg}` after sections that leave it inside a
+  string in one branch and outside in another (`{#if q}"{/if}{count}{#if q}"{/if}`) is not rewritten, so a
+  schema string `"2"` could go out as `2`. It is now refused (`reason=structure`) when the schema declares the argument
+  a string, with advice to split the quoted and bare reads into branches; untyped values and typed numbers are
+  unchanged. Chosen over a quote-state-aware rewrite (a heavy lift with the same outcome for valid templates).
+- **`raw_alias` taint is per `let` assignment** (`{#let v=name label=properties.label}` taints only `v`), and a
+  `data:` read of a named root that is not an argument is author data. `data:this`, `data:values`, `data:entrySet`,
+  `data:get(…)` and the other views of the whole map stay tainted, and `json:` reading one of them directly is refused.
+- **Deploy advice**: `raw_alias` findings get their own warning (`ApiCallsTask.rawAliasFindings`), recommending
+  `{json:serialize(name)}` or `{json:serialize(data:name)}`, instead of the single-JSON-token advice.
+- **Splice warning**: a section tag inside a Qute comment `{! !}` no longer opens or closes a scope.
+- `beyondDouble` catches `NumberFormatException` (CodeQL; unreachable after the pattern).
+- Docs: `docs/httpcalls.md` states that two finite fragments joined into one out-of-range number are not caught, and
+  the ambiguous-placement refusal; `docs/metrics.md` describes the counter as refused request attempts (retries
+  included, `raw_alias` regardless of value) labelled by `reason`, not `tool`.

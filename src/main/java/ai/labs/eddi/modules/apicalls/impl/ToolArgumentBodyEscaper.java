@@ -180,6 +180,11 @@ public final class ToolArgumentBodyEscaper {
      */
     private static final String BRACE_ESCAPE = "\\u007b";
     private static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
+    /**
+     * What a {@code data:} read can name that is the whole data map, or a view of
+     * it, rather than one root entry: it reaches every argument without naming one.
+     */
+    private static final Set<String> DATA_MAP_VIEWS = Set.of("this", "keys", "keySet", "values", "entrySet", "get", "getOrDefault");
 
     /** Parses the rendered body for the structural check: strict, lossless. */
     private static final ObjectMapper CHECK_JSON = JsonMapper.builder()
@@ -412,6 +417,7 @@ public final class ToolArgumentBodyEscaper {
                 return;
             }
             requireNoAliasedRawRead();
+            requireNoAmbiguousTypedString(data);
             for (String name : analysis().bare()) {
                 Object live = data.get(name);
                 bareJson(name, live, typedFor(name, live));
@@ -428,6 +434,27 @@ public final class ToolArgumentBodyEscaper {
          * structural check accepts it. Refused for every call of the template; the
          * argument read by its own name inside {@code json:} is the raw value.
          */
+        /**
+         * A plain {@code {arg}} whose JSON string state the analysis cannot decide
+         * (branches before it leave it inside a string in one path and outside in
+         * another) is not rewritten: it renders the escaped text either way. For an
+         * argument the schema declared a string that is wrong where it lands outside a
+         * string — {@code "2"} would go out as the number {@code 2} — and the two
+         * renders agree, so the structural check cannot see it. Refused for a typed
+         * string; an untyped value keeps the untyped reading.
+         */
+        private void requireNoAmbiguousTypedString(Map<String, Object> data) {
+            for (String name : analysis().ambiguous()) {
+                Object live = data.get(name);
+                JsonNode node = typedFor(name, live);
+                if (node != null && node.isTextual()) {
+                    throw refused("structure", "The request was NOT sent: the tool's body template reads argument '" + name + "', "
+                            + "declared a string, where it may be inside or outside a JSON string, so it could be sent as another "
+                            + "type. The tool's body template needs fixing: put the quoted and the bare read in separate branches.");
+                }
+            }
+        }
+
         private void requireNoAliasedRawRead() {
             if (!analysis().aliasedRaw().isEmpty()) {
                 throw refused("raw_alias", "The request was NOT sent: the tool's body template serialises a tool argument with json: "
@@ -471,6 +498,7 @@ public final class ToolArgumentBodyEscaper {
             }
             Analysis analysis = analysis();
             requireNoAliasedRawRead();
+            requireNoAmbiguousTypedString(data);
             if (!analysis.mentions()) {
                 // The raw argument is never reachable from the template, whatever the
                 // analysis concluded: a body that does not read an argument renders
@@ -593,6 +621,18 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /**
+     * The {@code json:} expressions of {@code body} that read a tool argument
+     * through a section variable: every tool call of it is refused
+     * ({@code raw_alias}). Names constructs, never values.
+     */
+    public static List<String> rawAliasFindings(String body, Set<String> argumentNames) {
+        if (body == null || body.isEmpty() || argumentNames.isEmpty() || WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches()) {
+            return List.of();
+        }
+        return analyse(body, argumentNames).aliasedRaw().stream().map(expression -> "{" + expression + "}").toList();
+    }
+
+    /**
      * The names a section start tag makes local inside it ({@code content} is the
      * tag without its braces and its {@code #}): a {@code for} alias, the
      * {@code it} of an {@code each}, the names a {@code let}/{@code set} declares;
@@ -602,7 +642,8 @@ public final class ToolArgumentBodyEscaper {
     static Set<String> sectionLocals(String content) {
         String trimmed = content.trim();
         String sectionName = leadingIdentifier(trimmed);
-        Section section = section("", sectionName, trimmed.substring(sectionName.length()).trim(), false, false, OUTSIDE);
+        Section section = section("", sectionName, trimmed.substring(sectionName.length()).trim(), false, false, OUTSIDE, Set.of(),
+                new ArrayDeque<>());
         return section.shadowsAll ? null : section.aliases;
     }
 
@@ -653,9 +694,12 @@ public final class ToolArgumentBodyEscaper {
      * @param aliasedRaw
      *            the {@code json:} expressions that read an argument through a
      *            section variable: refused for every call
+     * @param ambiguous
+     *            arguments read as a plain {@code {arg}} where the JSON string
+     *            state is unknown
      */
     record Analysis(String rewritten, Set<String> bare, Set<String> raw, Set<String> decoded, boolean mentions, List<String> findings,
-            Set<String> aliasedRaw) {
+            Set<String> aliasedRaw, Set<String> ambiguous) {
     }
 
     /** JSON string state of the analysis: outside a string. */
@@ -684,6 +728,12 @@ public final class ToolArgumentBodyEscaper {
          */
         final boolean tainted;
         /**
+         * The variables the section declares that may hold an argument's escaped twin:
+         * judged per assignment for a {@code let}/{@code set} (Qute binds each one
+         * separately), all of them for a loop whose source is tainted.
+         */
+        final Set<String> taintedLocals;
+        /**
          * A {@code when}/{@code switch}: only its {@code is}/{@code case}/{@code else}
          * blocks render, never the text before the first of them.
          */
@@ -706,13 +756,14 @@ public final class ToolArgumentBodyEscaper {
         boolean hasDefault;
         boolean reported;
 
-        Section(String tag, Set<String> aliases, boolean shadowsAll, boolean readsArgument, boolean tainted, boolean selector,
-                boolean branching, boolean loop, int entry) {
+        Section(String tag, Set<String> aliases, boolean shadowsAll, boolean readsArgument, boolean tainted, Set<String> taintedLocals,
+                boolean selector, boolean branching, boolean loop, int entry) {
             this.tag = tag;
             this.aliases = aliases;
             this.shadowsAll = shadowsAll;
             this.readsArgument = readsArgument;
             this.tainted = tainted;
+            this.taintedLocals = taintedLocals;
             this.selector = selector;
             this.branching = branching;
             this.loop = loop;
@@ -753,6 +804,7 @@ public final class ToolArgumentBodyEscaper {
         Set<String> decoded = new LinkedHashSet<>();
         Set<String> findings = new LinkedHashSet<>();
         Set<String> aliasedRaw = new LinkedHashSet<>();
+        Set<String> ambiguous = new LinkedHashSet<>();
         Deque<Section> sections = new ArrayDeque<>();
         boolean mentions = false;
         int quote = OUTSIDE;
@@ -842,7 +894,7 @@ public final class ToolArgumentBodyEscaper {
                     }
                 } else if (!selfClosing) {
                     boolean tainted = readsArgument || readsTaintedName(read, sections);
-                    sections.push(section("{" + tag + "}", sectionName, params, readsArgument, tainted, quote));
+                    sections.push(section("{" + tag + "}", sectionName, params, readsArgument, tainted, quote, names, sections));
                 }
                 out.append(body, i, end + 1);
                 i = end + 1;
@@ -864,7 +916,7 @@ public final class ToolArgumentBodyEscaper {
                 i++;
                 continue;
             }
-            out.append('{').append(expression(tag, quote != OUTSIDE, names, sections, bare, raw, decoded, findings, aliasedRaw)).append('}');
+            out.append('{').append(expression(tag, quote, names, sections, bare, raw, decoded, findings, aliasedRaw, ambiguous)).append('}');
             mentions |= mentionsAny(tag, names, sections) || expressionRootIsArgument(tag, names, sections);
             i = end + 1;
         }
@@ -878,7 +930,25 @@ public final class ToolArgumentBodyEscaper {
         // The data: namespace reaches the same map ({#for v in data:values}), so any
         // data: counts as well.
         mentions |= namesAnywhere(body, names) || namesAnywhere(body, THIS) || body.contains("data:");
-        return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings), aliasedRaw);
+        return new Analysis(out.toString(), bare, raw, decoded, mentions, List.copyOf(findings), aliasedRaw, ambiguous);
+    }
+
+    /**
+     * Whether {@code text} has a {@code data:} read of the whole data map or a view
+     * of it ({@link #DATA_MAP_VIEWS}), or one whose root is not a plain name. A
+     * {@code data:} read of a named root entry is that entry, nothing more.
+     */
+    private static boolean readsWholeDataMap(String text) {
+        for (int at = text.indexOf("data:"); at >= 0; at = text.indexOf("data:", at + 1)) {
+            if (at > 0 && (isIdentifierPart(text.charAt(at - 1)) || text.charAt(at - 1) == '.')) {
+                continue;
+            }
+            String root = leadingIdentifier(text.substring(at + 5));
+            if (root.isEmpty() || DATA_MAP_VIEWS.contains(root)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -888,7 +958,7 @@ public final class ToolArgumentBodyEscaper {
      * argument's escaped twin.
      */
     private static boolean readsTaintedName(String text, Deque<Section> sections) {
-        if (text.contains("data:")) {
+        if (readsWholeDataMap(text)) {
             return true;
         }
         int i = 0;
@@ -921,7 +991,7 @@ public final class ToolArgumentBodyEscaper {
     private static boolean localIsTainted(String word, Deque<Section> sections) {
         for (Section section : sections) {
             if (section.aliases.contains(word)) {
-                return section.tainted;
+                return section.taintedLocals.contains(word);
             }
             if (section.shadowsAll && section.tainted) {
                 return true;
@@ -1061,8 +1131,10 @@ public final class ToolArgumentBodyEscaper {
         return params;
     }
 
-    private static Section section(String tag, String sectionName, String params, boolean readsArgument, boolean tainted, int quote) {
+    private static Section section(String tag, String sectionName, String params, boolean readsArgument, boolean tainted, int quote,
+                                   Set<String> names, Deque<Section> sections) {
         Set<String> aliases = new HashSet<>();
+        Set<String> taintedLocals = new HashSet<>();
         boolean shadowsAll = false;
         switch (sectionName) {
             case "for" -> {
@@ -1078,9 +1150,15 @@ public final class ToolArgumentBodyEscaper {
                     if (eq > 0) {
                         // name?=default declares name: the ? marks the conditional default
                         String alias = assignment.substring(0, eq).trim();
-                        alias = alias.endsWith("?") ? alias.substring(0, alias.length() - 1).trim() : alias;
+                        boolean conditional = alias.endsWith("?");
+                        alias = conditional ? alias.substring(0, alias.length() - 1).trim() : alias;
                         if (!alias.isEmpty()) {
                             aliases.add(alias);
+                            // this variable's own read: its value, and itself for name?=default
+                            String read = assignment.substring(eq + 1) + (conditional ? " " + alias : "");
+                            if (mentionsAny(read, names, sections) || readsTaintedName(read, sections)) {
+                                taintedLocals.add(alias);
+                            }
                         }
                     }
                 }
@@ -1090,13 +1168,18 @@ public final class ToolArgumentBodyEscaper {
                 // if, when, switch and anything else declare no alias.
             }
         }
-        return new Section(tag, aliases, shadowsAll, readsArgument, tainted, SELECTOR_SECTIONS.contains(sectionName),
+        if (!"let".equals(sectionName) && !"set".equals(sectionName) && tainted) {
+            taintedLocals.addAll(aliases);
+        }
+        return new Section(tag, aliases, shadowsAll, readsArgument, tainted, taintedLocals, SELECTOR_SECTIONS.contains(sectionName),
                 BRANCHING_SECTIONS.contains(sectionName), LOOP_SECTIONS.contains(sectionName), quote);
     }
 
     /** Rewrites one {@code {...}} expression and records what it reads. */
-    private static String expression(String expression, boolean inString, Set<String> names, Deque<Section> sections, Set<String> bare,
-                                     Set<String> raw, Set<String> decoded, Set<String> findings, Set<String> aliasedRaw) {
+    private static String expression(String expression, int quote, Set<String> names, Deque<Section> sections, Set<String> bare,
+                                     Set<String> raw, Set<String> decoded, Set<String> findings, Set<String> aliasedRaw,
+                                     Set<String> ambiguous) {
+        boolean inString = quote != OUTSIDE;
         Matcher namespace = NAMESPACE.matcher(expression);
         String target = expression;
         String prefix = "";
@@ -1107,9 +1190,8 @@ public final class ToolArgumentBodyEscaper {
                 boolean decodes = !isLoneSerialize(expression);
                 String rewritten = rawReferences(expression, names, sections, raw, decodes ? decoded : null);
                 if (readsArgumentThroughVariable(expression, names, sections)) {
+                    // reported by rawAliasFindings, with advice of its own
                     aliasedRaw.add(expression);
-                    findings.add("{" + expression + "} reads a tool argument through a section variable inside json:, which would "
-                            + "send it escaped twice; every call is refused until it reads the argument by its own name");
                 }
                 return rewritten;
             }
@@ -1128,6 +1210,9 @@ public final class ToolArgumentBodyEscaper {
         // so an alias of the same name does not make it anything but the argument.
         boolean dataRead = !prefix.isEmpty();
         boolean argumentRoot = names.contains(root) && (dataRead || !shadowed(root, sections));
+        if (quote == UNKNOWN && argumentRoot && rest.isBlank() && (dataRead || !insideWith(sections))) {
+            ambiguous.add(root);
+        }
         if (!inString) {
             // Inside {#with x} an unqualified name may resolve against x; a data: read
             // still reads the root data, so it keeps its namespace in the rewrite.
@@ -1239,6 +1324,10 @@ public final class ToolArgumentBodyEscaper {
                 }
                 String word = expression.substring(i, end);
                 boolean namespaceName = end < expression.length() && expression.charAt(end) == ':';
+                if (!namespaceName && afterDataNamespace(expression, i) && DATA_MAP_VIEWS.contains(word)) {
+                    // data:this, data:values, data:get(...): the escaped twins in the whole map
+                    return true;
+                }
                 if (!namespaceName && !afterDataNamespace(expression, i)) {
                     if ("this".equals(word) && !shadowed(word, sections)) {
                         return true;
@@ -1264,7 +1353,7 @@ public final class ToolArgumentBodyEscaper {
     private static boolean variableMayHoldArgument(String word, Set<String> names, Deque<Section> sections) {
         for (Section section : sections) {
             if (section.aliases.contains(word)) {
-                return section.tainted;
+                return section.taintedLocals.contains(word);
             }
             if (section.shadowsAll && (section.tainted || names.contains(word))) {
                 return true;
@@ -1717,7 +1806,15 @@ public final class ToolArgumentBodyEscaper {
      */
     static boolean beyondDouble(String s) {
         String t = s.trim();
-        return !t.isEmpty() && JSON_NUMBER.matcher(t).matches() && Double.isInfinite(Double.parseDouble(t));
+        if (t.isEmpty() || !JSON_NUMBER.matcher(t).matches()) {
+            return false;
+        }
+        try {
+            return Double.isInfinite(Double.parseDouble(t));
+        } catch (NumberFormatException e) {
+            // unreachable after the pattern; not a number, so nothing to refuse here
+            return false;
+        }
     }
 
     /**

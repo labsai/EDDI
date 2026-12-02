@@ -521,6 +521,25 @@ class ApiCallsTaskTest {
         ApiCall let = jsonCall("{\"a\":\"{#let name?=properties.x}{name}{/let}\",\"b\":\"{name}\"}", "application/json");
         let.setParameters(Map.of("name", "the name"));
         assertEquals(List.of("{name}"), ApiCallsTask.unescapedSplices(let), "a conditional-default local shadows the name too");
+        // CodeRabbit PRRT_kwDOBDh3Hs6-fyWc: a {/with} inside a comment closes nothing
+        ApiCall commented = jsonCall("{\"v\":\"{#with properties}{! {/with} !}{name}{/with}\",\"w\":\"{name}\"}", "application/json");
+        commented.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{name}"), ApiCallsTask.unescapedSplices(commented));
+    }
+
+    /**
+     * CodeRabbit PRRT_kwDOBDh3Hs6-fyWT: a json: read through a section variable is
+     * reported on its own, not among the constructs a single JSON token clears.
+     */
+    @Test
+    void rawAliasFindings_areReportedApartFromTheCompoundFindings() {
+        ApiCall call = jsonCall("{\"v\":{#let v=name}{json:serialize(v)}{/let},\"n\":{n ?: 0}}", "application/json");
+        call.setParameters(Map.of("name", "the name", "n", "a number"));
+        assertEquals(List.of("{json:serialize(v)}"), ApiCallsTask.rawAliasFindings(call));
+        assertTrue(ApiCallsTask.toolArgumentFindings(call).stream().noneMatch(f -> f.contains("json:")),
+                ApiCallsTask.toolArgumentFindings(call).toString());
+        call.setEscapeToolArguments(false);
+        assertEquals(List.of(), ApiCallsTask.rawAliasFindings(call));
     }
 
     @Test

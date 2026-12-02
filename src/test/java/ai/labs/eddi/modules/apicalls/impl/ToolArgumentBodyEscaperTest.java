@@ -597,7 +597,8 @@ class ToolArgumentBodyEscaperTest {
             var refused = assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.validate(data), body);
             assertFalse(refused.getMessage().contains("a\"b"), refused.getMessage());
             assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.renderBody(data, render), body);
-            assertTrue(ToolArgumentBodyEscaper.deployTimeFindings(body, names).stream().anyMatch(f -> f.contains("section variable")), body);
+            assertFalse(ToolArgumentBodyEscaper.rawAliasFindings(body, names).isEmpty(), body);
+            assertTrue(ToolArgumentBodyEscaper.deployTimeFindings(body, names).stream().noneMatch(f -> f.contains("json:")), body);
         }
         for (String body : List.of("{\"v\":{#let v=name}{json:serialize(name)}{/let}}",
                 "{\"v\":{#with properties}{json:serialize(data:name)}{/with}}",
@@ -606,6 +607,52 @@ class ToolArgumentBodyEscaperTest {
         }
         assertEquals("p\"q", JSON.readTree(guard("{\"v\":[{#for p in properties.list}{json:serialize(p)},{/for}0],\"n\":\"{name}\"}", names)
                 .renderBody(data, render)).get("v").get(0).asText(), "a variable bound from author data is not an argument");
+    }
+
+    @Test
+    void onlyTheLetVariableBoundFromAnArgumentIsTainted() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-fyWj and PRRT_kwDOBDh3Hs6-fyWx: provenance per
+        // assignment, and a data: read of a named root that is not an argument.
+        var render = jsonRender();
+        Set<String> names = Set.of("name");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "a\"b");
+        data.put("properties", Map.of("label", "p\"q"));
+        for (String body : List.of("{\"v\":{#let v=name label=properties.label}{json:serialize(label)}{/let}}",
+                "{\"v\":{#let label=data:properties.label}{json:serialize(label)}{/let},\"n\":\"{name}\"}",
+                "{\"v\":{#let v=name}{#let label=properties.label}{json:serialize(label)}{/let}{/let}}")) {
+            var guard = guard(body, names);
+            assertDoesNotThrow(() -> guard.validate(data), body);
+            assertEquals("p\"q", JSON.readTree(guard.renderBody(data, render)).get("v").asText(), body);
+            assertTrue(ToolArgumentBodyEscaper.rawAliasFindings(body, names).isEmpty(), body);
+        }
+        for (String body : List.of("{\"v\":{#let v=name label=properties.label}{json:serialize(v)}{/let}}",
+                "{\"v\":{#let v=name label=properties.label}{#let w=v}{json:serialize(w)}{/let}{/let}}",
+                "{\"v\":[{#for e in data:entrySet}{json:serialize(e.value)},{/for}0]}", "{\"v\":{json:serialize(data:values)}}",
+                "{\"v\":{#let m=data:this}{json:serialize(m.name)}{/let}}")) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard(body, names).validate(data), body);
+        }
+    }
+
+    @Test
+    void aTypedStringWhosePlacementIsUnknownIsRefused() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-fyWq: the quote state after the first if is
+        // unknown, so {count} is not rewritten and "2" went out as the number 2.
+        String body = "{\"n\":{#if inText}\"{/if}{count}{#if inText}\"{/if}}";
+        var typedString = ToolArgumentBodyEscaper.guard(call(body, "application/json"), Set.of("count", "inText"),
+                Map.of("count", JsonNodeFactory.instance.textNode("2")));
+        for (boolean inText : List.of(true, false)) {
+            Map<String, Object> data = Map.of("count", "2", "inText", inText);
+            var refused = assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> typedString.validate(data));
+            assertTrue(refused.getMessage().contains("separate branches"), refused.getMessage());
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> typedString.renderBody(data, RENDER));
+        }
+        var typedNumber = ToolArgumentBodyEscaper.guard(call(body, "application/json"), Set.of("count", "inText"),
+                Map.of("count", JsonNodeFactory.instance.numberNode(2)));
+        assertEquals("{\"n\":2}", typedNumber.renderBody(Map.of("count", "2", "inText", false), RENDER), "a typed number is a number");
+        assertEquals("{\"n\":2}", guard(body, Set.of("count", "inText")).renderBody(Map.of("count", "2", "inText", false), RENDER),
+                "an untyped value keeps the untyped reading");
+        assertFalse(ToolArgumentBodyEscaper.beyondDouble("--1"));
     }
 
     @Test
