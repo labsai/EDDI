@@ -1656,7 +1656,21 @@ public class ConversationService implements IConversationService, UserErasurePar
             // Everything bound to one memory instance lives in the builder, so a queued
             // turn can be rebuilt over the current document when it finally runs (H13a).
             final String idempotencyKey = idempotencyKeyOf(inputData, rerunOnly);
+            // A key that is never reused (a scheduled occurrence's) is checked on its own,
+            // whatever the TTL: idempotencyKey above is null with the feature off.
+            final String permanentKey = !rerunOnly && inputData != null && inputData.isIdempotencyKeyPermanent() && turnIdempotency != null
+                    ? inputData.getIdempotencyKey()
+                    : null;
             ConversationStepRunner.TurnBuilder turnBuilder = memory -> {
+                // A permanent key already stored in the conversation this turn would run on:
+                // an earlier attempt of the same occurrence committed it. Checked on the
+                // first build too, not only on a rebuild: with the TTL at 0 nothing else
+                // stops a retry that loaded the conversation after that commit. On the
+                // first build the refusal reaches the caller synchronously; on a rebuild,
+                // under the conversation's lease, it is answered as skipped.
+                if (permanentKey != null && turnIdempotency.isRecordedAtAnyTime(convertConversationMemory(memory), permanentKey)) {
+                    throw new TurnIdempotencyService.TurnAlreadyRecordedException(conversationId);
+                }
                 // Rebuilt over a newer document: a turn committed while this one queued. If
                 // that turn carried this request's Idempotency-Key, it WAS this request —
                 // sent again to another node while the first ran there, where the in-flight

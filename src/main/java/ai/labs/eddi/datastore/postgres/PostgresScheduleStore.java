@@ -463,6 +463,27 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     /**
+     * One column, fenced to the attempt's claim — see
+     * {@link IScheduleStore#recordPersistentConversation}.
+     */
+    @Override
+    public boolean recordPersistentConversation(String scheduleId, String conversationId, String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE eddi_schedules SET persistent_conversation_id=?, updated_at=? WHERE id=?" + fenceOn(expectedFireId))) {
+            ps.setString(1, conversationId);
+            ps.setLong(2, Instant.now().toEpochMilli());
+            ps.setString(3, scheduleId);
+            bindFence(ps, 4, expectedFireId);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
      * Two columns, conditional in the WHERE clause — see
      * {@link IScheduleStore#recordOccurrenceConversation}. {@code IS DISTINCT FROM}
      * treats a NULL column (a row written before it existed) as "not this run".
@@ -1024,20 +1045,26 @@ public class PostgresScheduleStore implements IScheduleStore {
 
     @Override
     public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, true);
+        return claim(scheduleId, instanceId, now, lease, true, null);
+    }
+
+    @Override
+    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, true, expectedNextFire);
     }
 
     @Override
     public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
             throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, false);
+        return claim(scheduleId, instanceId, now, lease, false, null);
     }
 
     /**
      * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
      * {@link #tryClaimAnyTime}.
      */
-    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly)
+    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = now.toEpochMilli();
@@ -1053,7 +1080,9 @@ public class PostgresScheduleStore implements IScheduleStore {
                 WHERE id = ? AND enabled = TRUE AND (fire_status = 'PENDING'
                     OR (fire_status = 'FAILED' AND next_retry_at <= ?)
                     OR (fire_status = 'CLAIMED' AND claimed_at <= %1$s - ?))
-                """.formatted(DB_NOW_MS) + (dueOnly ? " AND next_fire <= ?" : "");
+                """.formatted(DB_NOW_MS) + (dueOnly ? " AND next_fire <= ?" : "")
+        // The due time the caller read, which the fire's run id derives from.
+                + (expectedNextFire != null ? " AND next_fire = ?" : "");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, instanceId);
             ps.setString(2, fireId);
@@ -1061,8 +1090,12 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setString(4, scheduleId);
             ps.setLong(5, nowMs);
             ps.setLong(6, lease.toMillis());
+            int index = 7;
             if (dueOnly) {
-                ps.setLong(7, nowMs);
+                ps.setLong(index++, nowMs);
+            }
+            if (expectedNextFire != null) {
+                ps.setLong(index, expectedNextFire.toEpochMilli());
             }
             int rows = ps.executeUpdate();
             if (rows > 0) {

@@ -287,7 +287,8 @@ A refusal is `429` with error `SCHEDULE_LIMIT`; disable or delete a schedule fir
 switches a limit off. Creating a schedule already disabled is never refused.
 
 With authorization off every caller is the same placeholder user, so the per-owner limit is
-not applied and only the deployment-wide limit counts. The limits are soft: the count and the
+not applied and only the deployment-wide limit counts. A schedule created without an
+authenticated principal is stored with `createdBy: system:scheduler` and counts toward it. The limits are soft: the count and the
 write are not one atomic step, so concurrent creates can overshoot by a few. If the count
 itself cannot be read, the request is not refused.
 
@@ -645,11 +646,11 @@ is stopped (cooperatively: at the next task boundary, so a call already in fligh
 first). This happens on the fire timeout (`eddi.schedule.fire-timeout`), on a manual "fire now"
 that times out, and when the poller's watchdog interrupts the fire.
 
-- `conversationStrategy: new`: the conversation was created for this occurrence, so its
-  in-flight turn is cancelled.
-- `persistent`: the conversation is shared with people, other channels and continuations. Only an
-  in-flight turn that carries this fire's run id is signalled; a human's turn, a pending approval
-  and a self-continuing job are untouched.
+- On both strategies only an in-flight turn that carries this fire's run id is signalled, and
+  nothing else changes: no state is set, so a pause the turn committed just before the timeout
+  stays pending for its approver (the retry finds that stored turn by its key).
+- `persistent`: the conversation is shared with people, other channels and continuations; a
+  human's turn, a pending approval and a self-continuing job are untouched.
 - A turn of the fire that is still **queued** (behind another turn) is dropped when it reaches
   the front, because it carries a give-up time
   (`eddi.conversation.skip-turns-of-timed-out-callers`, on by default; off, a late turn
@@ -662,7 +663,9 @@ that times out, and when the poller's watchdog interrupts the fire.
   not signalled either.
 
 A cancel is cooperative, so a turn that was already running may still commit after its
-fire was recorded `FAILED`. That is why a retry never runs it again:
+fire was recorded `FAILED`. That is why a retry never runs it again (this holds with
+`eddi.turns.idempotency.ttl-seconds` at `0` too: an occurrence's key is checked against every
+stored step of the conversation when the turn is built, without the TTL):
 
 - Every turn of one due occurrence carries the same `Idempotency-Key`,
   `schedule:<scheduleId>@<due time of the occurrence>`. A failed attempt keeps its due time,

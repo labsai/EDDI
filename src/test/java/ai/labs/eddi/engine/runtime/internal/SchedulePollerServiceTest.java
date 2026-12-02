@@ -127,14 +127,33 @@ class SchedulePollerServiceTest {
     void poll_claimAndFire_cron_success() throws Exception {
         var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
 
-        verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), any());
+        verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any());
         verify(fireExecutor).fire(eq(schedule), eq("test-instance"), eq(1));
         verify(scheduleStore).markCompleted(eq("sched-1"), any(), any()); // nextFire recomputed
+    }
+
+    /**
+     * The fire's run id derives from the due time the poll read, so the claim is
+     * conditional on it: an edit between the read and the claim that moved
+     * {@code nextFire} but left the row due must make the claim miss, not fire
+     * under the stale due time's run id.
+     */
+    @Test
+    void poll_claimIsConditionalOnTheDueTimeItRead() throws Exception {
+        var schedule = makeCronSchedule("sched-due", "0 9 * * *", "Hello");
+        Instant read = schedule.getNextFire();
+        assertNotNull(read);
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).tryClaim(eq("sched-due"), eq("test-instance"), any(), any(), eq(read));
+        verifyNoInteractions(fireExecutor);
     }
 
     /**
@@ -148,7 +167,7 @@ class SchedulePollerServiceTest {
         schedule.setFireStatus(FireStatus.CLAIMED);
         schedule.setFailCount(1);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-stale"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-stale"), eq("test-instance"), any(), any(), any())).thenReturn(true);
 
         poller.pollAndAwait();
 
@@ -164,7 +183,7 @@ class SchedulePollerServiceTest {
         schedule.setFireStatus(FireStatus.CLAIMED);
         schedule.setFailCount(4);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-poison"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-poison"), eq("test-instance"), any(), any(), any())).thenReturn(true);
 
         poller.pollAndAwait();
 
@@ -220,7 +239,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
         assertNull(schedule.getFireId(), "fireId must be unset before claiming");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -236,11 +255,11 @@ class SchedulePollerServiceTest {
     void poll_claimConflict_skips() throws Exception {
         var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(false);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(false);
 
         poller.pollAndAwait();
 
-        verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), any());
+        verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any());
         verifyNoInteractions(fireExecutor);
     }
 
@@ -260,7 +279,7 @@ class SchedulePollerServiceTest {
 
         var schedule = makeCronSchedule("sched-stalled", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         // Simulate a downstream call that never returns within the poll cycle.
         when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
             Thread.sleep(Duration.ofSeconds(30));
@@ -293,7 +312,7 @@ class SchedulePollerServiceTest {
         var s2 = makeCronSchedule("stall-2", "0 9 * * *", "b");
         var s3 = makeCronSchedule("stall-3", "0 9 * * *", "c");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(s1, s2, s3));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         // Every fire stalls well past the batch deadline — all three concurrently.
         when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
             Thread.sleep(Duration.ofSeconds(30));
@@ -326,7 +345,7 @@ class SchedulePollerServiceTest {
 
         var schedule = makeCronSchedule("sched-wedged", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
 
         var release = new CountDownLatch(1);
         var entered = new CountDownLatch(1);
@@ -361,7 +380,7 @@ class SchedulePollerServiceTest {
     void poll_longRunningFire_doesNotBlockNextPollFromClaimingAnotherSchedule() throws Exception {
         var slow = makeCronSchedule("sched-slow", "0 9 * * *", "slow");
         var fast = makeCronSchedule("sched-fast", "0 9 * * *", "fast");
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(slow)).thenReturn(List.of(fast));
 
         var release = new CountDownLatch(1);
@@ -399,7 +418,7 @@ class SchedulePollerServiceTest {
         var s2 = makeCronSchedule("cap-2", "0 9 * * *", "b");
         var s3 = makeCronSchedule("cap-3", "0 9 * * *", "c");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(s1, s2, s3));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
 
         var release = new CountDownLatch(1);
         var running = new AtomicInteger();
@@ -414,13 +433,13 @@ class SchedulePollerServiceTest {
         try {
             poller.pollDueSchedules();
             // Only two slots: the third schedule is neither claimed nor fired.
-            verify(scheduleStore, times(2)).tryClaim(any(), any(), any(), any());
-            verify(scheduleStore, never()).tryClaim(eq("cap-3"), any(), any(), any());
+            verify(scheduleStore, times(2)).tryClaim(any(), any(), any(), any(), any());
+            verify(scheduleStore, never()).tryClaim(eq("cap-3"), any(), any(), any(), any());
             assertEquals(2, poller.inFlightFires());
 
             // While both slots are busy, another cycle claims nothing.
             poller.pollDueSchedules();
-            verify(scheduleStore, times(2)).tryClaim(any(), any(), any(), any());
+            verify(scheduleStore, times(2)).tryClaim(any(), any(), any(), any(), any());
         } finally {
             release.countDown();
         }
@@ -429,7 +448,7 @@ class SchedulePollerServiceTest {
 
         // Slots are returned when the fires end: the next cycle can claim again.
         poller.pollAndAwait();
-        verify(scheduleStore, atLeast(3)).tryClaim(any(), any(), any(), any());
+        verify(scheduleStore, atLeast(3)).tryClaim(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -439,8 +458,8 @@ class SchedulePollerServiceTest {
         var s1 = makeCronSchedule("lost-1", "0 9 * * *", "a");
         var s2 = makeCronSchedule("won-2", "0 9 * * *", "b");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(s1, s2));
-        when(scheduleStore.tryClaim(eq("lost-1"), any(), any(), any())).thenReturn(false);
-        when(scheduleStore.tryClaim(eq("won-2"), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("lost-1"), any(), any(), any(), any())).thenReturn(false);
+        when(scheduleStore.tryClaim(eq("won-2"), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("won-2", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -454,7 +473,7 @@ class SchedulePollerServiceTest {
         poller.shutdownDrain = Duration.ofMillis(100);
         var schedule = makeCronSchedule("sched-shutdown", "0 9 * * *", "x");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
 
         var entered = new CountDownLatch(1);
         var interrupted = new CountDownLatch(1);
@@ -487,14 +506,14 @@ class SchedulePollerServiceTest {
         var second = makeCronSchedule("sched-second", "0 9 * * *", "x");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(first, second));
         // shutdown begins while the loop is already running, between two claims
-        when(scheduleStore.tryClaim(eq("sched-first"), any(), any(), any())).thenAnswer(inv -> {
+        when(scheduleStore.tryClaim(eq("sched-first"), any(), any(), any(), any())).thenAnswer(inv -> {
             poller.shutdownFires();
             return true;
         });
 
         poller.pollDueSchedules();
 
-        verify(scheduleStore, never()).tryClaim(eq("sched-second"), any(), any(), any());
+        verify(scheduleStore, never()).tryClaim(eq("sched-second"), any(), any(), any(), any());
     }
 
     @Test
@@ -502,7 +521,7 @@ class SchedulePollerServiceTest {
         poller.shutdownDrain = Duration.ofSeconds(5);
         var schedule = makeCronSchedule("sched-drain", "0 9 * * *", "x");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         var entered = new CountDownLatch(1);
         when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
             entered.countDown();
@@ -525,7 +544,7 @@ class SchedulePollerServiceTest {
         poller.init();
         var schedule = makeCronSchedule("sched-timeout", "0 9 * * *", "x");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
             Thread.sleep(Duration.ofSeconds(30));
             return makeFireLog("sched-timeout", FireStatus.COMPLETED.name());
@@ -541,7 +560,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
         schedule.setFailCount(0);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-1", FireStatus.FAILED.name()));
 
         poller.pollAndAwait();
@@ -562,7 +581,7 @@ class SchedulePollerServiceTest {
         schedule.setMetadata(HitlSchedules.timeoutMetadata("AUTO_REJECT", HitlSchedules.SURFACE_REGULAR, "conv-1", "1"));
         schedule.setFailCount(4); // would dead-letter an ordinary schedule
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("hitl-1", FireStatus.FAILED.name()));
         poller.hitlTimeoutRetryInterval = Duration.ofMinutes(2);
 
@@ -621,12 +640,12 @@ class SchedulePollerServiceTest {
     void poll_claimsWithTheDueCheckedClaimAndTheEffectiveLease() throws Exception {
         var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-1"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
 
-        verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), eq(poller.getEffectiveLeaseTimeout()));
+        verify(scheduleStore).tryClaim(eq("sched-1"), eq("test-instance"), any(), eq(poller.getEffectiveLeaseTimeout()), any());
         verify(scheduleStore, never()).tryClaimAnyTime(any(), any(), any(), any());
     }
 
@@ -635,7 +654,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("sched-1", "0 9 * * *", "Hello");
         schedule.setFailCount(4); // 4 previous failures, this is attempt 5 = maxRetries
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-1", FireStatus.FAILED.name()));
 
         poller.pollAndAwait();
@@ -671,7 +690,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("sched-int", "0 9 * * *", "Hello");
         schedule.setFailCount(0);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
 
         // fire() returns FAILED and leaves the interrupt flag set, as it now does.
         when(fireExecutor.fire(any(), any(), anyInt())).thenAnswer(inv -> {
@@ -710,7 +729,7 @@ class SchedulePollerServiceTest {
         var schedule = makeHeartbeatSchedule("hb-1", 300L, "check");
         Instant due = schedule.getNextFire();
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("hb-1", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -723,7 +742,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("one-1", null, "do-it");
         schedule.setOneTimeAt(Instant.now().minusSeconds(60).toString());
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("one-1", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -740,16 +759,16 @@ class SchedulePollerServiceTest {
         var s2 = makeCronSchedule("s2", "0 9 * * *", "b");
         var s3 = makeCronSchedule("s3", "0 9 * * *", "c");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(s1, s2, s3));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt()))
                 .thenAnswer(inv -> makeFireLog(((ScheduleConfiguration) inv.getArgument(0)).getId(), FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
 
         // Every due schedule is claimed (CAS runs on the poll thread) and fired.
-        verify(scheduleStore).tryClaim(eq("s1"), any(), any(), any());
-        verify(scheduleStore).tryClaim(eq("s2"), any(), any(), any());
-        verify(scheduleStore).tryClaim(eq("s3"), any(), any(), any());
+        verify(scheduleStore).tryClaim(eq("s1"), any(), any(), any(), any());
+        verify(scheduleStore).tryClaim(eq("s2"), any(), any(), any(), any());
+        verify(scheduleStore).tryClaim(eq("s3"), any(), any(), any(), any());
         verify(fireExecutor).fire(eq(s1), any(), anyInt());
         verify(fireExecutor).fire(eq(s2), any(), anyInt());
         verify(fireExecutor).fire(eq(s3), any(), anyInt());
@@ -760,7 +779,7 @@ class SchedulePollerServiceTest {
         var good = makeCronSchedule("good", "0 9 * * *", "a");
         var bad = makeCronSchedule("bad", "0 9 * * *", "b");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(bad, good));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         // The "bad" fire throws; the "good" fire must still complete.
         when(fireExecutor.fire(eq(bad), any(), anyInt())).thenThrow(new RuntimeException("boom"));
         when(fireExecutor.fire(eq(good), any(), anyInt())).thenReturn(makeFireLog("good", FireStatus.COMPLETED.name()));
@@ -777,8 +796,8 @@ class SchedulePollerServiceTest {
         var mine = makeCronSchedule("mine", "0 9 * * *", "a");
         var theirs = makeCronSchedule("theirs", "0 9 * * *", "b");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(mine, theirs));
-        when(scheduleStore.tryClaim(eq("mine"), any(), any(), any())).thenReturn(true);
-        when(scheduleStore.tryClaim(eq("theirs"), any(), any(), any())).thenReturn(false); // lost the CAS
+        when(scheduleStore.tryClaim(eq("mine"), any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("theirs"), any(), any(), any(), any())).thenReturn(false); // lost the CAS
         when(fireExecutor.fire(eq(mine), any(), anyInt())).thenReturn(makeFireLog("mine", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -803,7 +822,7 @@ class SchedulePollerServiceTest {
         schedule.setNextFire(due);
 
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("hb-drift"), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("hb-drift"), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("hb-drift", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -837,7 +856,7 @@ class SchedulePollerServiceTest {
         overrun.setNextFire(Instant.now().minusSeconds(600));
 
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(overrun));
-        when(scheduleStore.tryClaim(eq("hb-overrun"), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("hb-overrun"), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("hb-overrun", FireStatus.COMPLETED.name()));
 
         Instant beforePoll = Instant.now();
@@ -859,7 +878,7 @@ class SchedulePollerServiceTest {
         late.setNextFire(due);
 
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(late));
-        when(scheduleStore.tryClaim(eq("hb-late"), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("hb-late"), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("hb-late", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -987,7 +1006,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("sched-skip-6", "0 9 * * *", "hi");
         schedule.setNextFire(null);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-6", FireStatus.SKIPPED.name()));
 
         poller.pollAndAwait();
@@ -1003,7 +1022,7 @@ class SchedulePollerServiceTest {
         var schedule = makeHeartbeatSchedule("sched-skip-7", 3600, "heartbeat");
         schedule.setNextFire(null);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-7", FireStatus.SKIPPED.name()));
 
         Instant before = Instant.now();
@@ -1027,7 +1046,7 @@ class SchedulePollerServiceTest {
     void poll_skipReArmFailure_isSwallowedAndNeverCountsAsAFailure() throws Exception {
         var schedule = makeHeartbeatSchedule("sched-skip-8", 3600, "heartbeat");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-8", FireStatus.SKIPPED.name()));
         doThrow(new IResourceStore.ResourceStoreException("db down")).when(scheduleStore).markSkipped(any(), any(), any());
 
@@ -1058,7 +1077,7 @@ class SchedulePollerServiceTest {
 
         var now = ArgumentCaptor.forClass(Instant.class);
         verify(scheduleStore).tryClaimAnyTime(eq("manual-1"), eq("test-instance"), now.capture(), eq(poller.getEffectiveLeaseTimeout()));
-        verify(scheduleStore, never()).tryClaim(any(), any(), any(), any());
+        verify(scheduleStore, never()).tryClaim(any(), any(), any(), any(), any());
         assertEquals("manual-1_" + now.getValue(), schedule.getFireId(), "the in-memory copy must mirror the persisted fireId");
     }
 
@@ -1119,9 +1138,9 @@ class SchedulePollerServiceTest {
         var failing = makeCronSchedule("batch-1", "0 9 * * *", "hi");
         var claimable = makeCronSchedule("batch-2", "0 9 * * *", "hi");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(failing, claimable));
-        when(scheduleStore.tryClaim(eq("batch-1"), any(), any(), any()))
+        when(scheduleStore.tryClaim(eq("batch-1"), any(), any(), any(), any()))
                 .thenThrow(new IResourceStore.ResourceStoreException("db down"));
-        when(scheduleStore.tryClaim(eq("batch-2"), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("batch-2"), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("batch-2", FireStatus.COMPLETED.name()));
 
         assertDoesNotThrow(() -> poller.pollAndAwait());
@@ -1140,7 +1159,7 @@ class SchedulePollerServiceTest {
     void poll_aLostCasClaimIsTheOneThingCountedAsAClaimConflict() throws Exception {
         var contested = makeCronSchedule("contested-1", "0 9 * * *", "hi");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(contested));
-        when(scheduleStore.tryClaim(eq("contested-1"), any(), any(), any())).thenReturn(false);
+        when(scheduleStore.tryClaim(eq("contested-1"), any(), any(), any(), any())).thenReturn(false);
 
         poller.pollAndAwait();
 
@@ -1252,7 +1271,7 @@ class SchedulePollerServiceTest {
     void poll_consecutiveSkips_neverDeadLetterTheSchedule() throws Exception {
         var schedule = makeHeartbeatSchedule("sched-skip", 60, "heartbeat");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip", FireStatus.SKIPPED.name()));
 
         // Ten consecutive skips — twice max-retries. The schedule object keeps its
@@ -1279,7 +1298,7 @@ class SchedulePollerServiceTest {
         var schedule = makeHeartbeatSchedule("sched-skip-2", 60, "heartbeat");
         schedule.setFailCount(3);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-2", FireStatus.SKIPPED.name()));
 
         poller.pollAndAwait();
@@ -1300,7 +1319,7 @@ class SchedulePollerServiceTest {
         Instant due = Instant.now().minusSeconds(120).truncatedTo(ChronoUnit.SECONDS);
         schedule.setNextFire(due);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-3", FireStatus.SKIPPED.name()));
 
         poller.pollAndAwait();
@@ -1327,7 +1346,7 @@ class SchedulePollerServiceTest {
         var schedule = makeHeartbeatSchedule("sched-skip-5", 3600, "heartbeat");
         schedule.setNextFire(Instant.parse("2099-01-01T00:00:00Z"));
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-5", FireStatus.SKIPPED.name()));
 
         poller.pollAndAwait();
@@ -1348,7 +1367,7 @@ class SchedulePollerServiceTest {
         oneShot.setCronExpression(null);
         oneShot.setOneTimeAt("2099-01-01T00:00:00Z");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(oneShot));
-        when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-4", FireStatus.SKIPPED.name()));
 
         poller.pollAndAwait();
@@ -1444,7 +1463,7 @@ class SchedulePollerServiceTest {
         var schedule = makeCronSchedule("sched-fenced", "0 9 * * *", "Hello");
         schedule.setFireId("stale-from-a-previous-fire");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-fenced"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-fenced"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-fenced", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -1466,7 +1485,7 @@ class SchedulePollerServiceTest {
     void poll_completedFireWithNoNextFire_disablesTheScheduleInsteadOfLeavingItClaimed() throws Exception {
         var schedule = makeCronSchedule("sched-never", "0 0 30 2 *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-never"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-never"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenReturn(makeFireLog("sched-never", FireStatus.COMPLETED.name()));
 
         poller.pollAndAwait();
@@ -1489,7 +1508,7 @@ class SchedulePollerServiceTest {
     void poll_noNextFire_disablesInTheFencedCompletion_neverByASecondWriteById() throws Exception {
         var schedule = makeCronSchedule("sched-never2", "0 0 30 2 *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-never2"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-never2"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenReturn(makeFireLog("sched-never2", FireStatus.COMPLETED.name()));
         doThrow(new IResourceStore.ResourceStoreException("blip")).doNothing().when(scheduleStore)
                 .markCompleted(eq("sched-never2"), any(), any(), any());
@@ -1512,7 +1531,7 @@ class SchedulePollerServiceTest {
     void poll_stampsTheDispatchTimeTheWatchdogCountsFrom() throws Exception {
         var schedule = makeCronSchedule("sched-dispatch", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-dispatch"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-dispatch"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         var seen = new AtomicReference<Instant>();
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenAnswer(inv -> {
             seen.set(((ScheduleConfiguration) inv.getArgument(0)).getDispatchedAt());
@@ -1541,7 +1560,7 @@ class SchedulePollerServiceTest {
     void poll_storeFailureAfterASuccessfulFire_isRetriedAndNeverRefires() throws Exception {
         var schedule = makeCronSchedule("sched-blip", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-blip"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-blip"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenReturn(makeFireLog("sched-blip", FireStatus.COMPLETED.name()));
         doThrow(new IResourceStore.ResourceStoreException("blip")).doThrow(new IResourceStore.ResourceStoreException("blip")).doNothing()
                 .when(scheduleStore).markCompleted(eq("sched-blip"), any(), any());
@@ -1557,7 +1576,7 @@ class SchedulePollerServiceTest {
     void poll_storeStaysDownAfterASuccessfulFire_isNeverCountedAsAFailedFire() throws Exception {
         var schedule = makeCronSchedule("sched-down", "0 9 * * *", "Hello");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-        when(scheduleStore.tryClaim(eq("sched-down"), eq("test-instance"), any(), any())).thenReturn(true);
+        when(scheduleStore.tryClaim(eq("sched-down"), eq("test-instance"), any(), any(), any())).thenReturn(true);
         when(fireExecutor.fire(eq(schedule), eq("test-instance"), eq(1))).thenReturn(makeFireLog("sched-down", FireStatus.COMPLETED.name()));
         doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).markCompleted(eq("sched-down"), any(), any());
 

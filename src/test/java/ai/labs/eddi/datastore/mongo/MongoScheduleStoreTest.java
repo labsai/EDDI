@@ -304,6 +304,48 @@ class MongoScheduleStoreTest extends MongoTestBase {
         }
 
         @Test
+        @DisplayName("recordPersistentConversation is fenced to the attempt's claim and reports a row it did not write")
+        void recordPersistentConversationIsFencedToTheClaim() throws Exception {
+            var cfg = newSchedule("PersistentFence", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            cfg.setFireStatus(FireStatus.PENDING);
+            String id = store.createSchedule(cfg);
+
+            Instant first = Instant.now();
+            assertTrue(store.tryClaim(id, "node-1", first, Duration.ofMinutes(5)));
+            Instant second = first.plusMillis(5);
+            assertTrue(store.tryClaim(id, "node-2", second, Duration.ZERO));
+            String staleFireId = IScheduleStore.fireIdOf(id, first);
+            String currentFireId = IScheduleStore.fireIdOf(id, second);
+
+            assertFalse(store.recordPersistentConversation(id, "conv-stale", staleFireId),
+                    "an attempt whose claim was taken over must not write the pointer");
+            assertTrue(store.recordPersistentConversation(id, "conv-current", currentFireId));
+            assertEquals("conv-current", store.readSchedule(id).getPersistentConversationId());
+
+            store.deleteSchedule(id);
+            assertFalse(store.recordPersistentConversation(id, "conv-gone", currentFireId), "a deleted schedule records nothing");
+        }
+
+        @Test
+        @DisplayName("tryClaim with the due time read refuses a row whose nextFire has moved")
+        void tryClaimIsConditionalOnTheDueTimeRead() throws Exception {
+            var cfg = newSchedule("DueRead", "a");
+            cfg.setEnabled(true);
+            cfg.setNextFire(Instant.now().minusSeconds(60));
+            cfg.setFireStatus(FireStatus.PENDING);
+            String id = store.createSchedule(cfg);
+            Instant read = store.readSchedule(id).getNextFire();
+
+            assertFalse(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5), read.minusSeconds(30)),
+                    "an edit moved nextFire after the read: the claim must miss");
+            assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus());
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5), read));
+            assertEquals(FireStatus.CLAIMED, store.readSchedule(id).getFireStatus());
+        }
+
+        @Test
         @DisplayName("a completed or skipped occurrence clears its record; a failed one keeps it")
         void endingAnOccurrenceClearsItsRecord() throws Exception {
             var cfg = newSchedule("Clear", "a");

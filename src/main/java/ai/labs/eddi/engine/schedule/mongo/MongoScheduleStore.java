@@ -308,6 +308,22 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     /**
+     * Single-field {@code $set} fenced to the attempt's claim — see
+     * {@link IScheduleStore#recordPersistentConversation}.
+     */
+    @Override
+    public boolean recordPersistentConversation(String scheduleId, String conversationId, String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            UpdateResult result = scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId),
+                    combine(set(PERSISTENT_CONVERSATION_ID, conversationId), set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getMatchedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
      * Two-field {@code $set}, conditional in the filter — see
      * {@link IScheduleStore#recordOccurrenceConversation}. {@code ne} also matches
      * a row that has no such field yet (written before it existed).
@@ -732,20 +748,26 @@ public class MongoScheduleStore implements IScheduleStore {
 
     @Override
     public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, true);
+        return claim(scheduleId, instanceId, now, lease, true, null);
+    }
+
+    @Override
+    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, true, expectedNextFire);
     }
 
     @Override
     public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
             throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, false);
+        return claim(scheduleId, instanceId, now, lease, false, null);
     }
 
     /**
      * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
      * {@link #tryClaimAnyTime}.
      */
-    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly)
+    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(now);
@@ -765,6 +787,10 @@ public class MongoScheduleStore implements IScheduleStore {
                             // the retryAt guard prevents premature claiming
                             leaseExpired(lease)));
             Bson filter = dueOnly ? and(claimable, lte(NEXT_FIRE, nowMs)) : claimable;
+            if (expectedNextFire != null) {
+                // The due time the caller read, which the fire's run id derives from.
+                filter = and(filter, eq(NEXT_FIRE, epochMillis(expectedNextFire)));
+            }
 
             // A pipeline update, so that claimedAt comes from the database's clock.
             // $literal keeps a string value that starts with '$' from being read as

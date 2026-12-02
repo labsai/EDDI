@@ -123,6 +123,26 @@ public interface IScheduleStore {
     void setPersistentConversationId(String scheduleId, String conversationId) throws IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #setPersistentConversationId} for the fire path: the conversation an
+     * attempt just started for a {@code conversationStrategy=persistent} schedule,
+     * written only while the row still holds the attempt's claim, the same fence as
+     * {@link #recordOccurrenceConversation}. An attempt whose schedule was deleted
+     * while it started the conversation, or whose lease was taken over, must not
+     * send its turn: unfenced, the late attempt overwrote the replacement's pointer
+     * and sent the occurrence's turn into a second conversation, where the
+     * occurrence's key (scoped to one conversation) could not stop it running
+     * twice.
+     *
+     * @param expectedFireId
+     *            the attempt's claim ({@link #fireIdOf}); {@code null} does not
+     *            fence
+     * @return whether this call recorded it; {@code false} when the row no longer
+     *         exists or no longer holds the attempt's claim
+     */
+    boolean recordPersistentConversation(String scheduleId, String conversationId, String expectedFireId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
      * Records the conversation an attempt of one due occurrence started
      * ({@code conversationStrategy=new}), so every later attempt of that occurrence
      * continues it instead of starting another. Writes those two fields and nothing
@@ -190,10 +210,12 @@ public interface IScheduleStore {
     int countPendingSchedulesByName(String name) throws IResourceStore.ResourceStoreException;
 
     /**
-     * How many enabled schedules were created by an authenticated caller
-     * ({@code createdBy} set) — the figure the per-owner and the overall schedule
-     * caps are judged on. Schedules the engine minted itself carry no
-     * {@code createdBy} and are not counted.
+     * How many enabled schedules have a {@code createdBy} — the figure the
+     * per-owner and the overall schedule caps are judged on. Every schedule created
+     * through the API carries one: the caller's principal, or
+     * {@code system:scheduler} when the create had no authenticated principal (so
+     * with authorization off the overall cap still counts them). Schedules the
+     * engine minted itself carry none and are not counted.
      *
      * @param createdBy
      *            count only this creator's schedules; {@code null} for every
@@ -423,6 +445,23 @@ public interface IScheduleStore {
      * @return true if this instance successfully claimed the schedule
      */
     boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #tryClaim(String, String, Instant, Duration)} that also requires the
+     * row's {@code nextFire} to still be {@code expectedNextFire} — the due time
+     * the poller read. The fire's run id and idempotency key derive from that due
+     * time ({@code ScheduleFireExecutor.runIdOf}); an edit between the poller's
+     * read and its claim that moved {@code nextFire} but left the row due (a
+     * one-time schedule whose {@code oneTimeAt} is set to the past is stored as due
+     * now) would otherwise fire under the stale due time's run id and be answered
+     * by a turn an earlier attempt stored under it, instead of sending the edited
+     * message. A refused claim is picked up by the next poll with the current row.
+     *
+     * @param expectedNextFire
+     *            the {@code nextFire} the caller read; {@code null} does not check
+     */
+    boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+            throws IResourceStore.ResourceStoreException;
 
     /**
      * {@link #tryClaim} without the due check: claims a schedule whose

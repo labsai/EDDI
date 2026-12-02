@@ -425,7 +425,9 @@ public class SchedulePollerService {
     private boolean tryClaimFor(ScheduleConfiguration schedule, Instant now, boolean dueOnly)
             throws IResourceStore.ResourceStoreException {
         boolean claimed = dueOnly
-                ? scheduleStore.tryClaim(schedule.getId(), instanceId, now, effectiveLeaseTimeout)
+                // Conditional on the due time read with the row: the fire's run id derives
+                // from it (ScheduleFireExecutor.runIdOf).
+                ? scheduleStore.tryClaim(schedule.getId(), instanceId, now, effectiveLeaseTimeout, schedule.getNextFire())
                 : scheduleStore.tryClaimAnyTime(schedule.getId(), instanceId, now, effectiveLeaseTimeout);
         if (!claimed) {
             return false;

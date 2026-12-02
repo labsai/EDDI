@@ -451,6 +451,94 @@ class ConversationServiceIdempotencyTest {
         verify(other, never()).onSkipped(any());
     }
 
+    // ---- a permanent key (a scheduled occurrence's) is checked whatever the TTL
+    // ----
+
+    /**
+     * {@code eddi.turns.idempotency.ttl-seconds=0} switches admission off, and with
+     * it every check of a request key. A scheduled retry that loaded the
+     * conversation after its first attempt's turn committed then ran the input a
+     * second time. An occurrence key is never reused, so it is checked against the
+     * stored steps when the turn is built, whatever the TTL.
+     */
+    @Test
+    @DisplayName("TTL 0: a permanent key already stored in the conversation is refused, not run again")
+    void ttlZero_aStoredPermanentKeyIsNotRunAgain() throws Exception {
+        conversationService.turnIdempotency = service(0);
+        sayQualified("schedule:s@9", true, mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot persisted = persistedSnapshot();
+        assertTrue(hasStoredKey(persisted, "schedule:s@9"), "a settled turn records its key with the TTL at 0 too");
+
+        doReturn(persisted).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        ConversationResponseHandler retry = mock(ConversationResponseHandler.class);
+        assertThrows(TurnIdempotencyService.TurnAlreadyRecordedException.class, () -> sayQualified("schedule:s@9", true, retry));
+
+        verify(conversation, times(1)).say(anyString(), any());
+        verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+        verify(retry, never()).onComplete(any());
+    }
+
+    /**
+     * The control: a request key is not permanent. With the TTL at 0 the feature is
+     * off for it, as before, and the same input runs again.
+     */
+    @Test
+    @DisplayName("TTL 0: an ordinary request key is not checked (the feature is off for it)")
+    void ttlZero_anOrdinaryKeyIsNotChecked() throws Exception {
+        conversationService.turnIdempotency = service(0);
+        sayQualified("k-ttl0", false, mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot persisted = persistedSnapshot();
+        doReturn(persisted).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        sayQualified("k-ttl0", false, mock(ConversationResponseHandler.class));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callable<Void>> captor = ArgumentCaptor.forClass(Callable.class);
+        verify(conversationCoordinator, times(2)).submitInOrder(eq(CONVERSATION_ID), captor.capture());
+        captor.getAllValues().getLast().call();
+
+        verify(conversation, times(2)).say(anyString(), any());
+    }
+
+    /**
+     * The retry loaded the conversation BEFORE the first attempt's turn committed,
+     * and runs after it: the turn is rebuilt over the newer document under the
+     * conversation's lease, where the permanent key is found and the retry is
+     * answered as skipped.
+     */
+    @Test
+    @DisplayName("TTL 0: a permanent-key turn queued behind its first attempt's commit is skipped when it holds the lease")
+    void ttlZero_aPermanentKeyCommittedWhileQueuedIsSkipped() throws Exception {
+        conversationService.turnIdempotency = service(0);
+        sayQualified("schedule:s@10", true, mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot committed = persistedSnapshot();
+        committed.setRevision(2L);
+
+        doReturn(snapshot(1)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        ConversationResponseHandler retry = mock(ConversationResponseHandler.class);
+        sayQualified("schedule:s@10", true, retry);
+
+        doReturn(committed).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        doReturn(2L).when(conversationMemoryStore).getRevision(CONVERSATION_ID);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callable<Void>> captor = ArgumentCaptor.forClass(Callable.class);
+        verify(conversationCoordinator, times(2)).submitInOrder(eq(CONVERSATION_ID), captor.capture());
+        captor.getAllValues().getLast().call();
+
+        verify(conversation, times(1)).say(anyString(), any());
+        verify(retry, timeout(2000)).onSkipped(any());
+        verify(retry, never()).onComplete(any());
+    }
+
+    private void sayQualified(String key, boolean permanent, ConversationResponseHandler handler) throws Exception {
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey(key);
+        input.setIdempotencyKeyPermanent(permanent);
+        conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), input, false, handler);
+    }
+
     private void sayQualified(String key, ConversationResponseHandler handler) throws Exception {
         var input = new InputData("hello", new HashMap<>());
         input.setIdempotencyKey(key);
