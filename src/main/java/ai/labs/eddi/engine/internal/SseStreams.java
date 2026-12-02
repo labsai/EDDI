@@ -555,18 +555,26 @@ public class SseStreams {
      * the largest holder (it is then the one to shed). The budget is therefore soft
      * by the writes in flight: a shed stream's bytes are returned as its pending
      * writes settle.
+     * <p>
+     * The requester has already counted {@code bytes} against its own limit
+     * ({@code SseChannel} does that first, so a write its stream refuses never
+     * sheds another); it is compared by what it held before this write.
      */
     boolean makeRoomFor(SseChannel requester, long bytes) {
+        long requesterHeld = Math.max(0L, requester.pendingBytes() - bytes);
         SseChannel largest = null;
         long most = -1;
         for (SseChannel channel : open) {
+            if (channel == requester) {
+                continue;
+            }
             long held = channel.pendingBytes();
             if (held > most) {
                 most = held;
                 largest = channel;
             }
         }
-        if (largest == null || largest == requester || most <= requester.pendingBytes()) {
+        if (largest == null || most <= requesterHeld) {
             return false;
         }
         largest.shedForNodeBudget();
@@ -576,6 +584,14 @@ public class SseStreams {
 
     void releasePendingBytes(long bytes) {
         pendingBytesTotal.addAndGet(-bytes);
+    }
+
+    /**
+     * Puts back {@code bytes} a closing stream returned although they were never
+     * reserved here (see {@code SseChannel.unreserve}).
+     */
+    void restorePendingBytes(long bytes) {
+        pendingBytesTotal.addAndGet(bytes);
     }
 
     long pendingBytesTotal() {

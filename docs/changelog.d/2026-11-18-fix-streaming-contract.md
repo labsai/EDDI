@@ -265,3 +265,25 @@ through the bounded pool in `RestAgentEngineStreamingContractTest`. Adjusted whe
     stored) are the two cases its per-reason `retryable` should own;
   - this branch already guarantees the two things that branch relies on: a disconnect after `onGenerationFinished`
     neither cancels nor discards the turn, and the silence backstop never announces `turn_timeout` as retryable.
+
+## 🐛 fix(streaming): four follow-up races from review (2026-12-02)
+
+Repo: EDDI, branch `fix/streaming-contract`. Merged `origin/main` (its by-value credential scrubber now also applies to
+`LifecycleManager.clientFailureDigest`, so the stream's `task_failed` text and the turn's `error.message` are scrubbed
+alike), then closed four races CodeRabbit found in the earlier fixes.
+
+- **A disconnect cancel's continuation withdrawal is fenced against a later turn.** `ConversationHitlService.cancelLocalTurn`
+  checks the turn's identity, raises its flag and withdraws continuations inside `inFlightConversations.computeIfPresent`.
+  A later turn registers before its body runs, so it cannot register, run and arm a continuation between the check and
+  the delete. A cancelled turn never arms one itself.
+- **A write refused by its own stream never sheds another.** `SseChannel.send` takes the per-stream byte limit
+  atomically before the node budget; a refused node reservation undoes it (`unreserve`, which puts back bytes a
+  concurrent close returned). `SseStreams.makeRoomFor` compares the requester by what it held before the write.
+- **Group terminal frames use the terminal claim.** Every group callback and refusal path that writes a terminal frame
+  goes through `RestGroupConversation.endStream`: it claims `SseChannel.tryMarkTerminal`, writes and closes in a
+  `finally`; a loser neither writes nor closes. A node shutdown can no longer add a `group_error` after a
+  `group_complete`, nor have its own frame cut off.
+- **A live final cascade step that times out after text fails the turn.** A provider that forwards text and then blocks
+  never reaches the bridge's await, so only the cascade's step timeout ends it, and that path returned the earlier best
+  answer. The live step's sink is wrapped in `TextObservingEventSink`; when it forwarded text, the timeout fails the
+  turn as the post-text failure path does. [model-cascade.md](../model-cascade.md) says so.

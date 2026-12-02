@@ -187,13 +187,29 @@ class ConversationHitlService {
      *         turn no longer runs here
      */
     public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) {
-        var inFlightMemory = turn == null || conversationId == null ? null : inFlightConversations.get(conversationId);
-        if (inFlightMemory == null || inFlightMemory != turn) {
+        if (turn == null || conversationId == null) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
-        inFlightMemory.setCancelled(true);
+        var acted = new AtomicBoolean();
+        // The identity check, the flag and the withdrawal run under the map's lock for
+        // this conversation: while they do, the turn cannot be unregistered and no
+        // later
+        // turn can register (registration comes before a turn's body, and so before it
+        // arms a continuation). The withdrawal therefore cannot delete a continuation a
+        // later turn armed after the check. A cancelled turn never arms one itself
+        // (ConversationContinuations.armIfDecided), so what it withdraws is older.
+        inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
+            if (inFlightMemory == turn) {
+                inFlightMemory.setCancelled(true);
+                conversationService.disarmContinuations(id);
+                acted.set(true);
+            }
+            return inFlightMemory;
+        });
+        if (!acted.get()) {
+            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
         LOGGER.infof("Signalled in-flight cancellation of conversation %s (%s)", sanitize(conversationId), cancelledBy);
-        conversationService.disarmContinuations(conversationId);
         return IConversationService.CancelOutcome.CANCELLED;
     }
 

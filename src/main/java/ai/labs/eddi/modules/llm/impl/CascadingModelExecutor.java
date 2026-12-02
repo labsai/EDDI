@@ -589,6 +589,10 @@ class CascadingModelExecutor {
             // mid-stream failure of a live-streamed final step does not trigger a duplicate
             // (garbled) re-emit of the buffered best response.
             boolean stepStreamedLive = false;
+            // The live step's sink, which records whether any of its text went out: read
+            // when the cascade abandons the step on its own timeout, where no stream
+            // exception says so.
+            TextObservingEventSink liveSink = null;
             // Tool cost tracked before this step, so a step whose result never arrives
             // (timeout, error) still charges its tools to the run's cost ceiling (m5).
             double toolCostBeforeStep = useAgentMode ? conversationToolCost(agentOrchestrator, memory) : 0.0;
@@ -637,6 +641,8 @@ class CascadingModelExecutor {
                         && guaranteedAccept && isLastStep;
                 StreamingChatModel streamingModel = streamLiveCandidate ? registry.getOrCreateStreaming(modelType, mergedParams) : null;
                 stepStreamedLive = streamingModel != null;
+                liveSink = stepStreamedLive && eventSink != null ? new TextObservingEventSink(eventSink) : null;
+                ConversationEventSink stepSink = liveSink != null ? liveSink : eventSink;
 
                 // A live stream is terminal and MUST NOT be cancelled mid-flight: cancelling
                 // the awaiting virtual thread does not stop the provider's callback thread, so
@@ -695,7 +701,7 @@ class CascadingModelExecutor {
 
                 StepResult stepResult;
                 try {
-                    stepResult = executeStepWithTimeout(chatModel, streamingModel, new StepModel(modelType, mergedParams), eventSink, stepPrompt,
+                    stepResult = executeStepWithTimeout(chatModel, streamingModel, new StepModel(modelType, mergedParams), stepSink, stepPrompt,
                             systemMessage, effectiveStrategy, task,
                             memory, agentOrchestrator, useAgentMode, judgeModel, heuristicConfig, stepJsonPolicy, stepTimeout,
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
@@ -718,7 +724,7 @@ class CascadingModelExecutor {
                     toolCostBeforeStep = conversationToolCost(agentOrchestrator, memory);
                     carried = List.of();
                     stepExchange = new ToolExchangeRecorder(stepPrices);
-                    stepResult = executeStepWithTimeout(chatModel, streamingModel, new StepModel(modelType, mergedParams), eventSink, stepPrompt,
+                    stepResult = executeStepWithTimeout(chatModel, streamingModel, new StepModel(modelType, mergedParams), stepSink, stepPrompt,
                             systemMessage, effectiveStrategy, task,
                             memory, agentOrchestrator, useAgentMode, judgeModel, heuristicConfig, stepJsonPolicy, stepTimeout,
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
@@ -897,8 +903,12 @@ class CascadingModelExecutor {
                 long durationMs = System.currentTimeMillis() - stepStart;
                 stepTrace.put("status", "timeout");
                 stepTrace.put("durationMs", durationMs);
+                // The live final step was abandoned after part of its answer reached the
+                // client (a provider that forwarded text and then blocked): as for a stream
+                // that failed after text, an earlier answer cannot replace it.
+                boolean textReachedClient = isLastStep && liveSink != null && liveSink.forwardedText();
                 recordFailure(stepTrace, new LlmFailure(FailureClass.TIMEOUT, null, "cascade step timeout"), modelName, memory,
-                        isLastStep && bestSoFar == null);
+                        isLastStep && (bestSoFar == null || textReachedClient));
                 trace.add(stepTrace);
                 errors.add(String.format("Step %d (%s): timeout after %dms", i, modelName, durationMs));
                 increment("eddi.llm.cascade.escalations", "reason", "timeout");
@@ -915,6 +925,13 @@ class CascadingModelExecutor {
                 }
 
                 if (isLastStep) {
+                    if (textReachedClient) {
+                        LOGGER.warn("The live final cascade step timed out after streaming part of its answer; failing the turn rather "
+                                + "than substituting an earlier step's answer the client has not seen");
+                        throw UnrecordedSpend.attach(new LifecycleException("Model cascade failed: the final step timed out after part "
+                                + "of its answer was streamed. Errors: " + String.join("; ", errors)),
+                                totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                    }
                     if (bestSoFar != null) {
                         LOGGER.warn("All cascade steps exhausted (last timed out), returning best response");
                         return withRun(bestSoFar, totals, trace);

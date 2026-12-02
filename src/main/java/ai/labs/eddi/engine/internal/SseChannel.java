@@ -221,9 +221,9 @@ final class SseChannel {
     /**
      * Counts {@code bytes} as unsent in one compare-and-set against the per-stream
      * limit, so two concurrent writes cannot both pass a check made against the
-     * same count. Called only with {@code bytes} already reserved in the node
-     * budget: every byte this stream counts is in the budget, so returning the
-     * count at close is exact.
+     * same count. A heartbeat calls it with {@code bytes} already reserved in the
+     * node budget; a data send calls it first and reserves the node budget after,
+     * undoing this with {@link #unreserve} when the budget refuses.
      */
     private Reservation reserve(long bytes) {
         long limit = streams.limits().maxPendingBytes();
@@ -314,6 +314,17 @@ final class SseChannel {
     }
 
     /**
+     * Undoes a {@link #reserve} whose bytes the node budget then refused. When the
+     * stream closed in between, the close returned those bytes to the node budget
+     * although they were never in it, so they are put back there instead.
+     */
+    private void unreserve(long bytes) {
+        if (!takePending(bytes)) {
+            streams.restorePendingBytes(bytes);
+        }
+    }
+
+    /**
      * Returns everything this stream still holds to the node budget — at close, not
      * when the dead connection's writes eventually settle, so a closed slow stream
      * stops counting against every other stream at once.
@@ -353,30 +364,29 @@ final class SseChannel {
         int events = pendingEvents.incrementAndGet();
         SseStreams.Limits limits = streams.limits();
         // The per-stream limits first, so a write this stream must refuse anyway never
-        // sheds another stream from the node budget. The byte check here is only a
-        // pre-check: reserve() below enforces the limit atomically.
-        if (events > limits.maxPendingEvents() || pendingBytes() + bytes > limits.maxPendingBytes()) {
+        // sheds another stream from the node budget. The byte limit is taken atomically
+        // (reserve) BEFORE the node budget: two writes racing for this stream's last
+        // room cannot both pass, so the loser never reaches makeRoomFor and sheds
+        // another stream for a write it is then refused.
+        if (events > limits.maxPendingEvents()) {
             pendingEvents.decrementAndGet();
             fellBehind(events - 1);
-            return false;
-        }
-        // The node budget first, then this stream's count: every byte the stream counts
-        // is reserved in the budget, so returning its count at close is exact.
-        if (!streams.reservePendingBytes(bytes) && !streams.makeRoomFor(this, bytes)) {
-            // This stream is itself the largest holder of the spent node budget: it is
-            // shed, without cancelling its turn (see shedForNodeBudget).
-            pendingEvents.decrementAndGet();
-            shedForNodeBudget();
             return false;
         }
         Reservation reservation = reserve(bytes);
         if (reservation != Reservation.RESERVED) {
             pendingEvents.decrementAndGet();
-            streams.releasePendingBytes(bytes);
             if (reservation == Reservation.OVER_LIMIT) {
-                // A concurrent write took the room the pre-check saw.
                 fellBehind(events - 1);
             }
+            return false;
+        }
+        if (!streams.reservePendingBytes(bytes) && !streams.makeRoomFor(this, bytes)) {
+            // This stream is itself the largest holder of the spent node budget: it is
+            // shed, without cancelling its turn (see shedForNodeBudget).
+            pendingEvents.decrementAndGet();
+            unreserve(bytes);
+            shedForNodeBudget();
             return false;
         }
         boolean written = false;

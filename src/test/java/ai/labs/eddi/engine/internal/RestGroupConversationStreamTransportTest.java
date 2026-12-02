@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.sse.OutboundSseEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -26,11 +27,14 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -148,6 +152,47 @@ class RestGroupConversationStreamTransportTest {
         var listener = start(sink);
         listener.onGroupComplete(new GroupConversationEventSink.GroupCompleteEvent(GroupConversation.GroupConversationState.COMPLETED, "answer"));
 
+        assertTrue(sink.isClosed());
+        assertEquals(0, rest.sseStreams.totalActive());
+    }
+
+    @Test
+    @DisplayName("a group terminal callback that loses the claim to a shutdown neither writes nor closes")
+    void groupCallbackLosingTheClaimLeavesTheStreamToTheShutdown() throws Exception {
+        var sink = new FakeSse.Sink(false);
+        var listener = start(sink);
+        SseChannel channel = rest.sseStreams.openChannels().iterator().next();
+        // A shutdown claimed the terminal frame and has not written it yet.
+        assertTrue(channel.tryMarkTerminal());
+
+        listener.onGroupComplete(new GroupConversationEventSink.GroupCompleteEvent(GroupConversation.GroupConversationState.COMPLETED, "answer"));
+
+        assertEquals(0, sink.count(GroupConversationEventSink.EVENT_GROUP_COMPLETE), "the claimant writes the one terminal frame");
+        assertFalse(sink.isClosed(), "closing here would cut off the claimant's frame");
+        channel.close(SseChannel.CloseReason.FAILED);
+    }
+
+    @Test
+    @DisplayName("a shutdown that loses the claim to a group terminal callback adds no second terminal frame")
+    void shutdownLosingToTheGroupCallbackAddsNoSecondTerminal() throws Exception {
+        var channelRef = new AtomicReference<SseChannel>();
+        var sink = new FakeSse.Sink(false) {
+            @Override
+            public synchronized CompletionStage<?> send(OutboundSseEvent event) {
+                if (GroupConversationEventSink.EVENT_GROUP_COMPLETE.equals(((FakeSse.Event) event).name())) {
+                    // The node shuts down while the group's terminal frame is being written.
+                    channelRef.get().shutdown(GroupConversationEventSink.EVENT_GROUP_ERROR, "{}");
+                }
+                return super.send(event);
+            }
+        };
+        var listener = start(sink);
+        channelRef.set(rest.sseStreams.openChannels().iterator().next());
+
+        listener.onGroupComplete(new GroupConversationEventSink.GroupCompleteEvent(GroupConversation.GroupConversationState.COMPLETED, "answer"));
+
+        assertEquals(1, sink.count(GroupConversationEventSink.EVENT_GROUP_COMPLETE));
+        assertEquals(0, sink.count(GroupConversationEventSink.EVENT_GROUP_ERROR), "one terminal frame per stream");
         assertTrue(sink.isClosed());
         assertEquals(0, rest.sseStreams.totalActive());
     }

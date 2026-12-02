@@ -482,6 +482,47 @@ class SseChannelLoadTest {
     }
 
     @Test
+    @DisplayName("S6b: two writes racing for a stream's last room never shed another stream for the one its own limit refuses")
+    void racingWritesAtTheStreamLimitShedNoOne() throws Exception {
+        long frame = SseChannel.frameBytes("token", " 0123456789");
+        for (int round = 0; round < 300; round++) {
+            // Per stream: 2 frames. Node: 4 frames. The hog holds 2, the writer 1: the
+            // node has room for exactly the one write the writer's own limit allows.
+            var budgeted = new SseStreams(100, 1_000, frame * 2, frame * 4, 1, null);
+            budgeted.shutdown();
+            budgeted.scheduler = streams.scheduler;
+            budgeted.clientGoneExecutor = goneTasks::add;
+            var hog = budgeted.open(SseStreams.Kind.AGENT, "hog", new FakeSse.Sink(true), sse, 0, 0, null, null);
+            var writer = budgeted.open(SseStreams.Kind.AGENT, "writer", new FakeSse.Sink(true), sse, 0, 0, null, null);
+            hog.send("token", "0123456789");
+            hog.send("token", "0123456789");
+            writer.send("token", "0123456789");
+
+            var start = new CountDownLatch(1);
+            List<Thread> racers = new ArrayList<>();
+            for (int t = 0; t < 2; t++) {
+                racers.add(Thread.ofPlatform().start(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    writer.send("token", "0123456789");
+                }));
+            }
+            start.countDown();
+            for (Thread racer : racers) {
+                racer.join(10_000);
+            }
+
+            assertFalse(hog.isReleased(), "round " + round + ": the losing write was refused by its own stream's limit; "
+                    + "it must not shed another stream first");
+            goneTasks.clear();
+        }
+    }
+
+    @Test
     @DisplayName("concurrent senders with writes completing on other threads, some exceptionally: counts and budgets settle to zero")
     void concurrentSendersAndOffThreadCompletions() throws Exception {
         int streamCount = 200;
