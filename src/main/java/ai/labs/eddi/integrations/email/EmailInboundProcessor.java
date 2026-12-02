@@ -413,9 +413,24 @@ public class EmailInboundProcessor {
         // (refused at save). firstContact asks the ledger, so it is decided only for
         // that policy; a mail whose conversation start an approver already let through
         // does not wait a second time.
+        // The gate is the conversation's own target's, never this mail's routing:
+        // the plus-tag and the subject word are the sender's to choose, and a reply
+        // continues its thread's conversation whatever target it routes to. Unknown
+        // (the conversation's agent cannot be read, or no single target names it):
+        // fail closed, as EmailApprovalGate does for a gate it cannot read.
+        ChannelTarget gateTarget = existingConversation == null || target.getType() == ChannelTarget.TargetType.GROUP
+                ? target
+                : gateTargetOf(ctx.integration(), target, existingConversation);
+        if (gateTarget == null) {
+            LOGGER.warnf("Email integration %s: mail %s continues conversation %s, whose target could not be determined; its turn runs "
+                    + "with every tool call waiting for approval", sanitize(id), row.id(), sanitize(existingConversation));
+        } else if (gateTarget != target) {
+            LOGGER.infof("Email integration %s: mail %s was routed to target '%s' but continues a conversation of target '%s', whose "
+                    + "approval gate applies", sanitize(id), row.id(), sanitize(target.getName()), sanitize(gateTarget.getName()));
+        }
         ChannelTarget.ApprovalPolicy approvalPolicy = target.getType() == ChannelTarget.TargetType.GROUP
                 ? ChannelTarget.ApprovalPolicy.NONE
-                : target.effectiveApprovalPolicy();
+                : gateTarget == null ? ChannelTarget.ApprovalPolicy.ACTIONS : gateTarget.effectiveApprovalPolicy();
         // The approval binds the mail that was held, not its Message-ID (which any mail
         // can carry): only a mail hashing as the held one did runs without a second
         // hold. Kept in its own field, so a deferral or a retry in between keeps it.
@@ -427,9 +442,11 @@ public class EmailInboundProcessor {
                     + "waits for approval again", sanitize(id), row.id());
         }
         boolean preRun = !approvedMail && (approvalPolicy == ChannelTarget.ApprovalPolicy.EVERY_TURN
-                || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT && isFirstContact(id, sender, authenticated, target, row));
-        Context approvalGate = EmailApprovalGate.contextValue(approvalPolicy.json(), target.getReadOnlyTools(), preRun,
-                rejectedReply(target, settings), preRunReason(target, authenticated), preRun ? heldMailView(parsed) : null);
+                || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT && gateTarget != null
+                        && isFirstContact(id, sender, authenticated, gateTarget, row));
+        ChannelTarget gateSource = gateTarget != null ? gateTarget : target;
+        Context approvalGate = EmailApprovalGate.contextValue(approvalPolicy.json(), gateTarget == null ? List.of() : gateTarget.getReadOnlyTools(),
+                preRun, rejectedReply(gateSource, settings), preRunReason(gateSource, authenticated), preRun ? heldMailView(parsed) : null);
 
         // 10. The claim. Nothing has left EDDI yet: a claim whose node dies is given
         // back and the (unmarked) mail processed again.
@@ -675,9 +692,15 @@ public class EmailInboundProcessor {
      * sender gets the pause notice now, in conversation mode.
      */
     private Disposition heldBeforeStart(IntegrationContext ctx, LedgerEntry row, String conversationId, String rawHash, Instant now) {
-        // The hold first, then the close: a node that dies in between leaves a
-        // submitted row the stranded sweep closes, still held, and the held-mail sweep
-        // then settles it. nextAttemptAt is when that sweep looks at it first.
+        // The conversation first, then the hold, then the close. A node that dies
+        // after the hold leaves a submitted row that names its conversation: the
+        // stranded sweep closes it, still held, and the held-mail sweep then settles
+        // it. One that dies before the hold leaves a row whose mail is only on the
+        // conversation's start step: the stranded sweep hands it back, and its turn
+        // waits for approval in its own right. (A hold on a row without a
+        // conversation was refused as lost, with the approval left behind.)
+        // nextAttemptAt is when the held-mail sweep looks at it first.
+        ledger.transition(row.id(), State.TURN_SUBMITTED, State.TURN_SUBMITTED, conversationId, now.plus(strandedAfter), null, false, now);
         String approvalNow = ledger.findById(row.id()).map(LedgerEntry::approvalState).orElse(row.approvalState());
         if (!ledger.transitionApproval(row.id(), approvalNow, EmailApprovalNotes.AWAITING_START, rawHash, now)) {
             LOGGER.warnf("Email integration %s: the hold of mail %s could not be recorded", sanitize(ctx.integrationId()), row.id());
@@ -741,6 +764,69 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * The target whose approval gate governs a mail that continues
+     * {@code conversationId}: the target of the conversation's own agent, not the
+     * one this mail was routed to. Routing is the sender's choice (a plus-tag, a
+     * word of the subject, or neither), while the conversation a reply continues is
+     * decided by the thread — so without this a reply routed to a target with a
+     * weaker policy would run that policy on another target's agent, and record it
+     * on the conversation for its later turns.
+     * <ul>
+     * <li>every agent target carries the same gate: the routed one (nothing to
+     * confuse, and no read);</li>
+     * <li>the conversation's agent is the routed target's: the routed one;</li>
+     * <li>exactly one other target names the conversation's agent: that one;</li>
+     * <li>otherwise — the agent cannot be read, or no single target names it —
+     * {@code null}: the caller fails closed.</li>
+     * </ul>
+     * Two targets of the <em>same</em> agent are not told apart: either may run
+     * that agent, which is what the integration's configuration says.
+     */
+    ChannelTarget gateTargetOf(ChannelIntegrationConfiguration integration, ChannelTarget routed, String conversationId) {
+        List<ChannelTarget> agentTargets = new ArrayList<>();
+        if (integration != null && integration.getTargets() != null) {
+            for (ChannelTarget candidate : integration.getTargets()) {
+                if (candidate != null && candidate.getType() != ChannelTarget.TargetType.GROUP && candidate.getTargetId() != null) {
+                    agentTargets.add(candidate);
+                }
+            }
+        }
+        if (agentTargets.stream().allMatch(candidate -> sameGate(candidate, routed))) {
+            return routed;
+        }
+        String agentId;
+        try {
+            var snapshot = conversationService.readConversation(conversationId, false, true, List.of());
+            agentId = snapshot == null ? null : snapshot.getAgentId();
+        } catch (Exception e) {
+            agentId = null;
+        }
+        if (agentId == null) {
+            return null;
+        }
+        if (agentId.equals(routed.getTargetId())) {
+            return routed;
+        }
+        ChannelTarget own = null;
+        for (ChannelTarget candidate : agentTargets) {
+            if (agentId.equals(candidate.getTargetId())) {
+                if (own != null && !sameGate(own, candidate)) {
+                    return null;
+                }
+                own = candidate;
+            }
+        }
+        return own;
+    }
+
+    /** Whether two targets carry the same approval policy and read-only tools. */
+    private static boolean sameGate(ChannelTarget first, ChannelTarget second) {
+        List<String> firstTools = first.getReadOnlyTools() == null ? List.of() : first.getReadOnlyTools();
+        List<String> secondTools = second.getReadOnlyTools() == null ? List.of() : second.getReadOnlyTools();
+        return first.effectiveApprovalPolicy() == second.effectiveApprovalPolicy() && firstTools.equals(secondTools);
     }
 
     /**

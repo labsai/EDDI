@@ -223,7 +223,13 @@ public class EmailInboundSweeper {
             }
             boolean idle = state == ConversationState.READY || state == ConversationState.AWAITING_HUMAN;
             int step = snapshot == null ? -1 : EmailReplyThread.mailStep(snapshot.getConversationOutputs(), row.messageId());
-            if (snapshot != null && step < 0 && idle) {
+            // The mail is only on the conversation's start step and no hold is recorded:
+            // the gate held the start, and the node stopped before recording it. The
+            // mail's own turn never ran, so it is handed back like one whose step is
+            // missing; without a recorded approval its turn waits in its own right.
+            boolean unrecordedHeldStart = step == 0 && snapshot.getConversationOutputs().get(0).get("input") == null
+                    && !EmailApprovalNotes.AWAITING_START.equals(row.approvalState());
+            if (snapshot != null && (step < 0 || unrecordedHeldStart) && idle) {
                 if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, now, RESUBMIT, false, now)) {
                     resolved++;
                     metrics.stranded("resubmitted");

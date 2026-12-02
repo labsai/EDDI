@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
@@ -308,6 +309,90 @@ class EmailInboundProcessorApprovalGateTest {
         processor.process(ctx, mail.polled(1), Instant.now());
 
         assertEquals(true, gateOf(inputs.get(0).getContext()).get("preRun"));
+    }
+
+    static final String OPS_AGENT = "1111111111111111111111aa";
+
+    /**
+     * A conversation-mode integration with a default target without a gate
+     * ({@code faq}) and a gated one on another agent ({@code ops}), and a thread of
+     * the {@code ops} agent that EDDI answered: a reply to it continues
+     * {@code conv-ops} whatever target it is routed to.
+     */
+    private IntegrationContext twoTargetsWithAnOpsThread(ChannelTarget faq, ChannelTarget ops) {
+        ChannelIntegrationConfiguration configuration = EmailInboundProcessorTest
+                .integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"), faq, ops);
+        Instant earlier = Instant.now().minus(Duration.ofHours(1));
+        ledger.put(new LedgerEntry("first", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-ops", "imap:INBOX:1:0", "in:first",
+                "alice@supplier.com", State.DONE, 1, null, null, null, null, earlier, earlier, earlier.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("r-1", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.r1@contoso.com>", "conv-ops", "r|1", "reply:1",
+                "alice@supplier.com", State.SENT, 1, earlier, null, null, null, earlier, earlier, earlier.plus(Duration.ofDays(30))));
+        return new IntegrationContext(INTEGRATION, configuration, EmailChannelSettings.from(configuration.getPlatformConfig()), Set.of());
+    }
+
+    private static ChannelTarget opsTarget() {
+        ChannelTarget ops = EmailInboundProcessorTest.target("ops", OPS_AGENT, "ops");
+        ops.setApprovalPolicy(ApprovalPolicy.EVERY_TURN);
+        ops.setReadOnlyTools(List.of("lookup"));
+        return ops;
+    }
+
+    /**
+     * A reply to EDDI's answer in the ops thread, with no plus-tag and no trigger
+     * word: it routes to the default target.
+     */
+    private static EmailTestMail untaggedReply() {
+        return EmailTestMail.mail().subject("Re: refund").header("In-Reply-To: <eddi.r1@contoso.com>");
+    }
+
+    @Test
+    @DisplayName("a reply routed to a target without a gate is gated as the conversation's own target, not as the routed one")
+    void continuedConversationKeepsItsOwnTargetsGate() throws Exception {
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), opsTarget());
+        var opsConversation = new SimpleConversationMemorySnapshot();
+        opsConversation.setAgentId(OPS_AGENT);
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(opsConversation);
+
+        processor.process(ctx, untaggedReply().polled(2), Instant.now());
+
+        verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        verify(conversations).say(eq("conv-ops"), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                any(ConversationResponseHandler.class));
+        Map<String, Object> gate = gateOf(inputs.get(0).getContext());
+        assertEquals("everyTurn", gate.get("policy"), "the thread's target, although the mail was routed to faq");
+        assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+        assertEquals(true, gate.get("preRun"), "everyTurn: this mail waits before the agent runs");
+    }
+
+    @Test
+    @DisplayName("a continued conversation whose agent cannot be read, or that no target names, fails closed: every tool call waits")
+    void unknownConversationTargetFailsClosed() throws Exception {
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), opsTarget());
+        // not stubbed: the conversation cannot be read
+        processor.process(ctx, untaggedReply().polled(2), Instant.now());
+        Map<String, Object> unreadable = gateOf(inputs.get(0).getContext());
+        assertEquals("actions", unreadable.get("policy"));
+        assertEquals(List.of(), unreadable.get("readOnlyTools"));
+
+        var removedTarget = new SimpleConversationMemorySnapshot();
+        removedTarget.setAgentId("ffffffffffffffffffffffff");
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(removedTarget);
+        processor.process(ctx, untaggedReply().polled(3), Instant.now());
+        assertEquals("actions", gateOf(inputs.get(1).getContext()).get("policy"), "no target of the integration names that agent");
+    }
+
+    @Test
+    @DisplayName("targets that carry the same gate need no lookup: the routed one is used")
+    void sameGateEverywhereNeedsNoLookup() throws Exception {
+        ChannelTarget ops = EmailInboundProcessorTest.target("ops", OPS_AGENT, "ops");
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), ops);
+
+        processor.process(ctx, untaggedReply().polled(2), Instant.now());
+
+        // Once, for the cost before the turn (conversationCost), as for every continued
+        // mail.
+        verify(conversations, times(1)).readConversation(anyString(), any(), any(), any());
+        assertEquals(Map.of("policy", "none"), gateOf(inputs.get(0).getContext()));
     }
 
     @Test

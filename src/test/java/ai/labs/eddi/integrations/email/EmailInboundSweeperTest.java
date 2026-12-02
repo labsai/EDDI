@@ -170,6 +170,44 @@ class EmailInboundSweeperTest {
         verify(ownerNotifier, never()).notifyOnce(any(), any(), any(), any(), any());
     }
 
+    /**
+     * A conversation the email gate held before its start: the mail is on the start
+     * step only.
+     */
+    private static SimpleConversationMemorySnapshot heldStart(String mailId, ConversationState state) {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(state);
+        var start = new ConversationOutput();
+        start.put("context", new HashMap<>(Map.of("mail", Map.of("messageId", mailId))));
+        snapshot.getConversationOutputs().add(start);
+        return snapshot;
+    }
+
+    @Test
+    @DisplayName("a held start whose hold was never recorded (the node stopped in between) is handed back, not closed as answered")
+    void unrecordedHeldStartIsHandedBack() throws Exception {
+        submitted("unrecorded", "c-held", now.minusSeconds(1));
+        var recorded = submitted("recorded", "c-held-2", now.minusSeconds(1));
+        assertTrue(ledger.transitionApproval(recorded.id(), null, EmailApprovalNotes.AWAITING_START, "ab".repeat(32), now));
+        when(conversations.getConversationState("c-held")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.getConversationState("c-held-2")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-held", true, false, List.of()))
+                .thenReturn(heldStart("<unrecorded@x.com>", ConversationState.AWAITING_HUMAN));
+        when(conversations.readConversation("c-held-2", true, false, List.of()))
+                .thenReturn(heldStart("<recorded@x.com>", ConversationState.AWAITING_HUMAN));
+
+        sweeper.resolveStranded(now);
+
+        var handedBack = ledger.findById("unrecorded").orElseThrow();
+        assertEquals(State.RECEIVED, handedBack.state(), "its own turn never ran, and nothing says it is held");
+        assertEquals("c-held", handedBack.conversationId());
+        assertEquals(EmailInboundSweeper.RESUBMIT, handedBack.lastError());
+        var held = ledger.findById("recorded").orElseThrow();
+        assertEquals(State.DONE, held.state(), "a recorded hold is closed, still held, for the held-mail sweep");
+        assertEquals(EmailApprovalNotes.AWAITING_START, held.approvalState());
+        verify(ownerNotifier, never()).notifyOnce(any(), any(), any(), any(), any());
+    }
+
     @Test
     @DisplayName("conversation mode: a stranded mail whose step is there gets its reply rebuilt before the row is closed")
     void rebuildsReply() throws Exception {
