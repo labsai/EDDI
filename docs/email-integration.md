@@ -156,7 +156,8 @@ connection is refused at save (400) while `authorization.enabled=false`.
    `{"address": "eddi@eddi.solutions"}`, then follow the returned URL in a browser.) The callback stores the grant only
    when the Gmail profile (`users.getProfile`) of the new token is that address and the address is not the linking
    administrator's own; either refusal comes back as `?error=mailbox_account_mismatch` or `?error=mailbox_is_own`, and
-   nothing is stored.
+   nothing is stored. The own-address check reads the administrator's `email` claim: when their token has no usable
+   one, it is skipped at authorize and at the callback, and a grant whose Gmail profile matches the address is stored.
 6. **Integration:** `connection: gws-support-mailbox`, `host: imap.gmail.com`, `address` the linked mailbox; in
    conversation mode `smtpHost: smtp.gmail.com`, `smtpPort: 465`. `processedAction` `move:<folder>` is the safer choice
    until Gmail's handling of the `$EddiProcessed` keyword is verified.
@@ -181,7 +182,10 @@ blocked by any code path. For **personal Gmail** that is the supported route, be
 Verification, and EDDI has not tested it against a real mailbox. For **Google Workspace** it depends on the
 administrator, who controls IMAP access, and an app password may not be offered for an organisation account
 ([Email Providers → Google Workspace](email-providers.md#google-workspace)), so prefer the `MAILBOX` connection.
-There is no grant on a person's own mailbox and **no domain-wide delegation**. A person's own Gmail and Drive work as
+Linking only dedicated mailboxes is an **operator policy, not an enforced account-type restriction**: EDDI refuses the
+linking administrator's own address (when their token carries an `email` claim) and checks that the consenting account
+is the requested address, but an administrator who can sign in to another person's Gmail account can link it when the
+profile matches. There is **no domain-wide delegation**. A person's own Gmail and Drive work as
 **conversation tools** on each signed-in user's own account — see [Google Workspace](google-workspace.md).
 
 ### 2. The integration

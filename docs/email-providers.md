@@ -40,7 +40,7 @@ These are properties of EDDI's code on `main`, not of any provider:
   an administrator links each dedicated mailbox once, and the grant is spent only by the email channel's login
   ([Email Integration](email-integration.md#google-workspace-a-dedicated-mailbox-linked-once-by-an-administrator)). What
   EDDI enforces when linking is narrower than "dedicated": it refuses the linking administrator's own address (the
-  token's `email` claim) and checks that the account that consented is the address being linked. It cannot tell a
+  token's `email` claim, when it carries one) and checks that the account that consented is the address being linked. It cannot tell a
   dedicated mailbox from another person's account, a personal Gmail included, that the administrator can sign in to, so
   linking only dedicated mailboxes is an operator policy, not a check.
 - **Ports.** IMAP `993` (TLS) or `143` (STARTTLS, required); SMTP `587` (STARTTLS, required) or `465` (TLS). A plaintext
