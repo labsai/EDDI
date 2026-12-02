@@ -73,7 +73,7 @@ class RestAgentStoreDeleteGuardTest {
         var guard = new ResourceInUseGuard(agentStore, mock(IWorkflowStore.class), deploymentStore, mock(IDocumentDescriptorStore.class),
                 conversations, restConversations, accessGuard);
         var agentFactory = mock(IAgentFactory.class);
-        when(agentFactory.getAllLatestAgents(any())).thenReturn(List.of());
+        when(agentFactory.getAllDeployedAgents(any())).thenReturn(List.of());
         store = new RestAgentStore(agentStore, mock(IRestWorkflowStore.class), mock(IDocumentDescriptorStore.class),
                 mock(IJsonSchemaCreator.class), mock(IScheduleStore.class), mock(CapabilityRegistryService.class), deploymentStore,
                 accessGuard, mock(AgentSigningService.class), agentFactory, "default", mock(AgentCascadeService.class), guard);

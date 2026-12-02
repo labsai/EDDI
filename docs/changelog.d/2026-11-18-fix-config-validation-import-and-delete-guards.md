@@ -73,3 +73,20 @@ delete is not refused; and an agent update committing between the last version c
 `endAllActiveConversations=true`, leaves the conversations ended and the delete answering `409` (a retry with the
 current version completes it). The third limit — versions deployed with `autoDeploy=false` pin nothing — was already
 stated there.
+
+## 🐛 fix(configs): parser-document dictionaries on a strict import, every running version on an agent delete (2026-12-02)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Merged `origin/main` and fixed three CodeRabbit findings.
+
+- **Strict create import and a parser document's dictionary.** A dictionary named only by a parser document the archive
+  carries, and left out of the archive, used to be written into the new parser under the source's id; `InputParserTask`
+  merges that document's extensions at deploy time, so the parser named a dictionary this instance does not have, and the
+  import still answered `201`. `RestImportService.dropUnresolvableParserEntries` now records it as missing (the pre-scan
+  refuses with `422` before the first write) and, with `allowIncomplete=true`, removes the entry and lists it under
+  `dropped`. A merge is unchanged. Documented in [agent-sync-guide.md](../agent-sync-guide.md#incomplete-archives).
+- **Agent delete found only the latest running version per agent.** `RestAgentStore.liveDeploymentsOf` asked
+  `getAllLatestAgents`; an older version deployed with `autoDeploy=false` (no record) next to a newer recorded one was
+  neither counted for open conversations nor undeployed. It asks `getAllDeployedAgents`, every registered version in any
+  status; `undeployAgent` removes a version whatever its status.
+- **Dashboard.** The "Failed deployments by reason" panel plots a per-second rate; it is now "Deployment failure rate by
+  reason" with unit `ops`, and the Kubernetes copy is regenerated.

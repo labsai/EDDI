@@ -16,7 +16,7 @@ import static org.mockito.Mockito.mock;
 /**
  * A counter created by its first increment starts at 1, and {@code rate()}
  * shows no increase for a series' first sample: the first failure of each
- * reason would be invisible on the "Failed deployments by reason" panel.
+ * reason would be invisible on the "Deployment failure rate by reason" panel.
  */
 @DisplayName("AgentFactory: failed-deployment counters")
 class AgentFactoryFailureCounterTest {

@@ -2330,7 +2330,7 @@
         {
           "id": 469,
           "type": "timeseries",
-          "title": "Failed deployments by reason",
+          "title": "Deployment failure rate by reason",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2356,7 +2356,7 @@
           ],
           "fieldConfig": {
             "defaults": {
-              "unit": "short",
+              "unit": "ops",
               "color": {
                 "mode": "palette-classic"
               },
@@ -2381,7 +2381,7 @@
               "sort": "desc"
             }
           },
-          "description": "`eddi_deployment_failed_total` by `reason` (VAULT_GRANT_MISSING, STEP_TYPE_UNKNOWN, CONFIG_INVALID, REFERENCE_MISSING, DEPLOYMENT_FAILED): agent deployments that ended in ERROR. The reason is also returned as `failure.code` by the deployment status endpoint."
+          "description": "`eddi_deployment_failed_total` by `reason` (VAULT_GRANT_MISSING, STEP_TYPE_UNKNOWN, CONFIG_INVALID, REFERENCE_MISSING, DEPLOYMENT_FAILED), as a per-second rate: agent deployments that ended in ERROR. The reason is also returned as `failure.code` by the deployment status endpoint."
         }
       ]
     },

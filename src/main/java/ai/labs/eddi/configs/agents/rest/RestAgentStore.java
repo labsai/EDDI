@@ -721,7 +721,7 @@ public class RestAgentStore implements IRestAgentStore {
         }
         for (Deployment.Environment environment : Deployment.Environment.values()) {
             try {
-                for (IAgent agent : agentFactory.getAllLatestAgents(environment)) {
+                for (IAgent agent : agentFactory.getAllDeployedAgents(environment)) {
                     if (id.equals(agent.getAgentId()) && live.stream().noneMatch(
                             info -> info.getEnvironment() == environment && Objects.equals(info.getAgentVersion(), agent.getAgentVersion()))) {
                         DeploymentInfo info = new DeploymentInfo();

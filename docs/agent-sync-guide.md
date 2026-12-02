@@ -355,7 +355,10 @@ An archive can name a configuration it does not contain: EDDI's selective export
 workflow whole, references to the configs it left out included, because `strategy=merge` answers
 those from the target's own copy. A **create** has no such copy. Dropping the step used to answer
 `201` for an agent that deploys `READY` and then cannot answer (its LLM step is gone), so it is now
-refused with `422` before anything is written (the archive's workflows are scanned first):
+refused with `422` before anything is written (the archive's workflows are scanned first). A
+dictionary that only a carried parser document names counts too: the parser step loads that document
+at deploy time, so it would name a dictionary this instance does not have. With `allowIncomplete=true`
+the entry is removed from the parser document and listed as `… parser document <uri> (entry dropped): …`.
 
 ```json
 { "error": "The archive references 1 configuration(s) it does not contain, …",

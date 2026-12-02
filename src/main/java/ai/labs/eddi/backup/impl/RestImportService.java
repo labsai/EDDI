@@ -1154,12 +1154,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         List<URI> parserUris = carriedParserUris(workflowFileString, workflowPath);
                         List<ParserConfiguration> parserConfigs = readResources(parserUris, workflowPath, PARSER_EXT, ParserConfiguration.class,
                                 isMerge);
+                        // A create has no local copy to answer a dictionary a carried parser
+                        // document names and the archive left out; the parser task merges the
+                        // document's extensions at deploy time, so it is recorded like a
+                        // workflow step's own missing reference (refused without allowIncomplete).
+                        if (!isMerge) {
+                            dropUnresolvableParserEntries(parserConfigs, parserUris, workflowPath, transaction);
+                        }
 
                         // ... for dictionaries, named by the workflow's own steps or by
                         // one of those parser documents. One only a parser document names
-                        // is imported when the archive carries it: a selective export may
-                        // have left it out, and the parser then keeps naming it as the
-                        // archive wrote it rather than failing the whole import.
+                        // is imported when the archive carries it. A selective export may
+                        // have left it out: a merge keeps the parser naming it (answered by
+                        // this deployment's own copy); a create has already dropped and
+                        // recorded the entry above.
                         List<URI> dictionaryUris = withCarried(extractResourcesUris(workflowFileString, DICTIONARY_URI_PATTERN),
                                 extractResourcesUris(serializeForScan(parserConfigs), DICTIONARY_URI_PATTERN),
                                 DICTIONARY_EXT, workflowPath);
@@ -3488,6 +3496,39 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
     }
 
+    /**
+     * Removes from each carried parser document every entry naming a configuration
+     * the archive does not contain — a dictionary a selective export left out — and
+     * records each one, as {@link #withoutUnresolvableReferences} does for a
+     * workflow step. Create only: the parser task merges the document's extensions
+     * at deploy time, so the reference would name a dictionary this deployment does
+     * not have. A document answering several references is handled once.
+     */
+    private void dropUnresolvableParserEntries(List<ParserConfiguration> parsers, List<URI> parserUris, Path workflowPath,
+                                               ImportTransaction transaction) {
+        Set<ParserConfiguration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        String where = (workflowPath.getParent() != null ? "workflow " + workflowPath.getParent().getFileName() + " v" : "workflow v")
+                + workflowPath.getFileName();
+        for (int i = 0; i < parsers.size(); i++) {
+            ParserConfiguration parser = parsers.get(i);
+            if (parser == null || parser.getExtensions() == null || !seen.add(parser)) {
+                continue;
+            }
+            List<String> missing = new ArrayList<>();
+            collectMissing(parser.getExtensions(), workflowPath, 0, missing);
+            if (missing.isEmpty()) {
+                continue;
+            }
+            LOGGER.warnf("Import drops %d entr(y/ies) of parser document %s: the archive does not contain them", missing.size(),
+                    LogSanitizer.sanitize(String.valueOf(parserUris.get(i))));
+            for (String reference : missing) {
+                transaction.dropped.add(where + ", parser document " + LogSanitizer.sanitize(String.valueOf(parserUris.get(i)))
+                        + " (entry dropped): " + reference);
+            }
+            pruneMissingEntries(parser.getExtensions(), workflowPath, 0);
+        }
+    }
+
     private void collectMissing(Object node, Path workflowPath, int depth, List<String> sink) {
         if (node == null || depth > MAX_PRUNE_DEPTH) {
             return;
@@ -3560,10 +3601,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         for (Path workflowFilePath : workflowFiles) {
                             String workflowFileString = normalizeVaultReferences(normalizeLegacyUris(readFile(workflowFilePath)));
                             withoutUnresolvableReferences(workflowFileString, workflowFilePath.getParent(), scan);
+                            List<URI> parserUris = carriedParserUris(workflowFileString, workflowFilePath.getParent());
+                            dropUnresolvableParserEntries(
+                                    readResources(parserUris, workflowFilePath.getParent(), PARSER_EXT, ParserConfiguration.class, false),
+                                    parserUris, workflowFilePath.getParent(), scan);
                         }
                     }
                 }
-            } catch (IOException | RuntimeException unreadable) {
+            } catch (IOException | CallbackMatcher.CallbackMatcherException | RuntimeException unreadable) {
                 LOGGER.debugf("Pre-scan of the archive skipped a document: %s", LogSanitizer.sanitize(unreadable.getMessage()));
             }
         }
