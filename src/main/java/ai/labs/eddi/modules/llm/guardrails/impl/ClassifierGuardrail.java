@@ -32,11 +32,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@code classifier} — input and output. Asks a safety-classifier model for a
- * verdict on the text. The model is whatever the agent designer points it at
- * (Granite Guardian on vLLM, ShieldGemma on Ollama, a hosted moderation
- * endpoint, ...): EDDI ships and endorses none, and every model-specific detail
- * — prompt, labels, how to read the answer — is configuration.
+ * {@code classifier} — input, output and tool-call arguments. Asks a
+ * safety-classifier model for a verdict on the text. The model is whatever the
+ * agent designer points it at (Granite Guardian on vLLM, ShieldGemma on Ollama,
+ * a hosted moderation endpoint, ...): EDDI ships and endorses none, and every
+ * model-specific detail — prompt, labels, how to read the answer — is
+ * configuration.
  * <h3>Transport</h3> The call goes through {@link ChatModelRegistry} with the
  * same provider type and parameter vocabulary as an LLM task ({@code provider}
  * names the type; {@code baseUrl}, {@code apiKey}, {@code modelName} /
@@ -129,7 +130,7 @@ public class ClassifierGuardrail implements ContentGuardrail {
      * The guardrail's own keys (and the generic ones of every guardrail), which are
      * not passed to the provider builder.
      */
-    static final Set<String> OWN_PARAMETERS = Set.of(PARAM_PROVIDER, PARAM_RISK, PARAM_PROMPT_TEMPLATE, PARAM_UNSAFE_LABEL, PARAM_SAFE_LABEL,
+    public static final Set<String> OWN_PARAMETERS = Set.of(PARAM_PROVIDER, PARAM_RISK, PARAM_PROMPT_TEMPLATE, PARAM_UNSAFE_LABEL, PARAM_SAFE_LABEL,
             PARAM_LABEL_PATTERN, PARAM_TIMEOUT_MS, PARAM_INCLUDE_CONTEXT, PARAM_INPUT_PRICE, PARAM_OUTPUT_PRICE, "failMode", "repromptMessage");
 
     /** A risk name short and plain enough to put into an audit reason. */

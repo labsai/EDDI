@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.*;
@@ -32,6 +33,7 @@ import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.output.IRestOutputStore;
 import ai.labs.eddi.configs.output.model.OutputConfigurationSet;
@@ -46,6 +48,7 @@ import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
+import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
@@ -56,6 +59,7 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
@@ -68,6 +72,7 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.net.URI;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -80,8 +85,14 @@ import static ai.labs.eddi.configs.descriptors.ResourceUtilities.createDocumentD
  * agent. For each selected resource in the preview, writes the source content
  * into the target's existing resource (creating a new version).
  * <p>
- * The target agent's URI structure stays unchanged — only content is updated
- * and version numbers incremented.
+ * Matched resources are written as new versions of the target's own resources
+ * and the agent is re-pointed at them. Beyond that, a run can create resources
+ * and whole workflows the target lacks, take off the workflows the source no
+ * longer has, reorder workflows, and adopt the source agent's own settings
+ * (except {@code signInterAgentMessages}, which stays off when the target's own
+ * key cannot sign); a resource the target changed locally since the last sync
+ * (CONFLICT) is only overwritten when it is named in the selection. Nothing is
+ * written when the source changes nothing.
  * <p>
  * Adding an extension type takes two edits: register the resource authority in
  * {@link WorkflowExtensions} (file extension + remote REST path) and add its
@@ -118,6 +129,19 @@ public class UpgradeExecutor {
     }
 
     /**
+     * Refuses a {@code ${vault:…}} outside a model's credential parameters. Null
+     * when built outside the container, where the check is skipped. Updates go
+     * through the REST stores, which apply it; the direct create in createExtension
+     * applies it here.
+     */
+    private VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    @Inject
+    void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
+        this.vaultReferencePlacementGuard = guard;
+    }
+
+    /**
      * The storage rules for a knowledge base this run creates. Null when built
      * outside the container; {@link #applyStorageRulesToNewRag} then still forces
      * per-id isolation.
@@ -136,6 +160,17 @@ public class UpgradeExecutor {
         } else if (config != null) {
             config.setStoreNamespace(KnowledgeBaseStorage.NAMESPACE_ID);
         }
+    }
+
+    /**
+     * Refuses an agent-originated upgrade that would change the target's
+     * {@code hitlConfig.oversight}. Null when built outside the container.
+     */
+    private AgentCallOversightGuard oversightGuard;
+
+    @Inject
+    void useOversightGuard(AgentCallOversightGuard guard) {
+        this.oversightGuard = guard;
     }
 
     @Inject
@@ -215,6 +250,9 @@ public class UpgradeExecutor {
             // secret scrubber replaced with ${vault:REDACTED} — see
             // restoreRedactedSecrets.
             ImportPreview preview = structuralMatcher.buildPreview(source, targetAgentId, true);
+            // Before anything is written, like the EDIT check above: an agent's own call
+            // may not change the target's oversight policy through a sync.
+            requireNoAgentOriginatedOversightChange(preview, targetAgentId, selectedSourceIds);
 
             List<WorkflowSourceData> sourceWorkflows = source.readWorkflows();
             List<SnippetSourceData> sourceSnippets = source.readSnippets();
@@ -419,6 +457,43 @@ public class UpgradeExecutor {
     }
 
     /**
+     * Refuses (403) an upgrade carrying {@code X-EDDI-Agent-Call} whose agent
+     * settings would change the target's {@code hitlConfig.oversight}. The agent
+     * write at the end goes through {@code RestAgentStore.updateAgent}, which
+     * refuses it as well — but only after workflows and extensions have been
+     * written; checked here, nothing is. Both an UPDATE and a CONFLICT are checked,
+     * since either may be adopted.
+     */
+    void requireNoAgentOriginatedOversightChange(ImportPreview preview, String targetAgentId, Set<String> selectedSourceIds)
+            throws IOException {
+        if (oversightGuard == null || !oversightGuard.isAgentOriginated() || preview == null || preview.resources() == null) {
+            return;
+        }
+        ResourceDiff agentDiff = preview.resources().stream().filter(diff -> "agent".equals(diff.resourceType())).findFirst().orElse(null);
+        if (agentDiff == null || agentDiff.sourceContent() == null || !isSelected(selectedSourceIds, agentDiff.sourceId())) {
+            return;
+        }
+        // Mirrors resolveConflict: a CONFLICT is adopted only when the caller names the
+        // agent explicitly; otherwise its settings stay as they are and there is
+        // nothing to refuse.
+        boolean adopted = agentDiff.action() == DiffAction.UPDATE || (agentDiff.action() == DiffAction.CONFLICT
+                && selectedSourceIds != null && selectedSourceIds.contains(agentDiff.sourceId()));
+        if (!adopted) {
+            return;
+        }
+        AgentConfiguration incoming = jsonSerialization.deserialize(agentDiff.sourceContent(), AgentConfiguration.class);
+        oversightGuard.requireNoOversightChange(targetAgentId, incoming, () -> {
+            Integer version = resolveLatestVersion(targetAgentId);
+            if (version == null) {
+                // Not "no stored agent": unknown. Thrown, so the guard refuses up front
+                // instead of comparing against nothing and letting resources be written.
+                throw new IllegalStateException("the current version of agent " + targetAgentId + " could not be established");
+            }
+            return agentStore.readAgent(targetAgentId, version);
+        });
+    }
+
+    /**
      * Mutable tally of what an upgrade did, turned into an immutable
      * {@link UpgradeResult} at the end.
      * <p>
@@ -433,6 +508,8 @@ public class UpgradeExecutor {
         private Boolean compatible;
         private Integer compatibilityGeneration;
         private final List<ResourceFailure> failures = new ArrayList<>();
+        /** See {@link UpgradeResult#warnings()}. */
+        private final List<String> warnings = new ArrayList<>();
         /**
          * Target resource id -> the version this run's own update produced. A resource
          * two target workflows share is written once per workflow, and the second write
@@ -454,7 +531,8 @@ public class UpgradeExecutor {
 
         UpgradeResult toResult(URI agentUri, boolean agentUpdated) {
             return new UpgradeResult(agentUri, agentUpdated, updated, created, skipped, List.copyOf(failures),
-                    agentUpdated ? compatible : null, agentUpdated ? compatibilityGeneration : null);
+                    agentUpdated ? compatible : null, agentUpdated ? compatibilityGeneration : null,
+                    agentUpdated ? warnings : List.of());
         }
     }
 
@@ -973,7 +1051,15 @@ public class UpgradeExecutor {
             // it would replace a credential with the marker. Recorded as this resource
             // failing, like the check above.
             RedactionMarkerGuard.requireNoneIfRedactedType(content);
-            IResourceId created = store.create(content);
+            // The REST stores refuse a vault reference outside a model's credential
+            // parameters; this direct create must too. Recorded as this resource failing.
+            if (vaultReferencePlacementGuard != null) {
+                vaultReferencePlacementGuard.requireNone(content);
+            }
+            // Copied from the sync source, where it exists already: a ruleset among
+            // them keeps a retired condition config, with a WARN, as on deploy, and the
+            // graph and timesOccurred checks of a save only warn.
+            IResourceId created = ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> store.create(content)));
             URI createdUri = URI.create(ops.resourceUri() + created.getId() + ops.versionQueryParam() + created.getVersion());
             DocumentDescriptor descriptor = createDocumentDescriptor(createdUri);
             descriptor.setName(source.name());
@@ -1033,7 +1119,11 @@ public class UpgradeExecutor {
             case "behavior" -> new ExtensionStoreOps<>(
                     RuleSetConfiguration.class,
                     IRuleSetStore.class,
-                    (id, version, config) -> getStore(IRestRuleSetStore.class).updateRuleSet(id, version, config),
+                    // A synced ruleset exists on the source already: a retired condition
+                    // config is accepted with a WARN, as on deploy, and the graph checks
+                    // of a save only warn.
+                    (id, version, config) -> ExistingRuleSetWrite.call(() -> LenientConfigWrite
+                            .call(() -> getStore(IRestRuleSetStore.class).updateRuleSet(id, version, config))),
                     IRestRuleSetStore.resourceURI,
                     IRestRuleSetStore.versionQueryParam);
             case "httpcalls" -> new ExtensionStoreOps<>(
@@ -1057,7 +1147,7 @@ public class UpgradeExecutor {
             case "output" -> new ExtensionStoreOps<>(
                     OutputConfigurationSet.class,
                     IOutputStore.class,
-                    (id, version, config) -> getStore(IRestOutputStore.class).updateOutputSet(id, version, config),
+                    (id, version, config) -> LenientConfigWrite.call(() -> getStore(IRestOutputStore.class).updateOutputSet(id, version, config)),
                     IRestOutputStore.resourceURI,
                     IRestOutputStore.versionQueryParam);
             case "mcpcalls" -> new ExtensionStoreOps<>(
@@ -1716,6 +1806,7 @@ public class UpgradeExecutor {
                 // StructuralMatcher.adoptableAgentJson.
                 adopted.setIdentity(current.getIdentity());
                 adopted.setWorkflows(originalWorkflows);
+                signOnlyIfTargetCan(agentId, adopted, outcome);
                 String adoptedJson = jsonSerialization.serialize(adopted);
                 settingsChanged = adoptedJson == null || !adoptedJson.equals(jsonSerialization.serialize(current));
             }
@@ -1726,6 +1817,11 @@ public class UpgradeExecutor {
                 return null;
             }
             AgentConfiguration agentConfig = settingsChanged ? adopted : current;
+            if (!settingsChanged) {
+                // The target's own flag: written back unchanged, it would be refused all
+                // the same, and with it every workflow change this run made.
+                signOnlyIfTargetCan(agentId, agentConfig, outcome);
+            }
             agentConfig.setWorkflows(workflows);
 
             // Update the agent
@@ -1750,10 +1846,56 @@ public class UpgradeExecutor {
                     + (resp == null ? "" : " (HTTP " + resp.getStatus() + ")")
                     + ", so the workflows and extensions written by this run are not deployed");
             return null;
+        } catch (ForbiddenException refused) {
+            return refusedAgentWrite(agentId, refused, outcome);
+        } catch (WebApplicationException e) {
+            // The oversight guard refuses with the JAX-RS ForbiddenException (a 403
+            // WebApplicationException), the access guard with Quarkus' (above).
+            if (e.getResponse() != null && e.getResponse().getStatus() == Response.Status.FORBIDDEN.getStatusCode()) {
+                return refusedAgentWrite(agentId, e, outcome);
+            }
+            LOGGER.errorf(e, "Failed to update agent config %s", LogSanitizer.sanitize(agentId));
+            throw new RuntimeException("Agent config update failed: " + e.getMessage(), e);
         } catch (Exception e) {
             LOGGER.errorf(e, "Failed to update agent config %s", LogSanitizer.sanitize(agentId));
             throw new RuntimeException("Agent config update failed: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * The agent write was refused (403) — an admin changed the target's oversight,
+     * say, after the preflight check. The workflows and extensions are written by
+     * then, so the caller gets the result that lists them as not deployed rather
+     * than a bare failure that hides them.
+     */
+    private static URI refusedAgentWrite(String agentId, RuntimeException refused, Outcome outcome) {
+        LOGGER.warnf("Agent config update of %s refused: %s", LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(refused.getMessage()));
+        outcome.failed(agentId, "agent", null, "the agent update was refused (" + refused.getMessage()
+                + "), so the workflows and extensions written by this run are not deployed");
+        return null;
+    }
+
+    /**
+     * Turns {@code signInterAgentMessages} off in {@code config}, and says so in
+     * the result's warnings, when the target agent cannot sign. A sync never
+     * replaces the target's identity — its private keys are this instance's — so
+     * the source's "sign" is only honoured where the target's own newest key is
+     * usable; otherwise the agent save would be refused, and with it every workflow
+     * change this run wrote.
+     */
+    private void signOnlyIfTargetCan(String agentId, AgentConfiguration config, Outcome outcome) {
+        var security = config.getSecurity();
+        if (security == null || !security.isSignInterAgentMessages()) {
+            return;
+        }
+        String problem = agentStore.signingKeyProblem(agentId);
+        if (problem == null) {
+            return;
+        }
+        security.setSignInterAgentMessages(false);
+        String warning = "Agent " + agentId + ": signInterAgentMessages was turned off: " + problem;
+        outcome.warnings.add(warning);
+        LOGGER.warnf("Sync: %s", LogSanitizer.sanitize(warning));
     }
 
     /**

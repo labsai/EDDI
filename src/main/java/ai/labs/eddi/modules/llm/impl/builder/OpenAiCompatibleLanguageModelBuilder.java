@@ -30,11 +30,13 @@ import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.stringV
  * Moonshot, ...) by applying the provider's preset to the generic
  * {@link OpenAILanguageModelBuilder}.
  * <p>
- * Not a CDI bean: {@code LlmModule} creates one instance per catalog entry.
+ * Not a CDI bean: {@code LlmModule} registers a supplier of one instance per
+ * catalog entry.
  * <p>
- * Precedence: an explicit {@code baseUrl} wins over {@code region}, which wins
- * over the preset's default endpoint; an explicit {@code modelName} wins over
- * the preset's default; explicit parameters win over the preset's
+ * Precedence: an explicit {@code baseUrl} (a {@code baseUrl} in the preset's
+ * {@code parameterDefaults} counts as one) wins over {@code region}, which wins
+ * over the preset's {@code defaultBaseUrl}; an explicit {@code modelName} wins
+ * over the preset's default; explicit parameters win over the preset's
  * {@code parameterDefaults}.
  * <p>
  * <b>Vendor fields.</b> Settings the OpenAI protocol has no field for
@@ -74,6 +76,16 @@ public class OpenAiCompatibleLanguageModelBuilder implements ILanguageModelBuild
         recognised.add(KEY_REGION);
         recognised.addAll(catalog.keys(provider.id()));
         return recognised;
+    }
+
+    /**
+     * The OpenAI builder's credential keys. A catalog entry that becomes a header
+     * ({@code HTTP-Referer} on OpenRouter, say) is a vendor setting, not a
+     * credential, and takes no vault reference.
+     */
+    @Override
+    public Set<String> secretParameters() {
+        return delegate.secretParameters();
     }
 
     /**

@@ -79,6 +79,32 @@ public class VertexGeminiLanguageModelBuilder implements ILanguageModelBuilder {
     }
 
     /**
+     * Credentials come from Google's application-default credentials, never from a
+     * parameter; only a {@code customHeaders} entry can carry a configured secret.
+     */
+    @Override
+    public Set<String> secretParameters() {
+        return Set.of(KEY_CUSTOM_HEADERS);
+    }
+
+    /**
+     * The regional Vertex AI host of the configured {@code location} (or its legacy
+     * {@code publisher} spelling), when no {@code apiEndpoint} is set. Without a
+     * location the client does not build, so there is no default to name.
+     */
+    @Override
+    public String defaultEndpoint(Map<String, String> parameters) {
+        Map<String, String> p = parameters == null ? Map.of() : parameters;
+        // Read as applyTo reads it: a whitespace-only apiEndpoint is not set, and the
+        // client then uses the regional default, which must be checked.
+        if (stringValue(p, KEY_API_ENDPOINT) != null) {
+            return null;
+        }
+        String location = !isNullOrEmpty(p.get(KEY_LOCATION)) ? p.get(KEY_LOCATION) : p.get(KEY_PUBLISHER);
+        return isNullOrEmpty(location) ? null : "https://" + location.trim() + "-aiplatform.googleapis.com";
+    }
+
+    /**
      * The configured model name, preferring the canonical {@code modelId} and
      * falling back to the legacy {@code modelID} spelling. Returns {@code null}
      * when neither is set.
@@ -118,15 +144,15 @@ public class VertexGeminiLanguageModelBuilder implements ILanguageModelBuilder {
      * {@code functionCall} echoed back on the follow-up request. The {@code gemini}
      * provider now does that; this one cannot, and not through any EDDI setting:
      * <ul>
-     * <li>{@code langchain4j-vertex-ai-gemini:1.20.0-beta30} does not model the
-     * field — no {@code thought}, {@code thinking} or {@code signature} anywhere in
-     * it, and {@code VertexAiGeminiChatModel} builds responses with
+     * <li>{@code langchain4j-vertex-ai-gemini:1.23.0-beta33} does not model the
+     * field — no {@code thought} or {@code thinking} anywhere in it, and
+     * {@code VertexAiGeminiChatModel} builds responses with
      * {@code AiMessage.from(...)}, which has no attributes channel.</li>
-     * <li>The transport cannot carry it: that module pins
-     * {@code com.google.cloud:google-cloud-vertexai:1.27.0}, and the generated
-     * {@code com.google.cloud.vertexai.api.Part} it uses — from the transitive
-     * {@code com.google.api.grpc:proto-google-cloud-vertexai-v1:1.27.0} — has no
-     * {@code thought_signature} field.</li>
+     * <li>Its {@code ContentsMapper} and {@code PartsMapper} never read or write it
+     * either, although the generated {@code com.google.cloud.vertexai.api.Part} of
+     * the {@code google-cloud-vertexai:1.48.0} transport that module pins now has a
+     * {@code thought_signature} field. Carrying it needs an upstream change in the
+     * module, not an EDDI setting.</li>
      * </ul>
      * So the build only warns, naming the alternative. A warning rather than a
      * failure: a Gemini 3.x agent without tools works here.
