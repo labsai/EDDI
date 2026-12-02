@@ -94,6 +94,20 @@ public final class EmailApprovalGate {
     public static final String REJECTED_OUTPUT_KEY = "emailGate";
     public static final String REJECTED_OUTPUT_VALUE = "rejected";
 
+    /**
+     * Value of {@link #REJECTED_OUTPUT_KEY} on a step whose pre-run pause was
+     * approved. Written apart from the step's {@code hitlDecision}, which every
+     * later resume of the same step overwrites: a tool call of the approved turn
+     * that is rejected afterwards must not read as a rejection of the mail.
+     */
+    public static final String APPROVED_OUTPUT_VALUE = "approved";
+
+    /**
+     * Suffix of the {@code llm:input_withheld:} flag a pre-run rejection puts on
+     * its step: the rejected mail is kept out of every later model request.
+     */
+    public static final String WITHHELD_BY = "emailGate";
+
     /** Gate reason of a call the email gate gated. */
     public static final String GATE_REASON = "email-gate:not-read-only";
 

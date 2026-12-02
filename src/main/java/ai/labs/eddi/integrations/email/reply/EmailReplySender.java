@@ -398,9 +398,21 @@ public class EmailReplySender {
         var outputs = snapshot.getConversationOutputs();
         int step = outputs == null ? -1 : EmailReplyThread.mailStep(outputs, row.messageId());
         Object recorded = step >= 0 ? outputs.get(step).get(HITL_DECISION_OUTPUT) : null;
-        String verdict = recorded != null ? String.valueOf(recorded) : verdictHint != null ? verdictHint.name() : null;
+        // The decision on the held mail is the pre-run one, which the step records
+        // under its own key. hitlDecision is the step's LAST decision: an approved
+        // start whose turn then paused on a tool call carries that call's verdict
+        // there, and a rejected tool call is not a rejected mail. Only a step from
+        // before that key was written falls back to hitlDecision and the event.
+        boolean rejectedBeforeRun = outputs != null && rejectedBeforeRun(outputs, row.messageId());
+        boolean approvedBeforeRun = step >= 0
+                && EmailApprovalGate.APPROVED_OUTPUT_VALUE.equals(outputs.get(step).get(EmailApprovalGate.REJECTED_OUTPUT_KEY));
+        String verdict = rejectedBeforeRun
+                ? HitlVerdict.REJECTED.name()
+                : approvedBeforeRun
+                        ? HitlVerdict.APPROVED.name()
+                        : recorded != null ? String.valueOf(recorded) : verdictHint != null ? verdictHint.name() : null;
         String outcome;
-        if (HitlVerdict.REJECTED.name().equals(verdict) || outputs != null && rejectedBeforeRun(outputs, row.messageId())) {
+        if (HitlVerdict.REJECTED.name().equals(verdict)) {
             outcome = EmailApprovalNotes.REJECTED;
         } else if (state == ConversationState.ERROR) {
             outcome = EmailApprovalNotes.START_FAILED;

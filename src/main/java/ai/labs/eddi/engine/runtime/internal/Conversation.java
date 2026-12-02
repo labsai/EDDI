@@ -2082,6 +2082,10 @@ public class Conversation implements IConversation {
                     rejectBeforeRun(currentStep, EmailApprovalGate.PRE_RUN_START.equals(emailPreRunMarker.getResult()));
                     return;
                 }
+                // The pre-run decision under its own key: hitlDecision is rewritten by every
+                // later resume of this step (a tool pause of the approved turn), and the
+                // mail channel must still read this approval as the one of the mail.
+                currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.APPROVED_OUTPUT_VALUE);
                 decision.setEditedAnswer(null);
             }
 
@@ -2268,6 +2272,11 @@ public class Conversation implements IConversation {
             currentStep.addConversationOutputList(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
         }
         currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.REJECTED_OUTPUT_VALUE);
+        // A person (or the expiry) kept this turn's input away from the agent, so no
+        // later turn may hand it to a model as history either: the step is withheld
+        // exactly like an input a guardrail refused (the LLM history, the rolling
+        // summary and the recall tool all read this flag).
+        currentStep.storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY, Boolean.TRUE));
         clearHitlStatusMarker(currentStep);
         clearHitlBookmark();
         if (heldStart) {

@@ -172,6 +172,27 @@ class EmailReplySenderApprovalGateTest {
         assertNull(sender.settleHeldStart(held, snapshot, null, NOW).outcome(), "the approval state is no longer AWAITING_START");
     }
 
+    /**
+     * The approved start turn paused again on a tool call, which the approver
+     * rejected: the step's hitlDecision now reads REJECTED, and so does the resume
+     * event. The mail itself was approved and must run.
+     */
+    @Test
+    @DisplayName("a tool call rejected inside the approved start is not a rejection of the held mail")
+    void laterToolRejectionIsNotAMailRejection() throws Exception {
+        storeInbound(EmailApprovalNotes.AWAITING_START);
+        ConversationOutput step = decidedStep("Hello. I could not do that step.", HitlVerdict.REJECTED);
+        step.put(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.APPROVED_OUTPUT_VALUE);
+        conversation(ConversationState.READY, step);
+
+        var outcome = sender.settleHeldStart(stored(), conversations.readConversation(CONVERSATION, true, false, List.of()),
+                HitlVerdict.REJECTED, NOW);
+
+        assertEquals(EmailApprovalNotes.START_APPROVED, outcome.outcome());
+        assertEquals(State.RECEIVED, stored().state(), "the mail goes back to the poll and runs");
+        assertTrue(transport.recipients.isEmpty(), "no 'a reviewer declined' notice");
+    }
+
     @Test
     @DisplayName("still paused: nothing changes")
     void stillPausedUnchanged() throws Exception {
