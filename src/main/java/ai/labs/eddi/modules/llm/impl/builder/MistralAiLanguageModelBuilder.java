@@ -35,7 +35,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * synchronous and the streaming client alike. Mistral's
  * {@code reasoning_effort}, {@code service_tier}, {@code top_k},
  * {@code min_tokens} and {@code prompt_mode} cannot be configured: langchain4j
- * 1.22.0 has no setter for them and its Mistral client offers no way to add raw
+ * 1.23.0 has no setter for them and its Mistral client offers no way to add raw
  * body fields.
  */
 @ApplicationScoped
@@ -74,6 +74,19 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
                 KEY_LOG_RESPONSES, KEY_BASE_URL, KEY_TOP_P, KEY_SEED, KEY_SAFE_PROMPT, KEY_STOP_SEQUENCES,
                 KEY_FREQUENCY_PENALTY, KEY_PRESENCE_PENALTY, KEY_STRICT_JSON_SCHEMA, KEY_RETURN_THINKING,
                 KEY_SEND_THINKING, KEY_CUSTOM_HEADERS);
+    }
+
+    /** langchain4j's endpoint when no {@code baseUrl} is configured. */
+    static final String DEFAULT_ENDPOINT = "https://api.mistral.ai/v1";
+
+    @Override
+    public Set<String> secretParameters() {
+        return Set.of(KEY_API_KEY, KEY_CUSTOM_HEADERS);
+    }
+
+    @Override
+    public String defaultEndpoint(Map<String, String> parameters) {
+        return ILanguageModelBuilder.unlessSet(parameters, KEY_BASE_URL, DEFAULT_ENDPOINT);
     }
 
     /**

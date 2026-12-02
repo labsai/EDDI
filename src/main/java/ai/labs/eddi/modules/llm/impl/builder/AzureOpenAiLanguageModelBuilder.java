@@ -54,8 +54,8 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * {@code ProviderChatStreamingParityTest} fails when the two clients disagree.
  * <p>
  * ⚠️ Native image: medium risk — Azure SDK uses Kotlin+Jackson reflection. Ship
- * for JVM mode, fix native config during Phase 12 CI/CD (native-image agent
- * tracing).
+ * for JVM mode; native configuration is open work (native-image agent tracing,
+ * see planning/native-image-migration.md).
  */
 @ApplicationScoped
 public class AzureOpenAiLanguageModelBuilder implements ILanguageModelBuilder {
@@ -96,6 +96,37 @@ public class AzureOpenAiLanguageModelBuilder implements ILanguageModelBuilder {
                 KEY_STOP_SEQUENCES, KEY_SEED, KEY_FREQUENCY_PENALTY, KEY_PRESENCE_PENALTY, KEY_USER,
                 KEY_SERVICE_VERSION, KEY_MAX_COMPLETION_TOKENS, KEY_REASONING_EFFORT, KEY_LOGIT_BIAS,
                 KEY_STRICT_JSON_SCHEMA, KEY_CUSTOM_HEADERS);
+    }
+
+    /**
+     * Where the Azure SDK sends a request when no {@code endpoint} is configured:
+     * in {@code nonAzureApiKey} mode, OpenAI's own API. With an Azure key and no
+     * endpoint the client does not build at all, so this is the only destination a
+     * configuration without one can have.
+     */
+    static final String NON_AZURE_ENDPOINT = "https://api.openai.com/v1";
+
+    @Override
+    public Set<String> secretParameters() {
+        return Set.of(KEY_API_KEY, KEY_NON_AZURE_API_KEY, KEY_CUSTOM_HEADERS);
+    }
+
+    /**
+     * OpenAI's API whenever {@code nonAzureApiKey} is set — the client's
+     * {@code nonAzureApiKey(...)} replaces a configured {@code endpoint} with it,
+     * so an allowed Azure {@code endpoint} must not stand in for where the key goes
+     * — and also when no {@code endpoint} is set, the only destination such a
+     * configuration can have. Otherwise the configured {@code endpoint}, which the
+     * registry checks as an endpoint key.
+     */
+    @Override
+    public String defaultEndpoint(Map<String, String> parameters) {
+        // The same test read() applies before calling nonAzureApiKey(...): a
+        // whitespace-only value still switches the client to OpenAI.
+        if (parameters != null && !isNullOrEmpty(parameters.get(KEY_NON_AZURE_API_KEY))) {
+            return NON_AZURE_ENDPOINT;
+        }
+        return ILanguageModelBuilder.unlessSet(parameters, KEY_ENDPOINT, NON_AZURE_ENDPOINT);
     }
 
     /**

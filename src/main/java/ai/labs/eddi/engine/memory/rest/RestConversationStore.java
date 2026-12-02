@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.datastore.IResourceFilter.ContainsIgnoreCase;
 import ai.labs.eddi.datastore.IResourceFilter.NotMatching;
 import ai.labs.eddi.datastore.IResourceFilter.QueryFilter;
 import ai.labs.eddi.datastore.IResourceFilter.QueryFilters;
@@ -19,10 +20,13 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
+import ai.labs.eddi.engine.memory.ConversationTitles;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
@@ -47,6 +51,8 @@ import jakarta.inject.Inject;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 import ai.labs.eddi.utils.PageBounds;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -116,10 +122,40 @@ public class RestConversationStore implements IRestConversationStore {
      */
     static final int MAX_RESULT_OFFSET = IResourceStorage.MAX_RESULT_LIMIT;
 
+    /**
+     * Most conversation ids a {@code conversationState} filter pushes into the
+     * descriptor query. The state lives in the conversation memory, not on the
+     * descriptor, so the listing reads the ids in that state off the memory store's
+     * state index first and lets the descriptor query page through those alone
+     * ({@link #idsInState}). A state held by more conversations than this is not
+     * sparse: the listing then filters it row by row, as it always did, under
+     * {@link #MAX_REJECTED_SCAN}. A set this size costs one index read on the
+     * memory store and a primary-key match in each descriptor query; the
+     * measurements are in the #931 changelog entry.
+     */
+    static final int MAX_STATE_ID_SET = IResourceStorage.MAX_RESULT_LIMIT;
+
+    /**
+     * Most descriptors a listing for a caller who sees all conversations (an admin,
+     * or anyone when authorization is disabled) examines and rejects before it
+     * gives up - the bound on the per-row work no query can do: a conversation
+     * state too common for {@link #MAX_STATE_ID_SET}, descriptors whose
+     * conversation is gone (orphans) or cannot be read, and legacy descriptors that
+     * name no agent. Rows counted off for earlier pages and rows returned are not
+     * charged. A listing that reaches the bound before its page is full answers 422
+     * ({@link #scanBoundExceeded}) instead of returning a short page that would
+     * read as the last one.
+     */
+    static final int MAX_REJECTED_SCAN = 10_000;
+
+    /** Error code of a listing refused for reaching {@link #MAX_REJECTED_SCAN}. */
+    static final String SCAN_BOUND_EXCEEDED = "listing_scan_bound_exceeded";
+
     /** Descriptor fields the listing filters on in the query. */
     private static final String FIELD_AGENT_RESOURCE = "agentResource";
     private static final String FIELD_USER_ID = "userId";
     private static final String FIELD_VIEW_STATE = "viewState";
+    private static final String FIELD_GROUP_CONVERSATION_ID = "groupConversationId";
 
     /**
      * Matches a field holding anything but whitespace — so a {@link NotMatching} of
@@ -189,9 +225,22 @@ public class RestConversationStore implements IRestConversationStore {
      * Field-injected like the vault above, so constructing the resource directly
      * (tests) still works — {@link #purgeService()} then builds one over the same
      * collaborators.
+     * <p>
+     * That hand-built service gets {@link #erasureGuard}. It cannot be reached in
+     * the running application: the field is a plain {@code @Inject}, which CDI
+     * always satisfies or fails startup, so only a test that constructs this
+     * resource with {@code new} ever sees null.
      */
     @Inject
     ConversationPurgeService conversationPurgeService;
+
+    /**
+     * The erasure guarantee, handed to a {@link #purgeService()} built by hand. A
+     * test that constructs this resource with {@code new} and leaves it null gets a
+     * purge service that refuses every permanent delete, rather than one that
+     * deletes without the guarantee.
+     */
+    ErasureGuard erasureGuard;
 
     /**
      * Field-injected like the other late additions, so the unit tests that build
@@ -221,6 +270,13 @@ public class RestConversationStore implements IRestConversationStore {
      */
     @ConfigProperty(name = "eddi.migration.v6-rename.retention-confirmed", defaultValue = "false")
     boolean retentionConfirmed;
+
+    /**
+     * {@link #MAX_STATE_ID_SET} and {@link #MAX_REJECTED_SCAN}, as fields so a test
+     * can lower them instead of writing ten thousand rows.
+     */
+    int maxStateIdSet = MAX_STATE_ID_SET;
+    int maxRejectedScan = MAX_REJECTED_SCAN;
 
     private static final Logger log = Logger.getLogger(RestConversationStore.class);
 
@@ -258,7 +314,8 @@ public class RestConversationStore implements IRestConversationStore {
     @Override
     public List<ConversationDescriptor> readConversationDescriptors(Integer index, Integer limit, String filter, String conversationId,
                                                                     String agentId, Integer agentVersion, ConversationState conversationState,
-                                                                    ConversationDescriptor.ViewState viewState, Boolean mine) {
+                                                                    ConversationDescriptor.ViewState viewState, Boolean mine,
+                                                                    Boolean excludeGroupMembers) {
         // A negative index or a limit above the deployment-wide page ceiling is
         // refused, not normalised (this used to clamp the limit silently at 100 and
         // turn a negative index into 0): a client that asked for more than a page can
@@ -311,14 +368,30 @@ public class RestConversationStore implements IRestConversationStore {
         // `mine` narrows any caller, an admin included, to the conversations they own:
         // a client choosing one to continue must not be handed somebody else's.
         // Without a named caller, or with authorization disabled, there is no owner
-        // to narrow to, and it does nothing.
+        // to narrow to, and it does nothing. excludeGroupMembers=true leaves out the
+        // member threads a group discussion started (their descriptor records a
+        // groupConversationId).
+        final boolean withoutMembers = Boolean.TRUE.equals(excludeGroupMembers);
         final boolean seesAllConversations = conversationAccessGuard.seesAllConversations();
         final String onlyOwner = Boolean.TRUE.equals(mine) ? conversationAccessGuard.ownConversationsOwner() : null;
         // Review decisions per agent version, made once per listing rather than once
         // per row: the answer depends only on the version and on the caller.
         final Map<URI, Boolean> reviewable = new HashMap<>();
-        final List<QueryFilters> restrictions = listingRestrictions(seesAllConversations, onlyOwner, agentId, viewState);
+        final List<QueryFilters> restrictions = listingRestrictions(seesAllConversations, onlyOwner, withoutMembers, agentId,
+                agentVersion, viewState);
         final long matchesToSkip = (long) index * limit;
+        if (conversationState != null) {
+            // The state filter, pushed into the query as the set of ids in that state
+            // (see MAX_STATE_ID_SET). The per-row check below still compares every
+            // row's state, so the set only ever narrows what is read.
+            List<String> idsInState = idsInState(conversationState);
+            if (idsInState != null) {
+                if (idsInState.isEmpty()) {
+                    return new LinkedList<>();
+                }
+                restrictions.add(new QueryFilters(List.of(QueryFilter.idIn(idsInState))));
+            }
+        }
         // Descriptors are read in pages of `limit` for the first result page, the one
         // almost every request asks for. A later page has earlier pages' rows to count
         // off first, so it reads in batches sized to that work (SCAN_BATCH to
@@ -340,6 +413,7 @@ public class RestConversationStore implements IRestConversationStore {
             int descriptorPage = 0;
             long skippedMatches = 0;
             long scannedDescriptors = 0;
+            long rejectedDescriptors = 0;
             int orphanedDescriptors = 0;
             boolean pageFull = false;
 
@@ -366,11 +440,13 @@ public class RestConversationStore implements IRestConversationStore {
                     // after rows nobody examined. A batch may therefore run past the
                     // budget by its own size; its foreign rows cost no conversation read.
                     scannedDescriptors++;
-                    String candidateId = recordedOwnerAdmits(conversationDescriptor, seesAllConversations, onlyOwner, agentId,
-                            reviewable);
+                    String candidateId = recordedOwnerAdmits(conversationDescriptor, seesAllConversations, onlyOwner, withoutMembers,
+                            agentId, reviewable);
                     if (candidateId != null) {
                         candidates.add(conversationDescriptor);
                         candidateIds.add(candidateId);
+                    } else {
+                        rejectedDescriptors++;
                     }
                 }
 
@@ -384,6 +460,7 @@ public class RestConversationStore implements IRestConversationStore {
                     var conversationDescriptor = candidates.get(i);
                     var summary = summaries.get(candidateIds.get(i));
                     if (summary == null && unreadable.contains(candidateIds.get(i))) {
+                        rejectedDescriptors++;
                         continue;
                     }
                     if (summary == null) {
@@ -392,10 +469,12 @@ public class RestConversationStore implements IRestConversationStore {
                         // many of these behind, and once the v6 rename gives them an
                         // agentResource they would otherwise surface in by-agent listings.
                         orphanedDescriptors++;
+                        rejectedDescriptors++;
                         continue;
                     }
                     if (!conversationAdmits(conversationDescriptor, summary, seesAllConversations, agentId, agentVersion,
                             conversationState, viewState)) {
+                        rejectedDescriptors++;
                         continue;
                     }
 
@@ -421,11 +500,27 @@ public class RestConversationStore implements IRestConversationStore {
                 } else {
                     break; // prevent integer overflow
                 }
-                // Bound the owner-filtered back-fill: stop once the scan budget is spent
-                // (admins/auth-disabled are never filtered, so they page only as far as
-                // filling `limit` requires and never hit this).
+                // Bound the back-fill. A caller who sees only their own conversations has
+                // the owner-scan budget; a caller who sees all of them is bounded by the
+                // rows it rejected (maxRejectedScan), and reports reaching that bound
+                // below rather than returning a short page as if it were the last.
             } while (!pageFull && !conversationDescriptors.isEmpty()
-                    && (seesAllConversations || scannedDescriptors - skippedMatches < MAX_OWNER_SCAN));
+                    && (seesAllConversations
+                            ? rejectedDescriptors < maxRejectedScan
+                            : scannedDescriptors - skippedMatches < MAX_OWNER_SCAN));
+
+            // A batch shorter than scanSize was the last one: nothing was left to read,
+            // so a short page is the complete answer. A full one may have more behind it.
+            if (seesAllConversations && !pageFull && conversationDescriptors.size() == scanSize
+                    && rejectedDescriptors >= maxRejectedScan
+                    // A full batch can be the very last one: look one batch ahead (descriptors
+                    // only, no summary read) so a store that ends exactly here is not refused.
+                    && !readConversationDescriptors(descriptorPage, scanSize, textFilter, restrictions).isEmpty()) {
+                // More descriptors remain and the page is not full: the rows found are
+                // not the whole page, and saying so is the only honest answer.
+                meterRegistry.counter("eddi.conversations.listing.scan_bound_exceeded").increment();
+                throw scanBoundExceeded(rejectedDescriptors, retConversationDescriptors.size(), limit);
+            }
 
             // Observability: a non-admin listing that stopped on the scan budget with
             // fewer than `limit` results may have owned conversations beyond what was
@@ -448,6 +543,158 @@ public class RestConversationStore implements IRestConversationStore {
         }
     }
 
+    @Override
+    public List<ConversationDescriptor> searchConversations(String query, Integer index, Integer limit) {
+        PageBounds.require(index, limit);
+        String text = ConversationTitles.requireValidSearchQuery(query);
+        if (index == null) {
+            index = 0;
+        }
+        if (limit == null || limit < 1) {
+            limit = 20;
+        }
+        if ((long) index * limit > MAX_RESULT_OFFSET) {
+            throw new BadRequestException(format("index * limit must not exceed %d. Search with more of the title instead.",
+                    MAX_RESULT_OFFSET));
+        }
+
+        // "My conversations": the caller's own, for an administrator too. The owner is
+        // an exact match in the query, so the page the store returns is a page of
+        // results — no foreign row is read, so there is no owner-scan budget and no
+        // back-fill as in the listing. A legacy descriptor that records no owner is
+        // not searched: it predates titles (v5.1.6 started recording owners).
+        // With authorization off there is no owner: every caller sees everything.
+        final boolean authorizationEnabled = conversationAccessGuard.authorizationEnabled();
+        final String caller = authorizationEnabled ? conversationAccessGuard.callerActor(null) : null;
+        final boolean seesAllConversations = conversationAccessGuard.seesAllConversations();
+        List<QueryFilters> restrictions = new ArrayList<>();
+        if (caller != null) {
+            restrictions.add(new QueryFilters(List.of(QueryFilter.exact(FIELD_USER_ID, caller))));
+        } else if (authorizationEnabled) {
+            // No named caller and authorization on: nobody to scope to, nothing to find.
+            return List.of();
+        }
+        // Titles only — see IRestConversationStore#searchConversations for why.
+        restrictions.add(new QueryFilters(List.of(new QueryFilter(ConversationDescriptor.FIELD_TITLE, new ContainsIgnoreCase(text)))));
+
+        try {
+            // A page of results is a page of rows that can be opened, so rows with no
+            // readable memory (orphans) are counted out before the offset is applied:
+            // descriptor batches are read until the page is full or the matches end,
+            // and an empty page therefore always means "no more matches".
+            final long toSkip = (long) index * limit;
+            long skipped = 0;
+            List<ConversationDescriptor> results = new ArrayList<>(limit);
+            Map<String, String> agentNames = new HashMap<>();
+            for (int descriptorPage = 0; results.size() < limit && (long) descriptorPage * limit <= MAX_RESULT_OFFSET; descriptorPage++) {
+                List<ConversationDescriptor> matches = conversationDescriptorStore.readDescriptors(DESCRIPTOR_TYPE, null, descriptorPage, limit,
+                        false, restrictions);
+                List<ConversationDescriptor> candidates = new ArrayList<>();
+                List<String> candidateIds = new ArrayList<>();
+                for (var descriptor : matches) {
+                    // The query is the scope; this is the authority, as in the listing — a
+                    // row that is not the caller's is never returned, whatever the store did.
+                    if (caller != null && !caller.equals(descriptor.getUserId())) {
+                        continue;
+                    }
+                    String id = searchableConversationId(descriptor);
+                    if (id == null) {
+                        continue;
+                    }
+                    candidates.add(descriptor);
+                    candidateIds.add(id);
+                }
+
+                Set<String> unreadable = new HashSet<>();
+                Map<String, ConversationListingSummary> summaries = readListingSummaries(candidateIds, unreadable);
+                for (int i = 0; i < candidates.size() && results.size() < limit; i++) {
+                    var summary = summaries.get(candidateIds.get(i));
+                    // No memory: an orphan (or unreadable) — nothing to open, so not listed.
+                    if (summary == null) {
+                        continue;
+                    }
+                    var descriptor = candidates.get(i);
+                    if (!conversationAdmits(descriptor, summary, seesAllConversations, null, null, null, null)) {
+                        continue;
+                    }
+                    if (skipped < toSkip) {
+                        skipped++;
+                        continue;
+                    }
+                    fillAgentName(descriptor, summary, agentNames);
+                    results.add(descriptor);
+                }
+                if (matches.size() < limit) {
+                    break;
+                }
+            }
+            return results;
+        } catch (ResourceStoreException | ResourceNotFoundException e) {
+            throw sneakyThrow(e);
+        }
+    }
+
+    /**
+     * The ids of the conversations in {@code state}, read off the memory store's
+     * state index - or {@code null} when the listing has to filter the state row by
+     * row instead: more than {@link #MAX_STATE_ID_SET} conversations are in it, or
+     * the read failed. Either way nothing is left out: {@code null} only means the
+     * descriptor query is not narrowed.
+     * <p>
+     * The set is read once, before the first descriptor page, so every batch of the
+     * listing pages through the same rows. A conversation that enters the state
+     * after that read is not on this listing, as with any listing read while
+     * conversations change; one that leaves it is rejected by the per-row check,
+     * which reads the state again.
+     */
+    private List<String> idsInState(ConversationState state) {
+        try {
+            List<String> ids = conversationMemoryStore.findConversationIdsByState(state, maxStateIdSet + 1);
+            if (ids == null || ids.size() > maxStateIdSet) {
+                return null;
+            }
+            return ids;
+        } catch (Exception e) {
+            log.warn(format("Could not read the conversations in state %s; filtering the listing row by row: %s", state,
+                    sanitize(e.getMessage())));
+            return null;
+        }
+    }
+
+    /**
+     * The conversation id a search match names, or {@code null} for a row that
+     * cannot be opened: no resource, or one that does not parse. A corrupt row
+     * costs only itself, never the page.
+     */
+    private static String searchableConversationId(ConversationDescriptor descriptor) {
+        if (descriptor.getResource() == null) {
+            return null;
+        }
+        try {
+            var resourceId = extractResourceId(descriptor.getResource());
+            return resourceId == null ? null : resourceId.getId();
+        } catch (IllegalArgumentException e) {
+            log.warn(format("Skipping a search match with an unparsable resource (%s)", descriptor.getResource()));
+            return null;
+        }
+    }
+
+    /**
+     * The 422 a listing answers when it rejected {@link #MAX_REJECTED_SCAN}
+     * descriptors without filling its page - explicit, so neither a client nor an
+     * agent mistakes the rows found so far for the complete page.
+     */
+    static WebApplicationException scanBoundExceeded(long rejected, int found, int limit) {
+        String message = format("The listing examined and rejected %d conversations without filling the page (%d of %d found) "
+                + "and stopped there: more conversations remain unexamined, so a shorter page would not be the complete "
+                + "answer. Narrow the listing with agentId, agentVersion or filter, or ask for a shallower page.", rejected, found,
+                limit);
+        return new WebApplicationException(Response.status(422)
+                .type(MediaType.APPLICATION_JSON_TYPE)
+                .entity(ErrorResponses.body(SCAN_BOUND_EXCEEDED, message))
+                .build());
+    }
+
     /**
      * The checks the descriptor alone can make: it names a conversation, it records
      * {@code onlyOwner} as its owner when the listing asked for the caller's own
@@ -462,12 +709,16 @@ public class RestConversationStore implements IRestConversationStore {
      * @return the conversation's id, or {@code null} when the row is not listed
      */
     private String recordedOwnerAdmits(ConversationDescriptor conversationDescriptor, boolean seesAllConversations, String onlyOwner,
-                                       String agentId, Map<URI, Boolean> reviewable) {
+                                       boolean withoutMembers, String agentId, Map<URI, Boolean> reviewable) {
         try {
             URI resourceUri = conversationDescriptor.getResource();
             var conversationResourceId = extractResourceId(resourceUri);
             if (conversationResourceId == null || conversationResourceId.getId() == null) {
                 log.warn(format("conversationResourceId was null, this should never happen. (%s)", resourceUri));
+                return null;
+            }
+
+            if (withoutMembers && !isNullOrEmpty(conversationDescriptor.getGroupConversationId())) {
                 return null;
             }
 
@@ -611,30 +862,42 @@ public class RestConversationStore implements IRestConversationStore {
      * <ul>
      * <li><b>Agent</b> — the descriptor names this agent, or names no agent at all:
      * a descriptor an earlier 6.x rewrote without its agent gets it from the
-     * conversation in {@link #conversationAdmits}. The version is left to the
-     * per-row check.</li>
+     * conversation in {@link #conversationAdmits}. With a version, the version too,
+     * when the descriptor's agentResource carries one.</li>
      * <li><b>Owner</b> (non-admins) — the caller, or no recorded owner (a
      * pre-v5.1.6 conversation, whose owner comes from its memory). Not pushed when
      * an agent is named: a reviewer of that agent may list conversations they do
      * not own (see {@link #mayReview}), and the agent group narrows the query
      * instead. With {@code onlyOwner} ({@code mine}) it is that owner exactly, for
      * every caller and with or without an agent.</li>
+     * <li><b>Group members</b> ({@code excludeGroupMembers}) — no recorded
+     * {@code groupConversationId}.</li>
      * <li><b>View state</b> — equality; a descriptor without one never
      * matched.</li>
      * </ul>
-     * The conversation state is not here: it is read from the conversation memory,
-     * not from the descriptor.
+     * The conversation state is not here: it lives in the conversation memory, not
+     * on the descriptor, and is pushed into the query as a set of ids
+     * ({@link #idsInState}).
      */
-    private List<QueryFilters> listingRestrictions(boolean seesAllConversations, String onlyOwner, String agentId,
-                                                   ConversationDescriptor.ViewState viewState) {
+    private List<QueryFilters> listingRestrictions(boolean seesAllConversations, String onlyOwner, boolean withoutMembers,
+                                                   String agentId, Integer agentVersion, ConversationDescriptor.ViewState viewState) {
         List<QueryFilters> restrictions = new LinkedList<>();
         if (!isNullOrEmpty(agentId)) {
+            // With a version, the descriptor names that version: agentResource is
+            // ".../agents/<id>?version=<n>". One whose URI carries no version is left
+            // to the per-row check, like one that names no agent.
+            String agentPattern = isNullOrEmpty(agentVersion)
+                    ? "/" + escapeRegex(agentId) + "(\\?|$)"
+                    : "/" + escapeRegex(agentId) + "(\\?(.*&)?version=" + agentVersion + "(&|$)|$)";
             restrictions.add(new QueryFilters(QueryFilters.ConnectingType.OR, List.of(
-                    new QueryFilter(FIELD_AGENT_RESOURCE, "/" + escapeRegex(agentId) + "(\\?|$)"),
+                    new QueryFilter(FIELD_AGENT_RESOURCE, agentPattern),
                     new QueryFilter(FIELD_AGENT_RESOURCE, new NotMatching(NOT_BLANK)))));
         }
         if (onlyOwner != null || isNullOrEmpty(agentId)) {
             restrictions.addAll(ownerScope(seesAllConversations, onlyOwner));
+        }
+        if (withoutMembers) {
+            restrictions.add(new QueryFilters(List.of(new QueryFilter(FIELD_GROUP_CONVERSATION_ID, new NotMatching(NOT_BLANK)))));
         }
         if (viewState != null) {
             restrictions.add(new QueryFilters(List.of(QueryFilter.exact(FIELD_VIEW_STATE, viewState.name()))));
@@ -824,6 +1087,28 @@ public class RestConversationStore implements IRestConversationStore {
     }
 
     @Override
+    public ConversationDescriptor patchConversation(String conversationId, ConversationPatch patch)
+            throws ResourceStoreException, ResourceNotFoundException {
+        checkNotNull(conversationId, "conversationId");
+        // A write, so the strict owner check of the delete path: the owner or an admin,
+        // never a reviewer, and a legacy descriptor's owner resolved from its memory.
+        conversationAccessGuard.requireConversationOwnerStrict(conversationId, id -> {
+            var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(id);
+            return snapshot != null ? snapshot.getUserId() : null;
+        });
+        if (patch == null || patch.title() == null && patch.pinned() == null) {
+            throw new BadRequestException("Give a title, a pinned flag, or both");
+        }
+        String title = patch.title() == null ? null : ConversationTitles.requireValidOwnerTitle(patch.title());
+        // Only the live descriptor: a soft-deleted conversation has none, and is not
+        // renamed through its archived copy.
+        if (!conversationDescriptorStore.writeOwnerEdit(conversationId, title, patch.pinned())) {
+            throw new NotFoundException(format("No conversation found! (conversationId=%s)", sanitize(conversationId)));
+        }
+        return conversationDescriptorStore.readDescriptor(conversationId, CONVERSATION_DESCRIPTOR_VERSION);
+    }
+
+    @Override
     public void deleteConversationLog(String conversationId, Boolean deletePermanently)
             throws ResourceStoreException, ResourceNotFoundException {
         checkNotNull(conversationId, "conversationId");
@@ -906,16 +1191,10 @@ public class RestConversationStore implements IRestConversationStore {
      * descriptor was already retired (soft-deleted) or never written is ended on
      * its snapshot alone — that is not an error for a bulk end.
      */
-    private void markDescriptorEnded(String conversationId) throws ResourceStoreException {
-        try {
-            ConversationDescriptor conversationDescriptor = conversationDescriptorStore.readDescriptor(conversationId,
-                    CONVERSATION_DESCRIPTOR_VERSION);
-            if (conversationDescriptor == null) {
-                return;
-            }
-            conversationDescriptor.setConversationState(ConversationState.ENDED);
-            conversationDescriptorStore.setDescriptor(conversationId, CONVERSATION_DESCRIPTOR_VERSION, conversationDescriptor);
-        } catch (ResourceNotFoundException e) {
+    private void markDescriptorEnded(String conversationId) {
+        // A single field update: a whole-descriptor rewrite here could undo an owner's
+        // rename or pin made between its read and its write.
+        if (!conversationDescriptorStore.markEnded(conversationId)) {
             log.debug(format("No live descriptor to mark ENDED for conversation %s", sanitize(conversationId)));
         }
     }
@@ -1038,24 +1317,19 @@ public class RestConversationStore implements IRestConversationStore {
         var deleteOlderThanThisDate = Date.from(Instant.now().minus(Duration.ofDays(deleteOlderThanDays)));
         var endedConversationIds = conversationMemoryStore.getEndedConversationIds();
 
+        // First decide what goes, then give all of it the erasure guarantee in one
+        // pass — one tombstone write and one drain barrier on every node, then the
+        // delete and verification of each conversation's async-written rows (alert
+        // events) — and only then delete. A conversation the guarantee could not be
+        // given for is kept, whole, for the next run, as a failed vault or dependent
+        // delete keeps it below. (An orphaned snapshot has no age to go by, so "ended
+        // long ago, nothing can still be queued" would not cover it.)
+        Map<String, ArchiveRetention> toDelete = new LinkedHashMap<>();
         for (var endedConversationId : endedConversationIds) {
             try {
                 var descriptor = documentDescriptorStore.readDescriptor(endedConversationId, CONVERSATION_DESCRIPTOR_VERSION);
                 if (descriptor.getLastModifiedOn().before(deleteOlderThanThisDate)) {
-                    if (!deleteAutoVaultedSecretsForConversation(endedConversationId)) {
-                        continue; // kept, with its secret references, for the next run
-                    }
-                    // The dependent data before anything that makes the conversation
-                    // findable: the descriptors and the snapshot are what the next run
-                    // (and a user erasure) find it by, so a failed delete keeps them.
-                    if (!deleteDependentDataForConversation(endedConversationId)) {
-                        continue;
-                    }
-                    deleteChannelMappingsForConversation(endedConversationId);
-                    documentDescriptorStore.deleteAllDescriptor(endedConversationId);
-                    conversationDescriptorStore.deleteAllDescriptor(endedConversationId);
-                    conversationMemoryStore.deleteConversationMemorySnapshot(endedConversationId);
-                    amountOfEndedConversations++;
+                    toDelete.put(endedConversationId, null);
                 }
             } catch (ResourceNotFoundException e) {
                 // No live descriptor. A soft-deleted conversation still has its
@@ -1065,10 +1339,38 @@ public class RestConversationStore implements IRestConversationStore {
                 // however recently it was active. Only a snapshot with no descriptor
                 // at all (live or archived) is an orphan to remove straight away.
                 var archive = archiveRetention(endedConversationId, deleteOlderThanThisDate);
+                if (archive != ArchiveRetention.WITHIN_RETENTION) {
+                    toDelete.put(endedConversationId, archive);
+                }
+            }
+        }
+        Map<String, String> notErased = purgeService().eraseAsyncWrittenData(toDelete.keySet());
+
+        for (var entry : toDelete.entrySet()) {
+            var endedConversationId = entry.getKey();
+            if (notErased.containsKey(endedConversationId)) {
+                continue; // kept for the next run; the reason was logged
+            }
+            var archive = entry.getValue();
+            if (archive == null) {
+                if (!deleteAutoVaultedSecretsForConversation(endedConversationId)) {
+                    continue; // kept, with its secret references, for the next run
+                }
+                // The dependent data before anything that makes the conversation
+                // findable: the descriptors and the snapshot are what the next run
+                // (and a user erasure) find it by, so a failed delete keeps them.
+                if (!deleteDependentDataForConversation(endedConversationId)) {
+                    continue;
+                }
+                deleteChannelMappingsForConversation(endedConversationId);
+                documentDescriptorStore.deleteAllDescriptor(endedConversationId);
+                conversationDescriptorStore.deleteAllDescriptor(endedConversationId);
+                conversationMemoryStore.deleteConversationMemorySnapshot(endedConversationId);
+                amountOfEndedConversations++;
+            } else {
                 // The vault slots go first: the snapshot about to be deleted holds the
                 // only references to them.
-                if (archive == ArchiveRetention.WITHIN_RETENTION || !deleteAutoVaultedSecretsForConversation(endedConversationId)
-                        || !deleteDependentDataForConversation(endedConversationId)) {
+                if (!deleteAutoVaultedSecretsForConversation(endedConversationId) || !deleteDependentDataForConversation(endedConversationId)) {
                     continue;
                 }
                 conversationDescriptorStore.deleteAllDescriptor(endedConversationId);
@@ -1335,7 +1637,7 @@ public class RestConversationStore implements IRestConversationStore {
                 ended.add(conversationId);
                 try {
                     markDescriptorEnded(conversationId);
-                } catch (ResourceStoreException | RuntimeException e) {
+                } catch (RuntimeException e) {
                     log.warn(format("Conversation %s was ended but its descriptor could not be marked ENDED: %s",
                             sanitize(conversationId), sanitize(e.getMessage())));
                 }
@@ -1361,8 +1663,10 @@ public class RestConversationStore implements IRestConversationStore {
         if (conversationPurgeService != null) {
             return conversationPurgeService;
         }
-        return new ConversationPurgeService(conversationMemoryStore, conversationDescriptorStore, conversationService,
+        var handBuilt = new ConversationPurgeService(conversationMemoryStore, conversationDescriptorStore, conversationService,
                 autoVaultedSecretsInstance, attachmentStorageInstance);
+        handBuilt.useErasureGuard(erasureGuard);
+        return handBuilt;
     }
 
     /**

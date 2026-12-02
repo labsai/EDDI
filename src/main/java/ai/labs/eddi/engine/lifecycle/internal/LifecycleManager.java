@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
+import ai.labs.eddi.engine.lifecycle.ToolTraceRedaction;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationStopException;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
@@ -26,6 +27,7 @@ import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.JsonStringField;
 
@@ -45,6 +47,7 @@ import java.util.*;
 import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
+import java.util.function.UnaryOperator;
 
 import org.jboss.logging.Logger;
 import java.net.UnknownHostException;
@@ -188,6 +191,26 @@ public class LifecycleManager implements ILifecycleManager {
      */
     private final IResourceStore.IResourceId workflowId;
 
+    /**
+     * The credentials handed to model clients, scrubbed by value from the
+     * task-error digest. Set by the workflow builder; null in tests built with
+     * {@code new}.
+     */
+    private ResolvedCredentials resolvedCredentials;
+
+    /** See {@link #resolvedCredentials}. */
+    public void useResolvedCredentials(ResolvedCredentials resolvedCredentials) {
+        this.resolvedCredentials = resolvedCredentials;
+    }
+
+    /**
+     * The by-value scrubber for a text describing {@code failure}: the recorded
+     * credentials, plus those the failing client pinned to it.
+     */
+    private UnaryOperator<String> scrubberFor(Throwable failure) {
+        return text -> ResolvedCredentials.scrubFailure(resolvedCredentials, failure, text);
+    }
+
     public LifecycleManager(IComponentCache componentCache, IResourceStore.IResourceId workflowId) {
         this.componentCache = componentCache;
         this.workflowId = workflowId;
@@ -242,7 +265,11 @@ public class LifecycleManager implements ILifecycleManager {
      * @throws LifecycleException
      *             if any task execution fails
      * @throws ConversationStopException
-     *             if STOP_CONVERSATION action is triggered
+     *             if STOP_CONVERSATION action is triggered, or the conversation was
+     *             cancelled
+     * @throws ConversationPauseException
+     *             if a task pauses the conversation (PAUSE_CONVERSATION action or a
+     *             gated tool call)
      */
     @SuppressWarnings("null") // Objects.requireNonNullElse guarantees non-null but Eclipse JDT doesn't track
                               // it
@@ -526,7 +553,7 @@ public class LifecycleManager implements ILifecycleManager {
 
                 // Classify error for metrics, audit, and admin dashboards
                 String errorType = classifyError(e);
-                String errorSummary = summarizeForAudit(e);
+                String errorSummary = summarizeForAudit(e, scrubberFor(e));
                 long failDurationMs = (System.nanoTime() - taskStartTime) / 1_000_000;
 
                 // The span carries the REDACTED summary, never the raw exception message:
@@ -698,7 +725,7 @@ public class LifecycleManager implements ILifecycleManager {
                 // user-controlled, so they can carry secrets (API keys, bearer
                 // tokens). The audit-ledger path already scrubs the same content via
                 // AuditLedgerService; this brings the live-display path to parity.
-                summary.put("toolTrace", redactToolTrace(toolTrace));
+                summary.put("toolTrace", ToolTraceRedaction.redactTrace(toolTrace));
             }
             // Cascade confidence (when model cascade is active) — written as a Double by
             // LlmTask's cascade branch. It used to write a String under a different key
@@ -761,39 +788,6 @@ public class LifecycleManager implements ILifecycleManager {
             }
         }
         return records;
-    }
-
-    /**
-     * Deep-redacts a collected tool trace before it is placed on the SSE
-     * {@code task_complete} summary. Each entry is a {@code Map} whose
-     * {@code arguments}/{@code result} strings are LLM- or user-controlled and may
-     * contain secrets. Mirrors {@code AuditLedgerService}'s scrub so the two
-     * outward-facing channels redact the same way. Returns a fresh structure — the
-     * trace stored in conversation memory is left intact for the owner-scoped
-     * {@code RestToolHistory} endpoint.
-     */
-    private static List<Object> redactToolTrace(List<Object> trace) {
-        List<Object> redacted = new ArrayList<>(trace.size());
-        for (Object entry : trace) {
-            redacted.add(redactTraceValue(entry));
-        }
-        return redacted;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Object redactTraceValue(Object value) {
-        if (value instanceof String s) {
-            return SecretRedactionFilter.redact(s);
-        } else if (value instanceof Map<?, ?> map) {
-            Map<String, Object> scrubbed = new LinkedHashMap<>(map.size());
-            for (Map.Entry<String, Object> e : ((Map<String, Object>) map).entrySet()) {
-                scrubbed.put(e.getKey(), redactTraceValue(e.getValue()));
-            }
-            return scrubbed;
-        } else if (value instanceof List<?> list) {
-            return list.stream().map(LifecycleManager::redactTraceValue).toList();
-        }
-        return value;
     }
 
     /**
@@ -998,7 +992,7 @@ public class LifecycleManager implements ILifecycleManager {
      * <li>Semantic parsing (dictionaries)</li>
      * <li>Behavior rules</li>
      * <li>Property extraction</li>
-     * <li>HTTP calls / LangChain</li>
+     * <li>HTTP calls / LLM</li>
      * <li>Output generation</li>
      * </ol>
      *
@@ -1052,8 +1046,10 @@ public class LifecycleManager implements ILifecycleManager {
                                    Map<String, Object> outputBefore, List<String> actionsBefore,
                                    String onFailureMode) {
 
+        // The summary the audit and digest carry, not the raw message: a provider can
+        // quote the credential it rejected.
         LOGGER.warnf("[STRICT_WRITE] Task '%s' (type=%s) failed — applying write discipline (mode=%s): %s",
-                task.getId(), task.getType(), onFailureMode, exception.getMessage());
+                task.getId(), task.getType(), onFailureMode, summarizeForAudit(exception, scrubberFor(exception)));
 
         // 1. Mark new or overwritten IData entries as uncommitted.
         // An entry is "dirty" if its key didn't exist before OR if the
@@ -1176,7 +1172,8 @@ public class LifecycleManager implements ILifecycleManager {
     }
 
     private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, Exception exception) {
-        String digestText = String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception));
+        String summary = summarizeException(exception, scrubberFor(exception));
+        String digestText = String.format("Task '%s' failed: %s", task.getId(), summary);
         var errorOutput = new LinkedHashMap<String, Object>();
         errorOutput.put("type", "errorDigest");
         errorOutput.put("taskId", task.getId().name());
@@ -1188,7 +1185,7 @@ public class LifecycleManager implements ILifecycleManager {
         // The machine-readable half, for the caller's `error` object. The message is
         // the same redacted digest the text carries, never the raw exception.
         LlmFailure failure = LlmFailureClassifier.classify(exception);
-        TurnError turnError = TurnError.of(failure, summarizeException(exception));
+        TurnError turnError = TurnError.of(failure, summary);
         errorOutput.put(TurnError.KEY_CODE, turnError.code());
         errorOutput.put(TurnError.KEY_RETRYABLE, turnError.retryable());
         if (turnError.retryAfterMs() != null) {
@@ -1205,8 +1202,19 @@ public class LifecycleManager implements ILifecycleManager {
      * leaves the server.
      */
     static String summarizeException(Throwable e) {
+        return summarizeException(e, UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #summarizeException(Throwable)} with {@code scrubber} applied before
+     * the pattern redaction and the truncation: it removes, by value, the
+     * credentials handed to model clients (see {@link ResolvedCredentials}), which
+     * a provider may echo in its error and which pattern redaction misses when they
+     * carry no recognisable prefix.
+     */
+    static String summarizeException(Throwable e, UnaryOperator<String> scrubber) {
         try {
-            return summarizeUnguarded(e);
+            return summarizeUnguarded(e, scrubber);
         } catch (StackOverflowError | RuntimeException failure) {
             // This runs inside the failure handler: whatever the summary trips over
             // must not replace the failure being reported (security review L14).
@@ -1214,8 +1222,8 @@ public class LifecycleManager implements ILifecycleManager {
         }
     }
 
-    private static String summarizeUnguarded(Throwable e) {
-        String msg = describeFailure(e);
+    private static String summarizeUnguarded(Throwable e, UnaryOperator<String> scrubber) {
+        String msg = scrubber.apply(describeFailure(e));
 
         // Strip common noise patterns
         msg = msg.replaceAll("https?://[^\\s]+", "[url]");
@@ -1320,8 +1328,8 @@ public class LifecycleManager implements ILifecycleManager {
      * authoritative, so a wrapper's message can never outrank them. Message
      * heuristics are only consulted when no typed cause matches.
      *
-     * @return one of: "timeout", "transport", "rate_limit", "content_filter",
-     *         "unknown"
+     * @return one of: "timeout", "transport", "stack_overflow", "rate_limit",
+     *         "content_filter", "unknown"
      */
     static String classifyError(Throwable e) {
         for (Throwable current = e; current != null; current = current.getCause()) {
@@ -1357,14 +1365,22 @@ public class LifecycleManager implements ILifecycleManager {
 
     /**
      * Creates a redacted, truncated summary of an exception for audit and SSE
-     * events. Unlike {@link #summarizeException(Exception)} (which sanitizes for
+     * events. Unlike {@link #summarizeException(Throwable)} (which sanitizes for
      * LLM consumption at 200 chars), this preserves full detail at 500 chars for
      * admin visibility — URLs and class names are deliberately kept, since the
      * audience is privileged and needs them to diagnose. Credentials are not: they
      * are scrubbed via {@link SecretRedactionFilter}.
      */
     static String summarizeForAudit(Throwable e) {
-        String msg = describeFailure(e);
+        return summarizeForAudit(e, UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #summarizeForAudit(Throwable)} with {@code scrubber} — the by-value
+     * removal of the credentials handed to model clients — applied first.
+     */
+    public static String summarizeForAudit(Throwable e, UnaryOperator<String> scrubber) {
+        String msg = scrubber.apply(describeFailure(e));
         // Redact before truncating — cutting first can split a secret so the
         // pattern no longer matches, leaving a fragment behind.
         msg = SecretRedactionFilter.redact(msg);

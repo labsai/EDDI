@@ -55,7 +55,8 @@ public class SlackSignatureVerifier {
      * @param signature
      *            the {@code X-Slack-Signature} header value
      * @param signingSecrets
-     *            the set of signing secrets to try (from all configured agents)
+     *            the set of signing secrets to try (from all configured
+     *            integrations and legacy connectors)
      * @return true if the signature matches any of the provided secrets and the
      *         timestamp is fresh
      */
@@ -119,8 +120,14 @@ public class SlackSignatureVerifier {
         return false;
     }
 
-    /** Replay protection: reject requests older than 5 minutes. */
-    private boolean isTimestampFresh(String timestamp) {
+    /**
+     * Replay protection: reject requests older than 5 minutes. Public so an
+     * endpoint can refuse a stale request before it decodes anything.
+     */
+    public boolean isTimestampFresh(String timestamp) {
+        if (timestamp == null) {
+            return false;
+        }
         try {
             long requestTs = Long.parseLong(timestamp);
             long now = Instant.now().getEpochSecond();

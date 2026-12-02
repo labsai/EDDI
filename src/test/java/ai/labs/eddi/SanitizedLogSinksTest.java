@@ -85,7 +85,8 @@ class SanitizedLogSinksTest {
                     sink("Cancel signal landed while pausing GC %s — converted pause to CANCELLED", "gc.getId()"),
                     sink("Cancel listener threw for GC %s after CANCELLED was committed — ignoring: %s", "e.getMessage()", "gc.getId()"),
                     sink("Scheduled group HITL timeout for %s at %s (policy: %s)", "gc.getId()"),
-                    sink("Failed to schedule group HITL timeout for %s: %s", "e.getMessage()", "gc.getId()"),
+                    sink("Failed to schedule the %s timeout for %s — the pause waits without it until crash recovery re-arms it: %s",
+                            "gc.getId()", "e.getMessage()"),
                     sink("Task '%s' rejected with RETRY policy — reset to ASSIGNED", "entry.getKey()"),
                     sink("Failed to submit HITL cancellation audit entry for group conversation %s: %s", "e.getMessage()", "gc.getId()"),
                     sink("Terminal cleanup: group config %s not found — ephemeral agents of GC %s not cleaned", "gc.getGroupId()",
@@ -126,8 +127,10 @@ class SanitizedLogSinksTest {
                     sink("Group %s produced a debate judgment that could not be read as a verdict at phase '%s' —", "gc.getId()",
                             "phase.name()")),
 
-            sinksOf("src/main/java/ai/labs/eddi/engine/audit/AuditLedgerService.java",
-                    sink("Agent signing skipped for agent '{0}': {1}", "e.getMessage()", "entry.agentId()")),
+            // Agent signing moved out of AuditLedgerService into AuditAgentSigner; the
+            // "signing skipped" debug line became this warning, same sanitized arguments.
+            sinksOf("src/main/java/ai/labs/eddi/engine/audit/AuditAgentSigner.java",
+                    sink("Audit entry '%s' of agent '%s' is not signed: %s", "e.getMessage()", "entry.agentId()")),
 
             sinksOf("src/main/java/ai/labs/eddi/configs/groups/mongo/AgentGroupStore.java",
                     sink("Group '%s' phase '%s' is restricted to MODERATOR but the group names no moderatorAgentId —",

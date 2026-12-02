@@ -119,11 +119,13 @@ Attaching the memory tools is a three-way conjunction across the two configurati
 | `maxCostPerRun` | `double` | `0.50` | Maximum dollar cost per dream cycle — the primary ceiling. A soft cap: it is checked before each consolidation call against the **estimated** spend so far (see `inputPricePer1M`) |
 | `inputPricePer1M` | `Double` | *(unset)* | USD price per 1M input tokens of `llmModel`, used to estimate spend against `maxCostPerRun`. Unset: an upper bound of **$15** is assumed — the input list price of the most expensive mainstream tier (Claude Opus) — so the estimate errs high and a run stops early rather than late. Set both prices to make the budget accurate |
 | `outputPricePer1M` | `Double` | *(unset)* | USD price per 1M output tokens of `llmModel`. Unset: an upper bound of **$75** (Claude Opus output). When the provider reports no token usage, tokens are estimated at 3 characters each |
-| `crossAgentMaintenance` | `boolean` | `false` | By default a dream cycle only touches memories the **firing agent** wrote (`sourceAgentId`). Set `true` to let it maintain the user's whole memory set across agents — otherwise agent A's retention setting would delete agent B's memories, and A's model endpoint would see B's private text. |
+| `crossAgentMaintenance` | `boolean` | `false` | By default a dream cycle only touches memories the **firing agent** wrote (`sourceAgentId`). Set `true` to let it maintain the user's whole memory set across agents — otherwise agent A's retention setting would delete agent B's memories, and A's model endpoint would see B's private text. A merged entry's last writer (`lastWriterAgentId`) follows the values merged, not their owners: no agent when the user or an admin wrote them all, the one agent that wrote any of them, and the firing agent when several did, since its model wrote the merge. |
 | `llmProvider` | `String` | `"anthropic"` | LLM provider for dream operations |
 | `llmModel` | `String` | `"claude-sonnet-4-6"` | Model for dream operations. Passed under the key the provider reads (`model` for Ollama, `modelId` for Bedrock/HuggingFace/Vertex, `deploymentName` for Azure, `modelName` otherwise) |
 | `parameters` | `Map<String,String>` | `{}` | Model parameters for the consolidation LLM — `apiKey`, `baseUrl`, `temperature`, … — passed to the model registry exactly like an LLM task's `parameters` block, so `${vault:…}` and `${vars:…}` resolve. **Required when `summarizeInteractions` is `true`**: a background dream cycle has no parent LLM task to inherit credentials from, so without it every summarization step fails with a provider 401 while stale pruning keeps working. |
 | `schedule` | `String` | `"0 3 * * *"` | Cron expression the dream schedule should use |
+| `citeSources` | `boolean` | `false` | Make every consolidated entry name the originals it came from, check each one without a model, and record their ids in `sourceEntryIds`. See [Traceable consolidation](#traceable-consolidation-citesources) |
+| `onValidationFailure` | `String` | `"fallback_to_previous"` | What a consolidation group that fails the `citeSources` check does: `fallback_to_previous` (keep the originals), `retry_once` or `keep`. Ignored while `citeSources` is false |
 | `contradictionResolution` | `String` | `"keep_newest"` | What a cycle does with a detected contradiction: `keep_newest` (count and log only — the default and the behaviour of earlier releases), `mark_contested` (flag both sides `CONTESTED`, keep both) or `supersede_older` (retire the older side as `SUPERSEDED` where the newer one reaches all of its readers, otherwise contested). No value deletes an entry. An unknown value logs a WARN and acts as `keep_newest`. See [Contradiction resolution](#contradiction-resolution) |
 
 `rememberFact` resolves which stored entry a write lands on before writing: re-stating an unchanged fact answers `✅ Already remembered (unchanged)` without writing, and an update of an existing entry never counts against `maxEntriesPerUser`.
@@ -204,6 +206,8 @@ Returns: "✅ Forgotten: favorite_color"
 | `self` | Only the agent that stored it can see it | `(userId, key, sourceAgentId)` among the agent's non-global entries |
 | `group` | All agents in the same group conversation can see it | `(userId, key, sourceAgentId)` among the agent's non-global entries |
 | `global` | All agents for this user can see it | `(userId, key)` |
+
+An agent with `security.requirePeerVerification` (see [Signed contributions](group-conversations.md#signed-contributions)) sees, in every conversation and not only in groups, only the entries whose value it or no agent wrote (the user, an admin), and its team's lessons: a `group` or `global` entry another agent wrote carries no signature, so it is neither loaded as a property nor returned by `recallMemories`, `searchMemory` or `forgetFact`. What counts is who wrote the value an entry holds, not who created it: a `global` entry is shared, and another agent's write replaces its value while the entry keeps its creator as owner, so each entry also records its last writer (`lastWriterAgentId`; an entry stored before this reads as written by its owner). The store leaves the other entries out before `maxRecallEntries` is applied, so they do not take the places of the ones the agent is shown. Its `longTerm` properties are written like any agent's: one for a `global` key replaces the value another agent last wrote (last writer wins) and makes this agent the writer, so it is shown the value again from then on. A property setter that sets a default for a `global` key every turn therefore overwrites what other agents stored there, verifying agent or not: give such a key `self` visibility, or set it only from the user's input. A team's lessons (`group:<groupId>`, see [Group Memory](#group-memory)) are the engine's, distilled from the team's records under its verification rule, and are loaded as usual. The setting is read from the deployed agent version.
 
 A `self` or `group` write never touches the shared `global` entry with the same key — an agent can hold a private note and a shared fact under one key. (MongoDB used to key self/group writes without the visibility term, so saving a private note flipped the agent's own shared entry to `self` and every other agent lost it; PostgreSQL always had this identity.)
 
@@ -291,6 +295,23 @@ The `delete_all_user_memories` MCP tool and `DELETE /{userId}` REST endpoint per
 
 Keys starting with `_gdpr_` are reserved: agents, property setters and the memory/property REST and MCP endpoints cannot write or delete them.
 
+### What the user sees: "My memory" in Workforce
+
+A signed-in person reviews and deletes their own memory in Workforce, at `/workforce/memory` ("My memory" in the sidebar and the ⌘K switcher; see the [Workforce guide](workforce-guide.md#what-your-agents-remember-about-you)). The page is built on this REST API alone:
+
+| What the page does | Endpoint |
+|---|---|
+| List the entries, newest first | `GET /{userId}` with the caller's own principal name (the token's `preferred_username` in the Keycloak setup) |
+| Forget one | `DELETE /entry/{entryId}` |
+| Forget everything, after a confirm that names the consequence | `DELETE /{userId}` |
+
+- **Only the person's own.** Every endpoint is open to `eddi-user`, and `OwnershipValidator` answers 403 when the `userId` is not the caller's principal name, so the page can only ever show its user their own entries. An administrator using the page sees their own memory there too. The Manager's **User Data → Memory** tab is where an administrator works on any user's.
+- **Attribution and scope.** Each entry shows the agent that wrote it (`sourceAgentId`, by its catalog name where the person may use it, otherwise its id; legacy global entries without one say so) and its visibility in plain words: *Private* for `self` (only that agent reads it), *Team* for `group` (the agents of the teams in `groupIds`, by name), *All agents* for `global`.
+- **What may be deleted.** The person may delete any of their own entries, whatever the visibility. Deleting a `global` or `group` entry removes it for every agent that reads it, and the page says so. The reserved `_gdpr_` rows are not listed at all: `DELETE /entry/{id}` refuses them (400) and `DELETE /{userId}` keeps them, so the page names their existence without offering a button that would fail. Team lessons a RETRO writes are stored under the group's own id (`group:<id>`), not the person's, so they are not part of anyone's personal memory.
+- **Search** is done in the browser over what the page shows (the key, the value, the agent and team names, the category), not with `GET /{userId}/search`, which matches keys and string values only, newest 200.
+- **Values are shown as text.** A stored value is rendered as a plain text child, never as markdown or HTML, and JSON values as compact JSON.
+- With sign-in off there is no principal, so the page explains that there is no personal memory instead of requesting one.
+
 ## Dream Consolidation
 
 The Dream service performs background maintenance on user memories:
@@ -354,6 +375,52 @@ One limit: a property setter that re-sets a contested property to the value it a
 }
 ```
 
+### Traceable consolidation (`citeSources`)
+
+A consolidated memory replaces its originals — they are deleted once it is written — so a number
+the model rounded or invented replaces the user's fact for good. With `citeSources: true` each
+consolidation group is made extractive and checked before anything is written:
+
+```json
+"dream": {
+  "enabled": true,
+  "summarizeInteractions": true,
+  "citeSources": true,
+  "onValidationFailure": "retry_once"
+}
+```
+
+- **The request** numbers the group's entries (`"ref": 0`, `1`, …) and asks for a `"sources"` array of
+  refs on every consolidated entry, numbers copied verbatim, and "unclear in source" instead of a
+  guess. Refs are small integers, not the stored ids, so the model never has to copy an ObjectId.
+- **The check** (no model) fails an entry that cites no source, cites a ref that does not exist, or
+  states a number in its `value` that none of its cited sources (their key and value) contains
+  verbatim. Numbers are defined as for the [rolling summary](langchain.md#traceable-summaries-citesources):
+  `1,000` matches only `1,000`, `10%` does not match `10`, `-5` does not match `5`. The key is a label
+  and is not checked. Each object of the answer is checked against its own `sources`, before objects
+  that share a key are merged: the merged entry records the union of their sources, but one object
+  cannot borrow another's citations to pass.
+
+**On failure**, `onValidationFailure` decides:
+
+| Value | What happens to the group | `outcome` |
+|---|---|---|
+| `fallback_to_previous` *(default)* | Nothing is written; the originals stay and the next cycle tries again | `fallback` |
+| `retry_once` | One more call with the problems listed. It is bounded like any other consolidation call — refused when `maxCostPerRun`, the legacy `maxSummarizationCalls` or the tenant budget is spent — and its cost is added to the cycle's. If it fails again, throws or is refused, the group falls back | `retried` on success, else `fallback` |
+| `keep` | The consolidation is written anyway. Out-of-range refs are dropped; an entry left with none records every original of the group | `kept` |
+
+Each checked group is counted on `eddi.summary.citation.checks{source="dream",outcome}`, a passing
+one as `passed`. The default differs from the rolling summary's on purpose: a rolling summary is a
+derived view over a conversation that is kept in full, while a consolidation deletes what it read.
+
+**Provenance.** Every entry written by a checked consolidation carries `sourceEntryIds`: the ids of
+  the originals it cited. The originals are deleted afterwards — except one the consolidation
+  overwrote in place (it reused that original's key), whose id is then among them — so these ids
+  identify the facts in logs, backups and the GDPR export rather than pointing at live entries. Any
+  ordinary write of the key (a conversation, `rememberFact`, REST, MCP, a property merge) states the
+  fact anew and clears them. Without `citeSources`, `sourceEntryIds` stays empty and the request,
+  parsing and writes are exactly as before.
+
 ### Scheduling a Dream Cycle
 
 Setting `dream.enabled: true` does not start anything on its own — it is the per-agent veto that is checked when a dream schedule fires. Dream runs through the regular cluster-aware schedule machinery, so a cycle only happens if you also create a `ScheduleConfiguration` that targets it:
@@ -391,6 +458,7 @@ The Dream service exposes Micrometer metrics (Prometheus names at `/q/metrics` r
 | `eddi.dream.summarization.failed` | Counter | Consolidation LLM calls that failed |
 | `eddi.dream.conflicts.skipped` | Counter | Prunes, overwrites, deletes and assessments skipped because the memory was written after the cycle read it — the newer fact is kept |
 | `eddi.dream.duration` | Timer | Duration of dream cycles |
+| `eddi.summary.citation.checks` | Counter | Consolidation groups checked under `citeSources`, tagged `source="dream"` and `outcome` (`passed`, `retried`, `kept`, `fallback`); the rolling summary counts under `source="conversation"` |
 
 ## Migration from Legacy Properties
 
@@ -446,10 +514,14 @@ Each memory entry contains:
   "conflicted": false,
   "assessment": "ACCEPTED",
   "supersededBy": null,
+  "sourceEntryIds": [],
   "accessCount": 12,
   "createdAt": "2026-01-15T10:30:00Z",
-  "updatedAt": "2026-03-29T14:22:00Z"
+  "updatedAt": "2026-03-29T14:22:00Z",
+  "lastWriterAgentId": "agent-789"
 }
 ```
 
-`assessment` is `ACCEPTED`, `CONTESTED` or `SUPERSEDED` (see [Contradiction resolution](#contradiction-resolution)); `supersededBy` is set only on a `SUPERSEDED` entry. `conflicted` mirrors `assessment == "CONTESTED"` for clients that already read it. All three are read-only for writers: whatever a REST or MCP write sends, the entry is stored `ACCEPTED`. Entries stored before these fields existed read as `ACCEPTED`: MongoDB documents simply lack the fields, and PostgreSQL adds the `assessment` and `superseded_by` columns on startup with `ACCEPTED` as the default for existing rows.
+`sourceAgentId` is the agent that created the entry, and a `global` entry keeps it when another agent writes the key. `lastWriterAgentId` is the agent whose write produced the value the entry holds now (here another agent overwrote `agent-456`'s fact), `null` when the user or an admin wrote it. An undo or redo records the conversation's agent, whose value it puts back, and a Dream merge the writer described under `crossAgentMaintenance`. A REST `PUT` stores the `lastWriterAgentId` its body names, and `sourceAgentId` when the body names none. An entry stored before the field existed reads back with its owner as writer. An agent that requires peer verification goes by this field (see [Visibility scopes](#visibility-scopes)).
+
+`assessment` is `ACCEPTED`, `CONTESTED` or `SUPERSEDED` (see [Contradiction resolution](#contradiction-resolution)); `supersededBy` is set only on a `SUPERSEDED` entry. `conflicted` mirrors `assessment == "CONTESTED"` for clients that already read it. All three are read-only for writers: whatever a REST or MCP write sends, the entry is stored `ACCEPTED`. Entries stored before these fields existed read as `ACCEPTED`: MongoDB documents simply lack the fields, and PostgreSQL adds the `assessment` and `superseded_by` columns on startup with `ACCEPTED` as the default for existing rows. `sourceEntryIds` lists the originals a [`citeSources`](#traceable-consolidation-citesources) consolidation built the entry from, and is empty otherwise; it is read-only for writers too — a REST or MCP write stores it empty, and only Dream's consolidation write sets it. PostgreSQL adds the `source_entry_ids` column (JSONB, default `[]`) the same way.

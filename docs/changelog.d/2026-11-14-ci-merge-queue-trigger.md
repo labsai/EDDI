@@ -18,14 +18,11 @@ never report.
   - `detect-changes` skips the path filter and forces every filter true on `merge_group`, in the same branch as
     a release tag. A queue entry runs every test path instead of trusting a diff.
   - Maven Cache, Build & Test and CodeQL Analysis (the required checks and what they `need`) run and report.
-    Integration Tests, the UI jobs, Build Image and the E2E tiers run as on `main`. Backend E2E runs the MongoDB
-    leg only, as on a PR, because it is not required and a second leg per entry only lengthens the runner queue.
+    Integration Tests, the UI jobs, Build Image and the E2E tiers run as on `main`.
   - Secret Scanning scans `merge_group.base_sha..head_sha` and takes `.gitleaksignore`/`.gitleaks.toml` from the
     base. Before this, the event fell through to scanning only the tip commit.
   - SBOM, Docker push, Smoke Test, Preflight Verify, Release, Red Hat publish and Post-Release stay push/tag-only.
     Changelog Discipline and Preflight Dry-Run stay PR-only. Slack now skips `merge_group` explicitly.
-  - Concurrency: queue runs use `cancel-in-progress` like PRs. Each entry has its own ref, so parallel entries
-    never cancel each other. `main` and tag pushes are still never cancelled.
 - `BuildQualityGatesTest#mergeQueueEntriesRunTheRequiredChecksAndPublishNothing` checks this contract: the
   trigger exists, no required check (or anything it needs) is gated on an event or a ref, detect-changes forces
   its filters on `merge_group`, and every publishing job is unreachable from it.
@@ -40,6 +37,15 @@ never report.
   build concurrency.
 - **Repository settings are not changed here.** An admin enables the queue afterwards, following the steps in
   the doc.
+
+### Reconciled with #1545 (2026-12-02)
+
+#1545 (parallel test suites, Coverage Gate, CI Gate and merge-queue support) landed on `main` first and already
+added the `merge_group` trigger, the forced detect-changes branch, the gitleaks queue range and the base-branch
+gitleaks config. Merging `main` in, this branch takes `main`'s `ci.yml` and keeps only what it still adds: Slack
+skips `merge_group` at the job level (`main` exited early inside the script), the contract test above, and the
+"Merge queue" section. Two earlier choices were dropped in favour of `main`'s design: queue entries run both
+Backend E2E legs and are not cancelled in progress. The doc section now names CI Gate and Coverage Gate.
 
 ### What's next
 

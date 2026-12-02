@@ -41,11 +41,12 @@ public class AgentGroupConfiguration {
 
     /**
      * Upper bound on {@link #maxRounds}. {@code DiscussionStylePresets.expand}
-     * multiplies this into concrete phases for ROUND_TABLE and DELPHI, and every
-     * phase fans out to every member — so this value alone multiplies the LLM cost
-     * of a single discussion. 50 rounds against even a small group is already
-     * hundreds of model calls; nothing legitimate goes near it, and without the
-     * bound a config could ask for millions of phases.
+     * multiplies this into concrete phases for ROUND_TABLE, DELPHI and NEGOTIATION
+     * (its bargaining repeats), and every phase fans out to every member — so this
+     * value alone multiplies the LLM cost of a single discussion. 50 rounds against
+     * even a small group is already hundreds of model calls; nothing legitimate
+     * goes near it, and without the bound a config could ask for millions of
+     * phases.
      * <p>
      * Deliberately only an upper bound: {@code expand()} already clamps the low
      * side with {@code Math.max(maxRounds, 1)}, so rejecting 0 would break configs
@@ -55,6 +56,17 @@ public class AgentGroupConfiguration {
 
     private String name;
     private String description;
+
+    /**
+     * Whether this group appears in the end-user catalog
+     * ({@code GET /catalog/groups}). Opt-in, default {@code false}, exactly like
+     * {@code AgentConfiguration.listed}: listing decides what is offered, the
+     * group's USE check still decides who may run it. With workspaces enforced,
+     * {@code published} and {@code internal} visibility count as listed too.
+     *
+     * @since 6.7.0
+     */
+    private Boolean listed = false;
 
     @Size(max = MAX_MEMBERS, message = "'members' must contain at most {max} entries")
     private List<GroupMember> members = new ArrayList<>();
@@ -1063,7 +1075,19 @@ public class AgentGroupConfiguration {
      */
     public record DiscussionPhase(String name, PhaseType type, String participants, TurnOrder turnOrder, ContextScope contextScope,
             boolean targetEachPeer, String inputTemplate, int repeats, boolean requiresApproval, ConvergenceConfig convergence,
-            boolean allowAbstention, VoteConfig voteConfig, PhaseSkipCondition skipIf) {
+            boolean allowAbstention, VoteConfig voteConfig, PhaseSkipCondition skipIf, OnApprovedConfig onApproved) {
+
+        /**
+         * The 13-component form that predates {@code onApproved} — {@code null} means
+         * an approved task runs nothing, the behavior of every phase written before
+         * approved-result actions existed.
+         */
+        public DiscussionPhase(String name, PhaseType type, String participants, TurnOrder turnOrder, ContextScope contextScope,
+                boolean targetEachPeer, String inputTemplate, int repeats, boolean requiresApproval, ConvergenceConfig convergence,
+                boolean allowAbstention, VoteConfig voteConfig, PhaseSkipCondition skipIf) {
+            this(name, type, participants, turnOrder, contextScope, targetEachPeer, inputTemplate, repeats, requiresApproval, convergence,
+                    allowAbstention, voteConfig, skipIf, null);
+        }
 
         /**
          * Convenience constructor with defaults: participants=ALL,
@@ -1138,6 +1162,73 @@ public class AgentGroupConfiguration {
             this(name, type, participants, turnOrder, contextScope, targetEachPeer, inputTemplate, repeats, requiresApproval, convergence,
                     allowAbstention, null, skipIf);
         }
+    }
+
+    /**
+     * What happens once a human approves a task of this phase: one configured call,
+     * made with the approved (possibly reviewer-edited) result exactly as approved,
+     * with no member turn in between.
+     * <p>
+     * Only valid on an {@code EXECUTE} phase with {@code requiresApproval: true} in
+     * a group whose {@code hitlConfig.granularity} is {@code TASK} — checked at
+     * save time. {@code null} (the default) runs nothing.
+     *
+     * @param action
+     *            the call to make — see {@link ApprovedAction}
+     * @param onFailure
+     *            what a failed call (non-2xx, refused, unreachable, or an outcome
+     *            lost to a crash) does to the task. Default {@code FAIL_TASK}
+     */
+    public record OnApprovedConfig(ApprovedAction action, ApprovedActionFailurePolicy onFailure) {
+
+        /** Normalization choke point, same shape as {@link GroupTaskConfig}. */
+        public OnApprovedConfig {
+            if (onFailure == null) {
+                onFailure = ApprovedActionFailurePolicy.FAIL_TASK;
+            }
+        }
+    }
+
+    /**
+     * The call an approved task triggers.
+     *
+     * @param type
+     *            the executor. {@code HTTPCALL} (the default, and the only kind
+     *            today) runs one call of an {@code httpcalls} configuration through
+     *            the same executor agents use
+     * @param uri
+     *            the {@code httpcalls} configuration, with an explicit version:
+     *            {@code eddi://ai.labs.apicalls/apicallstore/apicalls/<id>?version=<n>}
+     * @param call
+     *            the {@code name} of the call inside that configuration
+     */
+    public record ApprovedAction(ApprovedActionType type, String uri, String call) {
+
+        public ApprovedAction {
+            if (type == null) {
+                type = ApprovedActionType.HTTPCALL;
+            }
+        }
+    }
+
+    /** The kinds of {@link ApprovedAction}. */
+    public enum ApprovedActionType {
+        /** One call of an {@code httpcalls} configuration. */
+        HTTPCALL
+    }
+
+    /** What a failed {@link ApprovedAction} does to its task. */
+    public enum ApprovedActionFailurePolicy {
+        /**
+         * The task becomes FAILED with the failure as its note: its dependents do not
+         * run and VERIFY sees a failed task. The default — a "publish" that did not
+         * happen must not look done.
+         */
+        FAIL_TASK,
+        /**
+         * The task stays COMPLETED; the failure is recorded on the action only.
+         */
+        KEEP_COMPLETED
     }
 
     /**
@@ -1533,6 +1624,14 @@ public class AgentGroupConfiguration {
 
     // --- Getters/Setters ---
 
+    public Boolean getListed() {
+        return listed;
+    }
+
+    public void setListed(Boolean listed) {
+        this.listed = listed;
+    }
+
     public String getName() {
         return name;
     }
@@ -1670,6 +1769,12 @@ public class AgentGroupConfiguration {
      *            subjects of tasks that must complete first
      * @param priority
      *            0 = highest
+     * @param createdByAgentId
+     *            the agent whose text the task is, for a standing team's backlog
+     *            task an agent filed (a handoff), or {@code null}. Set by the
+     *            engine, never part of a stored configuration: the run's task
+     *            records it as its creator, so a member that requires peer
+     *            verification is shown it only while that agent signs verifiably
      */
     public record TaskDefinition(
             String subject,
@@ -1677,7 +1782,8 @@ public class AgentGroupConfiguration {
             String assignToRole,
             List<String> dependsOn,
             int priority,
-            AssignmentMode assignmentMode) {
+            AssignmentMode assignmentMode,
+            @JsonIgnore String createdByAgentId) {
 
         public TaskDefinition(String subject, String description) {
             this(subject, description, "ALL", List.of(), 0);
@@ -1686,6 +1792,12 @@ public class AgentGroupConfiguration {
         /** Backward-compatible constructor without {@code assignmentMode} (I18). */
         public TaskDefinition(String subject, String description, String assignToRole, List<String> dependsOn, int priority) {
             this(subject, description, assignToRole, dependsOn, priority, null);
+        }
+
+        /** A task of the configuration: no agent wrote it. */
+        public TaskDefinition(String subject, String description, String assignToRole, List<String> dependsOn, int priority,
+                AssignmentMode assignmentMode) {
+            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, null);
         }
 
         public TaskDefinition {
@@ -1994,6 +2106,97 @@ public class AgentGroupConfiguration {
 
         public void setApprovalContext(List<ApprovalContextBlock> approvalContext) {
             this.approvalContext = approvalContext;
+        }
+
+        /**
+         * Standing teams only: whether a backlog task that a person approved at a
+         * TASK-granularity gate counts as done when its cadence run is written back.
+         * <p>
+         * {@code false} (the default, and what every stored config reads as) keeps the
+         * original rule — only a {@code VERIFIED} outcome stays done; an approved task
+         * is merely {@code COMPLETED} and returns to {@code PENDING}, so the next run
+         * executes it again. {@code true} keeps it done as well, with the approver's
+         * edited result when there was one. Only an approval somebody gave counts: a
+         * timeout auto-approval ({@code decidedBy system:*}) does not, and neither does
+         * a task that completed in an ungated phase.
+         * <p>
+         * A switch (not a default) on {@code hitlConfig} rather than on the cadence: it
+         * is versioned with the group and sits next to the gate it qualifies. Ignored
+         * by a group without a workspace.
+         *
+         * @since 6.7.0
+         */
+        private boolean approvalCompletesBacklogTask;
+
+        public boolean isApprovalCompletesBacklogTask() {
+            return approvalCompletesBacklogTask;
+        }
+
+        public void setApprovalCompletesBacklogTask(boolean approvalCompletesBacklogTask) {
+            this.approvalCompletesBacklogTask = approvalCompletesBacklogTask;
+        }
+
+        /** Upper bound for {@link #maxPausedCadenceRuns}. */
+        public static final int MAX_PAUSED_CADENCE_RUNS = 10;
+
+        /**
+         * Standing teams only: how many cadence runs may wait at a HITL pause
+         * ({@code AWAITING_APPROVAL} or {@code AWAITING_HUMAN_INPUT}) while a later
+         * cadence fire starts a new run.
+         * <p>
+         * Absent or {@code 0} (the default, and what every stored config reads as)
+         * keeps the original rule: a paused run holds the whole team, and every later
+         * fire is skipped until the pause is decided or the claim TTL
+         * ({@code eddi.groups.cadence.claim-ttl}) reclaims it. With {@code n > 0}, a
+         * fire that finds the running discussion paused <em>parks</em> it — the run
+         * keeps the backlog tasks it pulled (they stay {@code IN_PROGRESS}, so no other
+         * run takes them) and is written back on its own when it ends — and starts a
+         * new run from the tasks nobody holds. Once {@code n} runs are parked, fires
+         * are skipped as before. Each parked run keeps its own claim time, so the claim
+         * TTL still reclaims a pause nobody decides. Between {@code 0} and
+         * {@link #MAX_PAUSED_CADENCE_RUNS}.
+         *
+         * @since 6.8.0
+         */
+        private Integer maxPausedCadenceRuns;
+
+        public Integer getMaxPausedCadenceRuns() {
+            return maxPausedCadenceRuns;
+        }
+
+        public void setMaxPausedCadenceRuns(Integer maxPausedCadenceRuns) {
+            this.maxPausedCadenceRuns = maxPausedCadenceRuns;
+        }
+
+        /**
+         * Standing teams only: whether a cadence run that ends without completing keeps
+         * the backlog tasks it already finished.
+         * <p>
+         * {@code false} (the default) keeps the original rule: a run that ends
+         * {@code FAILED}, {@code CANCELLED} or {@code REJECTED} returns every task it
+         * pulled to {@code PENDING}, so the next run does — and pays for — all of it
+         * again, including tasks that were verified or approved before the run stopped.
+         * {@code true} writes those tasks back by the rule a completed run uses: a
+         * {@code VERIFIED} task stays verified, and a task a person approved stays done
+         * when {@link #approvalCompletesBacklogTask} is on too. Only the rest — the
+         * undecided tasks among them — return to {@code PENDING}.
+         * <p>
+         * Applies to runs that time out ({@code AUTO_REJECT} or {@code ABORT}), are
+         * cancelled, are reclaimed past the claim TTL, or fail, and to a run a person
+         * rejected at a {@code TASK}-granularity pause. A run rejected at a
+         * {@code PHASE} pause keeps the original rule: that person declined the phase's
+         * output, not one undecided task.
+         *
+         * @since 6.8.0
+         */
+        private boolean stoppedRunKeepsFinishedTasks;
+
+        public boolean isStoppedRunKeepsFinishedTasks() {
+            return stoppedRunKeepsFinishedTasks;
+        }
+
+        public void setStoppedRunKeepsFinishedTasks(boolean stoppedRunKeepsFinishedTasks) {
+            this.stoppedRunKeepsFinishedTasks = stoppedRunKeepsFinishedTasks;
         }
     }
 

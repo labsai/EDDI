@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -33,8 +34,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 
@@ -121,13 +124,14 @@ public class VaultGrantChecker {
     private final IApiCallsStore apiCallsStore;
     private final IMcpCallsStore mcpCallsStore;
     private final IRagStore ragStore;
+    private final IParserStore parserStore;
     private final IConnectionStore connectionStore;
     private final GlobalVariableResolver globalVariableResolver;
 
     @Inject
     public VaultGrantChecker(ISecretProvider secretProvider, IAgentStore agentStore, IWorkflowStore workflowStore, ILlmStore llmStore,
-            IApiCallsStore apiCallsStore, IMcpCallsStore mcpCallsStore, IRagStore ragStore, IConnectionStore connectionStore,
-            GlobalVariableResolver globalVariableResolver) {
+            IApiCallsStore apiCallsStore, IMcpCallsStore mcpCallsStore, IRagStore ragStore, IParserStore parserStore,
+            IConnectionStore connectionStore, GlobalVariableResolver globalVariableResolver) {
         this.secretProvider = secretProvider;
         this.agentStore = agentStore;
         this.workflowStore = workflowStore;
@@ -135,6 +139,7 @@ public class VaultGrantChecker {
         this.apiCallsStore = apiCallsStore;
         this.mcpCallsStore = mcpCallsStore;
         this.ragStore = ragStore;
+        this.parserStore = parserStore;
         this.connectionStore = connectionStore;
         this.globalVariableResolver = globalVariableResolver;
     }
@@ -142,7 +147,8 @@ public class VaultGrantChecker {
     /**
      * Convenience overload that reads the agent configuration itself, so callers on
      * the deployment path need only the id and version. A configuration that cannot
-     * be read yields no violations — see the class contract on uncertainty.
+     * be read yields no violations — see
+     * {@link #findUngrantedReferences(AgentConfiguration, String)} on uncertainty.
      */
     public List<String> findUngrantedReferences(String agentId, Integer agentVersion) {
         try {
@@ -342,6 +348,10 @@ public class VaultGrantChecker {
                     continue;
                 }
                 for (WorkflowConfiguration.WorkflowStep step : workflow.getWorkflowSteps()) {
+                    Map<String, Object> inline = inlineConfiguration(step);
+                    if (!inline.isEmpty()) {
+                        collectTenants(inline, tenants, ConnectionReference.DEFAULT_TENANT, visitedConnections);
+                    }
                     Object configuredUri = step.getConfig() != null ? step.getConfig().get("uri") : null;
                     if (step.getType() == null || configuredUri == null) {
                         continue;
@@ -440,6 +450,126 @@ public class VaultGrantChecker {
     }
 
     /**
+     * The vault references of one configuration document, run on its own outside
+     * any agent, whose secret is restricted to particular agents — an
+     * {@code allowedAgents} list that is non-empty and has no wildcard.
+     * <p>
+     * A knowledge base searched or ingested into through its standalone endpoints
+     * builds its embedding model and store on the spot, resolving every reference
+     * it names. There is no agent there to hold to the grant, so a secret granted
+     * to {@code agentA} only would otherwise be resolved for any editor of any
+     * knowledge base that names it. The same scan as the deploy gate: every string
+     * value, {@code ${vars:…}} expanded, {@code ${connection:…}} followed.
+     * <p>
+     * Unlike the deploy gate this fails <em>closed</em> on uncertainty, because
+     * there is no later gate: a secret whose grant cannot be read, and a variable,
+     * connection or configuration that cannot be read, are reported too (with the
+     * reason). A secret that does not exist is not — there is nothing to resolve.
+     * With the vault disabled nothing resolves, and nothing is reported.
+     * <p>
+     * Each result carries the agents on the grant that exist, so the caller can let
+     * through whoever may edit one of them: that editor can already make the
+     * granted agent use the secret, so running the knowledge base exposes nothing
+     * new. An agent that cannot be found is left out — a grant naming only deleted
+     * agents lets nobody through.
+     *
+     * @return the restricted references and what could not be verified; empty when
+     *         the configuration may be run by anyone allowed to edit it
+     */
+    public List<RestrictedReference> findAgentRestrictedReferences(Object configuration) {
+        if (configuration == null || !secretProvider.isAvailable()) {
+            return List.of();
+        }
+        Set<String> references = new LinkedHashSet<>();
+        List<String> unreadable = new ArrayList<>();
+        scanForVaultReferences(configuration, references, ConnectionReference.DEFAULT_TENANT, unreadable);
+        scanReferencedConnections(configuration, references, unreadable, unreadable);
+
+        List<RestrictedReference> restricted = new ArrayList<>();
+        for (String reference : references) {
+            SecretReference secret;
+            try {
+                secret = SecretReference.parse(reference);
+            } catch (IllegalArgumentException e) {
+                continue; // Not a reference the resolver would resolve.
+            }
+            if (SecretReference.isReservedKeyName(secret.keyName())) {
+                continue; // The resolver refuses these outright.
+            }
+            SecretMetadata metadata;
+            try {
+                metadata = secretProvider.getMetadata(secret);
+            } catch (ISecretProvider.SecretNotFoundException e) {
+                continue;
+            } catch (Exception e) {
+                LOGGER.debugf("Could not read grant metadata for %s (%s) — treating it as restricted", sanitize(reference),
+                        e.getClass().getSimpleName());
+                restricted.add(RestrictedReference.unverifiable(reference + " (its grant could not be read)"));
+                continue;
+            }
+            if (restrictsAgents(metadata)) {
+                restricted.add(new RestrictedReference(reference, existingAgents(metadata.allowedAgents()), false));
+            }
+        }
+        for (String resource : unreadable) {
+            restricted
+                    .add(RestrictedReference.unverifiable(resource + " (could not be read, so the vault references it may hold cannot be verified)"));
+        }
+        return restricted;
+    }
+
+    /**
+     * A reference {@link #findAgentRestrictedReferences} found.
+     *
+     * @param reference
+     *            the reference, or a description of what could not be verified
+     * @param grantedAgents
+     *            the agents on the grant that exist; empty for an unverifiable
+     *            entry
+     * @param unverifiable
+     *            true when the grant, or a variable, connection or configuration
+     *            the scan needed, could not be read — nobody but an administrator
+     *            passes such an entry
+     */
+    public record RestrictedReference(String reference, List<String> grantedAgents, boolean unverifiable) {
+
+        public RestrictedReference {
+            grantedAgents = grantedAgents == null ? List.of() : List.copyOf(grantedAgents);
+        }
+
+        static RestrictedReference unverifiable(String description) {
+            return new RestrictedReference(description, List.of(), true);
+        }
+    }
+
+    /** The ids in {@code allowedAgents} that name an existing agent. */
+    private List<String> existingAgents(List<String> allowedAgents) {
+        List<String> existing = new ArrayList<>();
+        for (String agentId : allowedAgents) {
+            if (agentId == null || agentId.isBlank()) {
+                continue;
+            }
+            try {
+                if (agentStore.getCurrentResourceId(agentId) != null) {
+                    existing.add(agentId);
+                }
+            } catch (Exception e) {
+                // Deleted, never created, or unreadable: it lets nobody through.
+                LOGGER.debugf("Agent %s on a grant could not be found (%s)", sanitize(agentId), e.getClass().getSimpleName());
+            }
+        }
+        return existing;
+    }
+
+    /** A grant that lists agents and does not include the wildcard. */
+    private static boolean restrictsAgents(SecretMetadata metadata) {
+        if (metadata == null || metadata.allowedAgents() == null || metadata.allowedAgents().isEmpty()) {
+            return false;
+        }
+        return metadata.allowedAgents().stream().noneMatch(WILDCARD::equals);
+    }
+
+    /**
      * The grant metadata of {@code secret}, or {@code null} when the vault is off
      * or the metadata cannot be read. Never a value: {@link SecretMetadata} has no
      * field for one.
@@ -524,6 +654,14 @@ public class VaultGrantChecker {
                 continue;
             }
             for (WorkflowConfiguration.WorkflowStep step : workflow.getWorkflowSteps()) {
+                // The step's own configuration first: a parser is usually configured
+                // inline in the workflow, semanticFallback credentials included, and only
+                // the document a config.uri names used to be scanned.
+                Map<String, Object> inline = inlineConfiguration(step);
+                if (!inline.isEmpty()) {
+                    scanForVaultReferences(inline, references, ConnectionReference.DEFAULT_TENANT, unreadableResources);
+                    scanReferencedConnections(inline, references, unreadableConnections, unreadableResources);
+                }
                 Object configuredUri = step.getConfig() != null ? step.getConfig().get("uri") : null;
                 if (step.getType() == null || configuredUri == null) {
                     continue;
@@ -540,6 +678,26 @@ public class VaultGrantChecker {
             }
         }
         return references;
+    }
+
+    /**
+     * What a workflow step configures in the workflow document itself: its
+     * {@code config} (without the {@code uri}, which names a document scanned on
+     * its own) and its {@code extensions}. Empty when it has neither.
+     */
+    private static Map<String, Object> inlineConfiguration(WorkflowConfiguration.WorkflowStep step) {
+        Map<String, Object> inline = new LinkedHashMap<>();
+        if (step.getConfig() != null && !step.getConfig().isEmpty()) {
+            Map<String, Object> config = new LinkedHashMap<>(step.getConfig());
+            config.remove("uri");
+            if (!config.isEmpty()) {
+                inline.put("config", config);
+            }
+        }
+        if (step.getExtensions() != null && !step.getExtensions().isEmpty()) {
+            inline.put("extensions", step.getExtensions());
+        }
+        return inline;
     }
 
     private WorkflowConfiguration readWorkflow(URI workflowUri, List<String> unreadableResources) {
@@ -638,6 +796,9 @@ public class VaultGrantChecker {
             // RagConfiguration carries embedding-model and vector-store credentials,
             // both resolved through SecretResolver at runtime.
             case "ai.labs.rag" -> ragStore;
+            // A parser's semanticFallback carries embedding-model credentials, resolved
+            // through SecretResolver by EmbeddingModelFactory.
+            case "ai.labs.parser" -> parserStore;
             default -> null;
         };
     }
@@ -781,7 +942,20 @@ public class VaultGrantChecker {
         }
         List<String> scanned = new ArrayList<>();
         scanned.add(value);
-        String inPlace = globalVariableResolver.resolveValue(value, tenantId);
+        String inPlace = null;
+        try {
+            inPlace = globalVariableResolver.resolveValue(value, tenantId);
+        } catch (GlobalVariableResolver.AssembledReferenceException e) {
+            // a verdict, reported as a violation by the caller
+            throw e;
+        } catch (Exception e) {
+            // A store failure here used to escape to findUngrantedReferences' catch-all,
+            // which answers "no violations" and lets the agent deploy unchecked. Skip the
+            // in-place expansion instead: the per-variable pass below asks the same store
+            // and records every ${vars:...} it cannot expand as unresolved, which fails the
+            // check closed.
+            LOGGER.debugf("Could not expand %s in place while checking vault grants: %s", sanitize(value), sanitize(e.getMessage()));
+        }
         if (inPlace != null && !inPlace.equals(value)) {
             scanned.add(inPlace);
         }
