@@ -26,6 +26,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -136,8 +137,8 @@ public class EmailChannelSupport {
                 // A password connection logs in as its own user name, whatever
                 // platformConfig.address says: another address on the same connection and
                 // host is the same mailbox (o30-1).
-                errors.add("Another email integration already logs in to this mailbox through the connection in platformConfig.connection "
-                        + "and the same host. A mailbox is polled by one integration, or every mail would be processed twice.");
+                errors.add("Another email integration already polls this folder through the connection in platformConfig.connection "
+                        + "and the same host. A folder is polled by one integration, or every mail would be processed twice.");
                 break;
             }
         }
@@ -166,8 +167,10 @@ public class EmailChannelSupport {
     }
 
     private static boolean sameLogin(EmailChannelSettings settings, EmailChannelSettings other) {
+        // The folder too: two integrations polling different folders of one account
+        // never see the same mail (branch review B-d6).
         return settings.connection() != null && settings.connection().equals(other.connection()) && settings.host() != null
-                && settings.host().equalsIgnoreCase(other.host());
+                && settings.host().equalsIgnoreCase(other.host()) && Objects.equals(settings.folder(), other.folder());
     }
 
     /** Stable warning codes for a saved email integration (never a refusal). */

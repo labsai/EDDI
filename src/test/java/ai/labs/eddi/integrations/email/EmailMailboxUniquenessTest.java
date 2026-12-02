@@ -61,7 +61,7 @@ class EmailMailboxUniquenessTest {
 
         var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(second, null));
 
-        assertTrue(error.getMessage().contains("already logs in to this mailbox"), error.getMessage());
+        assertTrue(error.getMessage().contains("already polls this folder"), error.getMessage());
     }
 
     @Test
@@ -81,5 +81,15 @@ class EmailMailboxUniquenessTest {
         assertDoesNotThrow(() -> support.validateAgainstDeployment(
                 EmailInboundProcessorTest.integration(Map.of("address", "b@contoso.com", "host", "imap.fabrikam.com")), null));
         assertDoesNotThrow(() -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of()), "existing"));
+    }
+
+    /** Branch review B-d6: two folders of one account never see the same mail. */
+    @Test
+    @DisplayName("BASIC connection: another folder of the same mailbox passes")
+    void otherFolderPasses() {
+        when(resolver.authTypeOf("${connection:mailbox}")).thenReturn(Optional.of(AuthType.BASIC));
+
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(
+                EmailInboundProcessorTest.integration(Map.of("address", "sales@contoso.com", "folder", "Sales")), null));
     }
 }

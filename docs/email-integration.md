@@ -160,7 +160,7 @@ Saving checks, besides the keys below: the host passes the [mail socket policy](
 exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
 is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
 same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
-connection, which logs in as its own user name whatever `address` says, the same connection on the same host. Saving creates the
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
