@@ -229,8 +229,8 @@ public class RestRagIngestion implements IRestRagIngestion {
         try {
             owner = sourceIngestionService.sourceHoldingDocument(ragConfigId, knowledgeBase, documentName).orElse(null);
         } catch (RuntimeException e) {
-            LOGGER.errorf(e, "Could not check whether a source of KB %s holds document %s", sanitize(ragConfigId),
-                    sanitize(documentName));
+            LOGGER.errorf("Could not check whether a source of KB %s holds document %s: %s", sanitize(ragConfigId),
+                    sanitize(documentName), failureLog(knowledgeBase, e));
             return storeUnavailable(documentName, "Could not check this knowledge base's ingestion sources");
         }
         if (owner != null) {
@@ -252,7 +252,8 @@ public class RestRagIngestion implements IRestRagIngestion {
         } catch (RuntimeException e) {
             // pgvector wraps its SQLException in a RuntimeException; a store that is
             // down is the client's cue to retry, not a client error.
-            LOGGER.errorf(e, "Deleting document %s from KB %s failed", sanitize(documentName), sanitize(ragConfigId));
+            LOGGER.errorf("Deleting document %s from KB %s failed: %s", sanitize(documentName), sanitize(ragConfigId),
+                    failureLog(knowledgeBase, e));
             return storeUnavailable(documentName, "The vector store could not remove this document");
         }
 
@@ -413,8 +414,8 @@ public class RestRagIngestion implements IRestRagIngestion {
         try {
             status = sourceIngestionService.scheduleStatus(ragConfigId, resolved.source());
         } catch (IResourceStore.ResourceStoreException e) {
-            LOGGER.errorf(e, "Failed to read the schedule of source %s of RAG config %s", sanitize(sourceId),
-                    sanitize(ragConfigId));
+            LOGGER.errorf("Failed to read the schedule of source %s of RAG config %s: %s", sanitize(sourceId),
+                    sanitize(ragConfigId), failureLog(resolved.knowledgeBase(), e));
             return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity(Map.of("error", "The schedule store could not be read. The details are in the server log.")).build();
         }
@@ -879,7 +880,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         try {
             status = vectorSpaceGuard.status(ragConfigId, knowledgeBase);
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Could not read the vector space of knowledge base %s", sanitize(ragConfigId));
+            LOGGER.warnf("Could not read the vector space of knowledge base %s: %s", sanitize(ragConfigId), failureLog(knowledgeBase, e));
             return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity(Map.of("error", RagFailures.clientMessage(e)))
                     .build();
@@ -992,14 +993,16 @@ public class RestRagIngestion implements IRestRagIngestion {
         } catch (UnsupportedOperationException e) {
             return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
         } catch (KnowledgeBaseReembedService.ReembedIncompleteException e) {
-            LOGGER.errorf(e, "Re-embedding knowledge base %s failed while its vectors were removed", sanitize(ragConfigId));
+            LOGGER.errorf("Re-embedding knowledge base %s failed while its vectors were removed: %s", sanitize(ragConfigId),
+                    failureLog(resolved.knowledgeBase(), e));
             return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity(Map.of("error", "The knowledge base's vectors could not all be removed, so no source was run. Some may be "
                             + "gone already: search and ingest stay refused until a re-embed completes. Re-embed again once the "
                             + "vector store is reachable. " + RagFailures.clientMessage(e.getCause()), "code", "REEMBED_INCOMPLETE"))
                     .build();
         } catch (RuntimeException e) {
-            LOGGER.errorf(e, "Re-embedding knowledge base %s failed before anything was removed", sanitize(ragConfigId));
+            LOGGER.errorf("Re-embedding knowledge base %s failed before anything was removed: %s", sanitize(ragConfigId),
+                    failureLog(resolved.knowledgeBase(), e));
             return Response.status(Response.Status.SERVICE_UNAVAILABLE)
                     .entity(Map.of("error", "The re-embed could not be prepared, so no vector was removed. Try again. "
                             + RagFailures.clientMessage(e), "code", "REEMBED_NOT_STARTED"))
@@ -1040,8 +1043,17 @@ public class RestRagIngestion implements IRestRagIngestion {
      * sentence and never draws on this text.
      */
     private void logFailure(String what, RagConfiguration knowledgeBase, RuntimeException e) {
-        var redacted = KnowledgeBaseFailureRedactor.redactFailure(failureRedactor, knowledgeBase, e);
-        LOGGER.warnf("%s: %s", what, redacted.logText());
+        LOGGER.warnf("%s: %s", what, failureLog(knowledgeBase, e));
+    }
+
+    /**
+     * What a log line says about a failure that may have come from the knowledge
+     * base's embedding model or vector store, in place of the exception object: the
+     * cause chain redacted of its secrets (see
+     * {@link KnowledgeBaseFailureRedactor}).
+     */
+    private String failureLog(RagConfiguration knowledgeBase, Throwable e) {
+        return KnowledgeBaseFailureRedactor.logText(failureRedactor, knowledgeBase, e);
     }
 
     private static Map<String, Object> describeDocument(KnowledgeBaseInspector.DocumentSummary document) {

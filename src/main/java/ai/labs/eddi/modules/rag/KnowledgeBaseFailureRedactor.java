@@ -185,6 +185,16 @@ public class KnowledgeBaseFailureRedactor {
     }
 
     /**
+     * What to log, in place of the exception object, for a failure that may have
+     * come from {@code config}'s embedding model or vector store: the redacted
+     * cause chain of {@link Redacted#logText()}. Null-safe like
+     * {@link #redactFailure(KnowledgeBaseFailureRedactor, RagConfiguration, Throwable)}.
+     */
+    public static String logText(KnowledgeBaseFailureRedactor redactor, RagConfiguration config, Throwable failure) {
+        return redactFailure(redactor, config, failure).logText();
+    }
+
+    /**
      * The fallback for a caller built without this bean (unit tests): credential
      * shapes only.
      */

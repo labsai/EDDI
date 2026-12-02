@@ -7,13 +7,16 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseReembedService.ReembedRefusedException;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory.PgVectorTableInfo;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory.RemovalOutcome;
+import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
 import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.exception.AuthenticationException;
@@ -29,6 +32,11 @@ import org.mockito.InOrder;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -155,6 +163,61 @@ class KnowledgeBaseReembedServiceTest {
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
         verify(stateStore, never()).invalidateContent(anyString());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a provider error quoting the knowledge base's secret is logged without it, and never as the exception object")
+    void aFailingProbeLogsNoSecret() {
+        String secret = "plain-secret-value-123";
+        SecretResolver secretResolver = mock(SecretResolver.class);
+        when(secretResolver.resolveValue(anyString()))
+                .thenAnswer(inv -> "${vault:kb-key}".equals(inv.getArgument(0)) ? secret : inv.getArgument(0));
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+        service.failureRedactor = new KnowledgeBaseFailureRedactor(secretResolver, variables);
+        knowledgeBase.setEmbeddingProvider("openai");
+        knowledgeBase.setEmbeddingParameters(Map.of("apiKey", "${vault:kb-key}"));
+        when(model.embed(anyString())).thenThrow(new IllegalStateException("upstream rejected key " + secret));
+
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                StringBuilder line = new StringBuilder(String.valueOf(record.getMessage()));
+                if (record.getParameters() != null) {
+                    for (Object parameter : record.getParameters()) {
+                        line.append('\n').append(parameter);
+                    }
+                }
+                if (record.getThrown() != null) {
+                    line.append("\nthrown: ").append(record.getThrown());
+                }
+                logged.add(line.toString());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger julLogger = Logger.getLogger(KnowledgeBaseReembedService.class.getName());
+        Level previous = julLogger.getLevel();
+        julLogger.setLevel(Level.ALL);
+        julLogger.addHandler(handler);
+        try {
+            assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
+        } finally {
+            julLogger.removeHandler(handler);
+            julLogger.setLevel(previous);
+        }
+
+        String log = String.join("\n", logged);
+        assertTrue(log.contains("embedding probe") && log.contains("upstream rejected key"), log);
+        assertFalse(log.contains(secret), log);
+        assertFalse(log.contains("thrown:"), "the exception object is never logged: " + log);
     }
 
     @Test

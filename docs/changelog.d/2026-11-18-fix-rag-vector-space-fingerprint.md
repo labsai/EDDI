@@ -293,6 +293,8 @@ this branch.
   lenient writes (imports, upgrades) as well, like the embedding rule. The pgvector store's `TableMissingTolerantStore` wrapper
   is what the captured credentials are recorded against.
 
+- **No exception object in a RAG failure log line.** Every log call in the PR's RAG paths that can receive an embedding-model or vector-store exception now logs `KnowledgeBaseFailureRedactor.logText(...)` (the cause chain redacted of the knowledge base's secrets) instead of the exception: `RestRagIngestion` (document-owner check, document delete, source schedule read, vector-space read, both re-embed failures), `KnowledgeBaseReembedService` (source run start, rebuild-mark restore, embedding probe, both store probes), `VectorSpaceGuard` (pgvector column size) and `RagContextProvider` (retrieval failure). Calls whose exception can only come from EDDI's own state or config store keep their stack trace. `KnowledgeBaseReembedServiceTest.aFailingProbeLogsNoSecret` checks a vaulted key echoed by the provider never reaches the log.
+
 ```decision-log
 | 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
 ```

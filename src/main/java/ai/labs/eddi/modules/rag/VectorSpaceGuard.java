@@ -102,6 +102,13 @@ public class VectorSpaceGuard {
     @Inject
     MeterRegistry meterRegistry;
 
+    /**
+     * Redacts a vector store's failure for the log line. Field-injected; null in
+     * tests that build the guard by hand, which then redact credential shapes only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
+
     private final Cache<String, String> recorded = Caffeine.newBuilder().maximumSize(4_000).expireAfterWrite(CACHE_TTL).build();
     private final Cache<String, Boolean> recentlyLogged = Caffeine.newBuilder().maximumSize(2_000).expireAfterWrite(LOG_INTERVAL).build();
 
@@ -497,7 +504,7 @@ public class VectorSpaceGuard {
             return storeFactory.pgVectorColumnDimension(ragConfigId, config);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read the real vector size of the pgvector table of knowledge base %s: %s",
-                    LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
+                    LogSanitizer.sanitize(ragConfigId), KnowledgeBaseFailureRedactor.logText(failureRedactor, config, e));
             return null;
         }
     }

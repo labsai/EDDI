@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
 import ai.labs.eddi.modules.rag.OperatorFailureException;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
@@ -68,6 +69,15 @@ public class RagContextProvider {
      */
     @Inject
     VectorSpaceGuard vectorSpaceGuard;
+
+    /**
+     * Redacts a retrieval failure for the log line, which never gets the exception
+     * object: an embedding provider's or a store's message can quote a key.
+     * Field-injected; null when built by hand, which then redacts credential shapes
+     * only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
 
     @Inject
     public RagContextProvider(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
@@ -222,7 +232,8 @@ public class RagContextProvider {
                         vectorSpaceGuard.logRefusal(ragConfigIdOrName(step.stepConfig(), kbName), kbName, e);
                     }
                 } else {
-                    LOGGER.warnf(e, "Failed to retrieve from KB '%s': %s", kbName, e.getMessage());
+                    LOGGER.warnf("Failed to retrieve from KB '%s': %s", LogSanitizer.sanitize(kbName),
+                            KnowledgeBaseFailureRedactor.logText(failureRedactor, ragConfig, e));
                 }
 
                 Map<String, Object> errorTrace = new HashMap<>();

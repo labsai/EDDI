@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory.RemovalOutcome;
+import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -105,6 +106,14 @@ public class KnowledgeBaseReembedService {
     private final VectorSpaceGuard vectorSpaceGuard;
     private final KnowledgeBaseStorageGuard storageGuard;
     private final EmbeddingModelFactory embeddingModelFactory;
+
+    /**
+     * Redacts a model or store failure for the log line, which never gets the
+     * exception object: a provider's message can quote a key. Field-injected; null
+     * in tests built with {@code new}, which then redact credential shapes only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
 
     @Inject
     public KnowledgeBaseReembedService(IngestionPipeline pipeline, RagSourceIngestionService sources, IIngestionStateStore stateStore,
@@ -365,8 +374,8 @@ public class KnowledgeBaseReembedService {
                 });
             } catch (RuntimeException e) {
                 // Its state is gone, so its next run — scheduled or manual — embeds it all.
-                LOGGER.errorf(e, "Could not start the run of source %s of knowledge base %s after re-embedding",
-                        LogSanitizer.sanitize(sourceId), LogSanitizer.sanitize(ragConfigId));
+                LOGGER.errorf("Could not start the run of source %s of knowledge base %s after re-embedding: %s",
+                        LogSanitizer.sanitize(sourceId), LogSanitizer.sanitize(ragConfigId), failureLog(knowledgeBase, e));
                 outcomes.add(new SourceOutcome(sourceId, null, "Its run could not be started; run the source to embed it again."));
                 continue;
             }
@@ -407,8 +416,8 @@ public class KnowledgeBaseReembedService {
             vectorSpaceGuard.unmarkRebuilding(ragConfigId, knowledgeBase, recordBefore);
         } catch (RuntimeException e) {
             // Safe as it is: the mark refuses the knowledge base until it is re-embedded.
-            LOGGER.errorf(e, "Could not take back the rebuild mark of knowledge base %s although nothing was removed; it is refused "
-                    + "until it is re-embedded", LogSanitizer.sanitize(ragConfigId));
+            LOGGER.errorf("Could not take back the rebuild mark of knowledge base %s although nothing was removed; it is refused "
+                    + "until it is re-embedded: %s", LogSanitizer.sanitize(ragConfigId), failureLog(knowledgeBase, e));
         }
     }
 
@@ -463,7 +472,7 @@ public class KnowledgeBaseReembedService {
             }
             return embedding;
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "The embedding probe of a re-embed failed");
+            LOGGER.warnf("The embedding probe of a re-embed failed: %s", failureLog(knowledgeBase, e));
             throw new ReembedRefusedException(CODE_EMBEDDING_FAILED, "The embedding model could not be called with this knowledge "
                     + "base's settings, so nothing was removed. " + RagFailures.clientMessage(e), List.of());
         }
@@ -554,8 +563,8 @@ public class KnowledgeBaseReembedService {
                     .filter(EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase)).build());
             return true;
         } catch (RuntimeException e) {
-            LOGGER.debugf(e, "The vector store of knowledge base %s still refuses vectors of %d dimensions",
-                    LogSanitizer.sanitize(ragConfigId), probe.dimension());
+            LOGGER.debugf("The vector store of knowledge base %s still refuses vectors of %d dimensions: %s",
+                    LogSanitizer.sanitize(ragConfigId), probe.dimension(), failureLog(knowledgeBase, e));
             return false;
         }
     }
@@ -572,14 +581,22 @@ public class KnowledgeBaseReembedService {
             store.search(EmbeddingSearchRequest.builder().queryEmbedding(probe).maxResults(1).minScore(0.0)
                     .filter(EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase)).build());
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "The vector store of knowledge base %s did not accept a search with a vector of %d dimensions",
-                    LogSanitizer.sanitize(ragConfigId), probe.dimension());
+            LOGGER.warnf("The vector store of knowledge base %s did not accept a search with a vector of %d dimensions: %s",
+                    LogSanitizer.sanitize(ragConfigId), probe.dimension(), failureLog(knowledgeBase, e));
             throw new ReembedRefusedException(CODE_STORE_PROBE_FAILED, "A search in this knowledge base's vector store with a vector "
                     + "of the new size (" + probe.dimension() + " dimensions) failed, so nothing was removed. Either its " + location
                     + " holds vectors of another size — it keeps that size: delete or recreate it in the vector store, or point "
                     + "storeParameters." + location + " at a new one — or it does not exist yet (run the sources instead), or the "
                     + "store could not be reached (try again). The server log has the store's answer.", List.of());
         }
+    }
+
+    /**
+     * What a log line says about a failure that may have come from the knowledge
+     * base's embedding model or vector store, in place of the exception object.
+     */
+    private String failureLog(RagConfiguration knowledgeBase, Throwable e) {
+        return KnowledgeBaseFailureRedactor.logText(failureRedactor, knowledgeBase, e);
     }
 
     private static int declaredDimension(RagConfiguration knowledgeBase) {
