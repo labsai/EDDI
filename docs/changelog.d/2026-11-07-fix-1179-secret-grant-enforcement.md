@@ -35,6 +35,8 @@ The grant is now also checked **at every resolution**, for the agent the value i
 
 **Manager:** the grant dialog's warning and two doc comments said narrowed agents "keep running". They now say that under `enforce` the agents lose access — on this node at once, on the others as the change propagates — in all 11 locales. **Platform Operator:** the prompt now explains runtime grant refusals. Revision bumped.
 
+- **After merging main with #1397** (2026-12-02). #1397 refuses a vault reference outside a builder's credential parameters before anything else runs, so `SecretGrantCallSitesTest`'s stub OpenAI builder now declares `apiKey` as its credential parameter, as the real builder does; without it three tests stopped at the placement check instead of the grant check.
+
 **Files:** [`SecretAccess.java`](../../src/main/java/ai/labs/eddi/secrets/SecretAccess.java), [`SecretResolver.java`](../../src/main/java/ai/labs/eddi/secrets/SecretResolver.java), [`VaultGrantImpactAnalyzer.java`](../../src/main/java/ai/labs/eddi/secrets/VaultGrantImpactAnalyzer.java), [`ConnectionResolver.java`](../../src/main/java/ai/labs/eddi/connections/ConnectionResolver.java), [`ChatModelRegistry.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/ChatModelRegistry.java), [`docs/secrets-vault.md`](../secrets-vault.md), plus the call sites above. Tests: [`SecretResolverGrantTest.java`](../../src/test/java/ai/labs/eddi/secrets/SecretResolverGrantTest.java) and the per-category tests.
 
 ```decision-log

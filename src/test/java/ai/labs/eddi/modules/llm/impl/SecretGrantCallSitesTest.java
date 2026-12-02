@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -104,6 +105,16 @@ class SecretGrantCallSitesTest {
         void setUp() {
             Map<String, Provider<ILanguageModelBuilder>> builders = new HashMap<>();
             builders.put("openai", () -> new ILanguageModelBuilder() {
+                /*
+                 * The apiKey is the credential parameter, as on the real OpenAI builder: a
+                 * vault reference anywhere else is refused before the grant is checked
+                 * (VaultReferencePlacement).
+                 */
+                @Override
+                public Set<String> secretParameters() {
+                    return Set.of("apiKey");
+                }
+
                 @Override
                 public ChatModel build(Map<String, String> parameters) {
                     builds.incrementAndGet();
