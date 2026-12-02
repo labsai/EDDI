@@ -1145,6 +1145,10 @@ class ConversationStepRunner {
                                     return;
                                 }
                                 pauseCommitted = true;
+                                // The backstop delivers the pause from now on, never "not stored".
+                                if (processingTurn != null) {
+                                    processingTurn.deferredDelivery.markStored(ConversationState.AWAITING_HUMAN);
+                                }
                                 // M1: a durably-committed pause is counted and its timeout armed.
                                 conversationService.counterHitlPause.increment();
                                 conversationService.conversationHitlService.scheduleHitlTimeout(conversationId, conversationMemory);
@@ -1162,6 +1166,12 @@ class ConversationStepRunner {
                                 storeOnly(conversationMemory, environment, true);
                                 written = true;
                                 committed.set(true);
+                                // Stored: if the agent timeout runs out during the long-term
+                                // writes below, the backstop flush delivers this turn as
+                                // stored — never as fenced or outcome_unknown.
+                                if (processingTurn != null) {
+                                    processingTurn.deferredDelivery.markStored(null);
+                                }
                                 clearMarkers = runDeferredWork(conversationMemory);
                                 conversationService.armContinuation(conversationId, conversationMemory, environment);
                             }
@@ -1496,6 +1506,12 @@ class ConversationStepRunner {
      * here, so it is never answered as done (S1): it is reported as not stored —
      * {@code fenced} when its lease was lost, otherwise {@code outcome_unknown}.
      * The reason is decided before the claim, and only the claimant reports it.
+     * <p>
+     * The exception is a turn whose snapshot the completion callback already
+     * committed ({@link DeferredDelivery#markStored}) — the deadline ran out during
+     * its long-term memory writes, and the lease may have been lost since. That
+     * turn is in the conversation, so it is delivered with its stored state:
+     * answered {@code fenced} (409), a client that retries would send it twice.
      */
     private void flushDeferredDelivery(ConversationService.ProcessingTurn processingTurn, IConversationMemory memory) {
         if (processingTurn == null || !processingTurn.deferredDelivery.isPending()) {
@@ -1505,7 +1521,7 @@ class ConversationStepRunner {
         TurnNotStored.Reason reason = leaseLostTurns.containsKey(conversationId) || memory.isLeaseLost()
                 ? TurnNotStored.Reason.FENCED
                 : TurnNotStored.Reason.OUTCOME_UNKNOWN;
-        if (processingTurn.deferredDelivery.deliverNotStored(reason.error())) {
+        if (processingTurn.deferredDelivery.deliverUnlessStored(reason.error())) {
             conversationService.countTurnNotStored(reason);
             reportTurnNotStored(null, memory, reason, "no confirmed write");
         }

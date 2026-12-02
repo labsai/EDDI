@@ -251,3 +251,21 @@ Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
   is about (CodeRabbit nitpick).
 - Unused Mockito lambda parameters in `ConversationServiceTurnNotStoredTest` and `PausedTurnDeliveryOrderTest` are
   the unnamed `_` (GitHub Code Quality). Test-only; no behaviour change.
+
+## 🐛 fix(engine): a stored turn is never answered `fenced` by the backstop (2026-12-02)
+
+Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
+
+- **The backstop delivery checks whether the turn was stored, not only the lease.** When the agent timeout ran out
+  during a stored turn's long-term memory writes and the lease was lost before the turn task's `finally`,
+  `ConversationStepRunner#flushDeferredDelivery` claimed the delivery and answered `409` `fenced` (or `503`
+  `outcome_unknown`) for a turn that is in the conversation; a client that retried sent it twice. The completion
+  callback now records the commit on the turn's `DeferredDelivery` (`markStored`) right after the write, with
+  `AWAITING_HUMAN` for a committed pause, and the backstop uses `deliverUnlessStored`, which reads that flag under the
+  same lock as the claim and delivers the stored state instead (CodeRabbit).
+- `docs/metrics.md` lists `410` (`conversation_ended`) among the REST statuses of a not-stored turn;
+  `docs/rest-api-reference.md` says a turn whose write was confirmed before the timeout ran out is answered with its
+  stored state.
+- Tests: `DeferredDeliveryTest` (stored, stored without a state, never stored) and
+  `ConversationServiceTurnNotStoredTest.timeoutAfterTheWriteDeliversTheStoredTurn` (the race end to end: the long-term
+  write outlasts the agent timeout and swallows its interrupt; it failed with `outcome_unknown` before the fix).

@@ -615,7 +615,7 @@ so add nodes or shed load earlier with a lower `max-in-flight-turns`.
 `eddi_turn_not_stored_total` counts turns that ran but were not stored: the
 conversation write failed, or the size guard (`eddi.conversations.max-document-bytes`)
 refused it. The caller is answered with `error.code` `TURN_NOT_STORED` instead of
-the answer (REST: 507, 422, 409 or 503 by reason; a stream ends with an `error`
+the answer (REST: 507, 422, 410, 409 or 503 by reason; a stream ends with an `error`
 event), and the log line names the conversation, the agent and the reason.
 `conversation_too_large` means the turn would have pushed the conversation past
 its size limit (`eddi.conversations.max-document-bytes`, or the database's own). The

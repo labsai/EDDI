@@ -571,6 +571,50 @@ class ConversationServiceTurnNotStoredTest {
         verify(conversationMemoryStore, never()).compareAndSetState(anyString(), any(), eq(ConversationState.EXECUTION_INTERRUPTED));
     }
 
+    @Test
+    @Timeout(30)
+    @DisplayName("a turn stored before its deadline ran out in the long-term write is delivered as stored by the backstop, never as not stored")
+    void timeoutAfterTheWriteDeliversTheStoredTurn() throws Exception {
+        conversationService = service(1);
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(inv -> {
+            events.add("stored");
+            return CONVERSATION_ID;
+        });
+        CountDownLatch release = new CountDownLatch(1);
+        // The long-term write, after the turn was stored, outlasts the 1 s
+        // agent timeout and swallows the watchdog's interrupt (as a blocking driver
+        // can): the backstop flush runs before the completion callback delivers.
+        when(userMemoryStore.upsert(any())).thenAnswer(inv -> {
+            long until = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < until) {
+                try {
+                    if (release.await(50, TimeUnit.MILLISECONDS)) {
+                        break;
+                    }
+                } catch (InterruptedException swallowed) {
+                    // a driver that swallows the interrupt: the write goes on
+                }
+            }
+            return "entry-1";
+        });
+
+        AtomicReference<SimpleConversationMemorySnapshot> delivered = new AtomicReference<>();
+        try {
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(), new InputData("hello", Map.of()), false,
+                    handler(delivered));
+            runQueuedTurn();
+        } finally {
+            release.countDown();
+        }
+
+        assertTrue(events.contains("stored"));
+        assertNotNull(delivered.get());
+        assertNull(delivered.get().getError(), "a stored turn is never answered as not stored");
+        assertEquals(ConversationState.READY, delivered.get().getConversationState());
+        assertFalse(delivered.get().getConversationOutputs().isEmpty(), "the stored turn's answer is delivered");
+        assertEquals(0.0, meterRegistry.find("eddi.turn.not_stored").counters().stream().mapToDouble(c -> c.count()).sum());
+    }
+
     // ─── M1: the conversation's start turn ───
 
     @Test

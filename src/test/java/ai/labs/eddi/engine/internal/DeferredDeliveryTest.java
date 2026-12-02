@@ -51,6 +51,50 @@ class DeferredDeliveryTest {
     }
 
     @Test
+    @DisplayName("the backstop delivers a turn marked stored with its stored state, never as not stored")
+    void backstopDeliversAStoredTurnAsStored() {
+        var delivery = new DeferredDelivery();
+        List<ConversationState> delivered = new ArrayList<>();
+        delivery.defer(delivered::add);
+
+        delivery.markStored(ConversationState.AWAITING_HUMAN);
+
+        assertFalse(delivery.deliverUnlessStored(TurnNotStored.Reason.FENCED.error()), "no not-stored answer is made");
+        assertNull(delivery.notStored());
+        assertEquals(List.of(ConversationState.AWAITING_HUMAN), delivered);
+        assertFalse(delivery.isPending());
+    }
+
+    @Test
+    @DisplayName("a stored turn without an explicit state is delivered with the state its snapshot carries")
+    void backstopDeliversAStoredTurnWithItsSnapshotState() {
+        var delivery = new DeferredDelivery();
+        List<ConversationState> delivered = new ArrayList<>();
+        delivery.defer(delivered::add);
+
+        delivery.markStored(null);
+
+        assertFalse(delivery.deliverUnlessStored(TurnNotStored.Reason.OUTCOME_UNKNOWN.error()));
+        assertTrue(delivery.isStored());
+        assertEquals(1, delivered.size());
+        assertNull(delivered.getFirst());
+    }
+
+    @Test
+    @DisplayName("the backstop reports a turn that was never marked stored as not stored")
+    void backstopReportsAnUnstoredTurn() {
+        var delivery = new DeferredDelivery();
+        List<ConversationState> delivered = new ArrayList<>();
+        delivery.defer(delivered::add);
+
+        assertTrue(delivery.deliverUnlessStored(TurnNotStored.Reason.FENCED.error()));
+
+        assertEquals("fenced", delivery.notStored().errorType());
+        assertEquals(List.of(ConversationState.ERROR), delivered);
+        assertFalse(delivery.deliverUnlessStored(TurnNotStored.Reason.OUTCOME_UNKNOWN.error()), "claimed once");
+    }
+
+    @Test
     @DisplayName("work queued while the claimed callback is still running waits for the callback to return")
     void workQueuedDuringTheCallbackRunsAfterIt() {
         var delivery = new DeferredDelivery();

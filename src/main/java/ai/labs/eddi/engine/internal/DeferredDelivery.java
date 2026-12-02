@@ -62,6 +62,15 @@ final class DeferredDelivery {
     private volatile TurnError notStored;
 
     /**
+     * Set by the persistence step once the turn's snapshot is committed (see
+     * {@link #markStored}); guarded by {@link #claimLock}.
+     */
+    private boolean stored;
+
+    /** The state to deliver for a stored turn; {@code null}: as snapshotted. */
+    private ConversationState storedState;
+
+    /**
      * Stores the delivery to run once the turn's outcome is persisted. Called from
      * the completion callback, on the turn's own thread, at most once per turn.
      *
@@ -115,6 +124,61 @@ final class DeferredDelivery {
             return false;
         }
         // Set by the claimant only, before the delivery reads it.
+        this.notStored = error;
+        run(delivery, ConversationState.ERROR);
+        return true;
+    }
+
+    /**
+     * Records that the turn's snapshot is committed. From now on the backstop
+     * ({@link #deliverUnlessStored}) delivers the stored state instead of a
+     * not-stored error: a turn that is in the conversation must never be reported
+     * as not stored, or a client that retries on that answer sends it twice.
+     *
+     * @param state
+     *            the state to deliver — {@code null} for the state the snapshot
+     *            carries, as the persistence step itself delivers a stored turn
+     */
+    void markStored(ConversationState state) {
+        synchronized (claimLock) {
+            storedState = state;
+            stored = true;
+        }
+    }
+
+    /** Whether {@link #markStored} ran. */
+    boolean isStored() {
+        synchronized (claimLock) {
+            return stored;
+        }
+    }
+
+    /**
+     * The backstop delivery: claims the delivery and runs it with the stored state
+     * when the turn's snapshot was committed ({@link #markStored}), otherwise
+     * reports it as not stored with {@code error}. The stored flag is read under
+     * the same lock as the claim, so a commit recorded before the claim is never
+     * reported as not stored.
+     *
+     * @return whether this call delivered a not-stored answer
+     */
+    boolean deliverUnlessStored(TurnError error) {
+        Consumer<ConversationState> delivery;
+        boolean wasStored;
+        ConversationState state;
+        synchronized (claimLock) {
+            delivery = pending.getAndSet(null);
+            if (delivery == null) {
+                return false;
+            }
+            delivering = true;
+            wasStored = stored;
+            state = storedState;
+        }
+        if (wasStored) {
+            run(delivery, state);
+            return false;
+        }
         this.notStored = error;
         run(delivery, ConversationState.ERROR);
         return true;
