@@ -712,7 +712,9 @@ layer, a damaged file or one whose name claims a format its content is not (a te
 `.pdf`) is refused with the reason, rather than stored, listed as waiting to be indexed and skipped by
 every run with nothing saying why. A file over `maxFileBytes` is refused on the size the request
 declares, before its bytes are read. The probe runs on the upload request, so it gets 10 seconds per
-file rather than a run's 60; a file that cannot show text in that time is refused. Images are never
+file rather than a run's 60, and 60 seconds for all the files of one request together; a file that cannot
+show text in its time is refused, and once a request's 60 seconds are spent its remaining files are refused
+unread, to be sent again. Images are never
 decoded by it, so a large image does not count against a PDF.
 
 **A replacement that cannot be read retires the version it replaced.** If a file stored before these

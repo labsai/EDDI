@@ -27,7 +27,10 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -115,6 +119,42 @@ class IngestedFileServiceTest {
 
     private static IngestedFileService.IncomingFile file(String name, int bytes) {
         return IngestedFileService.IncomingFile.of(name, "x".repeat(bytes).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Branch review B-d7: each file's probe has 10 seconds, but a request could
+     * carry hundreds of slow files. Once the request's shared budget is spent, the
+     * rest are refused unread.
+     */
+    @Test
+    @DisplayName("once the request's probe budget is spent, the remaining files are refused unread")
+    void requestProbeBudget() {
+        Instant start = Instant.parse("2026-12-02T10:00:00Z");
+        var calls = new AtomicInteger();
+        // The deadline is taken at the first read; every later read is past it after
+        // the first file.
+        service.clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return calls.getAndIncrement() < 2 ? start : start.plus(IngestedFileService.UPLOAD_REQUEST_PROBE_BUDGET).plusSeconds(1);
+            }
+        };
+
+        var outcome = service.upload(KB_ID, source(500, 1024L, 1_000_000L), List.of(file("first.txt", 10), file("second.txt", 10)));
+
+        assertEquals(List.of("first.txt"), outcome.accepted().stream().map(IIngestedFileStore.StoredFile::fileName).toList());
+        assertEquals(1, outcome.rejected().size());
+        assertTrue(outcome.rejected().getFirst().reason().contains("took too long to check"), outcome.rejected().getFirst().reason());
     }
 
     @Nested

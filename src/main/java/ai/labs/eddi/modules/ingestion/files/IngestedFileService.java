@@ -20,7 +20,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -63,6 +65,19 @@ public class IngestedFileService {
      * within this; the full extraction budget belongs to the run.
      */
     static final Duration UPLOAD_PROBE_DURATION = Duration.ofSeconds(10);
+
+    /**
+     * How long the probes of one upload request may take together. Each file has
+     * {@link #UPLOAD_PROBE_DURATION}, but a request may carry hundreds of files and
+     * a rejected file does not stop the batch, so without a shared budget one
+     * request could hold a worker for minutes (branch review B-d7). Once it is
+     * spent, the remaining files are refused unread, with a message saying to send
+     * them again.
+     */
+    static final Duration UPLOAD_REQUEST_PROBE_BUDGET = Duration.ofSeconds(60);
+
+    /** The time the probe budget is measured with; replaceable only in tests. */
+    Clock clock = Clock.systemUTC();
 
     private final Object[] sourceLocks = Stream.generate(Object::new).limit(LOCK_STRIPES).toArray();
 
@@ -110,6 +125,7 @@ public class IngestedFileService {
 
         List<IIngestedFileStore.StoredFile> accepted = new ArrayList<>();
         List<RejectedFile> rejected = new ArrayList<>();
+        Instant probeDeadline = clock.instant().plus(UPLOAD_REQUEST_PROBE_BUDGET);
 
         for (IncomingFile file : incoming) {
             String fileName = IngestedFileIds.sanitize(file.fileName());
@@ -158,8 +174,13 @@ public class IngestedFileService {
                 // On the request thread, so on a short leash: the probe stops at the
                 // first characters of text, and a file that cannot show any within
                 // UPLOAD_PROBE_DURATION is refused rather than holding the worker.
+                Duration left = Duration.between(clock.instant(), probeDeadline);
+                if (left.isNegative() || left.isZero()) {
+                    throw new UnreadableDocumentException("This upload took too long to check; this file was not read. "
+                            + "Send it again in another request.");
+                }
                 extractors.requireText(content, mimeType,
-                        ExtractionLimits.defaults().withMaxDuration(UPLOAD_PROBE_DURATION));
+                        ExtractionLimits.defaults().withMaxDuration(left.compareTo(UPLOAD_PROBE_DURATION) < 0 ? left : UPLOAD_PROBE_DURATION));
             } catch (UnreadableDocumentException e) {
                 rejected.add(new RejectedFile(fileName, e.getMessage()));
                 continue;
