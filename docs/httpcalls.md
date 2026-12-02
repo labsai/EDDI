@@ -277,7 +277,8 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   (`12345678901234567890.12` is sent as written). Without a schema, text that
   is valid JSON is sent as that JSON (`"5"` becomes `5`, `"[1,2]"` an array), any
   other text as a quoted string (`abc` becomes `"abc"`, `1,2` becomes `"1,2"`).
-  A number too large for a double (`1e999`) is refused.
+  A number too large for a double (`1e999`) is refused — in a plain slot and in
+  any other use outside a string (`{n ?: 0}`) alike; inside a string it is text.
 - **Anything else outside a string that reads an argument** — `{id ?: 0}`,
   `{n.or(10)}`, an alias like `[{#each ids}{it}…{/each}]` — is checked on every
   call: the body is rendered a second time with inert stand-ins and must parse
@@ -311,6 +312,16 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   refused when it could form a reference there: a `${name:` inside it for
   `json:serialize`, and for `json:deserialize`, which prints the decoded text,
   also decoded text that starts with the `{name:` part. References the template or author data write are resolved as usual.
+- **`json:` reads the argument by its own name**: a `{json:…}` expression that
+  reads an argument through a section variable — `{#let v=name}{json:serialize(v)}`,
+  `{#for t in tags}{json:serialize(t)}`, `{json:serialize(it)}` in an `{#each}`
+  over an argument, a name inside a `{#with}` over an argument (or any argument
+  name inside a `{#with}`), `{json:serialize(this.name)}` — would serialise the
+  escaped copy that variable holds, and the API would decode extra backslashes.
+  Every call of such a template is refused (`reason=raw_alias`) and deploying the
+  agent logs a warning naming the expression. Read the argument itself inside
+  `json:` (`{json:serialize(name)}`, or `{json:serialize(data:name)}` inside a
+  `{#with}`).
 - **Headers**: a rendered header value that contains a control character (such
   as a line break) is refused, whichever way the template read the value. It is
   judged after `${vars:…}` expansion, so a variable an argument names cannot
@@ -328,13 +339,19 @@ any `+json` suffix, with or without parameters such as `; charset=utf-8`):
   here is not sent; the tool result is the attempt that was, with a
   `retryNotSent` entry saying so.
 
-The check costs one extra render of the body and two JSON parses per tool call,
-and only for a call whose JSON body actually names an argument; in a `forEach`,
-the guarded copies of the array and the other arguments are made once per call,
-not once per item. Refusals are counted in `eddi.httpcalls.tool.argument.refused`
-(tag `reason`: `bare_value`, `not_json`, `empty`, `structure`, `reference`,
-`header`). A refused call counts as not executed for the tool loop (an audit
-sample of executed calls never records it).
+The check costs one extra render of the body and two JSON parses for every
+guarded body render — each `forEach` item and each retry renders the body again
+and pays it again. It runs for a JSON body that names an argument, or that reads
+the template data map itself through `this` or `data:` (which reach every
+argument without naming one). In a `forEach`, the guarded copies of the array
+and the other arguments are made once per call, not once per item; the rendered
+body and the parsed trees are not cached. Refusals are counted in
+`eddi.httpcalls.tool.argument.refused` (tag `reason`: `bare_value`, `not_json`,
+`empty`, `structure`, `reference`, `header`, `raw_alias`). A call refused before
+its first attempt was sent counts as not executed for the tool loop (an audit
+sample of executed calls never records it). A refused retry only stops that
+retry: the attempt sent before it was executed and counts as such, and its
+result carries `retryNotSent`.
 
 Not changed: the body of a call whose template is a single variable
 (`{requestBody}`, the model writes the whole document and the body guard

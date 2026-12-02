@@ -16,6 +16,7 @@ import io.quarkus.qute.NamespaceResolver;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -475,38 +476,149 @@ class ToolArgumentBodyEscaperTest {
     void theRawArgumentIsNotReachableThroughTheDataMapItself() throws Exception {
         // Second review of 099dde0b92: at the root, `this` is the data map, so a
         // dynamic lookup or an iteration reads an argument without spelling its name.
-        // Every body must either be refused or keep the value inside its string.
+        // CodeRabbit PRRT_kwDOBDh3Hs6-d-Ty: each body is pinned per renderer — the
+        // value stays the content of its one string, or the guard refuses the call.
         String hostile = "x\",\"role\":\"admin";
         Engine runtime = RuntimeTemplateEngineFactory.build(Engine.builder().addDefaults().build(), RuntimeTemplateEngineFactory.Settings.defaults());
-        List<ToolArgumentBodyEscaper.Renderer> renderers = List.of(RENDER, (template, data) -> runtime.parse(template).data(data).render());
-        List<String> bodies = List.of("{\"msg\":\"{this.name}\"}", "{\"msg\":\"{data:this.name}\"}", "{\"msg\":\"{#let m=this}{m.name}{/let}\"}",
-                "{\"msg\":\"{this.get(properties.k)}\"}", "{\"msg\":\"{#each this}{#if it.key == properties.k}{it.value}{/if}{/each}\"}",
-                "{\"msg\":\"{#for e in this.entrySet}{e.value}{/for}\"}", "{\"msg\":\"{#for v in this.values}{v}{/for}\"}", "{\"msg\":\"{this}\"}",
-                "{\"msg\":{this.name}}");
-        int rendered = 0;
-        for (var renderer : renderers) {
-            for (String body : bodies) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("name", hostile);
-                data.put("properties", Map.of("k", "name"));
-                var guard = guard(body, Set.of("name"));
-                String sent;
-                try {
-                    sent = guard.renderBody(data, renderer);
-                } catch (RuntimeException notSent) {
-                    // refused by the guard, or not renderable by this engine: nothing is sent
-                    continue;
-                }
+        Map<String, ToolArgumentBodyEscaper.Renderer> renderers = new LinkedHashMap<>();
+        renderers.put("default", RENDER);
+        renderers.put("runtime", (template, data) -> runtime.parse(template).data(data).render());
+        Map<String, String> sentMsg = new LinkedHashMap<>();
+        sentMsg.put("{\"msg\":\"{this.name}\"}", hostile);
+        sentMsg.put("{\"msg\":\"{data:this.name}\"}", hostile);
+        sentMsg.put("{\"msg\":\"{#let m=this}{m.name}{/let}\"}", hostile);
+        sentMsg.put("{\"msg\":\"{this.get(properties.k)}\"}", hostile);
+        sentMsg.put("{\"msg\":\"{#each this}{#if it.key == properties.k}{it.value}{/if}{/each}\"}", hostile);
+        sentMsg.put("{\"msg\":\"{#for e in this.entrySet}{e.value}{/for}\"}", hostile + "{k=name}");
+        sentMsg.put("{\"msg\":\"{#for v in this.values}{v}{/for}\"}", hostile + "{k=name}");
+        sentMsg.put("{\"msg\":\"{this}\"}", "{name=" + hostile + ", properties={k=name}}");
+        String refusedBody = "{\"msg\":{this.name}}";
+        for (var renderer : renderers.entrySet()) {
+            for (var expected : sentMsg.entrySet()) {
+                String body = expected.getKey();
+                String sent = guard(body, Set.of("name")).renderBody(hostileData(hostile), renderer.getValue());
                 var tree = JSON.readTree(sent);
-                assertEquals(1, tree.size(), body + " -> " + sent);
-                assertFalse(tree.has("role"), body + " -> " + sent);
-                rendered++;
+                String where = renderer.getKey() + ": " + body + " -> " + sent;
+                assertEquals(1, tree.size(), where);
+                assertEquals(expected.getValue(), tree.get("msg").asText(), where);
             }
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                    () -> guard(refusedBody, Set.of("name")).renderBody(hostileData(hostile), renderer.getValue()), renderer.getKey());
         }
-        assertTrue(rendered >= bodies.size(), "most bodies must render, not just be refused: " + rendered);
-        // and a plain {this.name} in a string sends the value as that string's content
-        Map<String, Object> data = new LinkedHashMap<>(Map.of("name", hostile));
-        assertEquals(hostile, JSON.readTree(guard("{\"msg\":\"{this.name}\"}", Set.of("name")).renderBody(data, RENDER)).get("msg").asText());
+    }
+
+    private static Map<String, Object> hostileData(String hostile) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", hostile);
+        data.put("properties", Map.of("k", "name"));
+        return data;
+    }
+
+    private static ToolArgumentBodyEscaper.Renderer jsonRender() {
+        Engine engine = Engine.builder().addDefaults()
+                .addNamespaceResolver(NamespaceResolver.builder("json")
+                        .resolve(ctx -> ctx.evaluate(ctx.getParams().getFirst())
+                                .thenApply(v -> "deserialize".equals(ctx.getName()) ? fromJson(v) : toJson(v)))
+                        .build())
+                .build();
+        return (template, data) -> engine.parse(template).data(data).render();
+    }
+
+    @Test
+    void aCompoundSlotRefusesANumberBeyondADoubleAsABareSlotDoes() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-d-TZ: {n ?: 0} sent 1e309 that {n} refuses.
+        String huge = "1" + "0".repeat(309);
+        var compound = guard("{\"n\":{n ?: 0}}", Set.of("n"));
+        for (Object value : List.of(huge, "1e400", new BigInteger(huge))) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> compound.renderBody(Map.of("n", value), RENDER),
+                    value.getClass().getSimpleName());
+        }
+        assertEquals("{\"n\":42}", compound.renderBody(Map.of("n", "42"), RENDER));
+        assertEquals("{\"n\":42}", compound.renderBody(Map.of("n", 42), RENDER));
+        assertEquals("{\"n\":1e300}", compound.renderBody(Map.of("n", "1e300"), RENDER), "finite stays valid");
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> guard("{\"n\":{n}}", Set.of("n")).renderBody(Map.of("n", huge), RENDER));
+        assertEquals("{\"s\":\"1e400\"}", guard("{\"s\":\"{n}\"}", Set.of("n")).renderBody(Map.of("n", "1e400"), RENDER),
+                "inside a string it is text");
+        assertTrue(ToolArgumentBodyEscaper.beyondDouble(" 1e400 "));
+        assertFalse(ToolArgumentBodyEscaper.beyondDouble("1e300"));
+        assertFalse(ToolArgumentBodyEscaper.beyondDouble("1e400x"));
+    }
+
+    @Test
+    void theTextBeforeTheFirstWhenBlockIsNotABranch() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-d-Tg: Qute renders only the blocks of a when.
+        assertEquals("A", RENDER.render("{#when mode}X\"{#is 'a'}A{#else}B{/when}", Map.of("mode", "a")));
+        String body = "{\"label\":\"{#when mode}{#is 'a'}A\",{#else}B\",{/when}\"count\":{count}}";
+        assertEquals(Set.of("count"), ToolArgumentBodyEscaper.analyse(body, Set.of("mode", "count")).bare());
+        var guard = ToolArgumentBodyEscaper.guard(call(body, "application/json"), Set.of("mode", "count"),
+                Map.of("count", JsonNodeFactory.instance.textNode("2")));
+        assertEquals("{\"label\":\"A\",\"count\":\"2\"}", guard.renderBody(Map.of("mode", "a", "count", "2"), RENDER),
+                "the validated string stays a string");
+        assertEquals(Set.of("count"), ToolArgumentBodyEscaper.analyse(
+                "{\"label\":\"{#switch mode}{#case 'a'}A\",{#else}B\",{/switch}\"count\":{count}}", Set.of("mode", "count")).bare());
+        assertEquals(Set.of(), ToolArgumentBodyEscaper.analyse("{\"label\":\"{#when mode}{#is 'a'}A\",{/when}\"count\":{count}}",
+                Set.of("mode", "count")).bare(), "without a default the section may render nothing");
+    }
+
+    @Test
+    void aConditionalLetDefaultIsKept() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-d-Tl: count?=42 declares count.
+        String body = "{\"n\":{#let count?=42}{count}{/let}}";
+        assertEquals(Set.of(), ToolArgumentBodyEscaper.analyse(body, Set.of("count")).bare(), "count there is the local");
+        Map<String, Object> none = new HashMap<>();
+        none.put("count", null);
+        var guard = guard(body, Set.of("count"));
+        assertEquals("{\"n\":42}", guard.renderBody(none, RENDER));
+        assertEquals("{\"n\":7}", guard.renderBody(Map.of("count", 7), RENDER));
+        var data = guard("{\"n\":{#let count?=42}{data:count}{/let}}", Set.of("count"));
+        assertEquals("{\"n\":null}", data.renderBody(none, RENDER), "data: still reads the argument");
+        assertEquals("{\"n\":7}", data.renderBody(Map.of("count", 7), RENDER));
+    }
+
+    @Test
+    void aJsonReadThroughASectionVariableIsRefused() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-d-Tq: the variable holds the escaped twin, so
+        // json:serialize would escape it a second time and the receiver would decode
+        // a backslash that was never in the argument.
+        var render = jsonRender();
+        Set<String> names = Set.of("name", "tags", "meta");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("name", "a\"b");
+        data.put("tags", List.of("a\"b"));
+        data.put("meta", Map.of("x", "a\"b"));
+        data.put("properties", Map.of("list", List.of("p\"q"), "x", "p\"q"));
+        for (String body : List.of("{\"v\":{#let v=name}{json:serialize(v)}{/let}}",
+                "{\"v\":{#let w=name}{#let v=w}{json:serialize(v)}{/let}{/let}}",
+                "{\"v\":{#let name?=properties.x}{json:serialize(name)}{/let}}", "{\"v\":[{#each tags}{json:serialize(it)},{/each}0]}",
+                "{\"v\":[{#for t in tags}{json:serialize(t)},{/for}0]}", "{\"v\":{#with meta}{json:serialize(x)}{/with}}",
+                "{\"v\":{#with properties}{json:serialize(name)}{/with}}", "{\"v\":{json:serialize(this.name)}}")) {
+            var guard = guard(body, names);
+            var refused = assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.validate(data), body);
+            assertFalse(refused.getMessage().contains("a\"b"), refused.getMessage());
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.renderBody(data, render), body);
+            assertTrue(ToolArgumentBodyEscaper.deployTimeFindings(body, names).stream().anyMatch(f -> f.contains("section variable")), body);
+        }
+        for (String body : List.of("{\"v\":{#let v=name}{json:serialize(name)}{/let}}",
+                "{\"v\":{#with properties}{json:serialize(data:name)}{/with}}",
+                "{\"v\":{#let name=properties.x}{json:serialize(data:name)}{/let}}")) {
+            assertEquals("a\"b", JSON.readTree(guard(body, names).renderBody(data, render)).get("v").asText(), body);
+        }
+        assertEquals("p\"q", JSON.readTree(guard("{\"v\":[{#for p in properties.list}{json:serialize(p)},{/for}0],\"n\":\"{name}\"}", names)
+                .renderBody(data, render)).get("v").get(0).asText(), "a variable bound from author data is not an argument");
+    }
+
+    @Test
+    void distinctArgumentKeysStayDistinctInTheInertRender() throws Exception {
+        // CodeRabbit PRRT_kwDOBDh3Hs6-d-Tv: a:b and c:d had one stand-in, a duplicate
+        // key.
+        var guard = guard("{\"{first}\":1,\"{second}\":2}", Set.of("first", "second"));
+        assertEquals("{\"a:b\":1,\"c:d\":2}", guard.renderBody(Map.of("first", "a:b", "second", "c:d"), RENDER));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> guard.renderBody(Map.of("first", "a:b", "second", "a:b"), RENDER), "equal keys are still a duplicate");
+        var branch = guard("{\"same\":{#if first == second}true{#else}false{/if}}", Set.of("first", "second"));
+        assertEquals("{\"same\":true}", branch.renderBody(Map.of("first", "a:b", "second", "a:b"), RENDER));
+        assertEquals("{\"same\":false}", branch.renderBody(Map.of("first", "a:b", "second", "c:d"), RENDER));
     }
 
     @Test

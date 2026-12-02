@@ -2480,7 +2480,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Tool calls whose arguments violated the tool's argumentSchema, refused before the approval gate and never executed (eddi.tool.arguments.refused, by source). The `httpcall guard:` series are httpcall tool calls refused because an argument could not be placed in the request without changing its structure (eddi.httpcalls.tool.argument.refused, by reason: bare_value, not_json, empty, structure, reference, header); the refused attempt was not sent (an earlier attempt of the same call, before a retry, may have been).",
+          "description": "Tool calls whose arguments violated the tool's argumentSchema, refused before the approval gate and never executed (eddi.tool.arguments.refused, by source). The `httpcall guard:` series are httpcall tool calls refused because an argument could not be placed in the request without changing its structure (eddi.httpcalls.tool.argument.refused, by reason: bare_value, not_json, empty, structure, reference, header, raw_alias); the refused attempt was not sent (an earlier attempt of the same call, before a retry, may have been).",
           "gridPos": {
             "h": 7,
             "w": 12,

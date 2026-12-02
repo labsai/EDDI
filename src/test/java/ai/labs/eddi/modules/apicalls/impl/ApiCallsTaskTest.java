@@ -505,6 +505,24 @@ class ApiCallsTaskTest {
         assertEquals(3, ApiCallsTask.unescapedSplices(call).size(), "a rule action runs the call without the escaper");
     }
 
+    /**
+     * CodeRabbit PRRT_kwDOBDh3Hs6-d-TU: inside {#with properties} the name {name}
+     * may resolve to properties.name, which the escaper does not escape; the same
+     * goes for an alias of the argument's name over author data. The warning stays
+     * for those; a data: read is the template data itself.
+     */
+    @Test
+    void unescapedSplices_keepTheWarningWhereASectionMayGiveTheNameAnotherMeaning() {
+        ApiCall call = jsonCall("{\"a\":\"{#with properties}{name}{/with}\",\"b\":\"{#for name in properties.list}{name}{/for}\","
+                + "\"c\":\"{#with properties}{data:name}{/with}\",\"d\":\"{name}\",\"e\":\"{#for t in properties.list}{name}{/for}\"}",
+                "application/json");
+        call.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{name}", "{name}"), ApiCallsTask.unescapedSplices(call));
+        ApiCall let = jsonCall("{\"a\":\"{#let name?=properties.x}{name}{/let}\",\"b\":\"{name}\"}", "application/json");
+        let.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{name}"), ApiCallsTask.unescapedSplices(let), "a conditional-default local shadows the name too");
+    }
+
     @Test
     void toolArgumentFindings_nameTheConstructsCheckedPerCall() {
         ApiCall call = jsonCall("{\"ids\":[{id ?: 0}],\"n\":{id}}", "application/json");

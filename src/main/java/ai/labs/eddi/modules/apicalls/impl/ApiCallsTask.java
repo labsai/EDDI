@@ -268,15 +268,20 @@ public class ApiCallsTask implements ILifecycleTask {
      * other expression (memory, properties, context) still does. A call that also
      * runs on rule actions is executed there without the escaper, with whatever the
      * template data holds under the argument's name — so there every expression
-     * counts.
+     * counts. So does an argument's name read where an enclosing section may give
+     * it another meaning (a {@code {#with}} scope, a same-named alias): it may
+     * resolve to author data, which is not escaped.
      */
     static List<String> unescapedSplices(ApiCall call) {
-        List<String> spliced = expressionsInsideJsonStrings(call.getRequest().getBody());
+        List<Splice> spliced = splicesInsideJsonStrings(call.getRequest().getBody());
         if (!escapesArguments(call) || runsOnRuleActions(call)) {
-            return spliced;
+            return spliced.stream().map(Splice::expression).toList();
         }
         Set<String> declared = declaredArgumentNames(call);
-        return spliced.stream().filter(expression -> !ToolArgumentBodyEscaper.isArgumentExpression(expression, declared)).toList();
+        return spliced.stream()
+                .filter(splice -> splice.scoped() || !ToolArgumentBodyEscaper.isArgumentExpression(splice.expression(), declared))
+                .map(Splice::expression)
+                .toList();
     }
 
     /**
@@ -296,13 +301,35 @@ public class ApiCallsTask implements ILifecycleTask {
      * literals are tracked by their unescaped quotes.
      */
     static List<String> expressionsInsideJsonStrings(String body) {
-        var found = new ArrayList<String>();
+        return splicesInsideJsonStrings(body).stream().map(Splice::expression).toList();
+    }
+
+    /**
+     * An expression inside a JSON string literal, and whether an enclosing section
+     * may resolve its root name to something other than the template data: a
+     * {@code {#with}} scope, or an alias of that name.
+     */
+    record Splice(String expression, boolean scoped) {
+    }
+
+    static List<Splice> splicesInsideJsonStrings(String body) {
+        var found = new ArrayList<Splice>();
+        // the locals of each open section, innermost last; null for a {#with}
+        List<Set<String>> scopes = new ArrayList<>();
         boolean inString = false;
         for (int i = 0; i < body.length(); i++) {
             char c = body.charAt(i);
             if (inString && c == '\\') {
                 i++;
                 continue;
+            }
+            if (c == '{' && i + 1 < body.length() && (body.charAt(i + 1) == '#' || body.charAt(i + 1) == '/')) {
+                int end = body.indexOf('}', i);
+                if (end > i) {
+                    trackSection(body.substring(i + 1, end), scopes);
+                    i = end;
+                    continue;
+                }
             }
             if (c == '"') {
                 inString = !inString;
@@ -314,13 +341,55 @@ public class ApiCallsTask implements ILifecycleTask {
                 if (end > i && (quote < 0 || end < quote)) {
                     String expression = body.substring(i, end + 1);
                     if (!expression.startsWith("{json:")) {
-                        found.add(expression);
+                        found.add(new Splice(expression, scoped(expression, scopes)));
                     }
                     i = end;
                 }
             }
         }
         return found;
+    }
+
+    /** Opens or closes a section scope for a {@code #...} or {@code /...} tag. */
+    private static void trackSection(String tag, List<Set<String>> scopes) {
+        if (tag.startsWith("/")) {
+            if (!scopes.isEmpty()) {
+                scopes.remove(scopes.size() - 1);
+            }
+            return;
+        }
+        String content = tag.substring(1).trim();
+        String sectionName = content.split("\\s", 2)[0];
+        if (content.endsWith("/") || BLOCK_LABELS.contains(sectionName)) {
+            return;
+        }
+        scopes.add(ToolArgumentBodyEscaper.sectionLocals(content));
+    }
+
+    /**
+     * Whether an enclosing section may give the expression's root name another
+     * meaning. A {@code data:} read is the template data itself.
+     */
+    private static boolean scoped(String expression, List<Set<String>> scopes) {
+        String inner = expression.substring(1, expression.length() - 1);
+        if (inner.startsWith("data:")) {
+            return false;
+        }
+        for (Set<String> locals : scopes) {
+            if (locals == null) {
+                return true;
+            }
+            for (String local : locals) {
+                if (inner.startsWith(local) && (inner.length() == local.length() || !isNamePart(inner.charAt(local.length())))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNamePart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
     }
 
     /** Whether a behavior rule's action can run the call ({@code actions} set). */
@@ -338,6 +407,8 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         return names;
     }
+
+    private static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
 
     private static boolean isExpressionStart(char c) {
         return Character.isLetter(c) || c == '_';

@@ -188,3 +188,32 @@ Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. Docs and Javad
 - The retry bullet and the `Guard.typedFor` Javadoc say what the code does: a typed argument's validated value (and its
   declared JSON type) is reused while the live binding still *equals* it, so a replacement with the same text keeps the
   schema's type.
+
+## 🔒 fix(httpcalls): nine review findings on the tool-argument guard (2026-12-02)
+
+Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. CodeRabbit's review of `0c6332869f`.
+
+- **`json:` through a section variable is refused** (`reason=raw_alias`, new): `{#let v=name}{json:serialize(v)}`,
+  a `{#for}`/`{#each}` item over an argument, a name inside a `{#with}` over an argument (or any argument name inside
+  a `{#with}`) and `{json:serialize(this.name)}` serialised the escaped twin, so the receiver decoded extra
+  backslashes and the structural check could not see it. Refused for every call of the template, in `validate()` and
+  `renderBody()`, with a deploy-time finding naming the expression. Chosen over binding the alias to the raw value,
+  which would make the same alias raw inside a string too. Taint follows alias chains, `this` and `data:`.
+  `{json:serialize(data:name)}` is now read raw inside `{#with}` and under a same-named alias, as `data:` reads the root.
+- **A number beyond a double is refused outside a string in every form**: the inert render gives such a value (text or
+  `BigInteger`/`BigDecimal`) a stand-in that is not a JSON number, so `{n ?: 0}` with `1e400` is refused
+  (`reason=structure`) as `{n}` already was (`bare_value`). Inside a string it is still text. Not covered: two arguments
+  concatenated into one number.
+- **Distinct argument strings get distinct inert stand-ins** (equal ones equal ones, per guard, also across cached
+  `forEach` twins), so `{"{first}":1,"{second}":2}` with `a:b`/`c:d` is no longer refused as a duplicate key; equal keys
+  still are. A seed collision past 4096 values of length one can only refuse.
+- **`{#when}`/`{#switch}`**: the text before the first `{#is}`/`{#case}` is not rendered by Qute, so its end state is
+  no longer joined as a branch; a bare slot after a when whose blocks agree stays bare.
+- **`{#let count?=42}`** declares `count`, not `count?`, and reads `count` as well, so the conditional default
+  applies; `{data:count}` still reads the argument.
+- **Unescaped-splice warning** (`ApiCallsTask.unescapedSplices`): an argument's name read in a string inside a
+  `{#with}`, or under a same-named alias, keeps the warning; it may resolve to unescaped author data.
+- Docs: the validation cost is stated per guarded body render (each `forEach` item and retry pays it), and only a call
+  refused before its first attempt counts as not executed; a refused retry keeps the attempt that was sent.
+  `raw_alias` added to `docs/httpcalls.md`, `docs/metrics.md` and the dashboard (synced).
+- Tests: `ToolArgumentBodyEscaperTest` gains one test per finding; the whole-map test asserts each body per renderer.
