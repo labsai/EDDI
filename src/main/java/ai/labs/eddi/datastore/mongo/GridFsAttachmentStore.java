@@ -1180,7 +1180,12 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
                         "The upload (%d bytes) is larger than the %d bytes reserved for it".formatted(blob.getLength(), reserved));
             }
-            reservationsCollection.deleteOne(Filters.eq("_id", reservationId));
+            // Released, swept or erased since the check above: none of those takes the
+            // bucket locks, so the delete is what tells whether the reservation was still
+            // there to convert
+            if (reservationsCollection.deleteOne(Filters.eq("_id", reservationId)).getDeletedCount() == 0) {
+                throw reservationGone();
+            }
         } finally {
             releaseAll(held);
         }

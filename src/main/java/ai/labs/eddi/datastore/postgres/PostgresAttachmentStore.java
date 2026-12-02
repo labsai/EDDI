@@ -661,6 +661,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     ps.setString(1, conversationId);
                     ps.executeUpdate();
                 }
+                // PostgreSQL has no TTL index: expired rows (each naming a user) go when a
+                // reserve sweeps, and an erasure sweeps too, so a deployment that rarely
+                // reserves does not keep them indefinitely
+                sweepExpired(conn);
                 try (PreparedStatement ps = conn.prepareStatement(
                         "DELETE FROM attachments WHERE conversation_id = ? RETURNING storage_ref, root_ref, owner_scope, owner_key, user_id")) {
                     ps.setString(1, conversationId);
@@ -1229,7 +1233,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
                 try (PreparedStatement ps = conn.prepareStatement("INSERT INTO attachment_reservations "
                         + "(id, owner_key, conversation_id, user_id, bytes, count, expires_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, NOW() + ? * INTERVAL '1 millisecond') RETURNING expires_at")) {
+                        + "VALUES (?, ?, ?, ?, ?, ?, clock_timestamp() + ? * INTERVAL '1 millisecond') RETURNING expires_at")) {
                     ps.setString(1, id);
                     ps.setString(2, owner.ownerKey());
                     ps.setString(3, conversationId);
