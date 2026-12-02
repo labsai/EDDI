@@ -74,6 +74,23 @@ public class JlamaLanguageModelBuilder implements ILanguageModelBuilder {
     @ConfigProperty(name = JlamaModelDirectory.PROPERTY)
     Optional<String> modelDir = Optional.empty();
 
+    /**
+     * Where {@code authToken} goes: Jlama downloads the weights from the Hugging
+     * Face hub, and the token authenticates that download. Inference itself never
+     * leaves the JVM.
+     */
+    static final String DEFAULT_ENDPOINT = "https://huggingface.co";
+
+    @Override
+    public Set<String> secretParameters() {
+        return Set.of(KEY_AUTH_TOKEN);
+    }
+
+    @Override
+    public String defaultEndpoint(Map<String, String> parameters) {
+        return DEFAULT_ENDPOINT;
+    }
+
     @Override
     public ChatModel build(Map<String, String> parameters) {
         JlamaRuntimeSupport.warnOnceIfDegraded();

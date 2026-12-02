@@ -34,6 +34,7 @@ import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.output.IRestOutputStore;
 import ai.labs.eddi.configs.output.model.OutputConfigurationSet;
@@ -59,6 +60,7 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
@@ -137,6 +139,19 @@ public class UpgradeExecutor {
     @Inject
     void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
         this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Refuses a {@code ${vault:…}} outside a model's credential parameters. Null
+     * when built outside the container, where the check is skipped. Updates go
+     * through the REST stores, which apply it; the direct create in createExtension
+     * applies it here.
+     */
+    private VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    @Inject
+    void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
+        this.vaultReferencePlacementGuard = guard;
     }
 
     /**
@@ -1050,9 +1065,15 @@ public class UpgradeExecutor {
             // it would replace a credential with the marker. Recorded as this resource
             // failing, like the check above.
             RedactionMarkerGuard.requireNoneIfRedactedType(content);
+            // The REST stores refuse a vault reference outside a model's credential
+            // parameters; this direct create must too. Recorded as this resource failing.
+            if (vaultReferencePlacementGuard != null) {
+                vaultReferencePlacementGuard.requireNone(content);
+            }
             // Copied from the sync source, where it exists already: a ruleset among
-            // them keeps a retired condition config, with a WARN, as on deploy.
-            IResourceId created = ExistingRuleSetWrite.call(() -> store.create(content));
+            // them keeps a retired condition config, with a WARN, as on deploy, and the
+            // graph and timesOccurred checks of a save only warn.
+            IResourceId created = ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> store.create(content)));
             URI createdUri = URI.create(ops.resourceUri() + created.getId() + ops.versionQueryParam() + created.getVersion());
             DocumentDescriptor descriptor = createDocumentDescriptor(createdUri);
             descriptor.setName(source.name());
@@ -1113,8 +1134,10 @@ public class UpgradeExecutor {
                     RuleSetConfiguration.class,
                     IRuleSetStore.class,
                     // A synced ruleset exists on the source already: a retired condition
-                    // config is accepted with a WARN, as on deploy.
-                    (id, version, config) -> ExistingRuleSetWrite.call(() -> getStore(IRestRuleSetStore.class).updateRuleSet(id, version, config)),
+                    // config is accepted with a WARN, as on deploy, and the graph checks
+                    // of a save only warn.
+                    (id, version, config) -> ExistingRuleSetWrite.call(() -> LenientConfigWrite
+                            .call(() -> getStore(IRestRuleSetStore.class).updateRuleSet(id, version, config))),
                     IRestRuleSetStore.resourceURI,
                     IRestRuleSetStore.versionQueryParam);
             case "httpcalls" -> new ExtensionStoreOps<>(
@@ -1138,7 +1161,7 @@ public class UpgradeExecutor {
             case "output" -> new ExtensionStoreOps<>(
                     OutputConfigurationSet.class,
                     IOutputStore.class,
-                    (id, version, config) -> getStore(IRestOutputStore.class).updateOutputSet(id, version, config),
+                    (id, version, config) -> LenientConfigWrite.call(() -> getStore(IRestOutputStore.class).updateOutputSet(id, version, config)),
                     IRestOutputStore.resourceURI,
                     IRestOutputStore.versionQueryParam);
             case "mcpcalls" -> new ExtensionStoreOps<>(
