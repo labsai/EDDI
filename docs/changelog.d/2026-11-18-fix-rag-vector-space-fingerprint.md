@@ -272,3 +272,7 @@ this branch.
   The IT now grants the claim, as `KnowledgeBaseReembedServiceTest` does, and checks it is released after the refusal.
 - **`ownTableIsDroppedWhole` reads the column size before the drop**, so its `null` after the drop proves the drop forgot the
   cached size rather than that it was never cached (CodeRabbit nitpick on 8fbbbef).
+- **`attachment_chunks` is one of EDDI's own tables.** `main` added it (`PgChunksBlobBackend`, the PostgreSQL attachment blob
+  store). After `main` was merged in, `StoreParameterChecksTablesTest.everyCreatedTableIsListed` found it missing from
+  `StoreParameterChecks.EDDI_TABLES`, so a knowledge base could have named it as its pgvector table. It is now listed, and such a
+  knowledge base is refused at save.
