@@ -397,4 +397,89 @@ class OpenApiArgumentSchemasTest {
             assertFalse(OpenApiArgumentSchemas.isFalseSchema((Schema<?>) s.getProperties().get("kept")), version);
         }
     }
+
+    @Test
+    void aParsedNotTrueIsAFalseSchemaAndNotFalseIsNot() {
+        OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"type":"object","properties":{
+                   "gone":{"not":true},"open":{"not":false},"kept":{"type":"string"}}}}}}
+                """, null);
+        Schema<?> s = openAPI.getComponents().getSchemas().get("S");
+        assertTrue(OpenApiArgumentSchemas.isFalseSchema((Schema<?>) s.getProperties().get("gone")), "not: true admits nothing");
+        assertFalse(OpenApiArgumentSchemas.isFalseSchema((Schema<?>) s.getProperties().get("open")), "not: false admits everything");
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(s, openAPI);
+        assertFalse(((Map<?, ?>) converted.get("properties")).containsKey("gone"), converted.toString());
+        assertEquals(Boolean.FALSE, converted.get("additionalProperties"), converted.toString());
+    }
+
+    @Test
+    void aNameOneAllOfPartRequiresStaysRequiredWhenAnotherPartDeclaresIt() {
+        for (String forbidding : new String[]{"", "{\"type\":\"object\",\"properties\":{\"legacy\":false}},"}) {
+            OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                    {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                     "components":{"schemas":{"S":{"allOf":[%s
+                       {"type":"object","properties":{"tenant":{"type":"string"}}},
+                       {"type":"object","required":["tenant"]}]}}}}
+                    """.formatted(forbidding), null);
+
+            Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+            assertTrue(((Map<?, ?>) converted.get("properties")).containsKey("tenant"), converted.toString());
+            assertEquals(List.of("tenant"), converted.get("required"), "allOf applies every part: " + converted);
+        }
+    }
+
+    @Test
+    void aSynthesizedRequiredKeyMeetsEveryGoverningSchemaWhateverThePartOrder() {
+        String loose = "{\"type\":\"object\",\"required\":[\"tenant\"],\"additionalProperties\":{\"type\":\"string\",\"maxLength\":10}}";
+        String tight = "{\"type\":\"object\",\"required\":[\"tenant\"],\"additionalProperties\":{\"type\":\"string\",\"maxLength\":3}}";
+        for (String parts : new String[]{loose + "," + tight, tight + "," + loose}) {
+            OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                    {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                     "components":{"schemas":{"S":{"allOf":[
+                       {"type":"object","properties":{"legacy":false}},%s]}}}}
+                    """.formatted(parts), null);
+
+            Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+            Map<?, ?> tenant = (Map<?, ?>) ((Map<?, ?>) converted.get("properties")).get("tenant");
+            assertEquals("string", tenant.get("type"), converted.toString());
+            assertEquals(3, ((Number) tenant.get("maxLength")).intValue(), "both limits apply: " + converted);
+            assertEquals(List.of("tenant"), converted.get("required"), converted.toString());
+        }
+    }
+
+    @Test
+    void aRequiredKeyWhoseGoverningSchemasContradictStaysOutOfTheClosedContract() {
+        OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"allOf":[
+                   {"type":"object","properties":{"legacy":false}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"type":"string"}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"type":"boolean"}}]}}}}
+                """, null);
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+        assertFalse(((Map<?, ?>) converted.get("properties")).containsKey("tenant"), "no value satisfies both: " + converted);
+        assertNull(converted.get("required"), converted.toString());
+    }
+
+    @Test
+    void intersectKeepsTheStricterOfEachConstraintInEitherOrder() {
+        Map<String, Object> a = new LinkedHashMap<>(Map.of("type", "number", "minimum", 1L, "maximum", 100L, "enum", List.of(1L, 2L, 3L)));
+        Map<String, Object> b = new LinkedHashMap<>(Map.of("type", "integer", "minimum", 5L, "maximum", 50L, "enum", List.of(2L, 3L, 4L),
+                "nullable", true));
+        for (Map<String, Object> merged : List.of(OpenApiArgumentSchemas.intersect(a, b), OpenApiArgumentSchemas.intersect(b, a))) {
+            assertEquals("integer", merged.get("type"));
+            assertEquals(5L, merged.get("minimum"));
+            assertEquals(50L, merged.get("maximum"));
+            assertEquals(Set.of(2L, 3L), new HashSet<>((List<?>) merged.get("enum")));
+            assertNull(merged.get("nullable"), "only one side admits null");
+        }
+        assertNull(OpenApiArgumentSchemas.intersect(Map.of("enum", List.of(1L)), Map.of("enum", List.of(2L))));
+        assertEquals(Map.of("type", "string"), OpenApiArgumentSchemas.intersect(Map.of(), Map.of("type", "string")));
+    }
 }

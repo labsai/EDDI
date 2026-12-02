@@ -503,6 +503,14 @@ public final class McpApiToolBuilder {
         }
 
         JsonNode root = deserializeLikeParser(specContent);
+        if (downloaded) {
+            // Over the document's structure, as OpenApiRefBundler reads it and as it
+            // checks every document a $ref names: a "$ref" inside an example payload is
+            // data, and refused the downloaded root while the same example passed in a
+            // document the root referenced.
+            OpenApiRefBundler.rejectUnsafeStructuralRefs(root);
+            return;
+        }
         Deque<JsonNode> pending = new ArrayDeque<>();
         if (root != null) {
             pending.push(root);

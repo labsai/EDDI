@@ -814,6 +814,24 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("a redirect the scope refuses is skipped, not recorded as unreachable")
+        void scopeRefusedRedirectIsSkippedNotUnreachable() {
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/", linkTo(SITE + "/moved", SITE + "/ok"))
+                    .scopeRefusedRedirect(SITE + "/moved")
+                    .page(SITE + "/ok", "<html><body>OK</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            CrawlSummary summary = new WebCrawler(site).crawl(request(SITE + "/"), sink);
+
+            assertEquals(0, summary.errors(), sink.errors().toString());
+            assertTrue(sink.errors().isEmpty(), "a scope refusal is not a transport failure: " + sink.errors());
+            assertFalse(sink.documentIds().contains(SITE + "/moved"));
+            assertTrue(sink.documentIds().contains(SITE + "/ok"));
+            assertEquals(StopReason.COMPLETED, summary.stopReason());
+        }
+
+        @Test
         @DisplayName("a transport failure is recorded and the crawl continues")
         void transportFailureDoesNotStopCrawl() {
             FakeSite site = new FakeSite()

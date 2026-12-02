@@ -66,7 +66,8 @@ public class SafeHttpPageFetcher implements PageFetcher {
             var allowed = command.redirectAllowed();
             builder.additionalHopCheck(hop -> {
                 if (!allowed.test(hop)) {
-                    throw new IllegalArgumentException("Redirect leaves the crawl's scope");
+                    // Its own type, so the crawler tells this refusal from a transport failure.
+                    throw new RedirectOutOfScopeException("Redirect leaves the crawl's scope");
                 }
             });
         }

@@ -276,14 +276,25 @@ final class OpenApiRefBundler {
         /** Names plus x- extensions: the Paths, Responses and Callback Objects. */
         NAMES_WITH_EXTENSIONS,
         /** A map of names to Callback Objects. */
-        CALLBACKS
+        CALLBACKS,
+        /** A map of names to Link Objects (or Reference Objects in their place). */
+        LINKS,
+        /**
+         * A Link Object: keywords, but its {@code parameters} and {@code requestBody}
+         * are the values the link supplies - constants or runtime expressions - not
+         * OpenAPI structure.
+         */
+        LINK
     }
 
     static boolean isLiteralField(String name, JsonNode value, Context context) {
         return switch (context) {
             // A key of a pure name map is a name - a schema may be called "x-tenant" - and
             // its value is checked like any other object.
-            case NAMES, CALLBACKS -> false;
+            case NAMES, CALLBACKS, LINKS -> false;
+            // A link's constant request body or parameter value may well be an object
+            // with a "$ref" field: it is data the link sends, never fetched.
+            case LINK -> name.startsWith("x-") || "parameters".equals(name) || "requestBody".equals(name);
             // The Paths, Responses and Callback Objects allow extensions beside their
             // names.
             case NAMES_WITH_EXTENSIONS -> name.startsWith("x-");
@@ -305,7 +316,12 @@ final class OpenApiRefBundler {
             // A callbacks map holds Callback Objects (expressions plus extensions) or a
             // Reference Object in their place, whose $ref must be followed.
             case CALLBACKS -> value.has("$ref") ? Context.KEYWORDS : Context.NAMES_WITH_EXTENSIONS;
-            case KEYWORDS, COMPONENTS -> {
+            // A Link Reference Object's $ref is followed; a Link Object's payload is not.
+            case LINKS -> value.has("$ref") ? Context.KEYWORDS : Context.LINK;
+            case KEYWORDS, COMPONENTS, LINK -> {
+                if ("links".equals(name) && context != Context.LINK) {
+                    yield Context.LINKS;
+                }
                 if ("components".equals(name) && context == Context.KEYWORDS) {
                     yield Context.COMPONENTS;
                 }
@@ -326,7 +342,7 @@ final class OpenApiRefBundler {
     }
 
     private static boolean isKeywordObject(Context context) {
-        return context == Context.KEYWORDS || context == Context.COMPONENTS;
+        return context == Context.KEYWORDS || context == Context.COMPONENTS || context == Context.LINK;
     }
 
     /**
@@ -605,6 +621,8 @@ final class OpenApiRefBundler {
             JsonNode existing = merged.get(field.getKey());
             merged.set(field.getKey(), existing == null ? field.getValue() : stricter(field.getKey(), existing, field.getValue()));
         }
+        mergeBoundWithFlag(merged, target, holder, "maximum", "exclusiveMaximum", true);
+        mergeBoundWithFlag(merged, target, holder, "minimum", "exclusiveMinimum", false);
         if (holder.isObject()) {
             constrainUndeclared(merged, target, holder);
             constrainUndeclared(merged, holder, target);
@@ -672,6 +690,61 @@ final class OpenApiRefBundler {
                             + "satisfy it; refused");
                 }
             }
+        }
+    }
+
+    /**
+     * An OpenAPI 3.0 bound and its boolean exclusivity flag, decided as one pair.
+     * {@link #stricter} sees one field at a time: it kept the target's
+     * {@code maximum: 10} and took the holder's {@code exclusiveMaximum: false}, so
+     * an exclusive 10 became an inclusive one. The stricter number brings its own
+     * flag; on equal numbers the bound is exclusive when either side's is; a flag
+     * without a number on its side bounds nothing and does not travel. A 3.1
+     * numeric {@code exclusiveMaximum} is a bound of its own, left to
+     * {@link #stricter}.
+     */
+    private static void mergeBoundWithFlag(ObjectNode merged, JsonNode target, JsonNode holder, String bound, String flag,
+                                           boolean upper) {
+        JsonNode targetFlag = target.get(flag);
+        JsonNode holderFlag = holder.get(flag);
+        if (!(targetFlag != null && targetFlag.isBoolean() || holderFlag != null && holderFlag.isBoolean())) {
+            return;
+        }
+        JsonNode targetBound = target.get(bound);
+        JsonNode holderBound = holder.get(bound);
+        boolean targetHas = targetBound != null && targetBound.isNumber();
+        boolean holderHas = holderBound != null && holderBound.isNumber();
+        boolean targetExclusive = targetHas && targetFlag != null && targetFlag.asBoolean(false);
+        boolean holderExclusive = holderHas && holderFlag != null && holderFlag.asBoolean(false);
+        JsonNode value;
+        boolean exclusive;
+        if (targetHas && holderHas) {
+            int order = new BigDecimal(targetBound.asText()).compareTo(new BigDecimal(holderBound.asText()));
+            if (order == 0) {
+                value = targetBound;
+                exclusive = targetExclusive || holderExclusive;
+            } else if (upper == order < 0) {
+                value = targetBound;
+                exclusive = targetExclusive;
+            } else {
+                value = holderBound;
+                exclusive = holderExclusive;
+            }
+        } else if (targetHas) {
+            value = targetBound;
+            exclusive = targetExclusive;
+        } else if (holderHas) {
+            value = holderBound;
+            exclusive = holderExclusive;
+        } else {
+            // Flags without a number on either side bound nothing.
+            return;
+        }
+        merged.set(bound, value);
+        if (exclusive) {
+            merged.put(flag, true);
+        } else if (merged.get(flag) != null && merged.get(flag).isBoolean()) {
+            merged.remove(flag);
         }
     }
 
@@ -949,6 +1022,15 @@ final class OpenApiRefBundler {
             URI parsed = new URI(ref);
             if (doc.url() == null) {
                 target = parsed;
+            } else if (parsed.getScheme() == null && parsed.getRawAuthority() == null && parsed.getRawPath().isEmpty()
+                    && parsed.getRawQuery() != null) {
+                // "?part=pet#/Pet" is the same path with another query (RFC 3986 5.2.2).
+                // URI.resolve follows RFC 2396 here and drops the last path segment:
+                // /v1/openapi.json became /v1/?part=pet, a different resource.
+                String base = doc.url();
+                int query = base.indexOf('?');
+                target = new URI((query < 0 ? base : base.substring(0, query)) + "?" + parsed.getRawQuery()
+                        + (parsed.getRawFragment() == null ? "" : "#" + parsed.getRawFragment()));
             } else {
                 target = new URI(doc.url()).resolve(parsed);
             }
@@ -994,12 +1076,24 @@ final class OpenApiRefBundler {
         }
         // Over the document's structure only, as the bundler itself reads it: a
         // "$ref" inside an example payload is data, and must not refuse the import.
-        forEachKeywordObject(tree, Context.KEYWORDS, node -> McpApiToolBuilder.rejectUnsafeRefAt(node, true));
+        rejectUnsafeStructuralRefs(tree);
         // Relative references in it resolve beside the URL it was finally read from.
         Doc doc = new Doc(withoutFragment(URI.create(fetched.location())), tree, false);
         documents.put(docUrl, doc);
         documents.putIfAbsent(doc.url(), doc);
         return doc;
+    }
+
+    /**
+     * The checks a downloaded document gets - no {@code file:}, {@code classpath:},
+     * UNC or drive-letter {@code $ref}, no local {@code $id} base - over its
+     * structure only: the downloaded root and every document a {@code $ref} names.
+     * A {@code $ref} inside literal data is a value, not a reference.
+     */
+    static void rejectUnsafeStructuralRefs(JsonNode tree) {
+        if (tree != null) {
+            forEachKeywordObject(tree, Context.KEYWORDS, node -> McpApiToolBuilder.rejectUnsafeRefAt(node, true));
+        }
     }
 
     private static JsonNode pointAt(JsonNode tree, String fragment, URI target) {

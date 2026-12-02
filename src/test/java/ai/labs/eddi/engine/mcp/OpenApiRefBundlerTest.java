@@ -496,6 +496,76 @@ class OpenApiRefBundlerTest {
     }
 
     @Test
+    @DisplayName("a Link Object's constant requestBody and parameters are data; a Link Reference Object is followed")
+    void linkPayloadsAreData() throws Exception {
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of("https://example.com/links.json",
+                "{\"Next\":{\"operationId\":\"create\",\"parameters\":{\"id\":\"$response.body#/id\"}}}"));
+        String spec = """
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},
+                 "paths":{"/items":{"post":{"operationId":"create","responses":{"200":{"description":"ok",
+                   "links":{"Constant":{"operationId":"create",
+                              "requestBody":{"$ref":"https://example.com/payload.json"},
+                              "parameters":{"filter":{"$ref":"https://example.com/param.json"}}},
+                            "Shared":{"$ref":"https://example.com/links.json#/Next"}}}}}}},
+                 "components":{"links":{"Kept":{"operationId":"create","requestBody":{"$ref":"https://example.com/payload.json"}}}}}
+                """;
+
+        JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(spec, null, fetcher));
+
+        JsonNode links = bundled.at("/paths/~1items/post/responses/200/links");
+        assertEquals("https://example.com/payload.json", links.at("/Constant/requestBody/$ref").asText(), "a constant body is kept");
+        assertEquals("https://example.com/param.json", links.at("/Constant/parameters/filter/$ref").asText());
+        assertEquals("https://example.com/payload.json", bundled.at("/components/links/Kept/requestBody/$ref").asText());
+        assertEquals("create", links.at("/Shared/operationId").asText(), "a Link Reference Object is resolved");
+        verify(fetcher, times(1)).fetchSpec(anyString());
+        verify(fetcher).fetchSpec("https://example.com/links.json");
+    }
+
+    @Test
+    @DisplayName("a query-only $ref keeps the base document's path")
+    void queryOnlyRefKeepsTheBasePath() throws Exception {
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of("https://docs.example/v1/openapi.json?part=pet",
+                "{\"Pet\":{\"type\":\"string\"}}"));
+
+        JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(specReferencing("?part=pet#/Pet"),
+                "https://docs.example/v1/openapi.json", fetcher));
+
+        assertEquals("string", bundled.at("/paths/~1items/post/requestBody/content/application~1json/schema/type").asText());
+        verify(fetcher).fetchSpec("https://docs.example/v1/openapi.json?part=pet");
+    }
+
+    @Test
+    @DisplayName("an OpenAPI 3.0 bound is merged together with its exclusivity flag")
+    void thirtyBoundsKeepTheirExclusivityFlag() throws Exception {
+        String bound = """
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"$ref":"https://example.com/defs.json#/N",%s}}}}
+                """;
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of("https://example.com/defs.json",
+                "{\"N\":{\"type\":\"integer\",\"maximum\":10,\"exclusiveMaximum\":true,\"minimum\":0}}"));
+
+        JsonNode equal = JSON.readTree(OpenApiRefBundler.bundle(bound.formatted("\"maximum\":10,\"exclusiveMaximum\":false"), null, fetcher))
+                .at("/components/schemas/S");
+        assertEquals(10, equal.get("maximum").asInt());
+        assertTrue(equal.get("exclusiveMaximum").asBoolean(), "equal bounds stay exclusive when either is: " + equal);
+
+        JsonNode looser = JSON.readTree(OpenApiRefBundler.bundle(bound.formatted("\"maximum\":20"), null, fetcher))
+                .at("/components/schemas/S");
+        assertEquals(10, looser.get("maximum").asInt());
+        assertTrue(looser.get("exclusiveMaximum").asBoolean(), "the stricter bound brings its flag: " + looser);
+
+        JsonNode tighter = JSON.readTree(OpenApiRefBundler.bundle(bound.formatted("\"maximum\":5"), null, fetcher))
+                .at("/components/schemas/S");
+        assertEquals(5, tighter.get("maximum").asInt());
+        assertFalse(tighter.path("exclusiveMaximum").asBoolean(false), "an inclusive 5 is stricter than an exclusive 10: " + tighter);
+
+        JsonNode flagOnly = JSON.readTree(OpenApiRefBundler.bundle(bound.formatted("\"exclusiveMinimum\":true"), null, fetcher))
+                .at("/components/schemas/S");
+        assertEquals(0, flagOnly.get("minimum").asInt());
+        assertFalse(flagOnly.path("exclusiveMinimum").asBoolean(false), "a flag without its number bounds nothing: " + flagOnly);
+    }
+
+    @Test
     @DisplayName("relocating many mapped schemas that share a name stays linear")
     void manyRelocatedNamesAreAllocatedLinearly() {
         int count = 40_000;

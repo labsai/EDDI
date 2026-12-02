@@ -230,7 +230,15 @@ final class OpenApiArgumentSchemas {
             return true;
         }
         Schema<?> not = schema.getNot();
-        return not != null && not.getBooleanSchemaValue() == null && isEmptySchema(not);
+        if (not == null) {
+            return false;
+        }
+        // swagger-parser keeps "not: true" as a boolean subschema: true is {}, so the
+        // negation admits nothing. "not: false" admits everything and stays out.
+        if (not.getBooleanSchemaValue() != null) {
+            return Boolean.TRUE.equals(not.getBooleanSchemaValue());
+        }
+        return isEmptySchema(not);
     }
 
     /**
@@ -264,6 +272,11 @@ final class OpenApiArgumentSchemas {
         // part's "true" reopened the merge, and a part declaring the same name made it
         // sendable again.
         Set<String> forbidden = new HashSet<>();
+        // Every name any part requires, read from the parts themselves: a part that
+        // requires a name without declaring it converts to no "required" at all, and
+        // the name another part declares lost its requiredness in the merge.
+        Set<String> requiredAnywhere = new HashSet<>();
+        requiredNames(schema, openAPI, new HashSet<>(), requiredAnywhere, 0);
         List<Schema> parts = new ArrayList<>(schema.getAllOf());
         if (schema.getProperties() != null && !schema.getProperties().isEmpty()) {
             Schema<Object> own = new Schema<>();
@@ -303,11 +316,15 @@ final class OpenApiArgumentSchemas {
             // does for a single object.
             Map<String, Map<String, Object>> undeclared = new LinkedHashMap<>();
             Set<String> declared = new HashSet<>();
-            undeclaredRequired(schema, openAPI, resolving, depth, new UndeclaredWalk(new HashSet<>(), declared, undeclared), 0);
+            Set<String> unsatisfiable = new HashSet<>();
+            undeclaredRequired(schema, openAPI, resolving, depth,
+                    new UndeclaredWalk(new HashSet<>(), declared, undeclared, unsatisfiable), 0);
             undeclared.forEach((name, governing) -> {
                 // A name some part declares is that part's to govern: left out (readOnly,
-                // say), it stays out.
-                if (!forbidden.contains(name) && !declared.contains(name) && !properties.containsKey(name)) {
+                // say), it stays out. A name whose governing schemas contradict each other
+                // can never be sent, and stays out of the closed contract too.
+                if (!forbidden.contains(name) && !declared.contains(name) && !properties.containsKey(name)
+                        && !unsatisfiable.contains(name)) {
                     properties.put(name, governing);
                     if (!required.contains(name)) {
                         required.add(name);
@@ -315,6 +332,14 @@ final class OpenApiArgumentSchemas {
                 }
             });
             additional = false;
+        }
+        // allOf applies every part: a name one part requires stays required when it
+        // survived into the merged properties, whichever part declared it. A read-only
+        // or forbidden name is not in them, and stays out.
+        for (String name : requiredAnywhere) {
+            if (!forbidden.contains(name) && properties.containsKey(name) && !required.contains(name)) {
+                required.add(name);
+            }
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("type", "object");
@@ -331,11 +356,14 @@ final class OpenApiArgumentSchemas {
 
     /**
      * What {@link #undeclaredRequired} collects: the component names already
-     * visited (each is walked once), every property name a part declares, and each
+     * visited (each is walked once), every property name a part declares, each
      * required name its own part does not declare, with the converted
-     * {@code additionalProperties} schema that governs it there.
+     * {@code additionalProperties} schema that governs it there - the intersection
+     * of all of them when several parts require it - and the names whose governing
+     * schemas no single value satisfies.
      */
-    private record UndeclaredWalk(Set<String> visited, Set<String> declared, Map<String, Map<String, Object>> governed) {
+    private record UndeclaredWalk(Set<String> visited, Set<String> declared, Map<String, Map<String, Object>> governed,
+            Set<String> unsatisfiable) {
     }
 
     /**
@@ -372,15 +400,149 @@ final class OpenApiArgumentSchemas {
                 if (name == null || closed || properties.containsKey(name)) {
                     continue;
                 }
-                walk.governed().computeIfAbsent(name,
-                        key -> additional instanceof Schema<?> additionalSchema && additionalSchema.getBooleanSchemaValue() == null
+                Map<String, Object> governing = additional instanceof Schema<?> additionalSchema
+                        && additionalSchema.getBooleanSchemaValue() == null
                                 ? convert(additionalSchema, openAPI, resolving, depth + 1)
-                                : new LinkedHashMap<>());
+                                : new LinkedHashMap<>();
+                // Every part that requires the name governs it: JSON Schema applies all of
+                // their additionalProperties schemas, so the synthesized one is their
+                // intersection - not whichever part was walked first.
+                Map<String, Object> existing = walk.governed().get(name);
+                Map<String, Object> combined = existing == null ? governing : intersect(existing, governing);
+                if (combined == null) {
+                    walk.unsatisfiable().add(name);
+                } else {
+                    walk.governed().put(name, combined);
+                }
             }
         }
         if (part.getAllOf() != null) {
             for (Schema<?> nested : part.getAllOf()) {
                 undeclaredRequired(nested, openAPI, resolving, depth, walk, hops + 1);
+            }
+        }
+    }
+
+    /**
+     * Two converted schemas that both apply, as one: bounds keep the stricter
+     * value, {@code enum} the values both allow, {@code required} the union,
+     * {@code properties} the union with shared names intersected, {@code items}
+     * intersected, a boolean {@code additionalProperties} false when either is, and
+     * {@code nullable} only when both sides admit null. A key one side lacks is
+     * taken from the other, so an untyped side changes nothing. The result does not
+     * depend on the order of the two. {@code null} when no value satisfies both
+     * (different types, disjoint enums), which the subset has no way to say.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> intersect(Map<String, Object> a, Map<String, Object> b) {
+        Map<String, Object> out = new LinkedHashMap<>(a);
+        for (Map.Entry<String, Object> entry : b.entrySet()) {
+            String key = entry.getKey();
+            Object bValue = entry.getValue();
+            Object aValue = out.get(key);
+            if (aValue == null) {
+                out.put(key, bValue);
+                continue;
+            }
+            if (aValue.equals(bValue)) {
+                continue;
+            }
+            switch (key) {
+                case "type" -> {
+                    if (Set.of(aValue, bValue).equals(Set.of("integer", "number"))) {
+                        out.put(key, "integer");
+                    } else {
+                        return null;
+                    }
+                }
+                case "minimum", "exclusiveMinimum", "minLength", "minItems" -> out.put(key, compare(aValue, bValue) >= 0 ? aValue : bValue);
+                case "maximum", "exclusiveMaximum", "maxLength", "maxItems" -> out.put(key, compare(aValue, bValue) <= 0 ? aValue : bValue);
+                case "enum" -> {
+                    List<Object> both = new ArrayList<>((List<Object>) aValue);
+                    both.retainAll((List<Object>) bValue);
+                    if (both.isEmpty()) {
+                        return null;
+                    }
+                    out.put(key, both);
+                }
+                case "required" -> {
+                    List<Object> union = new ArrayList<>((List<Object>) aValue);
+                    ((List<Object>) bValue).stream().filter(name -> !union.contains(name)).forEach(union::add);
+                    out.put(key, union);
+                }
+                case "additionalProperties" -> out.put(key, Boolean.TRUE.equals(aValue) && Boolean.TRUE.equals(bValue));
+                case "items" -> {
+                    Map<String, Object> items = intersect((Map<String, Object>) aValue, (Map<String, Object>) bValue);
+                    if (items == null) {
+                        return null;
+                    }
+                    out.put(key, items);
+                }
+                case "properties" -> {
+                    Map<String, Object> properties = new LinkedHashMap<>((Map<String, Object>) aValue);
+                    for (Map.Entry<String, Object> property : ((Map<String, Object>) bValue).entrySet()) {
+                        Object mine = properties.get(property.getKey());
+                        if (mine == null) {
+                            properties.put(property.getKey(), property.getValue());
+                            continue;
+                        }
+                        Map<String, Object> merged = intersect((Map<String, Object>) mine, (Map<String, Object>) property.getValue());
+                        if (merged == null) {
+                            return null;
+                        }
+                        properties.put(property.getKey(), merged);
+                    }
+                    out.put(key, properties);
+                }
+                // description, and anything else the subset carries for information
+                default -> {
+                }
+            }
+        }
+        // An untyped side admits null; a typed side admits it only when it says so.
+        boolean nullable = admitsNull(a) && admitsNull(b);
+        if (nullable && (a.containsKey("nullable") || b.containsKey("nullable"))) {
+            out.put("nullable", true);
+        } else {
+            out.remove("nullable");
+        }
+        return out;
+    }
+
+    private static boolean admitsNull(Map<String, Object> schema) {
+        return !schema.containsKey("type") || Boolean.TRUE.equals(schema.get("nullable"));
+    }
+
+    private static int compare(Object a, Object b) {
+        return new BigDecimal(String.valueOf(a)).compareTo(new BigDecimal(String.valueOf(b)));
+    }
+
+    /**
+     * Adds every name {@code part} requires - itself, through component references
+     * (each followed once) and nested {@code allOf}, a bounded number of hops deep
+     * - declared or not.
+     */
+    private static void requiredNames(Schema<?> part, OpenAPI openAPI, Set<String> visited, Set<String> names, int hops) {
+        if (part == null || hops > MAX_DEPTH) {
+            return;
+        }
+        String ref = part.get$ref();
+        if (ref != null) {
+            if (ref.startsWith(SCHEMA_REF_PREFIX) && openAPI != null && openAPI.getComponents() != null
+                    && openAPI.getComponents().getSchemas() != null) {
+                String name = ref.substring(SCHEMA_REF_PREFIX.length());
+                if (visited.add(name)) {
+                    requiredNames(openAPI.getComponents().getSchemas().get(name), openAPI, visited, names, hops + 1);
+                }
+            }
+            return;
+        }
+        if (part.getRequired() != null) {
+            part.getRequired().stream().filter(name -> name != null).forEach(names::add);
+        }
+        if (part.getAllOf() != null) {
+            for (Schema<?> nested : part.getAllOf()) {
+                requiredNames(nested, openAPI, visited, names, hops + 1);
             }
         }
     }

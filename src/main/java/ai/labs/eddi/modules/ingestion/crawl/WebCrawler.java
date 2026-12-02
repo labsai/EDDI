@@ -299,6 +299,13 @@ public class WebCrawler {
             Thread.currentThread().interrupt();
             return;
         } catch (IOException | RuntimeException e) {
+            if (RedirectOutOfScopeException.isScopeRefusal(e)) {
+                // Not a transport failure: the server redirected out of scope, and will
+                // again. Counted like a redirect whose final URL lands out of scope (below),
+                // so the page is not marked unreachable and kept.
+                counters.skipped++;
+                return;
+            }
             counters.errors++;
             counters.unreachable++;
             // A transport failure says nothing about the page: it was never read.

@@ -151,9 +151,13 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   absolute external references, and the forward-proxy row names the post-exchange recheck correctly
   (`security.md`).
 - Kept, not changed: a sibling beside a `$ref` is still merged in OpenAPI 3.0 documents too, although
-  3.0 says a Reference Object's siblings are ignored. The merge keeps the stricter bound, so it can only
-  narrow what the generated tool sends, never admit a value the referenced schema refuses, and
-  `expressBooleanPropertySchemasFor30` exists to carry such merges through 3.0.
+  3.0 says a Reference Object's siblings are ignored, and `expressBooleanPropertySchemasFor30` exists
+  to carry such merges through 3.0. What the merge combines: numeric bounds keep the stricter value
+  (a 3.0 `maximum`/`minimum` together with its `exclusiveMaximum`/`exclusiveMinimum` flag),
+  `required` and `properties` take the union, `enum` the values both allow, `additionalProperties`
+  the stricter of the two. Every other keyword both sides set - `type`, `format`, `pattern`,
+  `description` among them - takes the sibling's value, the author's local refinement; so a sibling
+  `type: integer` beside a referenced `type: string` replaces it, and the merge does not only narrow.
 - **A name one `allOf` part forbids stays forbidden** (the 2026-11-25 review's outside-diff finding):
   the names a part forbids (property schema `false`, through component references and nested `allOf`)
   are removed from the merged object, from its `required`, and the merge is closed; before, another
@@ -169,3 +173,17 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   OpenAPI 3.0 spelling of `false`) is read as `false` by the argument converter, both for a required
   undeclared key and for the contract's own `additionalProperties`; it used to convert to an untyped
   schema that accepted any value.
+- **2026-12-01 review** (after the merge of `main` on 2026-12-02): a downloaded root spec is checked
+  over its structure, as every referenced document already was, so a `$ref`-shaped `example` value no
+  longer refuses it (a structural `file:` reference still does; an inline spec keeps the raw-text gate
+  and the full decoded walk). A Link Object's `parameters` and `requestBody` are literal payloads in
+  every traversal pass; a Link Reference Object is still followed. A query-only reference
+  (`?part=pet#/Pet`) keeps the base document's path; `URI.resolve` dropped its last segment. A 3.0
+  `maximum`/`minimum` is merged together with its exclusivity flag (equal numbers stay exclusive when
+  either side is). `not: true` is a forbidden property schema. In an `allOf`, a name one part requires
+  stays required when another part declares it; a required key synthesized from several parts'
+  `additionalProperties` meets all of them, whatever the part order, and is left out of the closed
+  contract when they contradict. A link whose destination is refused keeps its label's Markdown
+  characters escaped. A redirect the crawl's scope refuses before it is requested is counted as
+  skipped, like a redirect whose final URL lands out of scope, instead of a transport failure that
+  marked the page unreachable and kept it.

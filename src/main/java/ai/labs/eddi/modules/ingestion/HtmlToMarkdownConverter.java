@@ -755,7 +755,9 @@ public class HtmlToMarkdownConverter {
         if (href == null) {
             // A javascript:, data: or otherwise unusable destination: the visible text
             // stays, the attribute — text no reader of the page ever saw — does not.
-            output.append(text);
+            // Escaped as the image fallback escapes its alt text: the label was link
+            // text, and "Use *literal* markers" must not turn into emphasis.
+            output.append(escapeMarkdown(text));
             return;
         }
         if (text.equals(href)) {
