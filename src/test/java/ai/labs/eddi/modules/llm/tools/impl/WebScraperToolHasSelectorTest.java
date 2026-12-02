@@ -68,6 +68,12 @@ class WebScraperToolHasSelectorTest {
             "*:has(zzz)   p",
             "ul, *:has(zzz) li",
             "*:is(div:has(x) > p)",
+            // Wrapped: the wrapper, and the :has() with it, is still left of the
+            // combinator.
+            "*:not(:has(zzz)) > p",
+            "*:is(:has(zzz)) p",
+            "*:is(:has(x), b) p",
+            "*:not(:is(:has(zzz))) > p",
             "div:has(p"})
     @DisplayName("a :has() whose argument walks a subtree or siblings itself is refused without fetching the page")
     void walksInsideHasAreRefused(String selector) throws Exception {
@@ -96,6 +102,9 @@ class WebScraperToolHasSelectorTest {
             "div > ul li:has(a)",
             "div:has(a) , p",
             "div:has(a):not(.x)",
+            "div:is(:has(a), p)",
+            "*:is(:has(x), a > b)",
+            "p:not(:has(a))",
             "div:has(a) "})
     @DisplayName("a :has() with a plain argument is not refused")
     void plainHasIsAllowed(String selector) {

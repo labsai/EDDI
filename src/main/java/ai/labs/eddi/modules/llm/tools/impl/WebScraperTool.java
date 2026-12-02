@@ -574,15 +574,33 @@ public class WebScraperTool {
     }
 
     /**
-     * Whether a combinator follows position {@code from} within the same selector:
-     * before the next {@code ,} at this level or the {@code )} that closes the
-     * enclosing pseudo. A {@code :has()} left of a combinator is evaluated again
-     * for every candidate it is the ancestor or parent of, with nothing kept in
-     * between: {@code *:has(zzz) > p} on 20,000 paragraphs ran 13 seconds, growing
-     * with the square of the page's width.
+     * Whether a combinator follows position {@code from} within the same selector,
+     * at the level of the {@code :has()} or of any pseudo it sits in. A
+     * {@code :has()} left of a combinator is evaluated again for every candidate it
+     * is the ancestor or parent of, with nothing kept in between:
+     * {@code *:has(zzz) > p} on 20,000 paragraphs ran 13 seconds, growing with the
+     * square of the page's width. Wrapping it changes nothing, so the scan goes on
+     * past the {@code )} of an enclosing {@code :not()} or {@code :is()}: in
+     * {@code *:not(:has(zzz)) > p} the combinator follows the wrapper. Another
+     * alternative of an enclosing pseudo (after a {@code ,} inside it) is skipped;
+     * a {@code ,} at the top level ends the selector.
      */
     private static boolean combinatorFollows(String syntax, int from) {
         int depth = 0;
+        for (int i = 0; i < from; i++) {
+            char c = syntax.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            }
+        }
+        // The level the :has() or a pseudo enclosing it sits at; it drops as the scan
+        // leaves enclosing pseudos.
+        int level = depth;
+        // While skipping another alternative of an enclosing pseudo: the depth to
+        // return to, or -1.
+        int skipTo = -1;
         char previous = from > 0 ? syntax.charAt(from - 1) : 0;
         for (int i = from; i < syntax.length(); i++) {
             char c = syntax.charAt(i);
@@ -593,11 +611,22 @@ public class WebScraperTool {
                     return false;
                 }
                 depth--;
+                if (skipTo >= 0 && depth == skipTo) {
+                    skipTo = -1;
+                }
+                level = Math.min(level, depth);
+            } else if (skipTo >= 0) {
+                continue;
             } else if (c == ',' && depth == 0) {
                 return false;
-            } else if (depth == 0 && (c == '>' || c == '~' || c == '+')) {
+            } else if (c == ',' && depth == level) {
+                // The rest of this argument list is another alternative, not what
+                // follows the :has(); the scan resumes after the list closes.
+                skipTo = depth - 1;
+                continue;
+            } else if (depth == level && (c == '>' || c == '~' || c == '+')) {
                 return true;
-            } else if (depth == 0 && Character.isWhitespace(c)) {
+            } else if (depth == level && Character.isWhitespace(c)) {
                 // A descendant combinator: whitespace between two parts of a compound
                 // chain, not around a ',' or ')' or another combinator.
                 int next = i;

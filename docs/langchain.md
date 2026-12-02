@@ -2103,7 +2103,7 @@ httpcall of each httpcalls step with its retries) exceeds the deadline minus the
 
 The third windowing strategy compresses older turns into a running summary that is injected into
 the system message, and keeps only the most recent turns verbatim. Unlike token-aware windowing,
-nothing is dropped outright: the model still sees what happened, in condensed form, and can drill
+nothing is dropped outright while the summary keeps up: the model still sees what happened, in condensed form, and can drill
 back into the full text through the `conversationRecall` built-in tool.
 
 ```json
@@ -2131,7 +2131,7 @@ back into the full text through the `conversationRecall` built-in tool.
 | `summarizationPrompt`          | string  | Replaces the built-in summarizer instructions entirely. The built-in prompt asks for goals, decisions and their reasons, corrections and commitments, and tells the model to copy every opaque identifier (IDs, UUIDs, hashes, URLs, hostnames, IPs, ports, file names) exactly as written. A custom prompt gets none of that, so restate the identifier rule if your agent deals in order numbers, ticket ids or links | (built-in) |
 | `citeSources`                  | boolean | Ask for a citation on every point and check the answer before it is stored — see [Traceable summaries](#traceable-summaries-citesources). While false, nothing is checked and the prompt is unchanged | false   |
 | `onValidationFailure`          | string  | What happens to a summary that fails the `citeSources` check: `keep`, `retry_once` or `fallback_to_previous`. Ignored while `citeSources` is false | keep    |
-| `maxCharsPerUpdate`            | int     | Character ceiling on everything sent in one update — the previous summary, its headings and the new turns. The summary's share is reserved first; the batch of new turns is shortened turn by turn to fit the rest, and a single larger turn is cut. The summary is never cut: if it leaves the new turns less than a quarter of the budget, the update is skipped with a WARN (turns past the summary keep reaching the model verbatim) until you raise this. Lowering `maxSummaryTokens` does not help that conversation — the stored summary is not rewritten while updates are skipped — it only keeps later summaries small | 60000   |
+| `maxCharsPerUpdate`            | int     | Character ceiling on everything sent in one update — the previous summary, its headings and the new turns. The summary's share is reserved first; the batch of new turns is shortened turn by turn to fit the rest, and a single larger turn is cut. The summary is never cut: if it leaves the new turns less than a quarter of the budget, the update is skipped with a WARN (turns past the summary keep reaching the model verbatim, up to the step limit) until you raise this. Lowering `maxSummaryTokens` does not help that conversation — the stored summary is not rewritten while updates are skipped — it only keeps later summaries small | 60000   |
 
 Turns are numbered by conversation step, in the summary and in `conversationRecall` alike: turn 0 is
 the opening (`CONVERSATION_START`) step and turn 1 the user's first message. A requested range such as
@@ -2202,7 +2202,7 @@ its continuation lines, or any other line on its own):
 | --- | --- | --- |
 | `keep` *(default)* | The summary is stored anyway, with a WARN listing the problems | `kept` |
 | `retry_once` | One more summarizer call, with the problems appended to the instructions. It sends the same, already screened content, is asked of the spend check (conversation ceiling and tenant budget) first like the first call, and its tokens are added to the first call's, so the step records and prices both. If it fails the check too, throws, comes back empty or is refused by the spend check, it falls back | `retried` on success, else `fallback` |
-| `fallback_to_previous` | The new summary is discarded. The previous summary and its boundary stay, so the turns past it keep reaching the model verbatim, and the next turn tries again | `fallback` |
+| `fallback_to_previous` | The new summary is discarded. The previous summary and its boundary stay, so the turns past it keep reaching the model verbatim, up to the step limit (see [When the summary falls behind](#rolling-conversation-summary)), and the next turn tries again | `fallback` |
 
 An empty answer fails the check too ("the summary is empty"), so the policy applies to it as well: `retry_once` makes its
 corrective call, and `keep`, having nothing to keep, falls back (`fallback`). With `citeSources` off an empty answer is
@@ -2210,7 +2210,7 @@ neither checked nor counted, and the next turn tries again.
 
 A passing summary counts as `passed`. Note what `fallback` costs: like a failed summarizer call, it
 retries on the next turn — a model that never cites correctly pays for a summarizer call on every
-turn while the verbatim window grows (up to `maxTurnsPerUpdate` turns per attempt). That is why the
+turn while the turns past the summary pile up (only the step limit's worth reach the model; the rest are announced as omitted). That is why the
 default is `keep`, and why a steady `fallback` rate is worth an alert.
 
 The summary stays a derived view: the check reads conversation memory and never changes it, and a
@@ -2767,7 +2767,7 @@ tool cost. It is checked
   primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`): the
   tenant's monthly budget is checked before these calls too.
 - **before a rolling-summary call and a tool result's `summarize` truncation**: both are paid model
-  calls. A refused summary is skipped (the turns keep reaching the model verbatim and the next turn
+  calls. A refused summary is skipped (the turns past it keep reaching the model verbatim, up to the step limit, and the next turn
   tries again); a refused tool-result summary falls back to plain truncation. Both are priced at the
   task's own `inputPricePer1M` / `outputPricePer1M` (no separate price is configured for the
   summarizer) and recorded: the summary on the step's `audit:cost`, the tool-result summary as a

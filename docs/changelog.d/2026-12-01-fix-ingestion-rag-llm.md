@@ -31,15 +31,21 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   links would be followed (new `CrawlSink.isKnown`, answered from the source's state by
   `WebSourceConnector`). A link that was never stored, such as a login page that always refuses,
   does not block reconciliation.
-- **The hidden-content filter reads CSS as a browser does.** `HiddenContentFilter.declarations`
+  A hub that redirects is looked up, and its failure reported, under the URL it ended up at, where it
+  is stored. Not covered: a hub stored only under an id the failing fetch does not reach (a redirect
+  that no longer happens, a page that defers to its canonical) - that needs a stored record of
+  requested URLs per source.
+- **The hidden-content filter reads more of CSS as a browser does.** `HiddenContentFilter.declarations`
   removes comments before splitting, decodes CSS escapes, and drops `!important` in any case and
   with whitespace or a comment after the `!`. `display:none !IMPORTANT`, `display:/**/none`,
   `display:n\6fne` and the same forms of every other hiding property were let through to the model.
   A later declaration a browser drops (`display:none;display:bogus`) no longer replaces an earlier
-  hiding one (`HiddenContentFilter.plausible`, for `display`, `visibility` and `opacity`), and a
+  hiding one (`HiddenContentFilter.plausible` checks the value of every property the hiding checks
+  read: display, visibility, opacity, font-size, sizes and offsets, colours, overflow, position,
+  clip, transform, mso-hide), an `!important` declaration wins over a later normal one, and a
   brace, quote or comment opener inside a CSS string (`.x{content:"{"} .a{display:none}`) no longer
   swallows the style rules after it (`HiddenStylesheetRules.skipBlock`, `readRule`).
-  Declarations are split by a scan that honours strings, escapes and parentheses
+  Declarations are split by a scan that honours strings, escapes, parentheses, brackets and braces
   (`display:none;content:';display:block'` is not display:block), at-rule preludes skip strings
   (`@import "{"`), and rule bodies skip parenthesised parts (`url({)`).
 - **List indentation is bounded and charged.** `HtmlToMarkdownConverter.appendList` wrote four
@@ -53,7 +59,7 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
 
 ### Attachments
 
-- **A file without a declared type, or declared `application/octet-stream`, is accepted** and
+- **An upload without a declared type, or declared `application/octet-stream`, is accepted** and
   stored under the type its signature gives. It was compared with the detected type like a specific
   claim, so a PNG from Go's `CreateFormFile`, curl or a typeless browser file was refused as a "MIME
   type mismatch". `MimeValidator.isUndeclared` / `declaredOrNull`; the upload endpoint passes
@@ -81,12 +87,17 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   plain `:has()` is refused on a page with more than 50 million element/descendant pairs.
   `:has()` left of a combinator is refused too: it is evaluated again for every candidate below it
   (`*:has(zzz) > p`: 13 s on 20,000 paragraphs).
+  This also holds when the `:has()` sits inside `:not()` or `:is()` and the wrapper is left of the
+  combinator (`*:not(:has(zzz)) > p`).
 - **The tenant cost reservation prices catalog models.** `ModelCallBound` looked the catalog up by
   a bare model name (single model) or none (cascade step, resumed cascade step), so a model priced
   only by the catalog reserved $0. It now uses `<type>/<model>`, as metering does, and a cascade
   step is priced and capped with the task's parameters under its own, so a task-level `maxTokens`
-  is no longer replaced by the default cap. Operators with
-  `eddi.tenant.quota.cost-reservation.enabled` will see larger holds for these models.
+  is no longer replaced by the default cap. A step that inherits the task's model is priced at the
+  name the task resolved (a `${vars:...}` reference included), and a resumed cascade step at the
+  parameters the resume runs with. A step's own `${vars:...}` model or type is still not resolved by
+  the bound and reserves $0. Operators with `eddi.tenant.quota.cost-reservation.enabled` will see
+  larger holds for these models.
 
 - **The `prompt` parameter replaces this turn's input, and only that.** It removed the last
   message of the history whatever it was: in a turn that already had output (an earlier LLM task, an
@@ -103,7 +114,10 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   accepts an object or array argument as a JSON string and the executor sends it decoded, but a
   pointer such as `/requestBody/comment` stopped at the string and screened nothing, without
   failMode or audit record. `ArgumentFields` now follows the pointer into the decoded object, and a
-  rewrite is encoded back into the string; arguments nothing rewrote are still sent byte for byte.
+  rewrite is encoded back into the string. All pointers into one encoded argument share one decode,
+  so a second rewrite does not undo the first; a rewrite whose text is no longer what is sent (the
+  string or the whole document rewritten through another pointer) is refused, which refuses the
+  call. Arguments nothing rewrote are still sent byte for byte.
 
 - **A team's own prompt snippet stays injected when it is made `internal`.** A team-space agent
   is a caller without a personal identity, and `internal` is granted to signed-in callers only, so

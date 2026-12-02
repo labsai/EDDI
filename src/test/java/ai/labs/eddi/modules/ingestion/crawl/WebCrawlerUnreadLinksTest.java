@@ -51,10 +51,51 @@ class WebCrawlerUnreadLinksTest {
             return known.contains(documentId);
         }
 
+        private final List<String> errorIds = new ArrayList<>();
+
         @Override
         public void onPage(CrawledPage page) {
             pages.add(page.documentId());
         }
+
+        @Override
+        public void onError(CrawlError error) {
+            errorIds.add(error.documentId());
+        }
+    }
+
+    @Test
+    @DisplayName("a hub stored under the URL it redirects to, answering 503 there, is recognised and reported under that URL")
+    void redirectedKnownHubIsNotCoverage() {
+        // /docs redirects to /docs/latest, where an earlier run stored it; that page
+        // now
+        // answers 503. Asked under the requested /docs, it was unknown, the run counted
+        // as full coverage and the pages behind it were tombstoned.
+        FakeSite site = site();
+        PageFetcher redirecting = command -> (SITE + "/docs").equals(command.url())
+                ? new PageFetcher.FetchedPage(503, SITE + "/docs/latest", "text/html", null, new byte[0], null, null, false)
+                : site.fetch(command);
+        KnowingSink sink = new KnowingSink().knowing(SITE + "/docs/latest", SITE + "/docs/a", SITE + "/docs/b");
+
+        CrawlSummary summary = new WebCrawler(redirecting).crawl(request(SITE + "/", 3), sink);
+
+        assertFalse(summary.coveredWholeSource(), "the pages behind the redirected hub were not looked for");
+        assertTrue(sink.errorIds.contains(SITE + "/docs/latest"), "the hub's own row is under the final URL: " + sink.errorIds);
+    }
+
+    @Test
+    @DisplayName("a redirect to a page that was never stored stays an unknown page")
+    void redirectToAnUnknownPageIsStillCoverage() {
+        FakeSite site = site();
+        PageFetcher redirecting = command -> (SITE + "/docs").equals(command.url())
+                ? new PageFetcher.FetchedPage(403, SITE + "/login", "text/html", null, new byte[0], null, null, false)
+                : site.fetch(command);
+        KnowingSink sink = new KnowingSink().knowing(SITE + "/docs/a");
+
+        CrawlSummary summary = new WebCrawler(redirecting).crawl(request(SITE + "/", 3), sink);
+
+        assertTrue(summary.coveredWholeSource());
+        assertEquals(List.of(SITE + "/docs"), sink.errorIds);
     }
 
     private static String linkTo(String... urls) {

@@ -74,7 +74,19 @@ class HiddenContentFilterCssSyntaxTest {
             "<div style=\"display:none;content:';display:block;'\">INJECTED</div>",
             "<div style=\"display:none;x:(;display:block;)\">INJECTED</div>",
             "<style>@import \"{\";.a{display:none}</style><div class=\"a\">INJECTED</div>",
-            "<style>.x{background:url({)} .a{display:none}</style><div class=\"a\">INJECTED</div>"})
+            "<style>.x{background:url({)} .a{display:none}</style><div class=\"a\">INJECTED</div>",
+            // Branch review D-d2: an invalid later value of any property the checks read,
+            // !important precedence, and ';' inside [] or {}.
+            "<span style=\"font-size:0;font-size:x\">INJECTED</span>",
+            "<span style=\"color:transparent;color:x\">INJECTED</span>",
+            "<span style=\"max-height:0;max-height:x;overflow:hidden\">INJECTED</span>",
+            "<span style=\"max-height:0;overflow:hidden;overflow:sideways\">INJECTED</span>",
+            "<div style=\"position:absolute;left:-9999px;left:nowhere\">INJECTED</div>",
+            "<div style=\"display:none!important;display:block\">INJECTED</div>",
+            "<div style=\"visibility:hidden !important;visibility:visible\"><span>INJECTED</span></div>",
+            "<style>.a{display:none!important;display:block}</style><div class=\"a\">INJECTED</div>",
+            "<div style=\"display:none;x:[;display:block;]\">INJECTED</div>",
+            "<div style=\"display:none;x:{;display:block;}\">INJECTED</div>"})
     @DisplayName("mail: text a browser hides is removed, however the declaration is spelled")
     void mailHidesWhatABrowserHides(String body) {
         String result = mail(body);
@@ -110,6 +122,11 @@ class HiddenContentFilterCssSyntaxTest {
             "<div style=\"display:none;display:block\">SHOWN</div>",
             "<div style=\"display:none;display:inline flow-root\">SHOWN</div>",
             "<div style=\"opacity:0;opacity:1\">SHOWN</div>",
+            "<span style=\"font-size:0;font-size:14px\">SHOWN</span>",
+            "<span style=\"font-size:0;font-size:medium\">SHOWN</span>",
+            "<span style=\"font-size:0;font-size:calc(1em + 2px)\">SHOWN</span>",
+            "<span style=\"color:transparent;color:#333\">SHOWN</span>",
+            "<div style=\"display:none!important;display:block!important\">SHOWN</div>",
             "<style>.x{content:\"{\"} .a{color:red}</style><div class=\"a\">SHOWN</div>"})
     @DisplayName("mail: visible text stays")
     void mailKeepsVisibleText(String body) {

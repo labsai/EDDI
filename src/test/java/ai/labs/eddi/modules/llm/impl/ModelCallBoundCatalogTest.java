@@ -128,12 +128,29 @@ class ModelCallBoundCatalogTest {
         batch.setIterationIndex(1);
         batch.setCascadeStepIndex(1);
 
-        double bound = ModelCallBound.resumeMaxUsd(task, batch, Map.of("modelName", "gpt-4o"), "openai", "gpt-4o", 4096);
+        // What LlmTask passes for a paused cascade step: that step's templated
+        // parameters, its resolved type and its resolved model name.
+        double bound = ModelCallBound.resumeMaxUsd(task, batch, Map.of("modelName", "claude-x", "maxTokens", "200"), "anthropic", "claude-x",
+                4096);
 
         // One round left: the transcript plus the tool context cap, at the step's
         // anthropic/claude-x price with its own 200-token cap.
         long in = 2999 / ModelCallBound.CHARS_PER_TOKEN + 1 + 1000;
         assertEquals(expected(in, 200, 3.0, 15.0), bound, 1e-12);
+    }
+
+    @Test
+    @DisplayName("a step that inherits the task's model is priced at the model name the caller resolved")
+    void stepInheritsTheResolvedTaskModel() {
+        // The task names its model through a global variable; the caller passes the
+        // resolved name, the raw parameters still hold the reference.
+        var task = cascadeTask(step(null, Map.of()));
+        Map<String, String> taskParams = Map.of("modelName", "${vars:default-model}", "maxTokens", "300");
+
+        double bound = ModelCallBound.phaseMaxUsd(task, true, false, prompt(30), taskParams, "openai", "gpt-4o", 4096);
+
+        assertEquals(expected(ModelCallBound.promptTokens(prompt(30)), 300, IN, OUT), bound, 1e-12,
+                "openai/${vars:default-model} finds no catalog entry and reserved $0");
     }
 
     @Test

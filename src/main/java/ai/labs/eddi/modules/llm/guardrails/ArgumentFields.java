@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -137,6 +138,16 @@ public final class ArgumentFields {
         private final String raw;
         private JsonNode root;
         private boolean changed;
+        /**
+         * Each JSON-encoded string decoded once, keyed by the string's node: every
+         * pointer into it shares one tree, so one field's rewrite is not undone when
+         * another's is encoded back.
+         */
+        private final Map<JsonNode, Embedded> decodedStrings = new IdentityHashMap<>();
+        /** Rewrites applied so far; see {@link Field#replace}. */
+        private int edits;
+        /** Bumped when the whole document is replaced: older fields point nowhere. */
+        private int generation;
 
         private Document(String raw, JsonNode root) {
             this.raw = raw;
@@ -212,10 +223,16 @@ public final class ArgumentFields {
                 // inside are what is sent: they are screened, and a rewrite is written
                 // back into the string. Stopping here selected nothing, and a guardrail
                 // on /body/comment did not run at all for such a call.
-                JsonNode decoded = decodedContainer(node.textValue());
-                if (decoded != null) {
-                    walk(decoded, null, null, segments, index, pointer, out, chars, new Embedded(parent, key, decoded, embedded));
+                Embedded shared = decodedStrings.get(node);
+                if (shared == null) {
+                    JsonNode decoded = decodedContainer(node.textValue());
+                    if (decoded == null) {
+                        return;
+                    }
+                    shared = new Embedded(parent, key, decoded, embedded, node);
+                    decodedStrings.put(node, shared);
                 }
+                walk(shared.decoded, null, null, segments, index, pointer, out, chars, shared);
                 return;
             }
             String segment = segments.get(index);
@@ -330,17 +347,38 @@ public final class ArgumentFields {
      * ({@code parent} and {@code key}, in the outer document or an outer embedded
      * one) and what it decoded to.
      */
-    private record Embedded(JsonNode parent, Object key, JsonNode decoded, Embedded outer) {
+    private static final class Embedded {
+        private final JsonNode parent;
+        private final Object key;
+        private final JsonNode decoded;
+        private final Embedded outer;
+        /** The string node this tree was decoded from, or last encoded into. */
+        private JsonNode encoded;
 
-        /** Encodes the decoded document again, into the string it came from. */
-        void writeBack(Document document) {
+        Embedded(JsonNode parent, Object key, JsonNode decoded, Embedded outer, JsonNode encoded) {
+            this.parent = parent;
+            this.key = key;
+            this.decoded = decoded;
+            this.outer = outer;
+            this.encoded = encoded;
+        }
+
+        /**
+         * Encodes the decoded document again, into the string it came from. False, and
+         * nothing written, when that string was replaced since (a pointer to the string
+         * itself was rewritten): this tree no longer says what is sent.
+         */
+        boolean writeBack(Document document) {
+            if (document.node(parent, key) != encoded) {
+                return false;
+            }
             try {
-                document.set(parent, key, TextNode.valueOf(MAPPER.writeValueAsString(decoded)));
-                if (outer != null) {
-                    // The string sits inside an outer decoded document, which is itself a
-                    // string of the arguments: encode that one too.
-                    outer.writeBack(document);
-                }
+                JsonNode next = TextNode.valueOf(MAPPER.writeValueAsString(decoded));
+                document.set(parent, key, next);
+                encoded = next;
+                // The string may sit inside an outer decoded document, which is itself a
+                // string of the arguments: encode that one too.
+                return outer == null || outer.writeBack(document);
             } catch (JsonProcessingException e) {
                 // A tree Jackson built itself always serializes.
                 throw new IllegalStateException("tool-call arguments could not be serialized", e);
@@ -361,7 +399,11 @@ public final class ArgumentFields {
         private final Object key;
         private final boolean wholeDocument;
         private final Embedded embedded;
+        /** The document's generation when this field was selected. */
+        private final int generation;
         private String text;
+        /** The document's edit count when {@link #text} was read. */
+        private int editsAtText;
 
         private Field(Document document, String pointer, JsonNode parent, Object key, boolean wholeDocument, Embedded embedded) {
             this.document = document;
@@ -370,6 +412,7 @@ public final class ArgumentFields {
             this.key = key;
             this.wholeDocument = wholeDocument;
             this.embedded = embedded;
+            this.generation = document.generation;
         }
 
         /**
@@ -385,6 +428,7 @@ public final class ArgumentFields {
          */
         public String text() {
             if (text == null) {
+                editsAtText = document.edits;
                 JsonNode node = wholeDocument ? document.root : document.node(parent, key);
                 if (node == null) {
                     text = "";
@@ -410,32 +454,49 @@ public final class ArgumentFields {
             if (replacement == null) {
                 return false;
             }
+            if (document.generation != generation) {
+                // The whole document was replaced after this field was selected: it
+                // points into a tree that is no longer sent.
+                return false;
+            }
             if (replacement.equals(text())) {
                 return true;
             }
             if (wholeDocument) {
+                if (document.edits != editsAtText) {
+                    // Another field was rewritten after this text was read: replacing the
+                    // document with a rewrite of the older text would undo that rewrite.
+                    return false;
+                }
                 try {
                     JsonNode parsed = MAPPER.readTree(replacement);
                     if (parsed == null || parsed.isMissingNode()) {
                         return false;
                     }
                     document.root = parsed;
+                    document.generation++;
                 } catch (JsonProcessingException e) {
                     return false;
                 }
             } else {
                 JsonNode current = document.node(parent, key);
-                if (current == null || !current.isTextual()) {
+                if (current == null || !current.isTextual() || !current.textValue().equals(text)) {
+                    // Changed since it was read - the string an encoded field lives in,
+                    // rewritten through another pointer: a rewrite of the old text would
+                    // put back what that one removed.
                     return false;
                 }
                 document.set(parent, key, TextNode.valueOf(replacement));
-                if (embedded != null) {
-                    // Inside a JSON-encoded argument: what is sent is that string.
-                    embedded.writeBack(document);
+                // Inside a JSON-encoded argument what is sent is that string; if it was
+                // replaced meanwhile, this rewrite cannot reach it.
+                if (embedded != null && !embedded.writeBack(document)) {
+                    document.set(parent, key, current);
+                    return false;
                 }
             }
             text = replacement;
             document.changed = true;
+            document.edits++;
             return true;
         }
     }

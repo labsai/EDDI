@@ -15,6 +15,7 @@ import dev.langchain4j.data.message.ChatMessage;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The most one LLM task can cost, for the opt-in tenant cost reservation
@@ -81,8 +82,8 @@ final class ModelCallBound {
                 String stepType = step.getType() != null ? step.getType() : modelType;
                 ModelPrices prices = ModelPrices.ofCascadeStep(step, task.getModelCascade());
                 int maxOut = outputCap(stepParams, stepType, defaultMaxOutputTokens);
-                total += usd(prices, pricingModel(stepType, LlmTask.resolveModelName(stepParams, stepType)), rounds, promptTokens, toolTokens,
-                        maxOut);
+                total += usd(prices, pricingModel(stepType, stepModelName(step, stepParams, stepType, modelType, modelName)), rounds,
+                        promptTokens, toolTokens, maxOut);
             }
             return total;
         }
@@ -97,6 +98,22 @@ final class ModelCallBound {
      * its turn reserved nothing against the tenant's ceiling. {@code null} without
      * a model name.
      */
+    /**
+     * The model a cascade step runs: its own model name, or - when it names none
+     * and keeps the task's provider - the task's, as the caller resolved it (a
+     * {@code ${vars:...}} reference included). A step's own reference is not
+     * resolved here: this bound has no variable resolver, so such a step finds no
+     * catalog entry and reserves nothing.
+     */
+    private static String stepModelName(CascadeStep step, Map<String, String> stepParams, String stepType, String taskType,
+                                        String taskModelName) {
+        String own = step.getParameters() == null ? null : LlmTask.resolveModelName(step.getParameters());
+        if ((own == null || own.isBlank()) && Objects.equals(stepType, taskType) && taskModelName != null) {
+            return taskModelName;
+        }
+        return LlmTask.resolveModelName(stepParams, stepType);
+    }
+
     static String pricingModel(String modelType, String modelName) {
         if (modelName == null || modelName.isBlank()) {
             return null;
@@ -115,27 +132,11 @@ final class ModelCallBound {
         long transcriptTokens = batch.getChatTranscriptJson() == null ? 0 : batch.getChatTranscriptJson().length() / CHARS_PER_TOKEN + 1;
         long toolTokens = toolContextTokens(task);
         ModelPrices prices = ModelPrices.forRun(task, batch.getCascadeStepIndex());
-        // A paused cascade step resumes on that step's model, with the parameters it
-        // ran with: priced and capped as the step, not as the task.
-        CascadeStep step = cascadeStepOf(task, batch.getCascadeStepIndex());
-        Map<String, String> runParams = step == null ? params : CascadingModelExecutor.mergeParams(params, step.getParameters());
-        String runType = step == null || step.getType() == null ? modelType : step.getType();
-        String runModel = step == null ? modelName : LlmTask.resolveModelName(runParams, runType);
-        return usd(prices, pricingModel(runType, runModel), rounds, transcriptTokens + toolTokens, toolTokens,
-                outputCap(runParams, runType, defaultMaxOutputTokens));
-    }
-
-    /**
-     * The cascade step a paused run was on, or {@code null}, as
-     * {@link ModelPrices#forRun} reads it.
-     */
-    private static CascadeStep cascadeStepOf(Task task, Integer cascadeStepIndex) {
-        var cascade = task.getModelCascade();
-        List<CascadeStep> steps = cascade != null && cascade.isEnabled() ? cascade.getSteps() : null;
-        if (cascadeStepIndex == null || steps == null || cascadeStepIndex < 0 || cascadeStepIndex >= steps.size()) {
-            return null;
-        }
-        return steps.get(cascadeStepIndex);
+        // For a paused cascade step the caller already passes that step's templated
+        // parameters, resolved type and resolved model name (LlmTask builds the
+        // resumed model from them), so they are used as they are.
+        return usd(prices, pricingModel(modelType, modelName), rounds, transcriptTokens + toolTokens, toolTokens,
+                outputCap(params, modelType, defaultMaxOutputTokens));
     }
 
     /**

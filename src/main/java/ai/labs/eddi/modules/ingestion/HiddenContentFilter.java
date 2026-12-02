@@ -17,6 +17,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -385,6 +386,7 @@ public final class HiddenContentFilter {
         if (style == null) {
             return result;
         }
+        Set<String> important = new HashSet<>();
         // Comments first: one may hold a ';' or a ':' and would split a declaration.
         for (String declaration : splitDeclarations(withoutComments(style))) {
             int colon = declaration.indexOf(':');
@@ -393,13 +395,24 @@ public final class HiddenContentFilter {
             }
             // Escapes after the split: a decoded ';' or ':' is not a separator.
             String property = unescaped(declaration.substring(0, colon)).strip().toLowerCase(Locale.ROOT);
-            String value = withoutImportant(unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT));
+            String raw = unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT);
+            String value = withoutImportant(raw);
+            boolean isImportant = value.length() != raw.length();
             // A browser drops a declaration whose value it cannot use, so an earlier
             // valid one stands: display:none;display:bogus hides. Read last-wins, the
             // invalid one replaced it.
-            if (!property.isEmpty() && !value.isEmpty() && value.length() <= MAX_VALUE_LENGTH && plausible(property, value)) {
-                result.put(property, value);
+            if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH || !plausible(property, value)) {
+                continue;
             }
+            // An !important declaration wins over a later normal one:
+            // display:none!important;display:block hides.
+            if (!isImportant && important.contains(property)) {
+                continue;
+            }
+            if (isImportant) {
+                important.add(property);
+            }
+            result.put(property, value);
         }
         return result;
     }
@@ -442,9 +455,9 @@ public final class HiddenContentFilter {
 
     /**
      * {@code css} split at each {@code ;} that ends a declaration: not one inside a
-     * string, escaped, or inside parentheses. Split on every {@code ;},
-     * {@code display:none;content:';display:block'} read as display:block, which no
-     * browser does.
+     * string, escaped, or inside parentheses, brackets or braces. Split on every
+     * {@code ;}, {@code display:none;content:';display:block'} read as
+     * display:block, which no browser does.
      */
     static List<String> splitDeclarations(String css) {
         List<String> parts = new ArrayList<>();
@@ -461,9 +474,11 @@ public final class HiddenContentFilter {
                 i += 2;
                 continue;
             }
-            if (c == '(') {
+            // (), [] and {} are blocks to CSS, each read as one value: a ';' inside
+            // ends nothing.
+            if (c == '(' || c == '[' || c == '{') {
                 depth++;
-            } else if (c == ')' && depth > 0) {
+            } else if ((c == ')' || c == ']' || c == '}') && depth > 0) {
                 depth--;
             } else if (c == ';' && depth == 0) {
                 parts.add(css.substring(start, i));
@@ -534,9 +549,36 @@ public final class HiddenContentFilter {
             }
             case "visibility" -> value.equals("visible") || value.equals("hidden") || value.equals("collapse");
             case "opacity" -> OPACITY_VALUE.matcher(value).matches();
+            case "font-size" -> isLength(value) || FONT_SIZE_KEYWORDS.contains(value);
+            case "height", "max-height", "width", "max-width", "text-indent", "left", "top", "right", "bottom" ->
+                isLength(value) || SIZE_KEYWORDS.contains(value);
+            case "color", "background-color" -> isTransparent(value) || colour(value) != null || value.contains("(")
+                    || value.equals("currentcolor");
+            case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
+            case "position" -> POSITION_KEYWORDS.contains(value);
+            case "mso-hide" -> value.equals("all") || value.equals("none");
+            case "clip" -> value.equals("auto") || value.startsWith("rect(");
+            case "transform" -> value.equals("none") || value.contains("(");
             default -> true;
         };
     }
+
+    /**
+     * A length the size checks can read, or a function such as {@code calc()},
+     * whose value a browser computes.
+     */
+    private static boolean isLength(String value) {
+        return LENGTH.matcher(value).matches() || value.contains("(");
+    }
+
+    private static final Set<String> FONT_SIZE_KEYWORDS = Set.of("xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large",
+            "xxx-large", "smaller", "larger", "math");
+
+    private static final Set<String> SIZE_KEYWORDS = Set.of("auto", "none", "fit-content", "min-content", "max-content", "stretch");
+
+    private static final Set<String> OVERFLOW_KEYWORDS = Set.of("visible", "hidden", "clip", "scroll", "auto", "overlay");
+
+    private static final Set<String> POSITION_KEYWORDS = Set.of("static", "relative", "absolute", "fixed", "sticky");
 
     /**
      * {@code text} with CSS escapes decoded: a backslash and up to six hex digits
