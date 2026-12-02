@@ -703,21 +703,38 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     new GridFSUploadOptions().metadata(metadata));
             convert(reservation.id(), storageRef);
         } catch (AttachmentStoreException | RuntimeException e) {
-            if (id != null) {
-                deleteQuietly(id);
+            if (id != null && deleteQuietly(id)) {
+                discard(locator, conversationId);
+            } else {
+                // The file record may exist: its insert can be applied although the reply
+                // never came (id is then unknown), or its delete failed. Deleting the bytes
+                // now could leave a file that names missing bytes; the tombstone, due at
+                // once, lets the sweep decide by whether any file still references them.
+                dueNow(locator, conversationId);
             }
-            discard(locator, conversationId);
             throw e;
         }
         removeTombstone(locator);
         return new Attachment(storageRef, filename, upload.resolvedMime(), length, conversationId);
     }
 
-    private void deleteQuietly(ObjectId id) {
+    /** @return whether the file is gone */
+    private boolean deleteQuietly(ObjectId id) {
         try {
             gridFSBucket.delete(id);
+            return true;
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not remove an attachment whose upload failed: %s", sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    private void dueNow(BlobLocator locator, String ownerKey) {
+        try {
+            writeTombstone(locator, ownerKey, null);
+        } catch (AttachmentStoreException recordFailure) {
+            LOGGER.errorf("Could not make an attachment blob tombstone due in backend '%s': %s", locator.backend(),
+                    sanitize(recordFailure.getMessage()));
         }
     }
 
