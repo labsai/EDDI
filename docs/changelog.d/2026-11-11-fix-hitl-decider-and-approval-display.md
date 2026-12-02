@@ -93,6 +93,15 @@ replay and self-continuation.
   without a `pauseId` that lost a race to a newer pause reusing a call id could amend a call that
   pause's `allowArgumentAmendments=false` (or its truncation or mandatory rule) forbids. The refusal is
   a 400 and the pause is put back untouched.
+- `deciders=ROLE_ONLY` is enforced on the pause the resume commits, not only on the one
+  `HitlAccessGuard` read. The guard binds an owner's admission (neither admin nor approver) to the id of
+  the pause it checked (`HitlDecision.bindOwnerCheck`, server-side only, `@JsonIgnore`); both REST
+  `/resume` and MCP `resume_conversation` pass the decision to it. After the state CAS,
+  `ConversationHitlService.doResume` refuses an owner-bound decision whose committed pause is another
+  one with the usual changed-pause 409 (the pause is put back; the retry passes the guard again), and
+  refuses one on a committed `ROLE_ONLY` tool pause with a 403. Before, a decision without a `pauseId`
+  could be checked against pause A and commit a newer `ROLE_ONLY` pause B. Admin, approver, timeout,
+  Slack and system decisions are not bound and behave as before.
 
 ### Still open
 

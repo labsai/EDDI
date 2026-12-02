@@ -895,8 +895,9 @@ public class RestAgentEngine implements IRestAgentEngine {
                     .build();
         }
         // Owner, admin or approver; an owner must also still be allowed to USE the
-        // agent, as for say — the resume runs the rest of the turn.
-        hitlAccessGuard.requireConversationResumeAccess(conversationId);
+        // agent, as for say — the resume runs the rest of the turn. An owner's
+        // admission is bound to the pause it was checked against.
+        hitlAccessGuard.requireConversationResumeAccess(conversationId, decision);
         if (handler != null || streaming != null) {
             // A reply is a read of the conversation, and resume admits approver-only
             // callers: the approver role decides a pause, it does not license reading

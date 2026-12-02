@@ -64,6 +64,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import io.micrometer.core.instrument.Counter;
+import io.quarkus.security.ForbiddenException;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.event.Event;
 import org.jboss.logging.Logger;
@@ -434,6 +435,20 @@ class ConversationHitlService {
         return config != null && config.getHitlConfig() != null && Boolean.TRUE.equals(config.getHitlConfig().getRequirePlanHash());
     }
 
+    /**
+     * Whether {@code snapshot} is a tool-call pause whose batch's effective
+     * {@code toolApprovals.deciders} is {@code ROLE_ONLY} — one the conversation's
+     * owner may not decide (the rule {@code HitlAccessGuard} applies before the
+     * resume).
+     */
+    private static boolean ownerMayNotDecide(ConversationMemorySnapshot snapshot) {
+        if (!ConversationPauseException.PauseOrigin.TOOL_CALL.name().equals(snapshot.getHitlPauseType())) {
+            return false;
+        }
+        PendingToolCallBatch batch = snapshot.getHitlPendingToolCalls();
+        return batch != null && ToolApprovalsConfig.roleOnly(batch.getEffectiveToolApprovals());
+    }
+
     private static IConversationService.PauseMismatchException pauseMismatch(String conversationId) {
         LOGGER.infof("Refusing a HITL decision for conversation %s: it names a pause that is no longer current",
                 sanitize(conversationId));
@@ -628,6 +643,24 @@ class ConversationHitlService {
                 restorePauseAfterFailedResume(conversationId, null, false);
                 throw pauseMismatch(conversationId);
             }
+            // An owner (neither admin nor approver) was admitted by HitlAccessGuard after
+            // it checked one pause; a decision without a pauseId could still commit a
+            // newer one here, which that check never saw. Refuse it and put the pause
+            // back: the owner's retry passes the guard again, against this pause.
+            if (!decision.ownerCheckAppliesTo(snapshot.getHitlPausedAt())) {
+                restorePauseAfterFailedResume(conversationId, null, false);
+                throw pauseMismatch(conversationId);
+            }
+            // Defence in depth for the same rule: an owner never decides a tool-call
+            // pause whose effective toolApprovals.deciders is ROLE_ONLY, judged on the
+            // pause this resume commits.
+            if (decision.isOwnerBound() && ownerMayNotDecide(snapshot)) {
+                LOGGER.infof("Owner decision on tool-call pause of conversation %s refused at commit: deciders=ROLE_ONLY",
+                        sanitize(conversationId));
+                restorePauseAfterFailedResume(conversationId, null, false);
+                throw new ForbiddenException("Access denied: this agent's tool calls are approved by an approver or an "
+                        + "administrator, not by the conversation's owner");
+            }
             // requirePauseId (agent toolApprovals or eddi.hitl.require-pause-id): a
             // person's decision on a tool-call pause must name it, or it would land on
             // whatever request is pending now. Checked on the snapshot the resume runs
@@ -723,7 +756,7 @@ class ConversationHitlService {
                     snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : null, ruleDraftOf(memory));
         } catch (ResourceNotFoundException | IConversationService.PauseMismatchException | ProcessingRestrictedException
                 | PauseIdRequiredException | ToolDecisionRefusedException | HitlPlanBinding.PlanHashRequired
-                | MandatoryApprovalRefusedException e) {
+                | MandatoryApprovalRefusedException | ForbiddenException e) {
             throw e; // genuinely deleted, or already restored above
         } catch (Exception e) {
             // transient store failure loading the snapshot — restore the pause. No

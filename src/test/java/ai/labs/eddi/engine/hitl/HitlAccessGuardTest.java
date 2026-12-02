@@ -10,6 +10,7 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
@@ -31,6 +32,7 @@ import java.util.List;
 
 import jakarta.ws.rs.NotFoundException;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -179,7 +181,7 @@ class HitlAccessGuardTest {
         // The owner's share on the agent was revoked: the turn check refuses.
         doThrow(new ForbiddenException("no use")).when(turnGuard).requireConversationTurnAccess("c1");
 
-        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1"));
+        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1", new HitlDecision()));
         verify(turnGuard).requireConversationTurnAccess("c1");
     }
 
@@ -188,7 +190,7 @@ class HitlAccessGuardTest {
         var turnGuard = withTurnGuard();
         when(ownershipValidator.isApprover(identity)).thenReturn(true);
 
-        assertEquals("owner1", guard.requireConversationResumeAccess("c1"));
+        assertEquals("owner1", guard.requireConversationResumeAccess("c1", new HitlDecision()));
         verify(turnGuard, never()).requireConversationTurnAccess(anyString());
     }
 
@@ -197,7 +199,7 @@ class HitlAccessGuardTest {
         var turnGuard = withTurnGuard();
         when(ownershipValidator.isAdmin(identity)).thenReturn(true);
 
-        assertEquals("owner1", guard.requireConversationResumeAccess("c1"));
+        assertEquals("owner1", guard.requireConversationResumeAccess("c1", new HitlDecision()));
         verify(turnGuard, never()).requireConversationTurnAccess(anyString());
     }
 
@@ -220,7 +222,7 @@ class HitlAccessGuardTest {
         var turnGuard = withTurnGuard();
         pausedOnToolCall(ToolApprovalsConfig.Deciders.ROLE_ONLY);
 
-        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1"));
+        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1", new HitlDecision()));
         verify(turnGuard, never()).requireConversationTurnAccess(anyString());
         // The owner still sees the pause: reading it is the plain HITL access.
         assertEquals("owner1", guard.requireConversationHitlAccess("c1"));
@@ -232,7 +234,7 @@ class HitlAccessGuardTest {
         pausedOnToolCall(ToolApprovalsConfig.Deciders.ROLE_ONLY);
         when(ownershipValidator.isApprover(identity)).thenReturn(true);
 
-        assertEquals("owner1", guard.requireConversationResumeAccess("c1"));
+        assertEquals("owner1", guard.requireConversationResumeAccess("c1", new HitlDecision()));
     }
 
     @Test
@@ -240,7 +242,7 @@ class HitlAccessGuardTest {
         var turnGuard = withTurnGuard();
         pausedOnToolCall(ToolApprovalsConfig.Deciders.OWNER_OR_ROLE);
 
-        assertEquals("owner1", guard.requireConversationResumeAccess("c1"));
+        assertEquals("owner1", guard.requireConversationResumeAccess("c1", new HitlDecision()));
         verify(turnGuard).requireConversationTurnAccess("c1");
     }
 
@@ -249,7 +251,79 @@ class HitlAccessGuardTest {
         withTurnGuard();
         when(conversationService.getConversationMemoryTail("c1")).thenThrow(new ResourceStoreException("down"));
 
-        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1"));
+        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1", new HitlDecision()));
+    }
+
+    // ---- owner binding to the checked pause ---------------------------------
+
+    private void pausedAt(String pauseType, Instant pausedAt) throws Exception {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setHitlPauseType(pauseType);
+        snapshot.setHitlPausedAt(pausedAt);
+        when(conversationService.getConversationMemoryTail("c1")).thenReturn(ConversationMemoryTail.ofFullSnapshot(snapshot));
+    }
+
+    @Test
+    void requireConversationResumeAccess_owner_isBoundToTheCheckedToolPause() throws Exception {
+        withTurnGuard();
+        pausedAt("TOOL_CALL", Instant.ofEpochMilli(1_000L));
+        var decision = new HitlDecision();
+
+        assertEquals("owner1", guard.requireConversationResumeAccess("c1", decision));
+        assertTrue(decision.isOwnerBound());
+        assertEquals("1000", decision.getOwnerCheckedPauseId());
+    }
+
+    @Test
+    void requireConversationResumeAccess_owner_isBoundToACheckedRulePause() throws Exception {
+        withTurnGuard();
+        pausedAt("RULE", Instant.ofEpochMilli(2_000L));
+        var decision = new HitlDecision();
+
+        guard.requireConversationResumeAccess("c1", decision);
+        assertTrue(decision.isOwnerBound());
+        assertEquals("2000", decision.getOwnerCheckedPauseId());
+    }
+
+    @Test
+    void requireConversationResumeAccess_owner_withNoCurrentPause_isBoundToNoPause() throws Exception {
+        withTurnGuard();
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.IN_PROGRESS);
+        when(conversationService.getConversationMemoryTail("c1")).thenReturn(ConversationMemoryTail.ofFullSnapshot(snapshot));
+        var decision = new HitlDecision();
+
+        guard.requireConversationResumeAccess("c1", decision);
+        assertTrue(decision.isOwnerBound(), "an owner checked while nothing was paused must not be left unbound");
+        assertEquals(HitlDecision.NO_PAUSE_CHECKED, decision.getOwnerCheckedPauseId());
+    }
+
+    @Test
+    void requireConversationResumeAccess_approverAndAdmin_areNotBound() throws Exception {
+        withTurnGuard();
+        pausedAt("TOOL_CALL", Instant.ofEpochMilli(1_000L));
+        when(ownershipValidator.isApprover(identity)).thenReturn(true);
+        var byApprover = new HitlDecision();
+        guard.requireConversationResumeAccess("c1", byApprover);
+        assertFalse(byApprover.isOwnerBound());
+        assertNull(byApprover.getOwnerCheckedPauseId());
+
+        when(ownershipValidator.isApprover(identity)).thenReturn(false);
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        var byAdmin = new HitlDecision();
+        guard.requireConversationResumeAccess("c1", byAdmin);
+        assertFalse(byAdmin.isOwnerBound());
+    }
+
+    @Test
+    void requireConversationResumeAccess_refusedOwner_isNotBound() throws Exception {
+        withTurnGuard();
+        pausedOnToolCall(ToolApprovalsConfig.Deciders.ROLE_ONLY);
+        var decision = new HitlDecision();
+
+        assertThrows(ForbiddenException.class, () -> guard.requireConversationResumeAccess("c1", decision));
+        assertFalse(decision.isOwnerBound());
     }
 
     // ---- group surface -----------------------------------------------------
