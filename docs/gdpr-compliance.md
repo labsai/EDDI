@@ -150,8 +150,9 @@ each of their conversations, and every node drains its asynchronous writers — 
    The in-memory log store is treated the same way (step `logBuffer`): the user id
    is replaced in the ring buffer the log endpoints serve and in the entries still
    waiting for the database writer, and for an hour in new log entries of that
-   user, so a queued entry cannot reach the database behind step 13 with the raw
-   id. On the erasing node the replacement is the same keyed pseudonym step 13
+   user (counted from when each replica marks the user, not from when the erasure
+   completes), so a queued entry cannot reach the database behind step 13 with the
+   raw id. Only the id is replaced; message and exception text stay. On the erasing node the replacement is the same keyed pseudonym step 13
    writes; a replica that hears of the erasure by hash writes `gdpr-erased`.
 1. User memories — **permanently deleted**
 2. Binary attachments of the user's conversations — **permanently deleted**. This
