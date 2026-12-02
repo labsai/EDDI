@@ -181,12 +181,28 @@ class ClientContextGuardTurnContextTest {
             assertThrows(InputTooLargeException.class, () -> guard.requireWithinLimits(Map.of("e", new Context(Context.ContextType.array, empties))));
         }
 
+        /**
+         * Branch review B-d1: an element counted as one character, so three entries of
+         * about 166,000 empty lists each fit the limits and made a turn far larger than
+         * its characters suggest.
+         */
+        @Test
+        @DisplayName("a value made of many empty containers counts what storing them costs")
+        void emptyContainersWeighTheirStorage() {
+            List<Object> empties = new ArrayList<>(Collections.nCopies(20_000, List.of()));
+
+            assertThrows(InputTooLargeException.class,
+                    () -> ClientContextGuard.strict().requireWithinLimits(Map.of("e", new Context(Context.ContextType.array, empties))));
+            assertDoesNotThrow(() -> ClientContextGuard.strict()
+                    .requireWithinLimits(Map.of("tags", new Context(Context.ContextType.array, Collections.nCopies(1_000, "tag")))));
+        }
+
         @Test
         @DisplayName("counting stops once the budget is passed")
         void countingStopsEarly() {
             long length = ClientContextGuard.length(Collections.nCopies(10_000_000, "x"), false, 1_000);
 
-            assertTrue(length <= 1_010, "counted " + length);
+            assertTrue(length <= 1_000 + ClientContextGuard.ELEMENT_WEIGHT + 1, "counted " + length);
         }
 
         @Test

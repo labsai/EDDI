@@ -176,7 +176,8 @@ are no longer sent to a model.
 Context is stored with the turn and returned with the conversation, so a client's context
 is limited in size: **at most 100 entries**, **200,000 characters per value** and **500,000 in
 all** (keys included), counted over the strings, numbers and map keys of each value at any
-depth. Larger context is refused
+depth, plus 16 for every list element and map entry (about what storing one costs, so a
+value made of very many empty items is not free). Larger context is refused
 with `413 input_too_large`, like a too-long input, before the turn runs. The inline
 base64 `data` of an `attachment_*` entry does not count; the attachment limits cover it.
 Context EDDI sets itself (group members, schedules, integrations) is not limited.
@@ -188,6 +189,12 @@ eddi.conversation.client-context.max-entries=100
 ```
 
 `0` or a negative value turns a limit off.
+
+A managed conversation's trigger (`initialContext` of an agent trigger) passes through the
+same client rules when its conversation starts: an `output*` object in it is dropped, an
+`inputFiles` entry, more than 100 entries or an oversized value make the start of every new
+managed conversation for that intent fail with 400 or 413. Keep trigger context to ordinary
+template values.
 
 ### Names the Engine Fills
 

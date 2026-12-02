@@ -361,8 +361,20 @@ public class ClientContextGuard {
     }
 
     /**
-     * Characters in {@code root}, counted iteratively — nesting costs heap, not
-     * stack — and only until {@code budget} is passed.
+     * What one list element or map entry counts on top of its own characters. Every
+     * element is stored with its own framing — in BSON a type byte, an index key
+     * and a length; in JSON quotes and a separator — so an empty string or an empty
+     * list weighs about a dozen stored bytes while spelling nothing. Counted as one
+     * character, 500,000 empty elements fit the total limit and made a turn of more
+     * than 12 MB (branch review B-d1); counted at this weight, a value can hold at
+     * most about 31,000 of them.
+     */
+    static final int ELEMENT_WEIGHT = 16;
+
+    /**
+     * Characters in {@code root}, plus {@link #ELEMENT_WEIGHT} per list element and
+     * map entry, counted iteratively — nesting costs heap, not stack — and only
+     * until {@code budget} is passed.
      *
      * @param skipInlineData
      *            leave out the {@code data} field of a top-level map: the inline
@@ -373,7 +385,7 @@ public class ClientContextGuard {
         Deque<Object> pending = new ArrayDeque<>();
         if (root instanceof Map<?, ?> top && skipInlineData) {
             for (var entry : top.entrySet()) {
-                length += 1 + String.valueOf(entry.getKey()).length();
+                length += ELEMENT_WEIGHT + String.valueOf(entry.getKey()).length();
                 if (!AttachmentContextExtractor.FIELD_DATA.equals(entry.getKey()) && entry.getValue() != null) {
                     pending.push(entry.getValue());
                 }
@@ -381,9 +393,10 @@ public class ClientContextGuard {
         } else if (root != null) {
             pending.push(root);
         }
-        // Every map entry and every element also counts one character, its separator,
-        // so a value made of a million empty strings is not free; and a container stops
-        // queueing its children once the budget is passed.
+        // Every map entry and every element also counts ELEMENT_WEIGHT, what storing it
+        // costs, so a value made of a million empty strings is not free; and a
+        // container
+        // stops queueing its children once the budget is passed.
         while (!pending.isEmpty() && length <= budget) {
             Object item = pending.pop();
             if (item instanceof CharSequence text) {
@@ -393,7 +406,7 @@ public class ClientContextGuard {
                     if (length > budget) {
                         break;
                     }
-                    length += 1 + String.valueOf(entry.getKey()).length();
+                    length += ELEMENT_WEIGHT + String.valueOf(entry.getKey()).length();
                     if (entry.getValue() != null) {
                         pending.push(entry.getValue());
                     }
@@ -403,14 +416,14 @@ public class ClientContextGuard {
                     if (length > budget) {
                         break;
                     }
-                    length += 1;
+                    length += ELEMENT_WEIGHT;
                     if (element != null) {
                         pending.push(element);
                     }
                 }
             } else if (item.getClass().isArray()) {
                 for (int i = 0, n = Array.getLength(item); i < n && length <= budget; i++) {
-                    length += 1;
+                    length += ELEMENT_WEIGHT;
                     Object element = Array.get(item, i);
                     if (element != null) {
                         pending.push(element);
