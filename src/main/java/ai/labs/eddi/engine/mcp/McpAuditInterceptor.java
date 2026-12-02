@@ -24,7 +24,8 @@ import java.util.List;
  * way {@code AdminActionAuditFilter} records a mutating REST request: who (the
  * caller's principal), what (the tool), on whom (a user argument,
  * pseudonymised), and how it ended — a refusal is on record as well as a
- * success.
+ * success. A REST-backed tool ({@link McpAudited#refusalsOnly()}) is recorded
+ * only when its own role gate refuses it; the REST filter records the rest.
  * <p>
  * Runs outside {@link McpErrorResultInterceptor}, so an error result arrives
  * here as the {@link ToolCallException} that interceptor makes of it, and the
@@ -47,6 +48,9 @@ public class McpAuditInterceptor {
             return context.proceed();
         }
         Object[] parameters = context.getParameters();
+        if (method.getAnnotation(McpAudited.class).refusalsOnly()) {
+            return auditRoleRefusal(context, method, parameters);
+        }
         try {
             Object result = context.proceed();
             record(method, parameters, result instanceof String text && McpErrorResultInterceptor.isErrorPayload(text) ? statusOf(text) : 200);
@@ -62,6 +66,29 @@ public class McpAuditInterceptor {
             throw e;
         } catch (Exception e) {
             record(method, parameters, 500);
+            throw e;
+        }
+    }
+
+    /**
+     * A REST-backed tool ({@link McpAudited#refusalsOnly()}): the REST filter
+     * records every call that reaches the endpoint, so only the role gate's
+     * refusal, thrown before the request is made, is written here, as a 403. It
+     * arrives as the {@link ToolCallException} that
+     * {@link McpErrorResultInterceptor} makes of it, with the refusal as its cause,
+     * and is told apart by that type, not by its {@code FORBIDDEN} code, which a
+     * refusal further in can carry too.
+     */
+    private Object auditRoleRefusal(InvocationContext context, Method method, Object[] parameters) throws Exception {
+        try {
+            return context.proceed();
+        } catch (McpRoleRefusedException e) {
+            record(method, parameters, 403);
+            throw e;
+        } catch (ToolCallException e) {
+            if (e.getCause() instanceof McpRoleRefusedException) {
+                record(method, parameters, 403);
+            }
             throw e;
         }
     }

@@ -23,9 +23,10 @@ import java.lang.annotation.Target;
  * but not the binding.
  * <p>
  * Every {@code @Tool} method is either marked with this, or classified in
- * {@code McpToolAuditCoverageTest} as read-only, as already audited by its own
- * mechanism, or as a REST-backed tool the filter records — so a new mutating
- * tool cannot be added without a decision about its audit trail.
+ * {@code McpToolAuditCoverageTest} as read-only or as already audited by its
+ * own mechanism — so a new mutating tool cannot be added without a decision
+ * about its audit trail. A REST-backed tool, whose state change the filter
+ * records, carries it with {@link #refusalsOnly()}.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
@@ -46,4 +47,17 @@ public @interface McpAudited {
      * {@link #subject()}, which is pseudonymised.
      */
     int[] target() default {};
+
+    /**
+     * For a tool that changes state only through the REST API over the loopback,
+     * where {@code AdminActionAuditFilter} records the request with the MCP
+     * caller's identity: record only the refusal of the tool's own role gate
+     * ({@link McpRoleRefusedException}), which happens before that request is made
+     * and so never reaches the filter. Every other outcome — success, or a failure
+     * the REST endpoint answered — is the filter's entry and is not written a
+     * second time here. A failure the tool raises itself before the request (a
+     * missing argument) changes nothing and refuses no access, so it is not
+     * recorded either.
+     */
+    boolean refusalsOnly() default false;
 }

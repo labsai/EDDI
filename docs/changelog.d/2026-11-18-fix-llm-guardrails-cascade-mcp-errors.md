@@ -112,6 +112,25 @@ not a guarantee:** exception text that reaches a result through a variable or a 
 `apply_agent_changes` and `update_agent` (in-process cascade / redeploy) and the five HITL decision tools are audited.
 `McpToolAuditCoverageTest` enumerates every `@Tool` against explicit lists drawn up by reading each body.
 
+**Refused REST-backed tools are on record too (review follow-up, 2026-12-02).** The eleven tools that change state only
+through the REST loopback (`create_agent`, `delete_agent`, the resource, trigger and channel-integration
+create/update/delete) check their role before the loopback request, so a refused caller never reached
+`AdminActionAuditFilter` and left no entry. They now carry `@McpAudited(refusalsOnly = true)`: the role gates
+(`requireAnyRole`, `requireRole`) throw `McpRoleRefusedException`, a `ForbiddenException` subclass that every existing
+handler treats as before, `McpErrorResultInterceptor` keeps it as the cause of the `ToolCallException` (the server
+answers with the message only), and `McpAuditInterceptor` records that refusal, and only that one, as `403`. A call that
+gets past the gate stays the filter's single entry; a `FORBIDDEN` code alone is not taken for the role gate, because a
+refusal further in can carry it too. Central recording inside `requireAnyRole` was not chosen: the helper is static, also
+gates read-only tools, and would write a second entry for every fully audited tool. `McpToolAuditCoverageTest` now
+requires `refusalsOnly` on every `REST_BACKED` tool and on no other; `McpAuditInterceptorTest` drives the real
+`McpAdminTools` methods through the real role gate and error interceptor; `McpAuditInterceptionIT` checks that a
+REST-backed call over `/mcp` leaves no second entry.
+
+**`deploy_agent` refusals carry their status.** A deploy the administration resource answered outside 2xx fell through
+to the `deployed` envelope, which is not an error payload, so the ledger recorded it as `200`. It now goes through
+`responseJson`, as `undeploy_agent` already did: a coded error (`BAD_REQUEST`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`,
+`INTERNAL`, ...) that the audit interceptor records with that status.
+
 ### N5 — bounded MCP results
 
 See the upgrade notes; [`mcp-server.md`](../mcp-server.md). `IUserMemoryStore.getEntriesPage` (Mongo and PostgreSQL) pages

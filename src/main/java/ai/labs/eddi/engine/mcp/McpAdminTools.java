@@ -140,7 +140,12 @@ public class McpAdminTools {
             var env = parseEnvironment(environment);
             int ver = version != null ? version : 1;
             Response response = agentAdmin.deployAgent(env, agentId, ver, true, true);
-            int httpStatus = response.getStatus();
+            int httpStatus = response != null ? response.getStatus() : 0;
+            // A refusal is a coded error payload, as in undeploy_agent: otherwise the
+            // "deployed" envelope would be recorded in the audit ledger as a 200.
+            if (httpStatus < 200 || httpStatus >= 300) {
+                return responseJson(jsonSerialization, response);
+            }
 
             var result = new LinkedHashMap<String, Object>();
             result.put("agentId", agentId);
@@ -318,6 +323,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_agent", description = "Create a new Agent with a given name and optional workflows. "
             + "The Agent is created and its descriptor is updated with the provided name and description. "
             + "Returns the Agent ID and Location URI of the newly created agent.")
@@ -371,6 +377,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources.")
     public String deleteAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number (required)") Integer version,
@@ -555,6 +562,7 @@ public class McpAdminTools {
     // ==================== Phase 8a.2: Resource CRUD + Batch Cascade
     // ====================
 
+    @McpAudited(refusalsOnly = true, target = 1)
     @Tool(name = "update_resource", description = "Update any EDDI resource configuration by type and ID. "
             + "Returns the new version URI after update. "
             + "Supported types: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', 'propertysetter', 'dictionaries'.")
@@ -593,6 +601,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_resource", description = "Create a new EDDI resource configuration. " + "Returns the new resource ID and URI. "
             + "Supported types: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', 'propertysetter', 'dictionaries'.")
     public String createResource(
@@ -625,6 +634,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 1)
     @Tool(name = "delete_resource", description = "Delete an EDDI resource configuration. "
             + "Soft-deletes by default; set permanent=true for permanent removal. "
             + "Supported types: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', 'propertysetter', 'dictionaries'.")
@@ -944,6 +954,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_agent_trigger", description = "Create a Agent trigger that maps an intent to one or more agents. "
             + "Once created, the intent can be used with chat_managed to talk to the agent. "
             + "The config must include: intent (string) and agentDeployments (array of {agentId, environment}).")
@@ -972,6 +983,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_agent_trigger", description = "Update an existing Agent trigger. " + "Changes the Agent deployments for a given intent.")
     public String updateAgentTrigger(@ToolArg(description = "Intent to update (required)") String intent,
                                      @ToolArg(description = "Full JSON configuration: "
@@ -998,6 +1010,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent_trigger", description = "Delete a Agent trigger for a given intent.")
     public String deleteAgentTrigger(@ToolArg(description = "Intent to delete (required)") String intent) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_agent_trigger"));
@@ -1325,6 +1338,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_channel_integration", description = "Create a new channel integration configuration. "
             + "Requires JSON body with name, channelType, platformConfig, targets[], and defaultTargetName. "
             + "channelType is 'slack' (platformConfig: channelId, botToken, signingSecret) or 'webhook' — a signed inbound "
@@ -1383,6 +1397,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_channel_integration", description = "Update an existing channel integration configuration. The body has "
             + "the same shape as create_channel_integration's; for email, switching mode between 'trigger' and 'conversation' keeps the "
             + "mailbox and its cursor, and the other mode's keys must be removed. Returns save-time warnings when there are any.")
@@ -1452,6 +1467,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_channel_integration", description = "Delete a channel integration configuration.")
     public String deleteChannelIntegration(
                                            @ToolArg(description = "Channel integration resource ID (required)") String resourceId,

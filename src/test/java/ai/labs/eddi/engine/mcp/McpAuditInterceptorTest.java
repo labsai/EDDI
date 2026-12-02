@@ -9,16 +9,20 @@ import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolCallException;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.UnauthorizedException;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.interceptor.InvocationContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -27,6 +31,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("McpAuditInterceptor")
@@ -162,6 +167,95 @@ class McpAuditInterceptorTest {
         when(unauthenticated.proceed()).thenThrow(new UnauthorizedException());
         assertThrows(UnauthorizedException.class, () -> interceptor.audit(unauthenticated));
         verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(401));
+    }
+
+    /**
+     * The REST-backed tools of {@link McpAdminTools} — the real methods, so a tool
+     * that loses its marker fails here, not only in the coverage test.
+     */
+    private static List<Method> restBackedTools() {
+        List<Method> tools = Arrays.stream(McpAdminTools.class.getDeclaredMethods())
+                .filter(m -> m.isAnnotationPresent(Tool.class) && m.isAnnotationPresent(McpAudited.class)
+                        && m.getAnnotation(McpAudited.class).refusalsOnly())
+                .toList();
+        assertTrue(tools.stream().anyMatch(m -> "create_agent".equals(McpAuditInterceptor.toolName(m))), "create_agent is REST-backed");
+        return tools;
+    }
+
+    private static InvocationContext toolContext(Method method) {
+        Object[] parameters = new Object[method.getParameterCount()];
+        for (int i = 0; i < parameters.length; i++) {
+            parameters[i] = method.getParameterTypes()[i] == String.class ? "arg-" + i : null;
+        }
+        InvocationContext context = mock(InvocationContext.class);
+        when(context.getMethod()).thenReturn(method);
+        when(context.getParameters()).thenReturn(parameters);
+        return context;
+    }
+
+    /**
+     * The refusal exactly as it reaches this interceptor: thrown by the real role
+     * gate, turned into a {@link ToolCallException} by the real error interceptor.
+     */
+    private static ToolCallException roleRefusal() {
+        SecurityIdentity anonymous = mock(SecurityIdentity.class);
+        when(anonymous.isAnonymous()).thenReturn(true);
+        InvocationContext inner = mock(InvocationContext.class);
+        try {
+            when(inner.getMethod()).thenReturn(McpAdminTools.class.getMethod("createAgent", String.class, String.class, String.class));
+            when(inner.proceed()).thenAnswer(invocation -> {
+                McpToolUtils.requireAnyRole(anonymous, true, McpToolTiers.of("create_agent"));
+                return "unreachable";
+            });
+            new McpErrorResultInterceptor().toToolError(inner);
+        } catch (ToolCallException e) {
+            return e;
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        throw new AssertionError("the role gate did not refuse");
+    }
+
+    @Test
+    @DisplayName("a REST-backed tool refused by its own role gate is recorded as 403 — the REST filter never sees that call")
+    void restBackedRoleRefusalIsRecorded() throws Exception {
+        for (Method method : restBackedTools()) {
+            var context = toolContext(method);
+            ToolCallException refusal = roleRefusal();
+            when(context.proceed()).thenThrow(refusal);
+
+            assertSame(refusal, assertThrows(ToolCallException.class, () -> interceptor.audit(context)));
+
+            McpAudited marker = method.getAnnotation(McpAudited.class);
+            List<String> targets = Arrays.stream(marker.target()).mapToObj(i -> "arg-" + i).toList();
+            verify(recorder).recordToolCall(eq(McpAuditInterceptor.toolName(method)), isNull(), eq(targets),
+                    eq("McpAdminTools#" + method.getName()), eq(403));
+        }
+    }
+
+    @Test
+    @DisplayName("a REST-backed tool that gets past its role gate is not recorded here: success, a REST refusal and a failure are the filter's")
+    void restBackedCallThatReachesRestIsNotRecorded() throws Exception {
+        for (Method method : restBackedTools()) {
+            var success = toolContext(method);
+            when(success.proceed()).thenReturn("{\"status\":\"created\"}");
+            assertEquals("{\"status\":\"created\"}", interceptor.audit(success));
+
+            // A FORBIDDEN code alone is not the role gate: a refusal further in can carry
+            // it.
+            var refusedFurtherIn = toolContext(method);
+            when(refusedFurtherIn.proceed()).thenThrow(new ToolCallException(McpToolUtils.errorJson("no", "FORBIDDEN", null)));
+            assertThrows(ToolCallException.class, () -> interceptor.audit(refusedFurtherIn));
+
+            var restFailure = toolContext(method);
+            when(restFailure.proceed()).thenThrow(new ToolCallException(McpToolUtils.errorJson("gone", "NOT_FOUND", null)));
+            assertThrows(ToolCallException.class, () -> interceptor.audit(restFailure));
+
+            var broken = toolContext(method);
+            when(broken.proceed()).thenThrow(new IllegalStateException("boom"));
+            assertThrows(IllegalStateException.class, () -> interceptor.audit(broken));
+        }
+        verifyNoInteractions(recorder);
     }
 
     @Test

@@ -120,10 +120,16 @@ public class McpAuditInterceptionIT extends BaseIntegrationIT {
         // prove nothing: after it, the ledger has had a flush to show an entry.
         String readMissing = "audit-it-read-" + UUID.randomUUID();
         callTool("read_schedule", "{\"scheduleId\":\"" + readMissing + "\"}");
+        // A REST-backed tool (@McpAudited(refusalsOnly = true)) that passes its role
+        // gate is the REST filter's entry alone: the interceptor must not add a second.
+        String restBackedMissing = "audit-it-rest-" + UUID.randomUUID();
+        callTool("delete_agent", "{\"agentId\":\"" + restBackedMissing + "\",\"version\":1}");
         String marker = "audit-it-marker-" + UUID.randomUUID();
         callTool("delete_schedule", "{\"scheduleId\":\"" + marker + "\"}");
         awaitEntry("/mcp/delete_schedule/" + marker);
         assertTrue(entriesFor("/mcp/read_schedule/" + readMissing).isEmpty() && entriesFor("/mcp/read_schedule").isEmpty(),
                 "a read-only tool must not be recorded");
+        assertTrue(entriesFor("/mcp/delete_agent/" + restBackedMissing).isEmpty() && entriesFor("/mcp/delete_agent").isEmpty(),
+                "a REST-backed tool that reached REST must not be recorded by the MCP interceptor as well");
     }
 }

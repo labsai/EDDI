@@ -70,7 +70,7 @@ final class McpToolUtils {
             return;
         }
         if (identity == null || identity.isAnonymous() || !identity.hasRole(role)) {
-            throw new ForbiddenException("MCP operation requires role: " + role);
+            throw new McpRoleRefusedException("MCP operation requires role: " + role);
         }
     }
 
@@ -97,7 +97,7 @@ final class McpToolUtils {
                 }
             }
         }
-        throw new ForbiddenException("MCP operation requires one of roles: " + String.join(", ", roles));
+        throw new McpRoleRefusedException("MCP operation requires one of roles: " + String.join(", ", roles));
     }
 
     /**

@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -77,6 +78,11 @@ class McpToolAuditCoverageTest {
      * {@code update_agent} (an in-process redeploy) and {@code apply_agent_changes}
      * (in-process {@code AgentCascadeService}) are NOT here — they are
      * {@code @McpAudited}.
+     * <p>
+     * The tool's own role gate refuses before the loopback request is made, so the
+     * filter never sees that refusal: each of these carries
+     * {@code @McpAudited(refusalsOnly = true)}, which records the refusal and
+     * leaves every call that reaches REST to the filter (checked below, both ways).
      */
     private static final Set<String> REST_BACKED = Set.of("create_agent", "delete_agent", "update_resource", "create_resource",
             "delete_resource", "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "create_channel_integration",
@@ -123,12 +129,16 @@ class McpToolAuditCoverageTest {
         for (Method method : tools()) {
             String tool = McpAuditInterceptor.toolName(method);
             seen.add(tool);
-            boolean audited = method.isAnnotationPresent(McpAudited.class);
+            McpAudited marker = method.getAnnotation(McpAudited.class);
+            boolean refusalsOnly = marker != null && marker.refusalsOnly();
+            boolean audited = marker != null && !refusalsOnly;
             long listed = lists.stream().filter(list -> list.contains(tool)).count();
             if (!audited && listed == 0) {
                 unclassified.add(tool);
             }
             assertTrue(!(audited && listed > 0), tool + " is annotated @McpAudited and also on an exemption list — pick one");
+            assertEquals(REST_BACKED.contains(tool), refusalsOnly, tool + ": a REST-backed tool, and only one, carries @McpAudited(refusalsOnly = "
+                    + "true) — its role-gate refusal never reaches the REST filter, everything else does");
             assertTrue(listed <= 1, tool + " is on more than one list");
         }
         assertTrue(unclassified.isEmpty(), "These MCP tools neither carry @McpAudited nor are classified in this test. A tool that changes state "
