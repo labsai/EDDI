@@ -252,3 +252,5 @@ Repo: EDDI, branch `fix/tool-arguments-and-builtin-tool-answers`. CodeRabbit on 
   root data, so it no longer taints the `let` variable bound from it. Whole-map views stay tainted.
 - The function name after a namespace (`serialize` in `json:serialize`, `concat` in `str:concat`) is no longer taken for
   a variable, which inside a tainted `{#with}` refused every `json:` read, `json:serialize(data:x)` included.
+- A non-plain variable is matched only between Qute name delimiters on both sides, so a tainted `item-label` no
+  longer matches inside `other-item-label` (a false `raw_alias` refusal); `item-label` alone is still refused.

@@ -656,9 +656,16 @@ class ToolArgumentBodyEscaperTest {
         }
         assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
                 () -> guard("{\"v\":{#let item=name}{json:serialize(item)}{/let}}", names).validate(data), "a plain alias as before");
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> guard("{\"v\":{#let item-label=name other-item-label=properties.label}{json:serialize(item-label)}{/let}}", names)
+                        .validate(data),
+                "the tainted item-label next to a longer name is still refused");
         for (String body : List.of("{\"v\":{#with meta}{#let label=data:properties.label}{json:serialize(label)}{/let}{/with}}",
                 "{\"v\":{#let item-label=properties.label}{json:serialize(item-label)}{/let},\"n\":\"{name}\"}",
-                "{\"v\":{#with meta}{json:serialize(data:properties.label)}{/with}}")) {
+                "{\"v\":{#with meta}{json:serialize(data:properties.label)}{/with}}",
+                // CodeRabbit PRRT_kwDOBDh3Hs6-kgDU: item-label is not a name inside
+                // other-item-label
+                "{\"v\":{#let item-label=name other-item-label=properties.label}{json:serialize(other-item-label)}{/let}}")) {
             var guard = guard(body, names);
             assertDoesNotThrow(() -> guard.validate(data), body);
             assertEquals("p\"q", JSON.readTree(guard.renderBody(data, render)).get("v").asText(), body);

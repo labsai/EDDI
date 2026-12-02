@@ -992,10 +992,30 @@ public final class ToolArgumentBodyEscaper {
      * {@code test}. Qute reads such a name as one identifier — a part runs to
      * whitespace, a dot, a bracket, a parenthesis or a comma — so a scan by
      * identifier characters would split it into names that match nothing. An
-     * occurrence counts at any start not after an identifier character, a dot or a
-     * {@code data:} namespace; one inside a quoted literal counts too, which can
-     * only refuse.
+     * occurrence counts at the start of the text or after a name delimiter other
+     * than a dot ({@link #startsQuteName}), not after a {@code data:} namespace;
+     * one inside a quoted literal counts too, which can only refuse. Both ends must
+     * be Qute name delimiters, so a variable is never matched inside a longer name
+     * ({@code item-label} in {@code other-item-label}).
      */
+    /**
+     * Whether a Qute name can start right after {@code c}: whitespace, a bracket,
+     * parenthesis, brace or comma, an operator ({@code !}, {@code =}), a namespace
+     * colon or a literal's quote. Not a dot (a property follows it) and not a
+     * character that belongs to a name ({@code -}, letters, digits, ...).
+     */
+    private static boolean startsQuteName(char c) {
+        return Character.isWhitespace(c) || "[](){},!=:'\"".indexOf(c) >= 0;
+    }
+
+    /**
+     * Whether a Qute name ends at {@code c}: a delimiter of {@link #endsQutePart},
+     * or a closing bracket or brace, a colon or a literal's quote.
+     */
+    private static boolean endsQuteName(char c) {
+        return endsQutePart(c) || "]}:'\"".indexOf(c) >= 0;
+    }
+
     private static boolean anyNonPlainLocal(String text, Deque<Section> sections, Predicate<String> test) {
         for (Section section : sections) {
             for (String alias : section.aliases) {
@@ -1004,9 +1024,11 @@ public final class ToolArgumentBodyEscaper {
                 }
                 for (int at = text.indexOf(alias); at >= 0; at = text.indexOf(alias, at + 1)) {
                     int after = at + alias.length();
-                    boolean startOk = at == 0
-                            || !isIdentifierPart(text.charAt(at - 1)) && text.charAt(at - 1) != '.' && !afterDataNamespace(text, at);
-                    boolean endOk = after == text.length() || endsQutePart(text.charAt(after));
+                    // Qute's name runs between delimiters: '-' and every other character
+                    // that is not one belong to the name, so other-item-label is not
+                    // item-label. A name after a dot is a property, after data: a root.
+                    boolean startOk = at == 0 || startsQuteName(text.charAt(at - 1)) && !afterDataNamespace(text, at);
+                    boolean endOk = after == text.length() || endsQuteName(text.charAt(after));
                     if (startOk && endOk && test.test(alias)) {
                         return true;
                     }
