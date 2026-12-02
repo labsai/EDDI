@@ -15,7 +15,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
         <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
-        <quarkus.platform.version>3.40.1.2</quarkus.platform.version>
+        <quarkus.platform.version>4.0.1</quarkus.platform.version>
         <!-- langchain4j ships two release lines from the same reactor. Every
              dev.langchain4j artifact below is pinned to ONE of these two, and
              they must be bumped together: a split leaves modules resolving
@@ -32,7 +32,7 @@
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <failsafe-plugin.version>3.6.1</failsafe-plugin.version>
         <failsafe.useModulePath>false</failsafe.useModulePath>
-        <quarkus-mcp-server.version>2.0.4</quarkus-mcp-server.version>
+        <quarkus-mcp-server.version>3.0.0.Alpha1</quarkus-mcp-server.version>
         <skipITs>true</skipITs>
         <!-- skipUTs skips surefire alone, so CI's Integration Tests job does not run
              the ~37k unit tests a second time: Build & Test runs them beside it, and
@@ -83,6 +83,19 @@
                 <groupId>${quarkus.platform.group-id}</groupId>
                 <artifactId>${quarkus.platform.artifact-id}</artifactId>
                 <version>${quarkus.platform.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- The MCP server's own BOM, not the platform's. The Quarkus 4.0.1 platform
+                 BOM pins quarkus-mcp-server 2.1.0, which targets Quarkus 3.40 and fails
+                 Quarkus 4 augmentation (NoClassDefFoundError: ObjectMapperCustomizer).
+                 The Quarkus 4 line is 3.x. Go back to the platform BOM
+                 (${quarkus.platform.group-id}:quarkus-mcp-server-bom) once a platform
+                 release pins a 3.x. -->
+            <dependency>
+                <groupId>io.quarkiverse.mcp</groupId>
+                <artifactId>quarkus-mcp-server-bom</artifactId>
+                <version>${quarkus-mcp-server.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -141,16 +154,15 @@
                 <artifactId>jackson-dataformat-xml</artifactId>
                 <version>2.23.0</version>
             </dependency>
-            <!-- Override reactor-netty-http to fix CVE-2025-22227 (pulled by langchain4j-azure-open-ai).
-                 Stay on the 1.2 line while Quarkus manages Netty 4.1 (4.1.138.Final in 3.39.5):
-                 1.3.x is built against Netty 4.2 (Import-Package io.netty [4.2,5)) and its default
-                 event loop needs io.netty.channel.MultiThreadIoEventLoopGroup, so the Azure client's
-                 first request fails with NoClassDefFoundError. ReactorNettyNettyCompatibilityTest
-                 creates that event loop. Move to 1.3 only together with a Quarkus on Netty 4.2. -->
+            <!-- reactor-netty-http (pulled by langchain4j-azure-open-ai) follows the Netty line
+                 Quarkus manages. Quarkus 4 manages Netty 4.2, and 1.3.x is the Reactor Netty
+                 line built on it (1.3.9 declares netty 4.2.20.Final, the version Quarkus 4.0.1
+                 ships). The 1.2 line was built on Netty 4.1. ReactorNettyNettyCompatibilityTest
+                 creates the default event loop, so a mismatched pair fails the build. -->
             <dependency>
                 <groupId>io.projectreactor.netty</groupId>
                 <artifactId>reactor-netty-http</artifactId>
-                <version>1.2.18</version>
+                <version>1.3.9</version>
             </dependency>
             <!-- Override postgresql to fix CVE-2026-42198 (SCRAM iteration count DoS, ≤42.7.10)
                  and CVE-2026-54291 (auth downgrade, ≤42.7.11).
@@ -366,9 +378,10 @@
             <artifactId>langchain4j-elasticsearch</artifactId>
             <version>${langchain4j-beta.version}</version>
             <exclusions>
-                <!-- Exclude Jackson 3.x (tools.jackson namespace) to fix WS-2026-0003 / CVE-2026-29062.
-                     Elasticsearch-java 9.x pulls jackson-core 3.0.0 which has a High-severity vuln.
-                     The rest of EDDI uses com.fasterxml.jackson (2.x) managed by Quarkus BOM. -->
+                <!-- Elasticsearch-java 9.x declares Jackson 3 at 3.0.0 (WS-2026-0003 / CVE-2026-29062).
+                     Quarkus 4 puts Jackson 3 on the classpath anyway, at the BOM-managed
+                     3.1.x, so this exclusion only keeps elasticsearch-java from asking for
+                     the vulnerable version; it no longer keeps Jackson 3 out. -->
                 <exclusion>
                     <groupId>tools.jackson.core</groupId>
                     <artifactId>jackson-core</artifactId>
@@ -462,6 +475,21 @@
             <artifactId>jackson-dataformat-yaml</artifactId>
         </dependency>
 
+        <!-- EDDI's own code is on Jackson 2 while Quarkus 4 produces only a Jackson 3 mapper.
+             Jackson2MapperProducer registers these three modules, the set Quarkus 3 registered
+             on its Jackson 2 CDI mapper; Quarkus 4 no longer brings them in. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jdk8</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.module</groupId>
+            <artifactId>jackson-module-parameter-names</artifactId>
+        </dependency>
         <dependency>
             <groupId>de.undercouch</groupId>
             <artifactId>bson4jackson</artifactId>
@@ -481,15 +509,18 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- victools 5.x is the Jackson 3 line. The MCP server (3.x) generates tool input
+             schemas with it, and only one line can be on the classpath (same packages),
+             so EDDI's JsonSchemaCreator uses it too, on Quarkus' Jackson 3 mapper. -->
         <dependency>
             <groupId>com.github.victools</groupId>
             <artifactId>jsonschema-generator</artifactId>
-            <version>4.38.0</version>
+            <version>5.0.0</version>
         </dependency>
         <dependency>
             <groupId>com.github.victools</groupId>
             <artifactId>jsonschema-module-jackson</artifactId>
-            <version>4.38.0</version>
+            <version>5.0.0</version>
         </dependency>
         <!-- JSON Schema VALIDATION (victools above only GENERATES schemas) — used
              by the declarative shared-artifact validators (I17). -->
@@ -638,7 +669,6 @@
         <dependency>
             <groupId>io.quarkiverse.mcp</groupId>
             <artifactId>quarkus-mcp-server-http</artifactId>
-            <version>${quarkus-mcp-server.version}</version>
         </dependency>
         <!-- Phase 8a+: OpenAPI spec parser for create_api_agent MCP tool -->
         <dependency>
@@ -735,29 +765,6 @@
                         <arg>-parameters</arg>
                     </compilerArgs>
                 </configuration>
-            </plugin>
-            <!-- Enforcer: ban Jackson 3.x (tools.jackson.*) from the dependency tree.
-                 Prevents silent re-introduction via transitive dependencies (e.g. Elasticsearch). -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <version>3.7.0</version>
-                <executions>
-                    <execution>
-                        <id>ban-jackson3</id>
-                        <goals><goal>enforce</goal></goals>
-                        <configuration>
-                            <rules>
-                                <bannedDependencies>
-                                    <excludes>
-                                        <exclude>tools.jackson.core:*</exclude>
-                                    </excludes>
-                                    <message>Jackson 3.x (tools.jackson.*) is banned — use com.fasterxml.jackson (2.x) managed by Quarkus BOM.</message>
-                                </bannedDependencies>
-                            </rules>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
 
             <plugin>

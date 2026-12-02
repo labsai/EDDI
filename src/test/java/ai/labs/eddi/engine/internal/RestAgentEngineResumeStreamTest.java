@@ -63,7 +63,7 @@ class RestAgentEngineResumeStreamTest {
 
     @BeforeEach
     @SuppressWarnings("unchecked")
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         restAgentEngine = mock(RestAgentEngine.class);
         scheduler = mock(ScheduledExecutorService.class);
@@ -163,7 +163,7 @@ class RestAgentEngineResumeStreamTest {
 
     @Test
     @DisplayName("an exception from admission (access denied, shutting down) reaches the mappers untouched, before the sink is used")
-    void admissionExceptionPropagates() {
+    void admissionExceptionPropagates() throws Exception {
         when(restAgentEngine.resumeStreaming(any(), any(), any(), any(), any(), any())).thenThrow(new ForbiddenException("no"));
         var streaming = streaming(true);
 
@@ -179,7 +179,7 @@ class RestAgentEngineResumeStreamTest {
 
     @Test
     @DisplayName("once admitted, the keep-alive starts and nothing is written until the service reports")
-    void keepAliveStartsAfterAcceptance() {
+    void keepAliveStartsAfterAcceptance() throws Exception {
         accepted(streaming(true));
 
         verify(scheduler).scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any());

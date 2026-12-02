@@ -13,6 +13,9 @@ import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.PoolOptions;
+import io.vertx.core.http.impl.DefaultRedirectHandler;
+import io.vertx.core.net.HostAndPort;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
@@ -35,6 +38,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -83,7 +87,7 @@ public class HttpClientModule {
         // cookies, scope a WebClientSession per conversation/principal rather than
         // sharing one here.
         Set<String> allowList = OutboundTargetPolicy.parseAllowedHosts(allowedHosts.orElse(""));
-        WebClient webClient = WebClient.wrap(guardedHttpClient(vertx, options, allowList), options);
+        WebClient webClient = WebClient.wrap(guardedHttpClient(vertx, options, allowList, maxConnectionPerRoute), options);
         ((WebClientInternal) webClient).addInterceptor(refusingConnectedPeers(ssrfProtectionEnabled, allowList));
 
         return new VertxHttpClient(vertx, webClient, webClient);
@@ -134,8 +138,8 @@ public class HttpClientModule {
                 HttpClientRequest request = context.clientRequest();
                 String peerAddress = connectedAddress(request);
                 AddressClass previousHopClass = context.redirects() > 0 ? context.get(PREVIOUS_PEER_CLASS) : null;
-                String refusal = connectedPeerRefusal(peerAddress, request != null ? request.getHost() : null,
-                        request != null ? request.getPort() : -1, request != null && isHttps(request), ssrfProtectionEnabled,
+                String refusal = connectedPeerRefusal(peerAddress, hostOf(request), portOf(request), request != null && isHttps(request),
+                        ssrfProtectionEnabled,
                         allowedHosts, context.redirects() > 0, previousHopClass);
                 if (refusal != null) {
                     context.fail(new IllegalArgumentException(refusal));
@@ -247,8 +251,9 @@ public class HttpClientModule {
     static WebClientOptions clientOptions(int maxConnectionPerRoute, int maxRedirects, int idleTimeout, int connectTimeout) {
         WebClientOptions options = new WebClientOptions();
 
-        // Mapping configuration
-        options.setMaxPoolSize(maxConnectionPerRoute);
+        // The per-route pool size is not a client option any more (Vert.x 5): it
+        // lives in PoolOptions, which guardedHttpClient builds from
+        // maxConnectionPerRoute.
 
         options.setMaxRedirects(maxRedirects);
 
@@ -292,15 +297,44 @@ public class HttpClientModule {
      * private-hop check.
      */
     static HttpClient guardedHttpClient(Vertx vertx, HttpClientOptions options, Set<String> allowedHosts) {
-        HttpClient httpClient = vertx.createHttpClient(options);
+        return guardedHttpClient(vertx, options, allowedHosts, PoolOptions.DEFAULT_MAX_POOL_SIZE);
+    }
+
+    static HttpClient guardedHttpClient(Vertx vertx, HttpClientOptions options, Set<String> allowedHosts, int maxPoolSize) {
+        return guardedHttpClient(vertx, options, allowedHosts, maxPoolSize, defaultRedirectHandler());
+    }
+
+    /** As above, around the given default redirect handler. */
+    static HttpClient guardedHttpClient(Vertx vertx, HttpClientOptions options, Set<String> allowedHosts, int maxPoolSize,
+                                        Function<HttpClientResponse, Future<RequestOptions>> defaults) {
         // Three guards wrap the default redirect handler: it must not land on the
         // cloud metadata service, it must not step from a public address into a
         // private one, and it must not replay a credential header to another origin.
         // Order does not matter — two veto the destination, the third scrubs the
         // hop's headers.
-        httpClient.redirectHandler(strippingCrossOriginCredentials(
-                refusingPrivateHops(vertx, refusingMetadataHops(vertx, httpClient.redirectHandler()), allowedHosts, InetAddress::getAllByName)));
-        return httpClient;
+        //
+        // Vert.x 5 fixes the redirect handler when the client is built and no longer
+        // lets the default one be read back from a client, so the chain wraps a
+        // default built here (defaultRedirectHandler(): Vert.x's own
+        // DefaultRedirectHandler with its default header sets, exactly what an
+        // unconfigured client would use (it also
+        // strips Authorization and Proxy-Authorization on a cross-origin hop, under
+        // EDDI's own stripping). It lives in an impl package;
+        // HttpClientModuleRedirectHopTest
+        // and HttpClientModuleConnectedPeerTest pin the behaviour this relies on.
+        return vertx.httpClientBuilder().with(options).with(new PoolOptions().setHttp1MaxSize(maxPoolSize))
+                .withRedirectHandler(strippingCrossOriginCredentials(
+                        refusingPrivateHops(vertx, refusingMetadataHops(vertx, defaults), allowedHosts, InetAddress::getAllByName)))
+                .build();
+    }
+
+    /**
+     * Vert.x's own default redirect handler with its default header sets: what a
+     * client built without a redirect handler uses.
+     */
+    static Function<HttpClientResponse, Future<RequestOptions>> defaultRedirectHandler() {
+        return new DefaultRedirectHandler(List.copyOf(HttpClientOptions.DEFAULT_SAME_ORIGIN_REDIRECT_BLOCKED_HEADERS),
+                List.copyOf(HttpClientOptions.DEFAULT_CROSS_ORIGIN_REDIRECT_BLOCKED_HEADERS));
     }
 
     /** Where an address sits, for the private-hop check. */
@@ -345,7 +379,7 @@ public class HttpClientModule {
             }
             HttpClientRequest previous = response != null ? response.request() : null;
             String previousAddress = connectedAddress(previous);
-            String previousHost = previous != null ? previous.getHost() : null;
+            String previousHost = hostOf(previous);
             return next.compose(options -> {
                 if (options == null) {
                     return Future.succeededFuture();
@@ -522,15 +556,30 @@ public class HttpClientModule {
         if (originalHttps != nextHttps) {
             return false;
         }
-        String originalHost = original.getHost();
+        String originalHost = hostOf(original);
         String nextHost = next.getHost();
         if (originalHost == null || nextHost == null || !originalHost.equalsIgnoreCase(nextHost)) {
             return false;
         }
-        int originalPort = effectivePort(original.getPort(), originalHttps);
+        int originalPort = effectivePort(portOf(original), originalHttps);
         Integer nextPortValue = next.getPort();
         int nextPort = effectivePort(nextPortValue != null ? nextPortValue : -1, nextHttps);
         return originalPort == nextPort;
+    }
+
+    /** The host a request was addressed to, or {@code null} when it is unknown. */
+    static String hostOf(HttpClientRequest request) {
+        HostAndPort authority = request != null ? request.authority() : null;
+        return authority != null ? authority.host() : null;
+    }
+
+    /**
+     * The port a request was addressed to, or {@code -1} when it is unknown or
+     * implied by the scheme.
+     */
+    static int portOf(HttpClientRequest request) {
+        HostAndPort authority = request != null ? request.authority() : null;
+        return authority != null ? authority.port() : -1;
     }
 
     private static int effectivePort(int port, boolean https) {

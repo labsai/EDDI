@@ -580,7 +580,7 @@ The attachment subsystem handles binary file storage for multimodal conversation
 
 - **JAX-RS**: Jakarta REST API standard
 - **AsyncResponse**: Non-blocking, scalable request handling
-- **Jackson**: JSON serialization and deserialization (`quarkus-rest-jackson`; Jackson 2.x, managed by the Quarkus BOM)
+- **Jackson**: JSON serialization and deserialization. REST bodies go through `quarkus-rest-jackson` on **Jackson 3** (`tools.jackson`, managed by the Quarkus BOM), configured by `RestJsonMapperCustomizer` to keep the Jackson 2 wire format. EDDI's own code, persistence included, still uses **Jackson 2** (`com.fasterxml.jackson`) through `Jackson2ObjectMapperProducer`; `JsonMapperParityTest` keeps the two writing identical JSON. Only `com.fasterxml.jackson.annotation.*` is read by both: a Jackson 2 databind annotation (`@JsonSerialize`, `@JsonDeserialize`) is silently ignored on the REST path
 
 ### Database (DB-Agnostic)
 
