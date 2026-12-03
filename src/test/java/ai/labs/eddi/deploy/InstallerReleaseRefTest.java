@@ -166,6 +166,57 @@ class InstallerReleaseRefTest {
     }
 
     @Test
+    @DisplayName("eddi update refuses while another update holds the lock, and takes over a lock whose holder is gone")
+    void cliUpdateIsSerialised() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        // A lock without a pid: a holder that has just created it. Never taken over.
+        Run busy = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false,
+                home -> Files.createDirectories(home.resolve(".eddi-update.lock")));
+        assertNotEquals(0, busy.exit(), busy.toString());
+        assertTrue(busy.output().contains("another eddi update") && busy.output().contains("Nothing was changed"), busy.toString());
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "nothing may be replaced while the lock is held: " + busy);
+        assertFalse(busy.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + busy);
+        assertTrue(Files.isDirectory(eddiDir.resolve(".eddi-update.lock")), "another run's lock must not be removed: " + busy);
+
+        // A lock left by a process that no longer exists (killed outright).
+        Run stale = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> {
+            Path lock = Files.createDirectories(home.resolve(".eddi-update.lock"));
+            Files.writeString(lock.resolve("pid"), "99999999\n", StandardCharsets.US_ASCII);
+        });
+        assertEquals(0, stale.exit(), stale.toString());
+        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8), stale.toString());
+        assertFalse(Files.exists(eddiDir.resolve(".eddi-update.lock")), "the lock is released when the update ends: " + stale);
+    }
+
+    @Test
+    @DisplayName("eddi update puts back a backup whose file an interrupted update left missing")
+    void cliUpdateRecoversAnInterruptedSwap() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.b.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        // Killed between moving b's original aside and moving the new file in.
+        Run recovered = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> Files
+                .writeString(home.resolve("docker-compose.b.yml.eddi-old"), "b: original\n", StandardCharsets.UTF_8));
+        assertEquals(0, recovered.exit(), recovered.toString());
+        assertTrue(recovered.output().contains("from the backup an interrupted update left"), recovered.toString());
+        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.b.yml"), StandardCharsets.UTF_8), recovered.toString());
+        assertFalse(Files.exists(eddiDir.resolve("docker-compose.b.yml.eddi-old")), recovered.toString());
+
+        // Both copies present: which one is right is the operator's call, so refuse.
+        Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> {
+            Files.writeString(home.resolve("docker-compose.b.yml"), "b: new\n", StandardCharsets.UTF_8);
+            Files.writeString(home.resolve("docker-compose.b.yml.eddi-old"), "b: original\n", StandardCharsets.UTF_8);
+        });
+        assertNotEquals(0, refused.exit(), refused.toString());
+        assertTrue(refused.output().contains("failed or was interrupted"), refused.toString());
+        assertEquals("b: original\n", Files.readString(eddiDir.resolve("docker-compose.b.yml.eddi-old"), StandardCharsets.UTF_8),
+                "the backup must survive: " + refused);
+    }
+
+    @Test
     @DisplayName("eddi update replaces an empty directory at an asset path but never one with files in it")
     void cliUpdateRemovesOnlyAnEmptyAssetDirectory() throws Exception {
         String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.monitoring.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";

@@ -522,6 +522,10 @@ server {
 ACME_NGINX
 
   ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
+  # This script runs again on every boot. A public site an earlier run enabled goes
+  # offline here and comes back only through the Keycloak check below, so a run that
+  # fails that check never leaves 443 serving.
+  rm -f /etc/nginx/sites-enabled/eddi
   systemctl enable nginx
   nginx -t && systemctl restart nginx
 
@@ -903,6 +907,11 @@ OVERRIDE_EOF
     rm -f /etc/nginx/sites-enabled/eddi-acme
     ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
     if ! { nginx -t && systemctl reload nginx; }; then
+      # Take the link back out, so a later nginx restart cannot load the site this
+      # run reports as not enabled, and return to the ACME/"being configured" site.
+      rm -f /etc/nginx/sites-enabled/eddi
+      ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
+      { nginx -t && systemctl reload nginx; } || true
       echo "ERROR: nginx rejected the HTTPS site; it was NOT enabled. Fix it with: nginx -t" >&2
       exit 1
     fi
@@ -928,6 +937,13 @@ OVERRIDE_EOF
   fi
 else
   echo "[6/6] Skipping HTTPS config (not requested or cert failed)."
+  # A public site an earlier boot enabled must not stay up while this run reports
+  # HTTPS as not enabled.
+  if [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
+    rm -f /etc/nginx/sites-enabled/eddi
+    { nginx -t && systemctl reload nginx; } || true
+    echo "Disabled the public nginx site an earlier run had enabled."
+  fi
 fi
 
 echo "=== Install complete at \$(date) ==="

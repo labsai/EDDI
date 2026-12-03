@@ -702,10 +702,13 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > `false`. The default stays `false` because configured targets legitimately reach
 > internal hosts (the rule-based reference agent calls `http://localhost:7070`).
 >
-> **The shipped Kubernetes paths turn it on.** The Helm chart renders
-> `eddi.security.ssrfProtection.enabled` as `true` whenever `eddi.oidc.enabled` or
-> `ingress.enabled` is true (an install other people can reach) and as `false`
-> otherwise; set the value explicitly to override either way.
+> **Two Kubernetes paths turn it on; the plain manifests do not.** The
+> `k8s/overlays/production` component turns it on. The Helm chart turns it on
+> conditionally: it renders `eddi.security.ssrfProtection.enabled` as `true` whenever
+> `eddi.oidc.enabled` or `ingress.enabled` is true (an install other people can reach)
+> and as `false` when both are off; set the value explicitly to override either way.
+> The `k8s/base` ConfigMap and `k8s/quickstart.yaml` keep the application default
+> (off).
 > `eddi.security.ssrfProtection.allowedHosts` defaults to `127.0.0.1:7070` and
 > `localhost:7070`: the allow-list compares the URL's host text exactly, so
 > `127.0.0.1` does not admit `localhost`, and the Platform Operator calls
@@ -1267,10 +1270,22 @@ which embeds the installer's functions. Every compose file and monitoring asset 
 and checked before any is moved into place, with one exception: on a `--local` install, a
 ref that does not carry `docker-compose.local.yml` keeps the checkout's own copy (it is the
 checkout's overlay, not a file that must match the image), so that one file need not come
-from the selected ref. A checksum mismatch, a file whose hash cannot be computed, or, when
+from the selected ref. Optional Grafana provisioning files (the files inside the
+`grafana-provisioning/*` directory mounts) are a second exception on both update paths: one
+the selected ref answers with HTTP 404 for is skipped, and an installed copy, which may come
+from an earlier ref, stays in place; any other failure to fetch one refuses the update. A
+checksum mismatch, a file whose hash cannot be computed, or, when
 `cosign` is installed, a list whose signature does not verify stops the update with nothing
 changed (without `cosign` the unsigned list is used, as described below). If a move fails
-part-way, every file already replaced is restored before the update stops. An install
+part-way, the update tries to restore every file already replaced before it stops. A
+restore can fail too: both update paths then name each file they could not restore, keep
+its original beside it as `<file>.eddi-old` and record no version or ref — move each
+`.eddi-old` back over its file before running EDDI again; until then the next `eddi update`
+refuses to start. Only one update runs per installation at a time (a lock in the install
+directory), each run stages its downloads under its own name, and an update interrupted
+mid-swap (Ctrl+C, SIGTERM) rolls back the same way. One killed outright leaves its
+`.eddi-old` files behind: the next update puts a backup back where its file is missing,
+and refuses, as above, where both exist. An install
 pinned to a release (a version tag, or
 `latest` resolved to one) **refuses** to fall back to `main` when the lookup of the newest
 release fails — retry, name a version, or choose `main` on purpose by setting
@@ -1283,7 +1298,11 @@ refuses the update: nothing is replaced, and the recorded version and ref stay a
 (`gcp/provision-vm.sh`) defaults `--eddi-branch` to `--eddi-version`'s tag or the
 newest stable release instead of `main`, falling back to `main` with a warning when the
 lookup fails; on the VM it downloads `install.sh` to a file and, for a release tag, compares
-it with that release's `SHA256SUMS` before running it as root. It also validates
+it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, but a
+release-tag installer is not always verified: when that `SHA256SUMS` cannot be downloaded
+or does not list `install.sh`, the provisioner logs a warning and runs the installer
+without a hash comparison (TLS is then the only check), as it does for a ref that is not a
+release. It also validates
 `--eddi-version` and `--eddi-branch` with the installer's own patterns, creates the VM with
 no service account and no scopes (nothing on it calls a Google API), and with `--https` opens
 no direct EDDI port, binds EDDI to the VM's loopback so nginx on 443 is the only way in, and

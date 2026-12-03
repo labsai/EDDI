@@ -2072,6 +2072,7 @@ powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%EDDI_DIR%\
 if "!errorlevel!"=="3" goto update_assets_missing
 if "!errorlevel!"=="4" goto update_rollback_failed
 if "!errorlevel!"=="5" goto update_backup_present
+if "!errorlevel!"=="6" goto update_busy
 if errorlevel 1 goto update_refused
 
 if defined PERSIST_REF (
@@ -2145,6 +2146,12 @@ echo Replacing files now would overwrite them. Move each .eddi-old file back ove
 echo ^(or delete it if you no longer need it^), then run eddi update again. Nothing was changed.
 exit /b 1
 
+:update_busy
+echo.
+echo UPDATE NOT STARTED: another eddi update is running for this installation ^(see above^).
+echo Wait for it to finish, then run eddi update again. Nothing was changed.
+exit /b 1
+
 :update_rollback_failed
 echo.
 echo UPDATE FAILED AND COULD NOT BE ROLLED BACK. Some files were replaced and the files listed
@@ -2202,7 +2209,8 @@ goto :eof
     # copied in, so the check cannot drift from the fresh-install one) and so
     # compares every file with the cosign-verified SHA256SUMS of the release.
     # Exit codes: 0 done, 2 refused (a mismatch or an unverifiable list), 3 a
-    # monitoring asset that is not on disk could not be downloaded.
+    # monitoring asset that is not on disk could not be downloaded, 4 a rollback
+    # that failed, 5 backups left by an earlier update, 6 another update running.
     $fetchPath = Join-Path -Path $EddiDir -ChildPath "eddi-fetch.ps1"
     $fetchHead = @'
 # Written by install.ps1 -- used by `eddi update`. Do not edit.
@@ -2220,7 +2228,8 @@ $script:ReleaseSignerIdentityPrefix = "https://github.com/labsai/EDDI/.github/wo
 $script:FirstSignedRelease = [version]"6.6.0"
 $script:ReleaseSignerIssuer = "https://token.actions.githubusercontent.com"
 function Write-Warn($msg) { Write-Warning -Message $msg }
-function Write-Fail($msg) { [Console]::Error.WriteLine($msg); throw $msg }
+# Throws only: the catch at the end prints every failure's message exactly once.
+function Write-Fail($msg) { throw $msg }
 '@
     $fetchMain = @'
 
@@ -2232,8 +2241,21 @@ $missing = @()
 $inAssets = $false
 $script:rollbackFailed = $false
 $script:backupBlocked = $false
+$script:updateBusy = $false
+$updateLock = $null
 $list = [System.Collections.ArrayList]@($Item)
 try {
+    # One update at a time per installation: two runs would stage over each other's
+    # files and contend for the same <name>.eddi-old backups. The handle is exclusive
+    # and the OS drops it when this process ends, however it ends, so it never goes stale.
+    $lockPath = Join-Path -Path $PSScriptRoot -ChildPath '.eddi-update.lock'
+    try {
+        $updateLock = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    }
+    catch {
+        $script:updateBusy = $true
+        throw "Another eddi update is running for this installation ($lockPath is held). Nothing was changed."
+    }
     Initialize-ReleaseChecksums
     for ($i = 0; $i -lt $list.Count; $i++) {
         $entry = $list[$i]
@@ -2266,7 +2288,8 @@ try {
         if ($Assets) {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
         }
-        $temporary = "$target.download"
+        # This run's pid in the name: the staged bytes belong to this invocation only.
+        $temporary = "$target.$PID.download"
         $downloaded = $false
         $status = $null
         try {
@@ -2305,8 +2328,16 @@ try {
         }
     }
     if ($missing.Count -gt 0) { throw "monitoring assets missing" }
-    # An earlier failed rollback leaves an original as <name>.eddi-old; moving the current
-    # file onto that path would destroy it. Refuse BEFORE anything is touched.
+    # An earlier failed rollback, or an update killed in the middle of the swap, leaves an
+    # original as <name>.eddi-old. Where the file itself is missing the backup is the only
+    # copy, so it is put back. Where both exist, moving the current file onto that path
+    # would destroy the backup. Refuse BEFORE anything is touched.
+    foreach ($s in $staged) {
+        if ((Test-Path -LiteralPath "$($s[1]).eddi-old") -and -not (Test-Path -LiteralPath $s[1])) {
+            Move-Item -LiteralPath "$($s[1]).eddi-old" -Destination $s[1] -Force
+            Write-Host "  Restored $($s[1]) from the backup an interrupted update left."
+        }
+    }
     $blocking = @($staged | Where-Object { Test-Path -LiteralPath "$($_[1]).eddi-old" } | ForEach-Object { "$($_[1]).eddi-old" })
     if ($blocking.Count -gt 0) {
         Write-Host "  Not starting: these backups from an earlier failed update exist and must not be overwritten:"
@@ -2323,53 +2354,62 @@ try {
     # Replace with ROLLBACK: each existing file is set aside as <name>.eddi-old before its
     # replacement is moved in, and every one is put back if any move fails, so the
     # update is all-or-nothing even when a later Move-Item (locked file, full disk) fails.
+    # The rollback runs in `finally`, so Ctrl+C in the middle of the swap rolls back too
+    # (PowerShell runs finally blocks when a script is stopped; a catch would not run).
+    # Each target is listed BEFORE its original is moved aside.
     $moved = @()
+    $swapDone = $false
     try {
         foreach ($s in $staged) {
             $backup = $null
-            if (Test-Path -LiteralPath $s[1] -PathType Leaf) {
-                $backup = "$($s[1]).eddi-old"
-                Move-Item -LiteralPath $s[1] -Destination $backup -Force
-            }
+            if (Test-Path -LiteralPath $s[1] -PathType Leaf) { $backup = "$($s[1]).eddi-old" }
             $moved += , @($s[1], $backup)
+            if ($backup) { Move-Item -LiteralPath $s[1] -Destination $backup -Force }
             Move-Item -LiteralPath $s[0] -Destination $s[1] -Force
             Write-Host "  Updated $($s[2])"
         }
+        $swapDone = $true
         foreach ($m in $moved) { if ($m[1]) { Remove-Item -LiteralPath $m[1] -Force -ErrorAction SilentlyContinue } }
         $staged = @()
     }
-    catch {
-        # Restore in reverse order, and REPORT every restore that fails: a backup that
-        # could not be put back is kept (<name>.eddi-old) and named, never claimed restored.
-        $rollbackErrors = @()
-        [Array]::Reverse($moved)
-        foreach ($m in $moved) {
-            try {
-                if ($m[1] -and (Test-Path -LiteralPath $m[1])) { Move-Item -LiteralPath $m[1] -Destination $m[0] -Force -ErrorAction Stop }
-                elseif (-not $m[1]) { Remove-Item -LiteralPath $m[0] -Force -ErrorAction Stop }
+    finally {
+        if (-not $swapDone) {
+            # Restore in reverse order, and REPORT every restore that fails: a backup that
+            # could not be put back is kept (<name>.eddi-old) and named, never claimed restored.
+            # A target whose original was never moved aside is left as it is.
+            $rollbackErrors = @()
+            [Array]::Reverse($moved)
+            foreach ($m in $moved) {
+                try {
+                    if ($m[1] -and (Test-Path -LiteralPath $m[1])) { Move-Item -LiteralPath $m[1] -Destination $m[0] -Force -ErrorAction Stop }
+                    elseif (-not $m[1] -and (Test-Path -LiteralPath $m[0])) { Remove-Item -LiteralPath $m[0] -Force -ErrorAction Stop }
+                }
+                catch {
+                    $rollbackErrors += "$($m[0])" + $(if ($m[1]) { " (the original is kept at $($m[1]))" } else { " (a new file that could not be removed)" })
+                }
             }
-            catch {
-                $rollbackErrors += "$($m[0])" + $(if ($m[1]) { " (the original is kept at $($m[1]))" } else { " (a new file that could not be removed)" })
+            if ($rollbackErrors.Count -gt 0) {
+                Write-Host "  ROLLBACK FAILED. These files could NOT be restored and are left in an inconsistent state:"
+                foreach ($e in $rollbackErrors) { Write-Host "    $e" }
+                $script:rollbackFailed = $true
+            }
+            else {
+                Write-Host "  A file could not be replaced; every file already replaced was restored."
             }
         }
-        if ($rollbackErrors.Count -gt 0) {
-            Write-Host "  ROLLBACK FAILED. These files could NOT be restored and are left in an inconsistent state:"
-            foreach ($e in $rollbackErrors) { Write-Host "    $e" }
-            $script:rollbackFailed = $true
-        }
-        else {
-            Write-Host "  A file could not be replaced; every file already replaced was restored."
-        }
-        throw
     }
 }
 catch {
     $failed = $true
+    # The one place a failure is printed: a checksum or signature refusal (Write-Fail), a
+    # directory with files in the way, or the Move-Item error that started a rollback.
+    [Console]::Error.WriteLine($_.Exception.Message)
 }
 finally {
     foreach ($s in $staged) { Remove-Item -LiteralPath $s[0] -Force -ErrorAction SilentlyContinue }
+    if ($updateLock) { $updateLock.Dispose() }
 }
-if ($failed) { if ($script:rollbackFailed) { exit 4 } elseif ($script:backupBlocked) { exit 5 } elseif ($missing.Count -gt 0) { exit 3 } else { exit 2 } }
+if ($failed) { if ($script:rollbackFailed) { exit 4 } elseif ($script:backupBlocked) { exit 5 } elseif ($script:updateBusy) { exit 6 } elseif ($missing.Count -gt 0) { exit 3 } else { exit 2 } }
 exit 0
 '@
     $fetchFunctions = (@('Confirm-ReleaseChecksumsSignature', 'Initialize-ReleaseChecksums', 'Confirm-DownloadChecksum', 'Get-MonitoringAssets') | ForEach-Object {

@@ -389,13 +389,61 @@ class DeploymentHardeningTest {
             assertBefore(update, "rmdir \"$t\"", "_replace_or_roll_back \"$s\"",
                     "an empty directory at an asset path is removed before the first replacement");
             assertFalse(update.contains("rm -rf"), "a directory with files in it must never be deleted by the update");
-            String bashGuard = between(sh, "    # An earlier failed rollback leaves an original", "    # Record the version and ref");
+            String bashGuard = between(sh, "    # An earlier failed rollback, or an update killed", "    # Record the version and ref");
             assertBefore(bashGuard, "if [[ -e \"${t}.eddi-old\" ]]", "rmdir \"$t\"",
                     "the bash update must refuse leftover backups before it changes anything");
             // The PowerShell twin already removes (empty) directories before its first
             // Move-Item.
-            assertTrue(helper.indexOf("Remove-Item -LiteralPath $s[1] -Force") < helper
-                    .indexOf("Move-Item -LiteralPath $s[1] -Destination $backup -Force"));
+            assertBefore(helper, "Remove-Item -LiteralPath $s[1] -Force", "Move-Item -LiteralPath $s[1] -Destination $backup -Force",
+                    "an empty directory is removed before the first Move-Item");
+        }
+
+        @Test
+        @DisplayName("an update holds a per-installation lock and stages under its own name, on both platforms")
+        void updatesAreSerialisedAndStagePerRun() throws IOException {
+            String sh = read("install.sh");
+            String update = between(sh, "  update)\n", "Pulling images...");
+            assertBefore(update, "if ! mkdir \"$UPDATE_LOCK\" 2>/dev/null; then", "_load_release_checksums",
+                    "the lock is taken before anything is downloaded");
+            assertTrue(update.contains("trap 'rm -f \"${UPDATE_LOCK}/pid\"; rmdir \"$UPDATE_LOCK\" 2>/dev/null || true' EXIT"),
+                    "the lock is released however the update ends");
+            assertTrue(update.contains("stage_ext=\".$$.tmp\"") && update.contains("tmp_file=\"${f}${stage_ext}\"")
+                    && update.contains("tmp_asset=\"${target}${stage_ext}\""), "staged files carry this run's pid");
+            assertFalse(update.contains("\"${f}.tmp\"") || update.contains("\"${target}.tmp\""), "a shared staging name is back");
+            // An interruption during the swap rolls back; each target is listed before its
+            // original is moved aside, so the rollback sees it.
+            String swap = between(update, "    replaced=()", "    # Record the version and ref");
+            assertBefore(swap, "trap '_roll_back --interrupted' INT TERM HUP", "for s in ${staged[@]+\"${staged[@]}\"}; do _replace_or_roll_back",
+                    "the interrupt trap is armed before the first replacement");
+            String replace = between(swap, "_replace_or_roll_back() {", "\n    }");
+            assertBefore(replace, "replaced+=(\"$1\")", "mv -f \"$1\" \"${1}.eddi-old\"", "listed before it is moved aside");
+            assertTrue(update.contains("if [[ -e \"${t}.eddi-old\" && ! -e \"$t\" ]] && mv -f \"${t}.eddi-old\" \"$t\"; then"),
+                    "a backup whose file is missing is put back");
+
+            String ps = read("install.ps1");
+            String helper = between(ps, "$fetchMain = @'", "'@\n    $fetchFunctions");
+            assertBefore(helper, "[System.IO.FileShare]::None)", "Initialize-ReleaseChecksums",
+                    "the helper takes its exclusive lock before anything is downloaded");
+            assertTrue(helper.contains("$script:updateBusy = $true") && helper.contains("exit 6"));
+            assertTrue(helper.contains("$temporary = \"$target.$PID.download\""), "staged files carry this run's pid");
+            String swapPs = between(helper, "$swapDone = $false", "\n}\ncatch {");
+            assertBefore(swapPs, "$moved += , @($s[1], $backup)", "Move-Item -LiteralPath $s[1] -Destination $backup -Force",
+                    "listed before it is moved aside");
+            assertBefore(swapPs, "finally {", "[Array]::Reverse($moved)", "the rollback runs in finally, so Ctrl+C rolls back too");
+            String cmd = between(ps, ":cmd_update", ":cmd_uninstall");
+            assertTrue(cmd.contains("if \"!errorlevel!\"==\"6\" goto update_busy") && cmd.contains(":update_busy"));
+        }
+
+        @Test
+        @DisplayName("eddi-fetch.ps1 prints the error of every failure once, not only Write-Fail's")
+        void fetchHelperPrintsTheUnderlyingError() throws IOException {
+            String ps = read("install.ps1");
+            String head = between(ps, "$fetchHead = @'", "'@");
+            assertTrue(head.contains("function Write-Fail($msg) { throw $msg }"), "Write-Fail must not print as well");
+            String helper = between(ps, "$fetchMain = @'", "'@\n    $fetchFunctions");
+            String outerCatch = between(helper, "\n}\ncatch {", "\n}\nfinally {");
+            assertTrue(outerCatch.contains("[Console]::Error.WriteLine($_.Exception.Message)"),
+                    "a Move-Item or Remove-Item failure must reach the user");
         }
 
         @Test
@@ -484,7 +532,9 @@ class DeploymentHardeningTest {
             assertTrue(protect.contains("& chmod 600 $SecurePath 2>$null") && protect.contains("$LASTEXITCODE -ne 0"));
             String initialise = between(ps, "function Initialize-SensitiveFile",
                     "[System.IO.File]::WriteAllBytes($SecurePath, [byte[]]@())\n    Protect-SensitiveFile");
-            assertTrue(initialise.indexOf("chmod 600") < initialise.lastIndexOf("$LASTEXITCODE -ne 0"));
+            int chmod = initialise.indexOf("chmod 600");
+            assertTrue(chmod >= 0, "missing marker: chmod 600");
+            assertTrue(initialise.substring(chmod).contains("$LASTEXITCODE -ne 0"), "the chmod result must be checked");
         }
 
         @Test
@@ -566,24 +616,44 @@ class DeploymentHardeningTest {
             String sh = read("gcp/provision-vm.sh");
             int enable = sh.indexOf("ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n    if !");
             assertTrue(enable > 0, "the site must be enabled behind the KC_CLIENT_RESTRICTED check");
-            assertTrue(sh.indexOf("KC_CLIENT_RESTRICTED=true") < enable);
-            assertTrue(sh.indexOf("if [[ \"\\${KC_CLIENT_RESTRICTED}\" == \"true\" ]]; then") < enable);
+            assertBefore(sh, "KC_CLIENT_RESTRICTED=true", "ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n    if !",
+                    "the client update must come before the site is enabled");
+            assertBefore(sh, "if [[ \"\\${KC_CLIENT_RESTRICTED}\" == \"true\" ]]; then",
+                    "ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n    if !", "the site is enabled behind the check");
             assertFalse(
                     sh.substring(0, sh.indexOf("KC_CLIENT_RESTRICTED=false"))
                             .contains("ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi"),
                     "nginx must not publish 443 before the client update");
+            // A re-run (every boot) takes an earlier run's public site down before nginx
+            // restarts, a failed validation or reload takes the new link back out, and a
+            // run without HTTPS removes a stale one.
+            assertBefore(sh, "rm -f /etc/nginx/sites-enabled/eddi\n  systemctl enable nginx", "nginx -t && systemctl restart nginx",
+                    "the public site must be disabled before the startup restart");
+            String failed = between(sh, "if ! { nginx -t && systemctl reload nginx; }; then", "exit 1");
+            assertTrue(failed.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a rejected site must not stay linked");
+            String skipped = between(sh, "[6/6] Skipping HTTPS config", "\nfi\n");
+            assertTrue(skipped.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a stale public site must be removed without HTTPS");
         }
 
         @Test
         @DisplayName("every health probe has a total timeout and the wait loops count wall-clock time")
         void healthProbesAreBounded() throws IOException {
             String sh = read("gcp/provision-vm.sh");
-            for (String line : sh.split("\n")) {
-                if (line.contains("curl -sf --connect-timeout")) {
-                    assertTrue(line.contains("--max-time"), "unbounded health probe: " + line.strip());
+            // Every curl invocation, joined across line continuations (`\` and, inside the
+            // startup-script heredoc, `\\`), whatever its flag order.
+            String joined = sh.replaceAll("\\\\{1,2}\n", " ");
+            Matcher curl = Pattern.compile("\\bcurl\\b[^\n;|]*").matcher(joined);
+            int probes = 0;
+            while (curl.find()) {
+                if (curl.group().contains("--connect-timeout")) {
+                    probes++;
+                    assertTrue(curl.group().contains("--max-time"), "unbounded health probe: " + curl.group().strip());
                 }
             }
-            assertFalse(sh.contains("elapsed=$((elapsed + 10))"), "a slow probe would stretch the budget");
+            assertTrue(probes > 0, "no health probe found; the matcher no longer sees the script's curl calls");
+            assertFalse(Pattern.compile("elapsed\\s*=\\s*\\$\\(\\(\\s*elapsed\\s*\\+").matcher(sh).find(),
+                    "a fixed increment of elapsed would let a slow probe stretch the budget");
+            assertFalse(Pattern.compile("\\(\\(\\s*elapsed\\s*(\\+=|\\+\\+)").matcher(sh).find(), "a fixed increment of elapsed");
             assertTrue(sh.contains("--max-time \"$probe\""), "each probe is capped to the time left");
             assertFalse(between(sh, "wait_for_eddi() {", "# ── Success banner").contains("sleep 10"), "an uncapped sleep can run past the budget");
             assertTrue(sh.contains("elapsed=$((SECONDS - started))"));
