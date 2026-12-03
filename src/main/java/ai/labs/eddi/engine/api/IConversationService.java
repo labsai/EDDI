@@ -455,6 +455,16 @@ public interface IConversationService {
     }
 
     /**
+     * Whether a turn of {@code conversationId} may be running right now: one runs
+     * on this node, or — in cluster mode — some node holds the conversation's
+     * lease. A plain {@code say} never persists {@code IN_PROGRESS}, so the stored
+     * state cannot answer this. A lease store that cannot be read counts as a live
+     * turn: the caller is deciding whether it is safe to act, and must not read an
+     * outage as "nothing is running".
+     */
+    boolean mayHaveLiveTurn(String conversationId);
+
+    /**
      * Cancels the conversation only if it is awaiting a human decision — one
      * compare-and-set from {@code AWAITING_HUMAN}; an executing turn is neither
      * signalled nor interrupted. This is the cancel an {@code eddi-approver} who is

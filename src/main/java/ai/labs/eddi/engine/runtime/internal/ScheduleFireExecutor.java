@@ -448,6 +448,12 @@ public class ScheduleFireExecutor {
             // it re-armed the schedule and cleared failCount, so the message the
             // schedule existed to send was lost with a green fire log.
             var skipped = new AtomicBoolean(false);
+            // Dropped because this fire had already given up on it (still queued at its
+            // give-up time). Not a skip: the default onCallerGone -> onSkipped recorded
+            // it SKIPPED, and a recurring schedule then moved on to its next occurrence
+            // and lost this one. It is the same retryable failure as the latch timeout
+            // below, reached when the drop is processed before the wait ends.
+            var callerGone = new AtomicBoolean(false);
             conversationService.say(env, schedule.getAgentId(), conversationId, false, // returnDetailed
                     true, // returnCurrentStepOnly
                     List.of(), // returningFields (empty = all)
@@ -462,6 +468,13 @@ public class ScheduleFireExecutor {
                         @Override
                         public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
                             skipped.set(true);
+                            outcome.set(snapshot);
+                            latch.countDown();
+                        }
+
+                        @Override
+                        public void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
+                            callerGone.set(true);
                             outcome.set(snapshot);
                             latch.countDown();
                         }
@@ -483,7 +496,15 @@ public class ScheduleFireExecutor {
 
             SimpleConversationMemorySnapshot snapshot = outcome.get();
             ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
-            if (skipped.get() && turnAlreadyRecorded(conversationId, idempotencyKey)) {
+            if (callerGone.get() && !turnAlreadyRecorded(conversationId, idempotencyKey)) {
+                // Nothing ran and nothing was consumed, so there is nothing to cancel: the
+                // retry sends the input again, with the same key. (An earlier attempt's
+                // turn that committed meanwhile is the duplicate branch below.)
+                status = ScheduleConfiguration.FireStatus.FAILED.name();
+                errorMessage = "The turn was still queued when the fire gave up after " + timeout + " and was dropped; retried later";
+                LOGGER.warnf("[SCHEDULE] Fire of schedule '%s' (id=%s) gave up while its turn was still queued in conversation %s; "
+                        + "retried later", schedule.getName(), schedule.getId(), conversationId);
+            } else if ((skipped.get() || callerGone.get()) && turnAlreadyRecorded(conversationId, idempotencyKey)) {
                 // The "skip" is a duplicate: an earlier attempt's turn committed after its
                 // fire had timed out, so the message WAS delivered. The occurrence is done,
                 // exactly as if this attempt had run it.
@@ -616,9 +637,15 @@ public class ScheduleFireExecutor {
             // queued is dropped by its give-up time instead. The turn runs on this node
             // (the cluster coordinator runs a turn where it was submitted), which is where
             // the signal is looked for.
-            conversationService.cancelInFlightTurn(conversationId, ScheduleConfiguration.CONTEXT_FIRE_ID, runId);
-            LOGGER.warnf("[SCHEDULE] Fire of schedule '%s' (id=%s) gave up: cancelled its turn in conversation %s", schedule.getName(),
-                    sanitize(schedule.getId()), sanitize(conversationId));
+            if (conversationService.cancelInFlightTurn(conversationId, ScheduleConfiguration.CONTEXT_FIRE_ID, runId)) {
+                LOGGER.warnf("[SCHEDULE] Fire of schedule '%s' (id=%s) gave up: signalled its running turn in conversation %s to stop",
+                        schedule.getName(), sanitize(schedule.getId()), sanitize(conversationId));
+            } else {
+                // Still queued (dropped at its give-up time), already settled, or not
+                // running on this node: there was no live turn of this fire to signal.
+                LOGGER.warnf("[SCHEDULE] Fire of schedule '%s' (id=%s) gave up: no running turn of it to signal in conversation %s",
+                        schedule.getName(), sanitize(schedule.getId()), sanitize(conversationId));
+            }
         } catch (Exception e) {
             LOGGER.warnf("[SCHEDULE] Could not cancel the timed-out turn of conversation %s: %s", sanitize(conversationId), e.getMessage());
         }
@@ -1653,6 +1680,12 @@ public class ScheduleFireExecutor {
      * occurrence's key cannot find that turn, and the input would run twice. A
      * conversation that cannot be read counts as "may" (the reset is refused, not
      * the retry endangered). Never throws.
+     * <p>
+     * A running turn is asked of the conversation layer, not read from the store: a
+     * plain {@code say} keeps {@code IN_PROGRESS} in memory only, so the stored
+     * state of a conversation whose timed-out attempt is still running reads
+     * {@code READY}. Once that turn has stopped and left no record of the
+     * occurrence, the reset is allowed.
      */
     public boolean occurrenceMayStillLandIn(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
@@ -1660,6 +1693,9 @@ public class ScheduleFireExecutor {
             return false;
         }
         try {
+            if (conversationService.mayHaveLiveTurn(conversationId)) {
+                return true;
+            }
             ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
             return existing != null && (existing.getConversationState() == ConversationState.IN_PROGRESS
                     || occurrenceRecordedIn(existing, runIdOf(schedule)));
@@ -1685,6 +1721,14 @@ public class ScheduleFireExecutor {
         try {
             ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
             if (existing == null || ownedByAnotherUser(existing, schedule) || !ROLLOVER_STATES.contains(existing.getConversationState())) {
+                return false;
+            }
+            // Idle by the store is not idle: a plain say keeps IN_PROGRESS in memory, so a
+            // conversation running a turn reads READY there, and ending it would cut that
+            // turn off.
+            if (conversationService.mayHaveLiveTurn(conversationId)) {
+                LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s is running a turn — not ended",
+                        sanitize(conversationId), sanitize(schedule.getId()));
                 return false;
             }
             // Compare-and-set from the state just read: a conversation that has become

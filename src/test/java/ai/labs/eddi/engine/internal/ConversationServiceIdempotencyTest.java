@@ -426,8 +426,8 @@ class ConversationServiceIdempotencyTest {
     void qualifiedSay_aKeyedTurnForAnotherAgentIsRefused() throws Exception {
         var input = new InputData("hello", new HashMap<>());
         input.setIdempotencyKey("schedule:s@3");
-        assertThrows(Exception.class, () -> conversationService.say(ENV, "another-agent", CONVERSATION_ID, false, true, List.of(), input, false,
-                mock(ConversationResponseHandler.class)));
+        assertThrows(IConversationService.AgentMismatchException.class, () -> conversationService.say(ENV, "another-agent", CONVERSATION_ID,
+                false, true, List.of(), input, false, mock(ConversationResponseHandler.class)));
 
         sayQualified("schedule:s@3", mock(ConversationResponseHandler.class));
         verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());

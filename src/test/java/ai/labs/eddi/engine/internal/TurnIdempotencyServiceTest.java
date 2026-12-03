@@ -9,11 +9,14 @@ import ai.labs.eddi.engine.internal.TurnIdempotencyService.Admission;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService.InvalidIdempotencyKeyException;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService.Kind;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService.Outcome;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
@@ -290,6 +293,34 @@ class TurnIdempotencyServiceTest {
         assertFalse(service.isRecordedIn(snapshot, "k-2"));
         assertFalse(service.isRecordedIn(snapshot, null));
         assertFalse(new TurnIdempotencyService(0, 30, null, System::currentTimeMillis).isRecordedIn(snapshot, "k-1"));
+    }
+
+    /**
+     * An undo edits the transcript, not the world: the tool calls of a scheduled
+     * turn happened. Its occurrence must stay settled for a retry after the undo,
+     * and after the next message drops the redo cache that holds the undone step.
+     */
+    @Test
+    @DisplayName("an occurrence whose turn was undone stays recorded, also after the redo cache is dropped")
+    void undoneOccurrenceStaysRecorded() {
+        var memory = new ConversationMemory("conv-undo", "agent-1", 1, "user-1");
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>(TurnIdempotencyService.STEP_KEY, "schedule:s@1000"));
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>(TurnIdempotencyService.STEP_KEY, "request-key"));
+
+        memory.undoLastStep();
+        memory.undoLastStep();
+        assertTrue(service.isRecordedAtAnyTime(ConversationMemoryUtilities.convertConversationMemory(memory), "schedule:s@1000"),
+                "undone, in the redo cache");
+
+        // the next message branches the history and drops the redo cache
+        memory.startNextStep();
+        ConversationMemorySnapshot snapshot = ConversationMemoryUtilities.convertConversationMemory(memory);
+        assertTrue(snapshot.getRedoCache().isEmpty());
+        assertTrue(service.isRecordedAtAnyTime(snapshot, "schedule:s@1000"), "the occurrence ran; a retry must not run it again");
+        assertFalse(service.isRecordedAtAnyTime(snapshot, "request-key"), "a request key may be reused, and is not carried");
+        assertFalse(service.isRecordedAtAnyTime(snapshot, "schedule:s@2000"));
     }
 
     private static TurnIdempotencyService.SnapshotSink sink(AtomicReference<SimpleConversationMemorySnapshot> into) {

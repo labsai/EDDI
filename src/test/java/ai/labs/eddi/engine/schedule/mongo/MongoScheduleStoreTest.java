@@ -1237,10 +1237,14 @@ class MongoScheduleStoreTest {
     @Test
     @DisplayName("tryClaim — returns true when claimed")
     void tryClaimSuccess() throws Exception {
-        Document result = new Document("_id", "sched-1");
+        Document result = new Document("_id", "sched-1").append("occurrenceRunId", "sched-1@1#manual");
         when(scheduleCollection.findOneAndUpdate(any(Bson.class), anyList())).thenReturn(result);
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(new ScheduleConfiguration());
 
-        assertTrue(store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5)));
+        var claimed = store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5));
+
+        assertTrue(claimed.isPresent());
+        assertEquals("sched-1@1#manual", claimed.get().getOccurrenceRunId(), "the claimed row, decoded from the pre-image");
     }
 
     @Test
@@ -1248,7 +1252,7 @@ class MongoScheduleStoreTest {
     void tryClaimFail() throws Exception {
         when(scheduleCollection.findOneAndUpdate(any(Bson.class), anyList())).thenReturn(null);
 
-        assertFalse(store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5)));
+        assertFalse(store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
     }
 
     // ==================== markCompleted ====================
@@ -1320,7 +1324,11 @@ class MongoScheduleStoreTest {
         assertTrue(filter.getAllValues().get(0).toString().contains("sched-1_fire-a"), filter.getAllValues().get(0).toString());
         String exhausted = update.getAllValues().get(0).toString();
         assertTrue(exhausted.contains("disabledReason") && exhausted.contains(ScheduleConfiguration.DISABLED_NO_NEXT_FIRE), exhausted);
-        assertTrue(exhausted.contains("enabled"), exhausted);
+        BsonDocument exhaustedSet = encodedSet(update.getAllValues().get(0));
+        assertTrue(exhaustedSet.isBoolean("enabled") && !exhaustedSet.getBoolean("enabled").getValue(),
+                "an exhausted schedule must be disabled in the same update: " + exhaustedSet.toJson());
+        assertTrue(exhaustedSet.containsKey("nextFire") && exhaustedSet.get("nextFire").isNull(),
+                "an exhausted schedule must be left with no next fire: " + exhaustedSet.toJson());
         assertFalse(update.getAllValues().get(1).toString().contains("disabledReason"),
                 "a used-up one-shot keeps no reason: " + update.getAllValues().get(1));
     }

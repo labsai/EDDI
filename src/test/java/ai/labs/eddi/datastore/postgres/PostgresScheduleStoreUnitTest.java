@@ -1154,10 +1154,10 @@ class PostgresScheduleStoreUnitTest {
     @Test
     void tryClaim_success_returnsTrue() throws Exception {
         // given
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
 
         // when
-        boolean claimed = sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5));
+        boolean claimed = sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent();
 
         // then
         assertTrue(claimed);
@@ -1169,7 +1169,7 @@ class PostgresScheduleStoreUnitTest {
      */
     @Test
     void tryClaim_requiresTheScheduleToStillBeEnabled() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
 
         sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5));
 
@@ -1186,7 +1186,7 @@ class PostgresScheduleStoreUnitTest {
      */
     @Test
     void tryClaim_requiresTheScheduleToStillBeDue() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
         Instant now = Instant.parse("2030-01-01T00:00:00Z");
 
         sut.tryClaim("sched-1", "node-1", now, Duration.ofMinutes(5));
@@ -1198,9 +1198,9 @@ class PostgresScheduleStoreUnitTest {
 
     @Test
     void tryClaimAnyTime_hasNoDueCheck() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
 
-        assertTrue(sut.tryClaimAnyTime("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5)));
+        assertTrue(sut.tryClaimAnyTime("sched-1", "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
 
         String claim = claimSql();
         assertFalse(claim.contains("next_fire"), "a manual fire's claim must not depend on next_fire: " + claim);
@@ -1215,7 +1215,7 @@ class PostgresScheduleStoreUnitTest {
      */
     @Test
     void tryClaim_judgesTheLeaseOnTheDatabaseClock() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
 
         sut.tryClaim("sched-1", "node-1", Instant.now(), Duration.ofMinutes(10));
 
@@ -1253,10 +1253,10 @@ class PostgresScheduleStoreUnitTest {
     @Test
     void tryClaim_alreadyClaimed_returnsFalse() throws Exception {
         // given
-        when(preparedStatement.executeUpdate()).thenReturn(0);
+        when(resultSet.next()).thenReturn(false);
 
         // when
-        boolean claimed = sut.tryClaim("sched-1", "node-2", Instant.now(), Duration.ofMinutes(5));
+        boolean claimed = sut.tryClaim("sched-1", "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent();
 
         // then
         assertFalse(claimed);
@@ -1265,7 +1265,7 @@ class PostgresScheduleStoreUnitTest {
     @Test
     void tryClaim_sqlException_throwsResourceStoreException() throws Exception {
         // given
-        when(preparedStatement.executeUpdate()).thenThrow(new SQLException("DB error"));
+        when(preparedStatement.executeQuery()).thenThrow(new SQLException("DB error"));
 
         // when/then
         assertThrows(IResourceStore.ResourceStoreException.class,

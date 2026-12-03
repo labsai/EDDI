@@ -1159,9 +1159,12 @@ class ConversationStepRunner {
                             // Only a deferred (paused) delivery needs the committed state: for
                             // every other turn the delivery is a no-op, and evaluating the
                             // argument eagerly cost one store read per turn for nothing.
+                            // A scheduled occurrence's turn is deferred until its write
+                            // landed, which only `committed` can say (DeferredDelivery).
                             if (processingTurn != null && processingTurn.deferredDelivery.isPending()) {
-                                processingTurn.deferredDelivery
-                                        .deliver(pauseCommitted ? ConversationState.AWAITING_HUMAN : committedStateOrError(conversationId));
+                                processingTurn.deferredDelivery.deliver(
+                                        pauseCommitted ? ConversationState.AWAITING_HUMAN : committedStateOrError(conversationId),
+                                        committed.get());
                             }
                         }
                     }

@@ -1735,7 +1735,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                             }
                             recordAgentVersionMove(returnConversationMemory, storedVersion);
                             recordMetrics(timerConversationProcessing, counterConversationProcessing, startTime);
-                            completeTurn(processingTurn, conversationId, memorySnapshot, listener::completed);
+                            completeTurn(processingTurn, conversationId, memorySnapshot, listener::completed, permanentKey != null);
                         });
 
                 if (conversation.isEnded()) {
@@ -3463,6 +3463,15 @@ public class ConversationService implements IConversationService, UserErasurePar
      * store really holds — so a pause that was not committed (lost CAS, cancel
      * race, store failure) is reported as what it became, never as a phantom pause.
      * The state cache is updated from the same committed state.</li>
+     * <li>A turn of a scheduled occurrence ({@code awaitCommit}: its key is
+     * permanent) is not delivered here either, whatever its state. Its caller — the
+     * schedule's fire, and any retry of the same occurrence that joined it through
+     * the idempotency service — records the occurrence done on what it is told, so
+     * it must be told only once the turn is stored. Delivered before the write, a
+     * write that then failed (store error, lost revision race, fenced) left the
+     * occurrence recorded COMPLETED with no stored turn, and it was never retried.
+     * When the write did not land the snapshot says {@code ERROR}: not replayable,
+     * so the idempotency service keeps nothing and the fire is retried.</li>
      * <li>Every other turn is delivered immediately, exactly as before: its
      * snapshot already matches what the store will hold (or a revision-conflict
      * handler corrects it), and the next turn of the conversation is serialized
@@ -3473,16 +3482,25 @@ public class ConversationService implements IConversationService, UserErasurePar
      * callback flush a still-pending one, so the stream always terminates.
      */
     private void completeTurn(ProcessingTurn processingTurn, String conversationId, SimpleConversationMemorySnapshot memorySnapshot,
-                              Consumer<SimpleConversationMemorySnapshot> clientCompletion) {
-        if (memorySnapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
-            processingTurn.deferredDelivery.defer(committedState -> {
+                              Consumer<SimpleConversationMemorySnapshot> clientCompletion, boolean awaitCommit) {
+        if (memorySnapshot.getConversationState() == ConversationState.AWAITING_HUMAN || awaitCommit) {
+            Consumer<ConversationState> delivery = committedState -> {
                 if (committedState != null) {
                     memorySnapshot.setConversationState(committedState);
                     cacheConversationState(conversationId, committedState);
+                } else if (awaitCommit) {
+                    // Not stored. The paths that refused or failed the write have already
+                    // refreshed the state cache from the store.
+                    memorySnapshot.setConversationState(ConversationState.ERROR);
                 }
                 processingTurn.release();
                 clientCompletion.accept(memorySnapshot);
-            });
+            };
+            if (awaitCommit) {
+                processingTurn.deferredDelivery.deferUntilCommitted(delivery);
+            } else {
+                processingTurn.deferredDelivery.defer(delivery);
+            }
             return;
         }
         cacheConversationState(conversationId, memorySnapshot.getConversationState());
@@ -3533,6 +3551,25 @@ public class ConversationService implements IConversationService, UserErasurePar
                                             String cancelledBy)
             throws ResourceStoreException {
         return conversationHitlService.cancelConversation(conversationId, mode, cancelledBy);
+    }
+
+    @Override
+    public boolean mayHaveLiveTurn(String conversationId) {
+        if (conversationId == null) {
+            return false;
+        }
+        if (inFlightConversations.containsKey(conversationId)) {
+            return true;
+        }
+        if (leaseManager == null || !leaseManager.isClustered()) {
+            return false;
+        }
+        try {
+            return leaseManager.peekStrict(conversationId).isPresent();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the lease of conversation %s; treating it as busy: %s", sanitize(conversationId), e.getMessage());
+            return true;
+        }
     }
 
     @Override

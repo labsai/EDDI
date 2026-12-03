@@ -1228,6 +1228,90 @@ class ScheduleFireExecutorTest {
         assertEquals(0.0, ScheduleFireExecutor.occurrenceStartupSpend(snapshot, "sched-rt@2000"), 1e-9);
     }
 
+    /**
+     * A plain say keeps IN_PROGRESS in memory only: the stored state of a
+     * conversation whose timed-out attempt is still running reads READY. The live
+     * turn must still refuse the reset, and stop refusing it once it has stopped.
+     */
+    @Test
+    void occurrenceMayStillLandIn_aLiveTurnTheStoreDoesNotShow() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-live", "persistent");
+        schedule.setFireStatus(FireStatus.FAILED);
+        schedule.setPersistentConversationId("conv-live");
+        storedConversation("conv-live", ConversationState.READY, 1);
+
+        when(conversationService.mayHaveLiveTurn("conv-live")).thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "a turn running on some node may still commit");
+
+        when(conversationService.mayHaveLiveTurn("conv-live")).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "stopped, and left no record of the occurrence");
+    }
+
+    @Test
+    void endPersistentConversation_leavesAConversationRunningATurnAlone() throws Exception {
+        var schedule = makeCronSchedule("sched-end", "persistent");
+        schedule.setPersistentConversationId("conv-end");
+        storedConversation("conv-end", ConversationState.READY, 1);
+        when(conversationService.resetConversationState(any(), any(), any())).thenReturn(true);
+
+        when(conversationService.mayHaveLiveTurn("conv-end")).thenReturn(true);
+        assertFalse(executor.endPersistentConversation(schedule));
+        verify(conversationService, never()).resetConversationState(any(), any(), any());
+
+        when(conversationService.mayHaveLiveTurn("conv-end")).thenReturn(false);
+        assertTrue(executor.endPersistentConversation(schedule));
+        verify(conversationService).resetConversationState("conv-end", ConversationState.READY, ConversationState.ENDED);
+    }
+
+    /**
+     * A queued turn dropped because its fire had already given up (still queued at
+     * the give-up time) never ran: a retryable failure like the latch timeout, not
+     * a skip that moves a recurring schedule on to its next occurrence.
+     */
+    @Test
+    void fire_turnDroppedBecauseTheFireGaveUp_isFailedAndRetried_notSkipped() throws Exception {
+        setField(executor, "turnIdempotency", new TurnIdempotencyService(600, 60, null));
+        var schedule = makeCronSchedule("sched-gone", "persistent");
+        schedule.setPersistentConversationId("conv-gone");
+        storedConversation("conv-gone", ConversationState.READY, 1);
+        doAnswer(inv -> {
+            var ready = new SimpleConversationMemorySnapshot();
+            ready.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onCallerGone(ready);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status(), "the occurrence must be retried, not dropped");
+        verify(conversationService, never()).cancelInFlightTurn(any(), any(), any());
+    }
+
+    /**
+     * The same drop, when an earlier attempt's turn of the occurrence did commit.
+     */
+    @Test
+    void fire_turnDroppedBecauseTheFireGaveUp_afterAnEarlierAttemptCommitted_isCompleted() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-gone2", "persistent");
+        schedule.setPersistentConversationId("conv-gone2");
+        storedConversation("conv-gone2", ConversationState.READY, 1);
+        // Not there when the attempt starts; there once its own turn was dropped.
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false, true);
+        doAnswer(inv -> {
+            var ready = new SimpleConversationMemorySnapshot();
+            ready.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onCallerGone(ready);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+        verify(conversationService).say(any(), any(), eq("conv-gone2"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
     @Test
     void occurrenceMayStillLandIn_aBusyConversationOrOneHoldingTheTurn() throws Exception {
         var idempotency = mock(TurnIdempotencyService.class);

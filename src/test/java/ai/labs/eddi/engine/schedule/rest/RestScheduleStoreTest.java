@@ -2283,12 +2283,13 @@ class RestScheduleStoreTest {
         var stored = makeCronSchedule("r-1");
         stored.setUserId("editor-1");
         stored.setPersistentConversationId("conv-big");
+        stored.setFireId("r-1_last-claim");
         when(scheduleStore.readSchedule("r-1")).thenReturn(stored);
-        when(scheduleStore.clearPersistentConversation(any(), any(), any())).thenReturn(true);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
 
         assertEquals(200, rest.resetPersistentConversation("r-1").getStatus());
 
-        verify(scheduleStore).clearPersistentConversation("r-1", "conv-big", stored.getFireStatus());
+        verify(scheduleStore).clearPersistentConversation("r-1", "conv-big", stored.getFireStatus(), "r-1_last-claim");
         verify(fireExecutor).endPersistentConversation(stored);
     }
 
@@ -2302,7 +2303,7 @@ class RestScheduleStoreTest {
         when(scheduleStore.readSchedule("r-claimed")).thenReturn(stored);
 
         assertEquals(409, rest.resetPersistentConversation("r-claimed").getStatus());
-        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any());
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
         verify(fireExecutor, never()).endPersistentConversation(any());
     }
 
@@ -2318,18 +2319,18 @@ class RestScheduleStoreTest {
         stored.setPersistentConversationId("conv-retry");
         stored.setFireStatus(FireStatus.FAILED);
         when(scheduleStore.readSchedule("r-failed")).thenReturn(stored);
-        when(scheduleStore.clearPersistentConversation(any(), any(), any())).thenReturn(true);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
 
         when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(true);
         assertEquals(409, rest.resetPersistentConversation("r-failed").getStatus());
-        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any());
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
 
         // The use the reset exists for: every fire fails because the conversation
         // outgrew
         // the document limit, so no retry's turn is in it.
         when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(false);
         assertEquals(200, rest.resetPersistentConversation("r-failed").getStatus());
-        verify(scheduleStore).clearPersistentConversation("r-failed", "conv-retry", FireStatus.FAILED);
+        verify(scheduleStore).clearPersistentConversation("r-failed", "conv-retry", FireStatus.FAILED, null);
     }
 
     @Test
@@ -2339,7 +2340,7 @@ class RestScheduleStoreTest {
         stored.setUserId("editor-1");
         stored.setPersistentConversationId("conv-raced");
         when(scheduleStore.readSchedule("r-raced")).thenReturn(stored);
-        when(scheduleStore.clearPersistentConversation(any(), any(), any())).thenReturn(false);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(false);
 
         assertEquals(409, rest.resetPersistentConversation("r-raced").getStatus());
         verify(fireExecutor, never()).endPersistentConversation(any());
@@ -2354,7 +2355,7 @@ class RestScheduleStoreTest {
 
         assertEquals(200, rest.resetPersistentConversation("r-2").getStatus());
 
-        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any());
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
         verify(fireExecutor, never()).endPersistentConversation(any());
     }
 
@@ -2367,7 +2368,7 @@ class RestScheduleStoreTest {
         when(scheduleStore.readSchedule("r-3")).thenReturn(stored);
 
         assertEquals(403, rest.resetPersistentConversation("r-3").getStatus());
-        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any());
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
     }
 
     @Test

@@ -488,16 +488,19 @@ public class PostgresScheduleStore implements IScheduleStore {
      * {@link IScheduleStore#clearPersistentConversation}.
      */
     @Override
-    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus)
+    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus,
+                                               String expectedFireId)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement("UPDATE eddi_schedules SET persistent_conversation_id=NULL, updated_at=? "
-                        + "WHERE id=? AND persistent_conversation_id=? AND fire_status IS NOT DISTINCT FROM ?")) {
+                        + "WHERE id=? AND persistent_conversation_id=? AND fire_status IS NOT DISTINCT FROM ? "
+                        + "AND fire_id IS NOT DISTINCT FROM ?")) {
             ps.setLong(1, Instant.now().toEpochMilli());
             ps.setString(2, scheduleId);
             ps.setString(3, expectedConversationId);
             ps.setString(4, expectedFireStatus == null ? null : expectedFireStatus.name());
+            ps.setString(5, expectedFireId);
             return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to clear the persistent conversation of " + scheduleId, e);
@@ -1065,27 +1068,36 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
         return claim(scheduleId, instanceId, now, lease, true, null);
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         return claim(scheduleId, instanceId, now, lease, true, expectedNextFire);
     }
 
     @Override
-    public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+    public Optional<ScheduleConfiguration> tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
             throws IResourceStore.ResourceStoreException {
         return claim(scheduleId, instanceId, now, lease, false, null);
     }
 
     /**
      * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
-     * {@link #tryClaimAnyTime}.
+     * {@link #tryClaimAnyTime}, returning the claimed row as it stood before the
+     * claim (see {@link IScheduleStore#tryClaim}).
+     * <p>
+     * {@code RETURNING} sees the updated row, so the four claim columns the update
+     * overwrites are read by the {@code pre} sub-select, which locks the row
+     * ({@code FOR UPDATE}) so that what it reads is the version the update then
+     * matches. No other column is written by the claim, so the rest comes back as
+     * it was.
      */
-    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly, Instant expectedNextFire)
+    private Optional<ScheduleConfiguration> claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly,
+                                                  Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = now.toEpochMilli();
@@ -1096,14 +1108,18 @@ public class PostgresScheduleStore implements IScheduleStore {
         // every poll but never re-fired. The due term re-checks what the poll read:
         // a row another instance fired and re-armed since then must not fire again.
         String sql = """
-                UPDATE eddi_schedules
+                UPDATE eddi_schedules s
                 SET fire_status = 'CLAIMED', claimed_by = ?, claimed_at = %1$s, fire_id = ?, updated_at = ?
-                WHERE id = ? AND enabled = TRUE AND (fire_status = 'PENDING'
-                    OR (fire_status = 'FAILED' AND next_retry_at <= ?)
-                    OR (fire_status = 'CLAIMED' AND claimed_at <= %1$s - ?))
-                """.formatted(DB_NOW_MS) + (dueOnly ? " AND next_fire <= ?" : "")
+                FROM (SELECT id AS before_id, fire_status AS before_fire_status, claimed_by AS before_claimed_by,
+                             claimed_at AS before_claimed_at, fire_id AS before_fire_id
+                      FROM eddi_schedules WHERE id = ? FOR UPDATE) pre
+                WHERE s.id = pre.before_id AND s.enabled = TRUE AND (s.fire_status = 'PENDING'
+                    OR (s.fire_status = 'FAILED' AND s.next_retry_at <= ?)
+                    OR (s.fire_status = 'CLAIMED' AND s.claimed_at <= %1$s - ?))
+                """.formatted(DB_NOW_MS) + (dueOnly ? " AND s.next_fire <= ?" : "")
         // The due time the caller read, which the fire's run id derives from.
-                + (expectedNextFire != null ? " AND next_fire = ?" : "");
+                + (expectedNextFire != null ? " AND s.next_fire = ?" : "")
+                + " RETURNING s.*, pre.before_fire_status, pre.before_claimed_by, pre.before_claimed_at, pre.before_fire_id";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, instanceId);
             ps.setString(2, fireId);
@@ -1118,13 +1134,20 @@ public class PostgresScheduleStore implements IScheduleStore {
             if (expectedNextFire != null) {
                 ps.setLong(index, expectedNextFire.toEpochMilli());
             }
-            int rows = ps.executeUpdate();
-            if (rows > 0) {
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                ScheduleConfiguration before = fromResultSet(rs);
+                String beforeStatus = rs.getString("before_fire_status");
+                before.setFireStatus(beforeStatus != null ? FireStatus.valueOf(beforeStatus) : null);
+                before.setClaimedBy(rs.getString("before_claimed_by"));
+                before.setClaimedAt(instantFromEpoch(rs, "before_claimed_at"));
+                before.setFireId(rs.getString("before_fire_id"));
                 LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
-                return true;
+                return Optional.of(before);
             }
-            return false;
-        } catch (SQLException e) {
+        } catch (SQLException | IllegalArgumentException e) {
             throw new IResourceStore.ResourceStoreException("Failed to claim schedule " + scheduleId, e);
         }
     }

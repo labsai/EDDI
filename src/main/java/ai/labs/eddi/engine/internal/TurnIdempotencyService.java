@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
@@ -19,6 +20,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -84,13 +86,13 @@ public class TurnIdempotencyService {
     private static final Logger LOGGER = Logger.getLogger(TurnIdempotencyService.class);
 
     /** The step-data key under which a completed turn records its key. */
-    public static final String STEP_KEY = "idempotency:key";
+    public static final String STEP_KEY = MemoryKeys.IDEMPOTENCY_KEY;
 
     /**
      * The prefix of a scheduled occurrence's key ({@code ScheduleFireExecutor}),
      * reserved: {@link #validateKey} refuses it from a client.
      */
-    public static final String SCHEDULE_KEY_PREFIX = "schedule:";
+    public static final String SCHEDULE_KEY_PREFIX = MemoryKeys.OCCURRENCE_KEY_PREFIX;
 
     /** Longest accepted key; longer is a 400. */
     public static final int MAX_KEY_LENGTH = 128;
@@ -448,8 +450,10 @@ public class TurnIdempotencyService {
 
     /**
      * Whether any step of {@code snapshot} recorded {@code key}, however long ago
-     * and however many turns back. Only for a caller whose keys name one unit of
-     * work for good and are never reused — a scheduled occurrence
+     * and however many turns back — or carries it for a turn an undo took off the
+     * history ({@link MemoryKeys#SETTLED_OCCURRENCE_KEYS}): undoing the transcript
+     * does not undo what the turn did. Only for a caller whose keys name one unit
+     * of work for good and are never reused — a scheduled occurrence
      * ({@code ScheduleFireExecutor}), whose retry can come after the TTL has
      * passed. Request keys, which a client may reuse once the TTL is over, go
      * through {@link #isRecordedIn}.
@@ -460,8 +464,27 @@ public class TurnIdempotencyService {
             return false;
         }
         for (int i = steps.size() - 1; i >= 0; i--) {
-            if (recordedAt(steps.get(i), key) != null) {
+            if (recordedAt(steps.get(i), key) != null || carries(steps.get(i), key)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code step} carries {@code key} as a settled occurrence. */
+    private static boolean carries(ConversationStepSnapshot step, String key) {
+        if (step == null || step.getWorkflows() == null) {
+            return false;
+        }
+        for (WorkflowRunSnapshot workflow : step.getWorkflows()) {
+            if (workflow == null || workflow.getLifecycleTasks() == null) {
+                continue;
+            }
+            for (ResultSnapshot result : workflow.getLifecycleTasks()) {
+                if (result != null && MemoryKeys.SETTLED_OCCURRENCE_KEYS.equals(result.getKey())
+                        && result.getResult() instanceof Collection<?> keys && keys.contains(key)) {
+                    return true;
+                }
             }
         }
         return false;

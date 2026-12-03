@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -200,6 +201,80 @@ class PausedTurnDeliveryOrderTest {
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), captor.capture());
             queuedTurn = captor.getValue();
             queuedTurn.call();
+        }
+    }
+
+    /**
+     * A scheduled occurrence's turn (a permanent key): its caller records the
+     * occurrence done on what it is told, and so does a retry that joined the turn
+     * through the idempotency service. Told before the write, a write that then
+     * failed left the occurrence COMPLETED with no stored turn and no retry.
+     */
+    @Nested
+    @DisplayName("scheduled occurrence turn")
+    class ScheduledOccurrenceTurn {
+
+        private void sayScheduled(SayTurn turn, ConversationResponseHandler handler) throws Exception {
+            var idempotency = new TurnIdempotencyService(600, 60, new SimpleMeterRegistry());
+            var field = ConversationService.class.getDeclaredField("turnIdempotency");
+            field.setAccessible(true);
+            field.set(conversationService, idempotency);
+            var input = new InputData("go", Map.of());
+            input.setIdempotencyKey("schedule:sched-1@1000");
+            input.setIdempotencyKeyPermanent(true);
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), input, false, handler);
+            turn.runQueued();
+        }
+
+        @Test
+        @DisplayName("is answered only after its write, with the stored state")
+        void deliveredAfterTheWrite() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            AtomicBoolean answeredBeforeTheWrite = new AtomicBoolean();
+            doAnswer(inv -> {
+                answeredBeforeTheWrite.set(!mockingDetails(handler).getInvocations().isEmpty());
+                return CONVERSATION_ID;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            sayScheduled(turn, handler);
+
+            assertTrue(!answeredBeforeTheWrite.get(), "the fire must not hear of the turn before it is stored");
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.READY, delivered.getValue().getConversationState());
+        }
+
+        @Test
+        @DisplayName("whose write failed is answered ERROR, once, so the fire is retried")
+        void writeFailed_isAnsweredError() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            doAnswer(inv -> {
+                throw new IResourceStore.ResourceStoreException("db down");
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            sayScheduled(turn, handler);
+
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.ERROR, delivered.getValue().getConversationState());
+        }
+
+        @Test
+        @DisplayName("whose write lost a revision race is answered ERROR, though the store still holds READY")
+        void writeConflicted_isAnsweredError() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            doAnswer(inv -> {
+                throw new ConcurrentConversationModificationException(CONVERSATION_ID, 1L);
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            sayScheduled(turn, handler);
+
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.ERROR, delivered.getValue().getConversationState());
         }
     }
 

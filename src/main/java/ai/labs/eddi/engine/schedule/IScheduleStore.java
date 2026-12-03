@@ -145,16 +145,26 @@ public interface IScheduleStore {
     /**
      * Clears the persistent conversation of a schedule
      * ({@code reset-conversation}), only while the row still names
-     * {@code expectedConversationId} and is still in {@code expectedFireStatus} —
-     * what the caller read and judged safe. A fire that claimed the row since, or
-     * that recorded another conversation, makes this a no-op, so its retry keeps
-     * the conversation that holds its turn.
+     * {@code expectedConversationId}, is still in {@code expectedFireStatus} and
+     * still carries {@code expectedFireId} — what the caller read and judged safe.
+     * A fire that claimed the row since, or that recorded another conversation,
+     * makes this a no-op, so its retry keeps the conversation that holds its turn.
+     * <p>
+     * The status alone is not a fence: a retry can claim a FAILED row after the
+     * caller read it and time out back to FAILED before the clear lands, with its
+     * turn still able to commit in the old conversation. Every claim writes a new
+     * {@code fireId} and a failure keeps it ({@link #markFailed}), so the
+     * {@code fireId} read tells whether any claim came in between; a row with no
+     * claim since still matches, in this one conditional write.
      *
      * @param expectedFireStatus
      *            the status read; {@code null} matches a row that has none
+     * @param expectedFireId
+     *            the {@code fireId} read; {@code null} matches a row that has none
      * @return whether this call cleared it
      */
-    boolean clearPersistentConversation(String scheduleId, String expectedConversationId, ScheduleConfiguration.FireStatus expectedFireStatus)
+    boolean clearPersistentConversation(String scheduleId, String expectedConversationId, ScheduleConfiguration.FireStatus expectedFireStatus,
+                                        String expectedFireId)
             throws IResourceStore.ResourceStoreException;
 
     /**
@@ -457,9 +467,14 @@ public interface IScheduleStore {
      * @param lease
      *            how long a claim is held: a CLAIMED row whose {@code claimedAt} is
      *            at least this old by the database's clock is reclaimable
-     * @return true if this instance successfully claimed the schedule
+     * @return the row as it stood immediately before this claim — read by the same
+     *         atomic write, so from the primary — when this instance claimed it;
+     *         empty when it did not. See
+     *         {@link #tryClaim(String, String, Instant, Duration, Instant)} for why
+     *         the caller fires that row and not the copy it polled.
      */
-    boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException;
+    Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException;
 
     /**
      * {@link #tryClaim(String, String, Instant, Duration)} that also requires the
@@ -472,10 +487,25 @@ public interface IScheduleStore {
      * by a turn an earlier attempt stored under it, instead of sending the edited
      * message. A refused claim is picked up by the next poll with the current row.
      *
+     * <p>
+     * <b>The claim returns the row it claimed.</b> The poller reads due rows where
+     * it is cheapest (MongoDB: {@code ReadPreference.nearest()}), so the copy it
+     * holds can lag the primary. The fire derives its run id from the row's
+     * {@code fireStatus} and {@code occurrenceRunId}, and its conversation from
+     * {@code persistentConversationId} / {@code occurrenceConversationId}; from a
+     * stale copy a retry of a manual fire missed that fire's run id, and a
+     * persistent schedule started a new conversation and overwrote the pointer an
+     * earlier attempt had recorded — either way the occurrence's key could not find
+     * the turn that attempt committed, and the input ran twice. The row returned is
+     * the pre-claim state of the row the claim matched, read by the same write; the
+     * caller sets the new {@code fireId} itself ({@link #fireIdOf}).
+     *
      * @param expectedNextFire
      *            the {@code nextFire} the caller read; {@code null} does not check
+     * @return the claimed row as it stood immediately before the claim; empty when
+     *         the claim was refused
      */
-    boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+    Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException;
 
     /**
@@ -483,18 +513,20 @@ public interface IScheduleStore {
      * {@code nextFire} has not arrived yet. For a manual fire ({@code POST
      * /schedules/{id}/fire}, {@code fire_schedule_now}), which an operator may
      * trigger at any time. Every other condition of the claim — enabled, claimable
-     * state, a live lease never taken over — applies unchanged.
+     * state, a live lease never taken over — applies unchanged, and so does the
+     * returned row.
      */
-    boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException;
+    Optional<ScheduleConfiguration> tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException;
 
     /**
      * The idempotency key {@link #tryClaim} persists for a claim.
      * <p>
-     * Single source of truth for the formula. {@code tryClaim} returns only a
-     * boolean, so the poller has to reconstruct the value it just wrote in order to
-     * correlate the fire log and the agent context with the claimed row — and it
-     * did so by re-typing the expression, in a third place. Any edit to one copy
-     * silently broke that correlation.
+     * Single source of truth for the formula. {@code tryClaim} returns the row as
+     * it stood before the claim, so the poller has to reconstruct the value it just
+     * wrote in order to correlate the fire log and the agent context with the
+     * claimed row — and it did so by re-typing the expression, in a third place.
+     * Any edit to one copy silently broke that correlation.
      */
     static String fireIdOf(String scheduleId, Instant claimedAt) {
         return scheduleId + "_" + claimedAt;

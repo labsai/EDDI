@@ -328,12 +328,14 @@ public class MongoScheduleStore implements IScheduleStore {
      * {@link IScheduleStore#clearPersistentConversation}.
      */
     @Override
-    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus)
+    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus,
+                                               String expectedFireId)
             throws IResourceStore.ResourceStoreException {
         try {
+            // eq(field, null) also matches a row without the field.
             UpdateResult result = scheduleCollection.updateOne(
                     and(eq(ID, scheduleId), eq(PERSISTENT_CONVERSATION_ID, expectedConversationId),
-                            eq(FIRE_STATUS, expectedFireStatus == null ? null : expectedFireStatus.name())),
+                            eq(FIRE_STATUS, expectedFireStatus == null ? null : expectedFireStatus.name()), eq(FIRE_ID, expectedFireId)),
                     combine(set(PERSISTENT_CONVERSATION_ID, null), set(UPDATED_AT, epochMillis(Instant.now()))));
             return result.getMatchedCount() == 1;
         } catch (Exception e) {
@@ -765,27 +767,32 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
         return claim(scheduleId, instanceId, now, lease, true, null);
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         return claim(scheduleId, instanceId, now, lease, true, expectedNextFire);
     }
 
     @Override
-    public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+    public Optional<ScheduleConfiguration> tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
             throws IResourceStore.ResourceStoreException {
         return claim(scheduleId, instanceId, now, lease, false, null);
     }
 
     /**
      * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
-     * {@link #tryClaimAnyTime}.
+     * {@link #tryClaimAnyTime}. {@code findOneAndUpdate} hands back the document as
+     * it was before the update (its default), read by the write itself on the
+     * primary — the authoritative pre-claim row (see
+     * {@link IScheduleStore#tryClaim}).
      */
-    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly, Instant expectedNextFire)
+    private Optional<ScheduleConfiguration> claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly,
+                                                  Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(now);
@@ -819,12 +826,12 @@ public class MongoScheduleStore implements IScheduleStore {
                             .append(FIRE_ID, new Document("$literal", IScheduleStore.fireIdOf(scheduleId, now)))
                             .append(UPDATED_AT, nowMs)));
 
-            Document result = scheduleCollection.findOneAndUpdate(filter, update);
-            if (result != null) {
-                LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
-                return true;
+            Document before = scheduleCollection.findOneAndUpdate(filter, update);
+            if (before == null) {
+                return Optional.empty();
             }
-            return false;
+            LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
+            return Optional.of(fromDocument(before));
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to claim schedule " + scheduleId, e);
         }

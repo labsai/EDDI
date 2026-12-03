@@ -360,7 +360,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
 
             // A fresh PENDING row is claimed via the PENDING clause, never the
             // lease-steal clause.
-            boolean claimed = store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5));
+            boolean claimed = store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent();
             assertTrue(claimed);
 
             var found = store.readSchedule(id);
@@ -379,9 +379,9 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
 
             // node-1's claim is seconds old against a 5-minute lease, so node-2 cannot
             // steal it.
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             // Second claim should fail — already CLAIMED with a still-valid lease
-            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)));
+            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent());
         }
 
         @Test
@@ -391,12 +391,12 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
 
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             assertEquals("node-1", store.readSchedule(id).getClaimedBy());
 
             // claimed_at is written by the database's clock, so a lease cannot be
             // backdated from here; a zero lease has expired the moment it was taken.
-            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO),
+            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO).isPresent(),
                     "an expired-lease CLAIMED schedule must be reclaimable");
             var found = store.readSchedule(id);
             assertEquals(FireStatus.CLAIMED, found.getFireStatus());
@@ -410,10 +410,10 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
 
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             String staleFireId = store.readSchedule(id).getFireId();
             Thread.sleep(5); // the fire id is keyed on the claim time
-            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO));
+            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO).isPresent());
             String currentFireId = store.readSchedule(id).getFireId();
             assertNotEquals(staleFireId, currentFireId);
 
@@ -436,10 +436,10 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
 
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             String staleFireId = store.readSchedule(id).getFireId();
             Thread.sleep(5); // the fire id is keyed on the claim time
-            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO));
+            assertTrue(store.tryClaim(id, "node-2", Instant.now(), Duration.ZERO).isPresent());
             String currentFireId = store.readSchedule(id).getFireId();
             assertNotEquals(staleFireId, currentFireId);
 
@@ -462,12 +462,66 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             FireStatus status = store.readSchedule(id).getFireStatus();
             FireStatus other = status == FireStatus.FAILED ? FireStatus.PENDING : FireStatus.FAILED;
 
-            assertFalse(store.clearPersistentConversation(id, "conv-other", status), "another conversation is recorded");
-            assertFalse(store.clearPersistentConversation(id, "conv-1", other), "the status moved on");
+            assertFalse(store.clearPersistentConversation(id, "conv-other", status, null), "another conversation is recorded");
+            assertFalse(store.clearPersistentConversation(id, "conv-1", other, null), "the status moved on");
+            assertFalse(store.clearPersistentConversation(id, "conv-1", status, "s_some-claim"), "a claim came in between");
             assertEquals("conv-1", store.readSchedule(id).getPersistentConversationId());
 
-            assertTrue(store.clearPersistentConversation(id, "conv-1", status));
+            assertTrue(store.clearPersistentConversation(id, "conv-1", status, null));
             assertNull(store.readSchedule(id).getPersistentConversationId());
+        }
+
+        /**
+         * A reset reads a FAILED row, a retry claims it and fails back to FAILED before
+         * the clear lands, with its turn still able to commit in the old conversation.
+         * The status matches again; the fire_id the retry's claim wrote does not.
+         */
+        @Test
+        @DisplayName("clearPersistentConversation refuses a row a retry claimed since it was read, though its status is FAILED again")
+        void clearPersistentConversationIsFencedOnTheClaim() throws Exception {
+            var config = createCronSchedule("ResetFence", "a", "t");
+            config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
+            String id = store.createSchedule(config);
+            store.setPersistentConversationId(id, "conv-1");
+            Instant first = Instant.now().minusSeconds(30);
+            assertTrue(store.tryClaim(id, "inst", first, Duration.ofMinutes(5)).isPresent());
+            store.markFailed(id, IScheduleStore.fireIdOf(id, first), Instant.now().minusSeconds(1));
+            ScheduleConfiguration read = store.readSchedule(id);
+            assertEquals(FireStatus.FAILED, read.getFireStatus());
+
+            Instant retry = Instant.now();
+            assertTrue(store.tryClaim(id, "inst", retry, Duration.ofMinutes(5)).isPresent());
+            store.markFailed(id, IScheduleStore.fireIdOf(id, retry), Instant.now().plusSeconds(60));
+
+            assertFalse(store.clearPersistentConversation(id, "conv-1", FireStatus.FAILED, read.getFireId()),
+                    "the retry claimed the row after the reset read it");
+            assertEquals("conv-1", store.readSchedule(id).getPersistentConversationId());
+            assertTrue(store.clearPersistentConversation(id, "conv-1", FireStatus.FAILED, IScheduleStore.fireIdOf(id, retry)));
+            assertNull(store.readSchedule(id).getPersistentConversationId());
+        }
+
+        /**
+         * The poller fires the row the claim matched, not the copy it polled: the claim
+         * hands back that row as it stood before the claim.
+         */
+        @Test
+        @DisplayName("tryClaim returns the claimed row as it stood before the claim")
+        void tryClaimReturnsThePreClaimRow() throws Exception {
+            var config = createCronSchedule("ClaimRow", "a", "t");
+            config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
+            String id = store.createSchedule(config);
+            store.setPersistentConversationId(id, "conv-primary");
+            Instant first = Instant.now().minusSeconds(30);
+            assertTrue(store.tryClaim(id, "inst", first, Duration.ofMinutes(5)).isPresent());
+            store.markFailed(id, IScheduleStore.fireIdOf(id, first), Instant.now().minusSeconds(1));
+
+            ScheduleConfiguration claimed = store.tryClaim(id, "inst", Instant.now(), Duration.ofMinutes(5)).orElseThrow();
+
+            assertEquals(FireStatus.FAILED, claimed.getFireStatus(), "the status before the claim, which the run id derives from");
+            assertEquals(1, claimed.getFailCount());
+            assertEquals("conv-primary", claimed.getPersistentConversationId());
+            assertEquals(IScheduleStore.fireIdOf(id, first), claimed.getFireId(), "the claim fields as they were before it");
+            assertEquals(FireStatus.CLAIMED, store.readSchedule(id).getFireStatus());
         }
 
         @Test
@@ -478,10 +532,10 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             String id = store.createSchedule(config);
             Instant read = store.readSchedule(id).getNextFire();
 
-            assertFalse(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5), read.minusSeconds(30)),
+            assertFalse(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5), read.minusSeconds(30)).isPresent(),
                     "an edit moved nextFire after the read: the claim must miss");
             assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus());
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5), read));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5), read).isPresent());
             assertEquals(FireStatus.CLAIMED, store.readSchedule(id).getFireStatus());
         }
 
@@ -493,14 +547,14 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             String id = store.createSchedule(config);
 
             Instant claimTime = Instant.now();
-            assertTrue(store.tryClaim(id, "node-1", claimTime, Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", claimTime, Duration.ofMinutes(5)).isPresent());
             String fireId = IScheduleStore.fireIdOf(id, claimTime);
             assertTrue(store.recordOccurrenceConversation(id, id + "@1000#manual", "conv-m", null, fireId));
             store.markFailed(id, fireId, Instant.now().minusSeconds(1));
             assertEquals(id + "@1000#manual", store.readSchedule(id).getOccurrenceRunId(), "a retry needs it");
 
             Instant retryTime = Instant.now().plusMillis(5);
-            assertTrue(store.tryClaim(id, "node-1", retryTime, Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", retryTime, Duration.ofMinutes(5)).isPresent());
             store.markSkipped(id, IScheduleStore.fireIdOf(id, retryTime), Instant.now().plusSeconds(3600));
             var skipped = store.readSchedule(id);
             assertNull(skipped.getOccurrenceRunId(), "the next occurrence must not inherit it");
@@ -508,7 +562,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
 
             store.markCompleted(id, null, Instant.now().minusSeconds(1));
             Instant thirdTime = Instant.now().plusMillis(10);
-            assertTrue(store.tryClaim(id, "node-1", thirdTime, Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", thirdTime, Duration.ofMinutes(5)).isPresent());
             String thirdFireId = IScheduleStore.fireIdOf(id, thirdTime);
             assertTrue(store.recordOccurrenceConversation(id, id + "@2000", "conv-2", null, thirdFireId));
             store.markCompleted(id, thirdFireId, Instant.now().plusSeconds(3600));
@@ -518,7 +572,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             // record
             store.markCompleted(id, null, Instant.now().minusSeconds(1));
             Instant fourthTime = Instant.now().plusMillis(15);
-            assertTrue(store.tryClaim(id, "node-1", fourthTime, Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", fourthTime, Duration.ofMinutes(5)).isPresent());
             String fourthFireId = IScheduleStore.fireIdOf(id, fourthTime);
             assertTrue(store.recordOccurrenceConversation(id, id + "@3000#manual", "conv-3", null, fourthFireId));
             store.markFailed(id, fourthFireId, Instant.now().plusSeconds(60));
@@ -533,11 +587,11 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
 
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
 
             // node-1's claim is seconds old against a 5-minute lease → still valid → no
             // steal.
-            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)),
+            assertFalse(store.tryClaim(id, "node-2", Instant.now(), Duration.ofMinutes(5)).isPresent(),
                     "a still-valid lease must not be stolen");
             assertEquals("node-1", store.readSchedule(id).getClaimedBy(), "node-1 keeps its valid lease");
         }
@@ -556,15 +610,15 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             String id = store.createSchedule(config);
             Instant pollTime = Instant.now();
 
-            assertTrue(store.tryClaim(id, "node-1", pollTime, Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", pollTime, Duration.ofMinutes(5)).isPresent());
             store.markCompleted(id, IScheduleStore.fireIdOf(id, pollTime), Instant.now().plus(1, ChronoUnit.HOURS));
 
-            assertFalse(store.tryClaim(id, "node-2", pollTime, Duration.ofMinutes(5)),
+            assertFalse(store.tryClaim(id, "node-2", pollTime, Duration.ofMinutes(5)).isPresent(),
                     "a re-armed row is not due any more and must not fire twice");
             assertEquals(FireStatus.PENDING, store.readSchedule(id).getFireStatus());
 
             // A manual fire may fire before the due time, so its claim has no due check.
-            assertTrue(store.tryClaimAnyTime(id, "operator", Instant.now(), Duration.ofMinutes(5)),
+            assertTrue(store.tryClaimAnyTime(id, "operator", Instant.now(), Duration.ofMinutes(5)).isPresent(),
                     "Fire now must still be able to fire a schedule that is not due yet");
             assertEquals("operator", store.readSchedule(id).getClaimedBy());
         }
@@ -581,10 +635,10 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
 
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(10)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(10)).isPresent());
 
             Instant fastClock = Instant.now().plus(11, ChronoUnit.MINUTES);
-            assertFalse(store.tryClaim(id, "node-2", fastClock, Duration.ofMinutes(10)),
+            assertFalse(store.tryClaim(id, "node-2", fastClock, Duration.ofMinutes(10)).isPresent(),
                     "a claim one second old must not be stealable because another node's clock is fast");
             assertEquals("node-1", store.readSchedule(id).getClaimedBy());
         }
@@ -595,7 +649,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             var config = createCronSchedule("S", "a", "t");
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
 
             Instant nextFire = Instant.now().plus(1, ChronoUnit.DAYS);
             store.markCompleted(id, nextFire);
@@ -614,7 +668,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             var config = createCronSchedule("OneShot", "a", "t");
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
 
             store.markCompleted(id, null);
 
@@ -629,7 +683,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             var config = createCronSchedule("S", "a", "t");
             config.setNextFire(Instant.now().minus(1, ChronoUnit.MINUTES));
             String id = store.createSchedule(config);
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
 
             Instant retry = Instant.now().plus(5, ChronoUnit.MINUTES);
             store.markFailed(id, retry);
@@ -850,7 +904,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
         /** Claim and complete it as the poller does for a fired one-shot. */
         private String usedUp(String name) throws Exception {
             String id = oneShot(name);
-            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(id, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             store.markCompleted(id, null);
             return id;
         }
@@ -865,10 +919,10 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             String pending = oneShot(NAME);
 
             String claimed = oneShot(NAME);
-            assertTrue(store.tryClaim(claimed, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(claimed, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
 
             String deadLettered = oneShot(NAME);
-            assertTrue(store.tryClaim(deadLettered, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(deadLettered, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             store.markDeadLettered(deadLettered);
 
             // Fired and completed, then switched off by an undeploy: only the reason
@@ -879,7 +933,7 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             // Fired once as a recurring schedule, then disabled by hand: it keeps its next
             // fire.
             String handDisabled = oneShot(NAME);
-            assertTrue(store.tryClaim(handDisabled, "node-1", Instant.now(), Duration.ofMinutes(5)));
+            assertTrue(store.tryClaim(handDisabled, "node-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
             store.markCompleted(handDisabled, Instant.now().plusSeconds(3600));
             store.setScheduleEnabled(handDisabled, false, null);
 

@@ -308,13 +308,17 @@ state and fire history are untouched. Same permission as editing the schedule.
 
 The reset answers `409` while the schedule is firing, or while a retry is pending whose turn is
 running in the conversation or already stored there: that retry would otherwise go to the new
-conversation and run its input a second time. A retry whose turn never reached the
-conversation (it outgrew the document limit) does not block it. The pointer is cleared only if
-the row still names the conversation and status that were checked.
+conversation and run its input a second time. "Running" is asked of the engine, not read from
+the stored state (a turn keeps `IN_PROGRESS` in memory only): a turn running on this node, or —
+clustered — a lease some node holds on the conversation; a lease store that cannot be read counts
+as running. A retry whose turn never reached the conversation (it outgrew the document limit)
+does not block it once that turn has stopped. The pointer is cleared only if the row still names
+the conversation, status and claim (`fireId`) that were checked, so a retry that claimed the row
+in between and failed back to `FAILED` is not cut off either.
 
 Deleting a schedule ends its persistent conversation under the same rule. The end is a
-compare-and-set from the state that was read, so a conversation that became busy in between
-is left as it is.
+compare-and-set from the state that was read, and is skipped while a turn of the conversation
+is running, so a conversation that is or became busy is left as it is.
 
 ### Who Can See and Manage a Schedule
 

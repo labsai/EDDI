@@ -314,10 +314,11 @@ public class SchedulePollerService {
                 }
                 boolean handedOver = false;
                 try {
-                    // Read BEFORE the claim overwrites it: a due row still CLAIMED is one
-                    // whose lease expired with no outcome recorded.
-                    boolean staleClaim = schedule.getFireStatus() == FireStatus.CLAIMED;
                     if (claimSchedule(schedule, now)) {
+                        // The status the row had before this claim overwrote it (the claim
+                        // returns it, see tryClaimFor): a due row still CLAIMED is one whose
+                        // lease expired with no outcome recorded.
+                        boolean staleClaim = schedule.getFireStatus() == FireStatus.CLAIMED;
                         if (staleClaim) {
                             onUnreportedFire(schedule);
                         } else {
@@ -424,24 +425,56 @@ public class SchedulePollerService {
      */
     private boolean tryClaimFor(ScheduleConfiguration schedule, Instant now, boolean dueOnly)
             throws IResourceStore.ResourceStoreException {
-        boolean claimed = dueOnly
+        Optional<ScheduleConfiguration> claimed = dueOnly
                 // Conditional on the due time read with the row: the fire's run id derives
                 // from it (ScheduleFireExecutor.runIdOf).
                 ? scheduleStore.tryClaim(schedule.getId(), instanceId, now, effectiveLeaseTimeout, schedule.getNextFire())
                 : scheduleStore.tryClaimAnyTime(schedule.getId(), instanceId, now, effectiveLeaseTimeout);
-        if (!claimed) {
+        if (claimed.isEmpty()) {
             return false;
         }
-        // tryClaim() returns only a boolean; it does not hand back the fireId it
-        // just persisted. Without this, the in-memory ScheduleConfiguration keeps
-        // its stale pre-claim fireId (often null), which ScheduleFireExecutor uses
-        // for fire-log correlation and injects into the agent context — the fired
-        // turn couldn't be correlated to the claimed DB row. Both MongoScheduleStore
-        // and PostgresScheduleStore derive the persisted fireId identically as
+        adoptClaimedState(schedule, claimed.get());
+        // The claim hands back the row as it stood BEFORE it, not the fireId it just
+        // persisted. Without this, the in-memory ScheduleConfiguration keeps its stale
+        // pre-claim fireId (often null), which ScheduleFireExecutor uses for fire-log
+        // correlation and injects into the agent context — the fired turn couldn't be
+        // correlated to the claimed DB row. Both MongoScheduleStore and
+        // PostgresScheduleStore derive the persisted fireId identically as
         // `scheduleId + "_" + now` — mirror that here to keep the in-memory copy in
         // sync with what was actually written.
         schedule.setFireId(IScheduleStore.fireIdOf(schedule.getId(), now));
         return true;
+    }
+
+    /**
+     * Replaces the fire state of the copy the caller read with that of the row the
+     * claim matched (see {@link IScheduleStore#tryClaim}).
+     * <p>
+     * The poll reads where it is cheapest, so its copy can lag the primary; a
+     * manual fire's copy is a plain read as well. What the fire derives its run id
+     * and its conversation from — the pre-claim status, the occurrence record, the
+     * persistent conversation — and the attempt number must come from the row that
+     * was claimed: from a lagging copy a retry of a manual fire missed that fire's
+     * run id, and a persistent schedule started a second conversation over the one
+     * an earlier attempt had recorded, so the occurrence's key could not find the
+     * turn that attempt committed and the input ran twice. The configuration the
+     * caller already judged (owner, agent, message) stays as it read it.
+     */
+    static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
+        if (claimed == schedule) {
+            return;
+        }
+        schedule.setEnabled(claimed.isEnabled());
+        schedule.setNextFire(claimed.getNextFire());
+        schedule.setLastFired(claimed.getLastFired());
+        schedule.setFireStatus(claimed.getFireStatus());
+        schedule.setClaimedBy(claimed.getClaimedBy());
+        schedule.setClaimedAt(claimed.getClaimedAt());
+        schedule.setFailCount(claimed.getFailCount());
+        schedule.setNextRetryAt(claimed.getNextRetryAt());
+        schedule.setPersistentConversationId(claimed.getPersistentConversationId());
+        schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
+        schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
     }
 
     /**

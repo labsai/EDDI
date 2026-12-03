@@ -1588,7 +1588,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             // Detach first: the next fire must not meet the old conversation whatever
             // happens to it. Conditional on what was just read and judged, so a fire that
             // claimed the row or recorded another conversation since is not cut off.
-            if (!scheduleStore.clearPersistentConversation(scheduleId, stored.getPersistentConversationId(), status)) {
+            if (!scheduleStore.clearPersistentConversation(scheduleId, stored.getPersistentConversationId(), status, stored.getFireId())) {
                 return resetRefused();
             }
             fireExecutor.endPersistentConversation(stored);

@@ -29,6 +29,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -276,6 +277,53 @@ public class ConversationMemory implements IConversationMemory {
         forgetPersistedStepCount();
         applyPropertyChanges(undone, true);
         carryPendingCost(undone);
+        carrySettledOccurrences(undone);
+    }
+
+    /**
+     * Keeps the scheduled occurrences an undone step settled on the step that
+     * becomes current ({@link MemoryKeys#SETTLED_OCCURRENCE_KEYS}).
+     * <p>
+     * An occurrence's retry looks for its key in the conversation's steps to tell
+     * whether an earlier attempt's turn already ran. Moved to the redo cache — and
+     * dropped from it by the next message — that turn was invisible to the retry,
+     * which then ran the scheduled input a second time, tool calls included. The
+     * step that becomes current stays in the history whatever happens next (an undo
+     * of it carries the keys on down), so the record survives; the undo and redo
+     * writes are full replaces, so it is persisted with them.
+     */
+    private void carrySettledOccurrences(IConversationStep from) {
+        Set<String> carried = new LinkedHashSet<>(settledOccurrenceKeys(currentStep, false));
+        if (!carried.addAll(settledOccurrenceKeys(from, true))) {
+            return;
+        }
+        currentStep.storeData(new Data<>(MemoryKeys.SETTLED_OCCURRENCE_KEYS, new ArrayList<>(carried)));
+    }
+
+    /**
+     * The occurrence keys {@code step} carries, and with {@code ownKey} the one it
+     * recorded itself.
+     */
+    private static List<String> settledOccurrenceKeys(IConversationStep step, boolean ownKey) {
+        List<String> keys = new ArrayList<>();
+        if (step == null) {
+            return keys;
+        }
+        if (ownKey) {
+            IData<Object> own = step.getData(MemoryKeys.IDEMPOTENCY_KEY);
+            if (own != null && own.getResult() instanceof String key && key.startsWith(MemoryKeys.OCCURRENCE_KEY_PREFIX)) {
+                keys.add(key);
+            }
+        }
+        IData<Object> carried = step.getData(MemoryKeys.SETTLED_OCCURRENCE_KEYS);
+        if (carried != null && carried.getResult() instanceof Collection<?> list) {
+            for (Object key : list) {
+                if (key instanceof String k) {
+                    keys.add(k);
+                }
+            }
+        }
+        return keys;
     }
 
     @Override
