@@ -175,6 +175,22 @@ public class PostgresUserConversationStore implements IUserConversationStore {
         }
     }
 
+    @Override
+    public boolean confirmThreadParticipation(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        // One UPDATE that drops the key from the JSONB payload: the row is never
+        // absent, so a concurrent reader cannot find the thread without a mapping.
+        String sql = "UPDATE user_conversations SET data = data - 'silentObserver' "
+                + "WHERE intent = ? AND user_id = ? AND data->>'silentObserver' = 'true'";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, intent);
+            ps.setString(2, userId);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        }
+    }
+
     // === GDPR ===
 
     @Override
