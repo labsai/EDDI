@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
@@ -464,30 +466,59 @@ public class TurnIdempotencyService {
             return false;
         }
         for (int i = steps.size() - 1; i >= 0; i--) {
-            if (recordedAt(steps.get(i), key) != null || carries(steps.get(i), key)) {
-                return true;
+            ConversationStepSnapshot step = steps.get(i);
+            if (step == null || step.getWorkflows() == null) {
+                continue;
+            }
+            for (WorkflowRunSnapshot workflow : step.getWorkflows()) {
+                if (workflow == null || workflow.getLifecycleTasks() == null) {
+                    continue;
+                }
+                for (ResultSnapshot result : workflow.getLifecycleTasks()) {
+                    if (result != null && marksSettled(result.getKey(), result.getResult(), key)) {
+                        return true;
+                    }
+                }
             }
         }
         return false;
     }
 
-    /** Whether {@code step} carries {@code key} as a settled occurrence. */
-    private static boolean carries(ConversationStepSnapshot step, String key) {
-        if (step == null || step.getWorkflows() == null) {
+    /**
+     * {@link #isRecordedAtAnyTime(ConversationMemorySnapshot, String)} on the live
+     * memory a turn is built over, without converting every step into a snapshot
+     * first: same rule ({@link #marksSettled}), read from the steps' own data.
+     */
+    public boolean isRecordedInLiveMemory(IConversationMemory memory, String key) {
+        IConversationMemory.IConversationStepStack steps = memory == null ? null : memory.getAllSteps();
+        if (key == null || steps == null) {
             return false;
         }
-        for (WorkflowRunSnapshot workflow : step.getWorkflows()) {
-            if (workflow == null || workflow.getLifecycleTasks() == null) {
+        for (int i = 0; i < steps.size(); i++) {
+            IConversationMemory.IConversationStep step = steps.get(i);
+            if (step == null) {
                 continue;
             }
-            for (ResultSnapshot result : workflow.getLifecycleTasks()) {
-                if (result != null && MemoryKeys.SETTLED_OCCURRENCE_KEYS.equals(result.getKey())
-                        && result.getResult() instanceof Collection<?> keys && keys.contains(key)) {
+            for (IData<?> data : step.getAllElements()) {
+                if (data != null && marksSettled(data.getKey(), data.getResult(), key)) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * The one rule both lookups share: a step datum settles {@code key} when it is
+     * the step's own recorded key ({@link #STEP_KEY}), or a list of occurrences an
+     * undo carried onto the step ({@link MemoryKeys#SETTLED_OCCURRENCE_KEYS}).
+     * Exact keys: step lookups by key are otherwise prefix matches.
+     */
+    static boolean marksSettled(String dataKey, Object value, String key) {
+        if (STEP_KEY.equals(dataKey)) {
+            return key.equals(value);
+        }
+        return MemoryKeys.SETTLED_OCCURRENCE_KEYS.equals(dataKey) && value instanceof Collection<?> keys && keys.contains(key);
     }
 
     /**

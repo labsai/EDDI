@@ -446,7 +446,9 @@ public interface IConversationService {
      * no pause is cancelled, no continuation is disarmed, no approval audit entry
      * is written, and a turn that does not carry the context (another caller's,
      * queued or running) is left alone. For a caller that must stop only the turn
-     * it dispatched.
+     * it dispatched. Neither is a turn whose pipeline already ended in a pause
+     * ({@code AWAITING_HUMAN}): it has no work left to stop, and the signal would
+     * only withdraw the approval it is committing.
      *
      * @return whether a matching turn was signalled
      */

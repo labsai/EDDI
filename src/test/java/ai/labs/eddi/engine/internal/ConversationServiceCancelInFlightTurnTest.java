@@ -4,15 +4,19 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.lease.LeaseInfo;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Context;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -74,6 +78,40 @@ class ConversationServiceCancelInFlightTurnTest {
         inFlight.put("conv", otherFire);
         assertFalse(service.cancelInFlightTurn("conv", "scheduleFireId", "s@1"));
         verify(otherFire, never()).setCancelled(true);
+    }
+
+    @Test
+    @DisplayName("a matching turn whose pipeline ended in a pause is left for its approver")
+    void leavesAPausedTurnAlone() {
+        IConversationMemory paused = turnCarrying("scheduleFireId", "s@1");
+        when(paused.getConversationState()).thenReturn(ConversationState.AWAITING_HUMAN);
+        inFlight.put("conv", paused);
+
+        assertFalse(service.cancelInFlightTurn("conv", "scheduleFireId", "s@1"));
+
+        verify(paused, never()).setCancelled(true);
+    }
+
+    @Test
+    @DisplayName("mayHaveLiveTurn: a turn on this node, or a lease some node holds; an unreadable lease counts as live")
+    void mayHaveLiveTurn() {
+        assertFalse(service.mayHaveLiveTurn("conv"));
+        inFlight.put("conv", turnCarrying(null, null));
+        assertTrue(service.mayHaveLiveTurn("conv"));
+        inFlight.clear();
+
+        IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+        service.leaseManager = leases;
+        when(leases.isClustered()).thenReturn(false);
+        assertFalse(service.mayHaveLiveTurn("conv"), "single node: the local registry is the whole answer");
+
+        when(leases.isClustered()).thenReturn(true);
+        when(leases.peekStrict("conv")).thenReturn(Optional.of(new LeaseInfo("node-2", "boot-1", 1L, 0L)));
+        assertTrue(service.mayHaveLiveTurn("conv"), "another node holds the lease");
+        when(leases.peekStrict("conv")).thenReturn(Optional.empty());
+        assertFalse(service.mayHaveLiveTurn("conv"));
+        when(leases.peekStrict("conv")).thenThrow(new IllegalStateException("nats down"));
+        assertTrue(service.mayHaveLiveTurn("conv"), "an outage is not \"nothing is running\"");
     }
 
     @Test

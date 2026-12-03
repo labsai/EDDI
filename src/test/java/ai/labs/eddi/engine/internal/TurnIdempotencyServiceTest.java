@@ -321,6 +321,10 @@ class TurnIdempotencyServiceTest {
         assertTrue(service.isRecordedAtAnyTime(snapshot, "schedule:s@1000"), "the occurrence ran; a retry must not run it again");
         assertFalse(service.isRecordedAtAnyTime(snapshot, "request-key"), "a request key may be reused, and is not carried");
         assertFalse(service.isRecordedAtAnyTime(snapshot, "schedule:s@2000"));
+        // the turn builder reads the live memory by the same rule
+        assertTrue(service.isRecordedInLiveMemory(memory, "schedule:s@1000"));
+        assertFalse(service.isRecordedInLiveMemory(memory, "request-key"));
+        assertFalse(service.isRecordedInLiveMemory(memory, "schedule:s@2000"));
     }
 
     private static TurnIdempotencyService.SnapshotSink sink(AtomicReference<SimpleConversationMemorySnapshot> into) {

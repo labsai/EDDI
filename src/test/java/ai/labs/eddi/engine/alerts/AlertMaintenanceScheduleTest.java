@@ -103,7 +103,10 @@ class AlertMaintenanceScheduleTest {
         ScheduleConfiguration newest = row("c", AlertSchedules.maintenanceMetadata());
         newest.setCreatedAt(Instant.parse("2026-11-18T10:00:03Z"));
         ScheduleConfiguration other = row("user-1", null);
-        when(store.readAllSchedules(anyInt(), anyInt(), anyBoolean())).thenReturn(List.of(newer, other, oldest, newest));
+        // Metadata, but not the maintenance marker: a filter that only checked for
+        // metadata would delete it.
+        ScheduleConfiguration otherWithMetadata = row("user-2", Map.of("unrelated", "value"));
+        when(store.readAllSchedules(anyInt(), anyInt(), anyBoolean())).thenReturn(List.of(newer, other, oldest, otherWithMetadata, newest));
 
         schedule.removeDuplicates();
 
@@ -111,6 +114,7 @@ class AlertMaintenanceScheduleTest {
         verify(store).deleteSchedule("c");
         verify(store, never()).deleteSchedule("a");
         verify(store, never()).deleteSchedule("user-1");
+        verify(store, never()).deleteSchedule("user-2");
     }
 
     @Test

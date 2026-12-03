@@ -1668,7 +1668,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // stops a retry that loaded the conversation after that commit. On the
                 // first build the refusal reaches the caller synchronously; on a rebuild,
                 // under the conversation's lease, it is answered as skipped.
-                if (permanentKey != null && turnIdempotency.isRecordedAtAnyTime(convertConversationMemory(memory), permanentKey)) {
+                if (permanentKey != null && turnIdempotency.isRecordedInLiveMemory(memory, permanentKey)) {
                     throw new TurnIdempotencyService.TurnAlreadyRecordedException(conversationId);
                 }
                 // Rebuilt over a newer document: a turn committed while this one queued. If
@@ -3582,6 +3582,15 @@ public class ConversationService implements IConversationService, UserErasurePar
             var step = memory.getCurrentStep();
             IData<Object> data = step == null ? null : step.getData("context:" + contextKey);
             if (data != null && data.getResult() instanceof Context context && contextValue.equals(String.valueOf(context.getValue()).strip())) {
+                if (memory.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    // The pipeline has ended in a pause, which is being (or has been) committed.
+                    // The signal could no longer stop any work; it would only make the runner's
+                    // post-commit check turn the pause into EXECUTION_INTERRUPTED, withdrawing an
+                    // approval that is stored with the occurrence's key — whose retry would then
+                    // count as done with nothing left to approve. A committed pause is left for
+                    // its approver.
+                    return false;
+                }
                 memory.setCancelled(true);
                 return true;
             }
