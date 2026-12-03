@@ -2491,7 +2491,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Tool calls whose arguments violated the tool's argumentSchema, refused before the approval gate and never executed (eddi.tool.arguments.refused, by source).",
+          "description": "Tool calls whose arguments violated the tool's argumentSchema, refused before the approval gate and never executed (eddi.tool.arguments.refused, by source). The `httpcall guard:` series are httpcall tool calls refused because an argument could not be placed in the request without changing its structure (eddi.httpcalls.tool.argument.refused, by reason: bare_value, not_json, empty, structure, reference, header, raw_alias); the refused attempt was not sent (an earlier attempt of the same call, before a retry, may have been).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -2509,6 +2509,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "{{source}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (reason) (rate(eddi_httpcalls_tool_argument_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "httpcall guard: {{reason}}"
             }
           ],
           "fieldConfig": {
@@ -19732,6 +19743,93 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "dropped {{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 470,
+          "type": "timeseries",
+          "title": "Slack: ignored thread replies and late answers",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_slack_thread_replies_ignored_total` \u2014 unmentioned thread replies dropped because the bot takes no part in the thread (`message.channels` is subscribed, so Slack sends every message of the channel). Not an error: it is the rule working. `eddi_slack_late_answers_total` by `outcome` \u2014 turns that outlived the wait for an answer: `posted` is the answer delivered to the thread afterwards, `failed` a turn that ended in an error, `expired` one still running after `eddi.slack.late-answer-window-seconds`. See the Slack integration page.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 120
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(eddi_slack_thread_replies_ignored_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "ignored thread replies"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (outcome) (rate(eddi_slack_late_answers_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "late answer {{outcome}}"
             }
           ],
           "fieldConfig": {

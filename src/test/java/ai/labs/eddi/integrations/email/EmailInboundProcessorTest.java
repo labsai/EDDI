@@ -892,6 +892,16 @@ class EmailInboundProcessorTest {
         }
 
         @Override
+        public boolean confirmThreadParticipation(String intent, String userId) {
+            UserConversation existing = mappings.get(key(intent, userId));
+            if (existing != null && Boolean.TRUE.equals(existing.getSilentObserver())) {
+                existing.setSilentObserver(null);
+                return true;
+            }
+            return false;
+        }
+
+        @Override
         public long deleteAllForUser(String userId) {
             return 0;
         }
