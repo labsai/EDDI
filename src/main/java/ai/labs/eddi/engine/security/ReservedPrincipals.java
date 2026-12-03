@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.openai.OpenAiUserIdentity;
@@ -58,6 +59,8 @@ public final class ReservedPrincipals {
             EmailUserIdentity.ANONYMOUS_PREFIX,
             // Agent test-harness conversations (PR #1065), which switch tool mocking on
             "agent-test:",
+            // Dedicated-mailbox grants of MAILBOX connections: mailbox:<address>
+            MailboxGrants.PRINCIPAL_PREFIX,
             // A group's shared (team) memory owner: group:<groupId>
             IUserMemoryStore.TEAM_OWNER_PREFIX,
             // Engine actors: system:scheduler, system:timeout, system:retention, …
@@ -78,7 +81,11 @@ public final class ReservedPrincipals {
      * Whole names that are synthetic too: the owner recorded for work done while
      * authorization was off.
      */
-    public static final Set<String> NAMES = Set.of("anonymous");
+    public static final Set<String> NAMES = Set.of("anonymous",
+            // Shipped default owner of every anonymous /v1 conversation
+            // (eddi.openai-compat.default-user); OpenAiAuthFilter also refuses a
+            // configured non-default value.
+            "openai-anonymous");
 
     private ReservedPrincipals() {
     }

@@ -543,9 +543,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // A row that records no owner stays deletable, though the read path refuses
             // it: deleting discloses nothing, and refusing would strand personal data.
             if (owner != null && !owner.equals(requestingConversationId)) {
-                throw new AttachmentAccessDeniedException(
-                        "Delete denied: attachment belongs to '%s', requested from '%s'"
-                                .formatted(owner, requestingConversationId));
+                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requestingConversationId));
             }
             // The blob, its lineage (a root's; a derived blob has none of its own) and
             // the grants on it in one transaction: neither outlives the root.
@@ -1127,9 +1125,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (rs.getString("root_ref") != null) {
             throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
         }
-        throw new AttachmentAccessDeniedException(
-                "Cross-conversation access denied: attachment belongs to '%s', requested from '%s'"
-                        .formatted(rs.getString("conversation_id"), requester));
+        // The owner is not named: see GridFsAttachmentStore#authorize.
+        throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
     private static boolean mayRead(ResultSet rs, String requester) throws SQLException {
