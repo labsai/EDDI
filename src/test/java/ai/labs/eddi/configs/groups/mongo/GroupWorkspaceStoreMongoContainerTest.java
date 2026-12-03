@@ -170,4 +170,22 @@ class GroupWorkspaceStoreMongoContainerTest extends MongoTestBase {
         assertNull(back.getBacklog().findById(clean.id()).origin());
         assertEquals(TurnOrigin.EMAIL, back.getHandoffs().findInbox("h-2").origin().turnOrigin());
     }
+
+    @Test
+    @DisplayName("parked cadence runs survive a store round trip, and a document without them reads back empty")
+    void parkedRuns_roundTrip() throws Exception {
+        GroupWorkspace ws = store.readOrCreate(GROUP_ID);
+        assertTrue(ws.getParkedRuns().isEmpty());
+        var parked = new GroupWorkspace.ParkedRun("gc-paused", Instant.parse("2026-11-15T08:00:00Z"), List.of("t-1", "t-2"));
+        ws.setParkedRuns(List.of(parked));
+        ws.setRunningDiscussionId("gc-new");
+        ws.setPulledTaskIds(List.of("t-3"));
+        assertTrue(store.casRunningDiscussion(ws));
+
+        GroupWorkspace back = store.find(GROUP_ID);
+        assertEquals(List.of(parked), back.getParkedRuns());
+        assertEquals("gc-new", back.getRunningDiscussionId());
+        assertTrue(back.isHeldByRun("t-1"));
+        assertTrue(back.isHeldByRun("t-3"));
+    }
 }

@@ -27,6 +27,7 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
@@ -35,6 +36,7 @@ import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
@@ -52,6 +54,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
@@ -85,6 +88,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.FileUtilities;
 import ai.labs.eddi.utils.RestUtilities;
@@ -215,6 +219,30 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Refuses a {@code ${vault:…}} outside a model's credential parameters. Null
+     * when built outside the container, where the check is skipped (the runtime
+     * check still applies). Updates go through the REST stores, which apply it; the
+     * direct creates below apply it here.
+     */
+    private VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    @Inject
+    void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
+        this.vaultReferencePlacementGuard = guard;
+    }
+
+    /**
+     * Refuses an agent-originated merge that would change an existing agent's
+     * {@code hitlConfig.oversight}. Null when built outside the container.
+     */
+    private AgentCallOversightGuard oversightGuard;
+
+    @Inject
+    void useOversightGuard(AgentCallOversightGuard guard) {
+        this.oversightGuard = guard;
     }
 
     /**
@@ -899,6 +927,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // import), and surfaced as a 500 instead of a 400.
                 HitlConfigValidation.validate(agentConfig.getHitlConfig());
                 AgentStore.validateContinuation(agentConfig);
+                // Before the workflows land, like the checks above.
+                if (isMerge && isSelected(selectedSet, agentOriginId)) {
+                    requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
+                }
 
                 // Each distinct workflow once. The first pass repoints every occurrence of
                 // a URI, so a repeated one used to be imported again for nothing — a full
@@ -1431,6 +1463,27 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         return targetSpace == null || space == null || space.isBlank() || targetSpace.equals(space);
     }
 
+    /**
+     * Refuses (403) a merge import carrying {@code X-EDDI-Agent-Call} whose agent
+     * would replace an existing agent's {@code hitlConfig.oversight} with a
+     * different one. The merge's agent write goes through
+     * {@code RestAgentStore.updateAgent}, which refuses it too, but only after the
+     * workflows and extensions were written; checked here, nothing is. An archive
+     * agent with no local match is created as a new agent and is not checked.
+     */
+    void requireNoAgentOriginatedOversightChange(AgentConfiguration incoming, String agentOriginId) {
+        if (oversightGuard == null || !oversightGuard.isAgentOriginated()) {
+            return;
+        }
+        URI existingUri = findLocalUriByOriginId(agentOriginId);
+        IResourceId localResId = existingUri != null ? RestUtilities.extractResourceId(existingUri) : null;
+        if (localResId == null) {
+            return;
+        }
+        IResourceStore<AgentConfiguration> store = resolveStore(IAgentStore.class);
+        oversightGuard.requireNoOversightChange(localResId.getId(), incoming, () -> store.read(localResId.getId(), localResId.getVersion()));
+    }
+
     private URI createOrUpdateAgent(AgentConfiguration agentConfiguration, String agentOriginId, boolean compatible,
                                     ImportTransaction transaction) {
         URI existingUri = findLocalUriByOriginId(agentOriginId);
@@ -1550,6 +1603,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // which refuses ${caller:token} from a non-author: refuse now instead
                 // of leaving a rollback that cannot run.
                 callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+            }
+            if (vaultReferencePlacementGuard != null) {
+                // Likewise a stored document that breaks the vault-reference placement
+                // rule: the store would refuse it on the way back.
+                vaultReferencePlacementGuard.requireNone(previous);
             }
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
@@ -1724,6 +1782,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Outside the try, like the caller-token check: a refusal must fail (and roll
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
+        if (vaultReferencePlacementGuard != null) {
+            // Outside the try too, like the checks around it.
+            vaultReferencePlacementGuard.requireNone(document);
+        }
         if (callerTokenAuthorPolicy != null) {
             // Outside the try: a 403 must fail the import (and roll it back), not be
             // reported as a store failure.
@@ -1999,7 +2061,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewBehaviors(List<RuleSetConfiguration> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction)).toList();
+        // An imported ruleset exists already (it was exported from a working agent):
+        // a retired condition config is accepted with a WARN, as on deploy, and the
+        // graph checks of a save only warn.
+        return configs.stream()
+                .map(c -> ExistingRuleSetWrite.call(() -> LenientConfigWrite
+                        .call(() -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction))))
+                .toList();
     }
 
     private List<URI> createNewApiCalls(List<ApiCallsConfiguration> configs, ImportTransaction transaction) {
@@ -2016,7 +2084,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewOutputs(List<OutputConfigurationSet> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(IOutputStore.class, c, IRestOutputStore.resourceURI, transaction)).toList();
+        return configs.stream()
+                .map(c -> LenientConfigWrite.call(() -> createResourceDirect(IOutputStore.class, c, IRestOutputStore.resourceURI, transaction)))
+                .toList();
     }
 
     // ==================== Resource Update (merge logic) ====================
@@ -2029,7 +2099,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateBehavior(RuleSetConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestRuleSetStore store = getRestResourceStore(IRestRuleSetStore.class);
-        return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config, store::updateRuleSet,
+        // The scope is entered inside the callback: updateTracked also calls it for
+        // the compensation, which runs after this method has returned.
+        return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> ExistingRuleSetWrite
+                        .call(() -> LenientConfigWrite.call(() -> store.updateRuleSet(id, version, document))),
                 transaction);
     }
 
@@ -2052,8 +2126,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateOutput(OutputConfigurationSet config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestOutputStore store = getRestResourceStore(IRestOutputStore.class);
-        return updateTracked(IOutputStore.class, IRestOutputStore.resourceURI, localId, localVersion, config, store::updateOutputSet,
-                transaction);
+        return updateTracked(IOutputStore.class, IRestOutputStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateOutputSet(id, version, document)), transaction);
     }
 
     private List<URI> createNewMcpCalls(List<McpCallsConfiguration> configs, ImportTransaction transaction) {
