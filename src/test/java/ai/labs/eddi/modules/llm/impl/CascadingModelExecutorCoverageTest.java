@@ -472,7 +472,7 @@ class CascadingModelExecutorCoverageTest {
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);
         cascade.setEvaluationStrategy("heuristic");
-        cascade.setMaxTotalDurationMs(60L);
+        cascade.setMaxTotalDurationMs(300L);
 
         var step1 = new CascadeStep();
         step1.setType("a");
@@ -484,17 +484,19 @@ class CascadingModelExecutorCoverageTest {
         step2.setTimeoutMs(5000L);
         cascade.setSteps(List.of(step1, step2));
 
-        // step0 completes but takes ~40ms; step1's remaining budget is tiny → its
-        // model sleeps and times out, so the best (step0) is returned either via the
-        // duration ceiling or the last-step timeout fallback → stepUsed stays 0.
+        // step0 completes but takes ~200ms of the 300ms budget; step1's remaining
+        // budget is small → its model sleeps far past it and times out, so the best
+        // (step0) is returned either via the duration ceiling or the last-step timeout
+        // fallback → stepUsed stays 0. The margins are wide so a slow machine cannot
+        // push step0 itself past the budget.
         ChatModel a = mock(ChatModel.class);
         when(a.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(40);
+            Thread.sleep(200);
             return ChatResponse.builder().aiMessage(AiMessage.from("A decent first answer with enough length to score well.")).build();
         });
         ChatModel b = mock(ChatModel.class);
         when(b.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(500);
+            Thread.sleep(3000);
             return ChatResponse.builder().aiMessage(AiMessage.from("late")).build();
         });
         ChatModelRegistry registry = mock(ChatModelRegistry.class);

@@ -589,9 +589,9 @@ class CascadingModelExecutor {
             // mid-stream failure of a live-streamed final step does not trigger a duplicate
             // (garbled) re-emit of the buffered best response.
             boolean stepStreamedLive = false;
-            // The live step's sink, which records whether any of its text went out: read
-            // when the cascade abandons the step on its own timeout, where no stream
-            // exception says so.
+            // The live step's sink, which records whether any of its text went out: fenced
+            // and read when the cascade abandons or fails the step, where no stream
+            // exception may say so.
             TextObservingEventSink liveSink = null;
             // Tool cost tracked before this step, so a step whose result never arrives
             // (timeout, error) still charges its tools to the run's cost ceiling (m5).
@@ -905,8 +905,11 @@ class CascadingModelExecutor {
                 stepTrace.put("durationMs", durationMs);
                 // The live final step was abandoned after part of its answer reached the
                 // client (a provider that forwarded text and then blocked): as for a stream
-                // that failed after text, an earlier answer cannot replace it.
-                boolean textReachedClient = isLastStep && liveSink != null && liveSink.forwardedText();
+                // that failed after text, an earlier answer cannot replace it. The sink is
+                // fenced as it is asked: a provider that ignores the cancel and sends its
+                // first token only now is cut off, so the answer cannot turn true after an
+                // earlier step's answer has been chosen.
+                boolean textReachedClient = isLastStep && liveSink != null && liveSink.fence();
                 recordFailure(stepTrace, new LlmFailure(FailureClass.TIMEOUT, null, "cascade step timeout"), modelName, memory,
                         isLastStep && (bestSoFar == null || textReachedClient));
                 trace.add(stepTrace);
@@ -1011,7 +1014,10 @@ class CascadingModelExecutor {
                 // an earlier step's answer cannot replace it there (an OpenAI-compatible
                 // client has already appended those deltas and gets no snapshot), so the
                 // turn fails like any stream that broke off after text.
-                boolean textReachedClient = isLastStep && stepStreamedLive && forwardedText(e);
+                // The live sink is fenced here too, so nothing of the failed step reaches the
+                // client after an earlier answer is chosen.
+                boolean fencedAfterText = liveSink != null && liveSink.fence();
+                boolean textReachedClient = isLastStep && stepStreamedLive && (forwardedText(e) || fencedAfterText);
                 recordFailure(stepTrace, failure, modelName, memory, isLastStep && (bestSoFar == null || textReachedClient));
                 trace.add(stepTrace);
                 errors.add(String.format("Step %d (%s): %s", i, modelName, failureDescription));

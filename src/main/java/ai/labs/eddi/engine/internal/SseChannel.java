@@ -43,7 +43,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * size plus the SSE framing, an upper bound, never its {@code String} length,
  * which under-counts anything outside ASCII up to threefold. Data events and
  * keep-alive comments take the same reservation ({@link #reserve}): one
- * compare-and-set against the per-stream limit, after the node budget.
+ * compare-and-set against the per-stream limit, before the node budget. The
+ * stream's count also records which of its bytes have reached the node budget,
+ * so a close returns exactly those and never bytes a write has counted here but
+ * not yet reserved there.
  * <p>
  * <strong>One terminal frame, written by whoever claims it.</strong>
  * {@link #tryMarkTerminal()} decides which path (completion, error, the
@@ -108,6 +111,13 @@ final class SseChannel {
      */
     private volatile boolean goneBeforeFirstEvent;
     private final AtomicInteger pendingEvents = new AtomicInteger();
+    /**
+     * The stream's byte accounting in one word, so every transition is a single
+     * compare-and-set: bits 0–30 count the bytes of every write counted against the
+     * per-stream limit and not yet settled; bits 31–61 count which of those have
+     * not reached the node budget yet (a write between {@link #reserve} and
+     * {@link #commit}). Negative once the stream is closed ({@link #CLOSED_MARK}).
+     */
     private final AtomicLong pendingBytes = new AtomicLong();
     private final AtomicBoolean terminal = new AtomicBoolean();
     private final AtomicBoolean released = new AtomicBoolean();
@@ -201,17 +211,41 @@ final class SseChannel {
         return pendingEvents.get();
     }
 
-    /** Bytes handed to the sink whose write has not completed. */
+    /**
+     * Bytes counted against this stream's own limit: handed to the sink and not yet
+     * written, or about to be.
+     */
     long pendingBytes() {
-        return Math.max(0L, pendingBytes.get());
+        long state = pendingBytes.get();
+        return state < 0 ? 0L : counted(state);
     }
 
     /**
-     * {@link #pendingBytes} once the stream is closed: its unsent bytes were
+     * The part of {@link #pendingBytes} that is reserved in the node budget: what
+     * closing this stream gives back to it.
+     */
+    long budgetedBytes() {
+        long state = pendingBytes.get();
+        return state < 0 ? 0L : counted(state) - unbudgeted(state);
+    }
+
+    /**
+     * {@link #pendingBytes} once the stream is closed: its budgeted bytes were
      * returned to the node budget at once, and the writes that settle later must
      * not return them again.
      */
-    private static final long CLOSED_MARK = Long.MIN_VALUE / 2;
+    private static final long CLOSED_MARK = Long.MIN_VALUE;
+    /** Width of each of the two counts packed into {@link #pendingBytes}. */
+    private static final int FIELD_BITS = 31;
+    private static final long FIELD_MASK = (1L << FIELD_BITS) - 1;
+
+    private static long counted(long state) {
+        return state & FIELD_MASK;
+    }
+
+    private static long unbudgeted(long state) {
+        return (state >>> FIELD_BITS) & FIELD_MASK;
+    }
 
     /** What {@link #reserve} did. */
     private enum Reservation {
@@ -221,24 +255,46 @@ final class SseChannel {
     /**
      * Counts {@code bytes} as unsent in one compare-and-set against the per-stream
      * limit, so two concurrent writes cannot both pass a check made against the
-     * same count. A heartbeat calls it with {@code bytes} already reserved in the
-     * node budget; a data send calls it first and reserves the node budget after,
-     * undoing this with {@link #unreserve} when the budget refuses.
+     * same count. They are counted as not yet in the node budget: the caller
+     * reserves them there next, then calls {@link #commit}, or {@link #unreserve}
+     * when the budget refuses. (A limit above 2 GiB is treated as 2 GiB.)
      */
     private Reservation reserve(long bytes) {
-        long limit = streams.limits().maxPendingBytes();
+        long limit = Math.min(streams.limits().maxPendingBytes(), FIELD_MASK);
         while (true) {
             long current = pendingBytes.get();
             if (current < 0) {
                 return Reservation.CLOSED;
             }
-            if (current + bytes > limit) {
+            if (bytes > limit - counted(current)) {
                 return Reservation.OVER_LIMIT;
             }
-            if (pendingBytes.compareAndSet(current, current + bytes)) {
+            if (pendingBytes.compareAndSet(current, current + bytes + (bytes << FIELD_BITS))) {
                 return Reservation.RESERVED;
             }
         }
+    }
+
+    /**
+     * Records that a {@link #reserve reserved} write's bytes are now in the node
+     * budget. {@code false} when the stream closed in between: that close returned
+     * only the bytes already in the budget, so the caller gives these back itself.
+     */
+    private boolean commit(long bytes) {
+        while (true) {
+            long current = pendingBytes.get();
+            if (current < 0) {
+                return false;
+            }
+            if (pendingBytes.compareAndSet(current, current - (bytes << FIELD_BITS))) {
+                return true;
+            }
+        }
+    }
+
+    /** Whether the stream's byte accounting is closed. */
+    private boolean accountingClosed() {
+        return pendingBytes.get() < 0;
     }
 
     /** {@code "event: "} and its line break, plus the blank line ending a frame. */
@@ -298,8 +354,9 @@ final class SseChannel {
     }
 
     /**
-     * Takes {@code bytes} off the unsent count; {@code false} when the stream was
-     * closed meanwhile (its bytes already went back to the node budget).
+     * Takes a {@link #commit committed} write's {@code bytes} off the unsent count;
+     * {@code false} when the stream was closed meanwhile (its bytes already went
+     * back to the node budget).
      */
     private boolean takePending(long bytes) {
         while (true) {
@@ -314,25 +371,37 @@ final class SseChannel {
     }
 
     /**
-     * Undoes a {@link #reserve} whose bytes the node budget then refused. When the
-     * stream closed in between, the close returned those bytes to the node budget
-     * although they were never in it, so they are put back there instead.
+     * Undoes a {@link #reserve} whose bytes the node budget then refused. Nothing
+     * to do once the stream is closed: the close returned only budgeted bytes, and
+     * these never were.
      */
     private void unreserve(long bytes) {
-        if (!takePending(bytes)) {
-            streams.restorePendingBytes(bytes);
+        while (true) {
+            long current = pendingBytes.get();
+            if (current < 0) {
+                return;
+            }
+            if (pendingBytes.compareAndSet(current, current - bytes - (bytes << FIELD_BITS))) {
+                return;
+            }
         }
     }
 
     /**
-     * Returns everything this stream still holds to the node budget — at close, not
-     * when the dead connection's writes eventually settle, so a closed slow stream
-     * stops counting against every other stream at once.
+     * Returns what this stream holds in the node budget — at close, not when the
+     * dead connection's writes eventually settle, so a closed slow stream stops
+     * counting against every other stream at once. Bytes a write has counted here
+     * but not yet reserved in the node budget are not returned: that write finds
+     * the stream closed at {@link #commit} and gives them back itself, so the node
+     * total is never under-counted in between.
      */
     private void returnPendingBytes() {
-        long held = pendingBytes.getAndSet(CLOSED_MARK);
-        if (held > 0) {
-            streams.releasePendingBytes(held);
+        long state = pendingBytes.getAndSet(CLOSED_MARK);
+        if (state > 0) {
+            long held = counted(state) - unbudgeted(state);
+            if (held > 0) {
+                streams.releasePendingBytes(held);
+            }
         }
     }
 
@@ -381,12 +450,25 @@ final class SseChannel {
             }
             return false;
         }
-        if (!streams.reservePendingBytes(bytes) && !streams.makeRoomFor(this, bytes)) {
-            // This stream is itself the largest holder of the spent node budget: it is
-            // shed, without cancelling its turn (see shedForNodeBudget).
+        if (!streams.reservePendingBytes(bytes)) {
+            // A stream closed meanwhile sheds no one for a write it will not make.
+            boolean closed = accountingClosed();
+            if (closed || !streams.makeRoomFor(this, bytes)) {
+                pendingEvents.decrementAndGet();
+                unreserve(bytes);
+                if (!closed) {
+                    // This stream is itself the largest holder of the spent node budget: it
+                    // is shed, without cancelling its turn (see shedForNodeBudget).
+                    shedForNodeBudget();
+                }
+                return false;
+            }
+        }
+        if (!commit(bytes)) {
+            // Closed between the two reservations: the close returned only what was in
+            // the node budget, so this write's share goes back here.
             pendingEvents.decrementAndGet();
-            unreserve(bytes);
-            shedForNodeBudget();
+            streams.releasePendingBytes(bytes);
             return false;
         }
         boolean written = false;
@@ -523,7 +605,7 @@ final class SseChannel {
      */
     void shedForNodeBudget() {
         LOGGER.infof("SSE %s: holds the most unsent data (%d bytes) while the node-wide buffer budget is spent — closing it; "
-                + "its turn continues and is stored", name, pendingBytes.get());
+                + "its turn continues and is stored", name, pendingBytes());
         close(CloseReason.BACKPRESSURE);
     }
 
@@ -633,20 +715,25 @@ final class SseChannel {
                 stalled = true;
                 return;
             }
-            if (!streams.reservePendingBytes(bytes)) {
-                // The node budget is spent: skip this heartbeat (the next tick retries).
-                // A keep-alive frame is released from the budget when it settles, so it
-                // must be reserved in it too.
-                pendingEvents.decrementAndGet();
-                return;
-            }
             // The same reservation as a data event: a heartbeat never takes a stream past
             // its own byte limit either.
             Reservation reservation = reserve(bytes);
             if (reservation != Reservation.RESERVED) {
                 pendingEvents.decrementAndGet();
-                streams.releasePendingBytes(bytes);
                 stalled = reservation == Reservation.OVER_LIMIT;
+                return;
+            }
+            if (!streams.reservePendingBytes(bytes)) {
+                // The node budget is spent: skip this heartbeat (the next tick retries).
+                // A keep-alive frame is released from the budget when it settles, so it
+                // must be reserved in it too.
+                pendingEvents.decrementAndGet();
+                unreserve(bytes);
+                return;
+            }
+            if (!commit(bytes)) {
+                pendingEvents.decrementAndGet();
+                streams.releasePendingBytes(bytes);
                 return;
             }
             counted = true;

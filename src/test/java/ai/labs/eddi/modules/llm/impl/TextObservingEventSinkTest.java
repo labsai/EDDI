@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 @DisplayName("TextObservingEventSink")
@@ -47,5 +48,34 @@ class TextObservingEventSinkTest {
 
         assertTrue(sink.forwardedText());
         verify(delegate).onToken("hi");
+    }
+
+    @Test
+    @DisplayName("a fence reports whether text went out and stops every later event, so the answer cannot change afterwards")
+    void fenceStopsLaterEvents() {
+        var delegate = mock(ConversationEventSink.class);
+        var sink = new TextObservingEventSink(delegate);
+
+        assertFalse(sink.fence(), "nothing went out before the fence");
+        sink.onToken("late");
+        sink.onToolCall("tool");
+        sink.onComplete();
+
+        assertFalse(sink.forwardedText(), "a fenced token is not forwarded, so it is not text that reached the client");
+        verify(delegate, never()).onToken("late");
+        verify(delegate, never()).onToolCall("tool");
+        verify(delegate, never()).onComplete();
+    }
+
+    @Test
+    @DisplayName("a fence after a forwarded token reports it")
+    void fenceAfterTextReportsIt() {
+        var delegate = mock(ConversationEventSink.class);
+        var sink = new TextObservingEventSink(delegate);
+
+        sink.onToken("partial");
+
+        assertTrue(sink.fence());
+        verify(delegate).onToken("partial");
     }
 }

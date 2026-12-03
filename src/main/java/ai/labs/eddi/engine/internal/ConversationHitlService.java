@@ -182,6 +182,15 @@ class ConversationHitlService {
      * {@code ConversationStepRunner.settleCancelledTurn}, a resume through its
      * cancelled-resume settle); what is left here is raising the flag (idempotent)
      * and withdrawing queued self-continuations.
+     * <p>
+     * The withdrawal deletes by conversation in the shared schedule store, so it is
+     * also fenced against other nodes: a turn whose conversation lease is lost only
+     * gets its flag. Another node may already run a later turn of the conversation
+     * and arm that turn's continuation, which this one must not delete. While the
+     * lease is not lost no other node can hold it — a holder that cannot renew
+     * counts its lease lost before the lease store would let another node take it
+     * over (KvLeaseManager) — and the check sits under the same per-conversation
+     * lock as the withdrawal.
      *
      * @return {@link IConversationService.CancelOutcome#NOTHING_TO_CANCEL} once the
      *         turn no longer runs here
@@ -201,7 +210,9 @@ class ConversationHitlService {
         inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
             if (inFlightMemory == turn) {
                 inFlightMemory.setCancelled(true);
-                conversationService.disarmContinuations(id);
+                if (!inFlightMemory.isLeaseLost()) {
+                    conversationService.disarmContinuations(id);
+                }
                 acted.set(true);
             }
             return inFlightMemory;

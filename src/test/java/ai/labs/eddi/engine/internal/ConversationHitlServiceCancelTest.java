@@ -189,6 +189,34 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("a turn-bound cancel of a turn whose lease is lost raises its flag but leaves the shared schedules to the new holder")
+    void turnBoundCancelOfALeaseLostTurnWithdrawsNothing() throws Exception {
+        // This node's turn lost the conversation lease; another node may already run a
+        // later turn and have armed its continuation in the shared schedule store. The
+        // withdrawal deletes by conversation, so it must not run from here.
+        IConversationMemory stale = mock(IConversationMemory.class);
+        when(stale.isLeaseLost()).thenReturn(true);
+        inFlight.put(ID, stale);
+
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, stale, "client"));
+
+        verify(stale).setCancelled(true);
+        verify(conversationService, never()).disarmContinuations(anyString());
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel of a turn that still holds its lease withdraws the conversation's continuations")
+    void turnBoundCancelOfAHeldTurnWithdraws() throws Exception {
+        IConversationMemory running = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, running, "client"));
+
+        verify(running).setCancelled(true);
+        verify(conversationService).disarmContinuations(ID);
+    }
+
+    @Test
     @DisplayName("a turn-bound cancel without a turn cancels nothing")
     void turnBoundCancelWithoutATurn() throws Exception {
         inFlight.put(ID, mock(IConversationMemory.class));

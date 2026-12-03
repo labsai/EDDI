@@ -33,6 +33,8 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.model.output.FinishReason;
@@ -414,6 +416,50 @@ class CascadingModelExecutorEnterpriseTest {
     }
 
     @Test
+    @DisplayName("a live final step whose provider throws from its call after forwarding text fails the turn")
+    void streamingFinalStepThrowsAfterText_failsTheTurn() throws Exception {
+        // No onError: the provider forwards text, then its own call throws. Whatever
+        // the
+        // stream makes of that exception, text reached the client, so an earlier step's
+        // answer cannot replace it.
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("heuristic");
+        var step0 = new CascadeStep();
+        step0.setType("cheap");
+        step0.setConfidenceThreshold(0.9);
+        var step1 = new CascadeStep();
+        step1.setType("expensive");
+        cascade.setSteps(List.of(step0, step1));
+
+        ChatModel cheap = modelReturning("I'm not sure, I don't know.");
+        StreamingChatModel expensiveStream = mock(StreamingChatModel.class);
+        doAnswer(inv -> {
+            StreamingChatResponseHandler h = inv.getArgument(1);
+            h.onPartialResponse("partial ");
+            throw new IllegalStateException("provider client broke after the first chunk");
+        }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
+        ChatModel unusedBuffered = modelReturning("unused-buffered");
+        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(unusedBuffered);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStream);
+        var sink = mock(ConversationEventSink.class);
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.getEventSink()).thenReturn(sink);
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var executor = new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+
+        var failure = assertThrows(LifecycleException.class,
+                () -> executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory, mock(AgentOrchestrator.class),
+                        Map.of(), false, false, /* allowLiveStreaming */ true));
+        assertTrue(failure.getMessage().contains("after part of its answer was streamed"), failure.getMessage());
+        verify(sink).onToken("partial ");
+    }
+
+    @Test
     @DisplayName("a live final step that streams text and then blocks past the cascade's timeout fails the turn")
     void streamingFinalStepTimesOutAfterText_failsTheTurn() throws Exception {
         // The provider forwards text and then blocks inside its own call, so the
@@ -462,6 +508,72 @@ class CascadingModelExecutorEnterpriseTest {
                         Map.of(), false, false, /* allowLiveStreaming */ true));
         assertTrue(failure.getMessage().contains("timed out after part of its answer was streamed"), failure.getMessage());
         verify(sink).onToken("partial ");
+    }
+
+    @Test
+    @DisplayName("a live final step that ignores the cancel and sends its first token after the timeout cannot reach the client")
+    void streamingFinalStepLateTokenAfterTimeout_isFenced() throws Exception {
+        // The provider blocks inside its own call, deaf to interruption, so the
+        // cascade's outer step timeout abandons it before any text and falls back to
+        // step 0. Only then does the provider send its first token: it must not reach
+        // the client next to the earlier answer. Takes about the 1 s backstop plus the
+        // cascade's 5 s margin.
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("heuristic");
+        var step0 = new CascadeStep();
+        step0.setType("cheap");
+        step0.setConfidenceThreshold(0.9);
+        var step1 = new CascadeStep();
+        step1.setType("expensive");
+        cascade.setSteps(List.of(step0, step1));
+
+        var release = new CountDownLatch(1);
+        var emitted = new CountDownLatch(1);
+        ChatModel cheap = modelReturning("I'm not sure, I don't know.");
+        StreamingChatModel expensiveStream = mock(StreamingChatModel.class);
+        doAnswer(inv -> {
+            StreamingChatResponseHandler h = inv.getArgument(1);
+            while (true) {
+                try {
+                    if (release.await(30, TimeUnit.SECONDS)) {
+                        break;
+                    }
+                } catch (InterruptedException ignored) {
+                    // deaf to the cascade's cancel
+                }
+            }
+            try {
+                h.onPartialResponse("late token");
+            } finally {
+                emitted.countDown();
+            }
+            return null;
+        }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
+        ChatModel unusedBuffered = modelReturning("unused-buffered");
+        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(unusedBuffered);
+        when(registry.getOrCreateStreaming(eq("expensive"), anyMap())).thenReturn(expensiveStream);
+        var sink = mock(ConversationEventSink.class);
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.getEventSink()).thenReturn(sink);
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var executor = new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+        var task = task();
+        task.setStreamingTimeoutSeconds(1);
+
+        try {
+            var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task, memory, mock(AgentOrchestrator.class),
+                    Map.of(), false, false, /* allowLiveStreaming */ true);
+            assertEquals(0, result.stepUsed(), "no text went out before the timeout: the earlier answer stands");
+        } finally {
+            release.countDown();
+        }
+        assertTrue(emitted.await(10, TimeUnit.SECONDS), "the provider sent its late token");
+        verify(sink, never()).onToken("late token");
     }
 
     @Test

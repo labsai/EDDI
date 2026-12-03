@@ -290,3 +290,24 @@ alike), then closed four races CodeRabbit found in the earlier fixes.
   never reaches the bridge's await, so only the cascade's step timeout ends it, and that path returned the earlier best
   answer. The live step's sink is wrapped in `TextObservingEventSink`; when it forwarded text, the timeout fails the
   turn as the post-text failure path does. [model-cascade.md](../model-cascade.md) says so.
+
+## 🐛 fix(streaming): three more review races, and a dashboard id clash with main (2026-12-03)
+
+Repo: EDDI, branch `fix/streaming-contract`. Merged `origin/main`, whose Slack panel took Grafana id 470 in
+`eddi-full-metrics-dashboard.json`; this branch's "Open SSE streams by kind" panel moves to 476 (source and the k8s
+copy, via `scripts/sync-monitoring-assets.py`), which `MetricsDashboardCoverageTest.panelIdsAreUnique` failed on.
+
+- **A close never returns bytes that have not reached the node budget.** `SseChannel` packs two counts into one
+  atomic word: the bytes counted against the stream's own limit, and which of those are not yet reserved in the node
+  budget. A close returns only the budgeted part; a write that finds the stream closed at its `commit` gives its own
+  bytes back, and one whose node reservation is refused after a close sheds nobody. `SseStreams.makeRoomFor` compares
+  streams by `budgetedBytes()`; `restorePendingBytes` is gone. Heartbeats take the same reserve/commit path.
+- **A late token of an abandoned cascade step is fenced.** `TextObservingEventSink.fence()` stops all forwarding
+  under a per-sink lock and reports whether text went out; the cascade's timeout and failure paths fence the live
+  step's sink before choosing between failing the turn and the earlier answer, so a provider that ignores the cancel
+  cannot send its first token next to that answer.
+- **The disconnect cancel's withdrawal is fenced across nodes.** `cancelLocalTurn` withdraws the shared continuation
+  schedules only while the bound turn's lease is not lost; a lease-lost turn only gets its flag, since another node may
+  already have armed a later turn's continuation.
+- `CascadingModelExecutorCoverageTest.durationCeiling_returnsBest` gets wider margins (300 ms budget, 200 ms step 0).
+

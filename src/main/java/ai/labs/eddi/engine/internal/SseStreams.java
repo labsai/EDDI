@@ -558,17 +558,19 @@ public class SseStreams {
      * <p>
      * The requester has already counted {@code bytes} against its own limit
      * ({@code SseChannel} does that first, so a write its stream refuses never
-     * sheds another); it is compared by what it held before this write.
+     * sheds another). Streams are compared by what they hold in the node budget
+     * ({@code SseChannel.budgetedBytes}), which leaves out this write and any other
+     * not yet reserved here: what shedding one would give back.
      */
     boolean makeRoomFor(SseChannel requester, long bytes) {
-        long requesterHeld = Math.max(0L, requester.pendingBytes() - bytes);
+        long requesterHeld = requester.budgetedBytes();
         SseChannel largest = null;
         long most = -1;
         for (SseChannel channel : open) {
             if (channel == requester) {
                 continue;
             }
-            long held = channel.pendingBytes();
+            long held = channel.budgetedBytes();
             if (held > most) {
                 most = held;
                 largest = channel;
@@ -584,14 +586,6 @@ public class SseStreams {
 
     void releasePendingBytes(long bytes) {
         pendingBytesTotal.addAndGet(-bytes);
-    }
-
-    /**
-     * Puts back {@code bytes} a closing stream returned although they were never
-     * reserved here (see {@code SseChannel.unreserve}).
-     */
-    void restorePendingBytes(long bytes) {
-        pendingBytesTotal.addAndGet(bytes);
     }
 
     long pendingBytesTotal() {

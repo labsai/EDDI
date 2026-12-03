@@ -522,6 +522,121 @@ class SseChannelLoadTest {
         }
     }
 
+    /** An {@link SseStreams} that holds one thread around its node reservation. */
+    private static final class GatedStreams extends SseStreams {
+        private final boolean holdAfter;
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch proceed = new CountDownLatch(1);
+        final AtomicReference<Thread> gate = new AtomicReference<>();
+
+        GatedStreams(long maxPendingBytes, long maxPendingBytesTotal, boolean holdAfter) {
+            super(100, 1_000, maxPendingBytes, maxPendingBytesTotal, 1, null);
+            this.holdAfter = holdAfter;
+        }
+
+        @Override
+        boolean reservePendingBytes(long bytes) {
+            if (!holdAfter) {
+                hold();
+            }
+            boolean reserved = super.reservePendingBytes(bytes);
+            if (holdAfter) {
+                hold();
+            }
+            return reserved;
+        }
+
+        private void hold() {
+            if (Thread.currentThread() != gate.get()) {
+                return;
+            }
+            entered.countDown();
+            try {
+                proceed.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        /**
+         * Starts {@code send} on its own thread and waits until it reaches the gate.
+         */
+        Thread startHeld(SseChannel channel, AtomicReference<Boolean> result) throws InterruptedException {
+            Thread racer = Thread.ofPlatform().unstarted(() -> result.set(channel.send("token", "0123456789")));
+            gate.set(racer);
+            racer.start();
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "the write reached the node reservation");
+            return racer;
+        }
+    }
+
+    private GatedStreams gatedStreams(long maxPendingBytes, long maxPendingBytesTotal, boolean holdAfter) {
+        var gated = new GatedStreams(maxPendingBytes, maxPendingBytesTotal, holdAfter);
+        gated.shutdown();
+        gated.scheduler = streams.scheduler;
+        gated.clientGoneExecutor = goneTasks::add;
+        return gated;
+    }
+
+    @Test
+    @DisplayName("S6c: a close between a write's own reservation and its node reservation returns only budgeted bytes and sheds no one")
+    void closeBetweenTheTwoReservationsKeepsTheNodeTotalExact() throws Exception {
+        long frame = SseChannel.frameBytes("token", " 0123456789");
+        // Node: 2 frames. The writer's node reservation is held at the gate, after its
+        // stream has counted the frame against its own limit.
+        var budgeted = gatedStreams(frame * 2, frame * 2, false);
+        var hog = budgeted.open(SseStreams.Kind.AGENT, "hog", new FakeSse.Sink(true), sse, 0, 0, null, null);
+        var filler = budgeted.open(SseStreams.Kind.AGENT, "filler", new FakeSse.Sink(true), sse, 0, 0, null, null);
+        var writer = budgeted.open(SseStreams.Kind.AGENT, "writer", new FakeSse.Sink(true), sse, 0, 0, null, null);
+        assertTrue(hog.send("token", "0123456789"));
+        assertEquals(frame, budgeted.pendingBytesTotal());
+
+        var result = new AtomicReference<Boolean>();
+        Thread racer = budgeted.startHeld(writer, result);
+        assertEquals(frame, writer.pendingBytes(), "counted against the writer's own limit");
+        assertEquals(0L, writer.budgetedBytes(), "but not yet in the node budget");
+
+        writer.close(SseChannel.CloseReason.CLIENT_GONE);
+        assertEquals(frame, budgeted.pendingBytesTotal(), "the close returns only what reached the node budget: none of the writer's");
+
+        // The filler takes the last frame of the node budget, so the held write finds
+        // it
+        // spent when it resumes.
+        assertTrue(filler.send("token", "0123456789"));
+        assertEquals(frame * 2, budgeted.pendingBytesTotal());
+        budgeted.proceed.countDown();
+        racer.join(10_000);
+
+        assertEquals(Boolean.FALSE, result.get(), "the closed stream's write is not made");
+        assertFalse(hog.isReleased(), "a write of a closed stream sheds no other stream");
+        assertFalse(filler.isReleased());
+        assertEquals(frame * 2, budgeted.pendingBytesTotal(), "the node total is exactly what the open streams hold");
+        hog.close(SseChannel.CloseReason.COMPLETED);
+        filler.close(SseChannel.CloseReason.COMPLETED);
+        assertEquals(0L, budgeted.pendingBytesTotal());
+    }
+
+    @Test
+    @DisplayName("S6d: a close after a write's node reservation and before it is recorded gives that write's bytes back exactly once")
+    void closeAfterTheNodeReservationReturnsTheWritesBytesOnce() throws Exception {
+        long frame = SseChannel.frameBytes("token", " 0123456789");
+        var budgeted = gatedStreams(frame * 2, frame * 4, true);
+        var writer = budgeted.open(SseStreams.Kind.AGENT, "writer", new FakeSse.Sink(true), sse, 0, 0, null, null);
+        assertTrue(writer.send("token", "0123456789"));
+
+        var result = new AtomicReference<Boolean>();
+        Thread racer = budgeted.startHeld(writer, result);
+        assertEquals(frame * 2, budgeted.pendingBytesTotal());
+
+        writer.close(SseChannel.CloseReason.CLIENT_GONE);
+        assertEquals(frame, budgeted.pendingBytesTotal(), "the close returns the frame already recorded; the held write still holds its own");
+        budgeted.proceed.countDown();
+        racer.join(10_000);
+
+        assertEquals(Boolean.FALSE, result.get());
+        assertEquals(0L, budgeted.pendingBytesTotal(), "the held write gave its frame back itself, once");
+    }
+
     @Test
     @DisplayName("concurrent senders with writes completing on other threads, some exceptionally: counts and budgets settle to zero")
     void concurrentSendersAndOffThreadCompletions() throws Exception {

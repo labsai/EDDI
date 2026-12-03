@@ -21008,7 +21008,7 @@
       },
       "panels": [
         {
-          "id": 470,
+          "id": 476,
           "type": "timeseries",
           "title": "Open SSE streams by kind",
           "datasource": {
