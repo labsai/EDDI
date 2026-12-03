@@ -318,7 +318,7 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
     private static boolean fireable(IScheduleStore store, String scheduleId) throws Exception {
         Instant later = Instant.now().plusSeconds(60);
         boolean due = store.findDueSchedules(later, LEASE, 5).stream().anyMatch(s -> scheduleId.equals(s.getId()));
-        return due || store.tryClaim(scheduleId, "node-test", later, LEASE);
+        return due || store.tryClaim(scheduleId, "node-test", later, LEASE).isPresent();
     }
 
     @ParameterizedTest(name = "{0}")

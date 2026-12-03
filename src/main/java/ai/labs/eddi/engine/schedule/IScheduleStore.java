@@ -156,6 +156,90 @@ public interface IScheduleStore {
      */
     void setPersistentConversationId(String scheduleId, String conversationId) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * {@link #setPersistentConversationId} for the fire path: the conversation an
+     * attempt just started for a {@code conversationStrategy=persistent} schedule,
+     * written only while the row still holds the attempt's claim, the same fence as
+     * {@link #recordOccurrenceConversation}. An attempt whose schedule was deleted
+     * while it started the conversation, or whose lease was taken over, must not
+     * send its turn: unfenced, the late attempt overwrote the replacement's pointer
+     * and sent the occurrence's turn into a second conversation, where the
+     * occurrence's key (scoped to one conversation) could not stop it running
+     * twice.
+     *
+     * @param expectedFireId
+     *            the attempt's claim ({@link #fireIdOf}); {@code null} does not
+     *            fence
+     * @return whether this call recorded it; {@code false} when the row no longer
+     *         exists or no longer holds the attempt's claim
+     */
+    boolean recordPersistentConversation(String scheduleId, String conversationId, String expectedFireId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Clears the persistent conversation of a schedule
+     * ({@code reset-conversation}), only while the row still names
+     * {@code expectedConversationId}, is still in {@code expectedFireStatus} and
+     * still carries {@code expectedFireId} — what the caller read and judged safe.
+     * A fire that claimed the row since, or that recorded another conversation,
+     * makes this a no-op, so its retry keeps the conversation that holds its turn.
+     * <p>
+     * The status alone is not a fence: a retry can claim a FAILED row after the
+     * caller read it and time out back to FAILED before the clear lands, with its
+     * turn still able to commit in the old conversation. Every claim writes a new
+     * {@code fireId} and a failure keeps it ({@link #markFailed}), so the
+     * {@code fireId} read tells whether any claim came in between; a row with no
+     * claim since still matches, in this one conditional write.
+     *
+     * @param expectedFireStatus
+     *            the status read; {@code null} matches a row that has none
+     * @param expectedFireId
+     *            the {@code fireId} read; {@code null} matches a row that has none
+     * @return whether this call cleared it
+     */
+    boolean clearPersistentConversation(String scheduleId, String expectedConversationId, ScheduleConfiguration.FireStatus expectedFireStatus,
+                                        String expectedFireId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Records the conversation an attempt of one due occurrence started
+     * ({@code conversationStrategy=new}), so every later attempt of that occurrence
+     * continues it instead of starting another. Writes those two fields and nothing
+     * else, for the reason {@link #setPersistentConversationId} gives.
+     * <p>
+     * Conditional: it is written only while the row records no conversation for
+     * {@code runId} yet, or still records {@code replacedConversationId} for it. So
+     * when two attempts of one occurrence race (a stolen lease), the first record
+     * wins, and the loser adopts it rather than running the turn in a second
+     * conversation.
+     * <p>
+     * Fenced to the attempt's claim, like the outcome writes: an attempt still
+     * starting up after its lease was taken over must not replace the record of the
+     * attempt (or later occurrence) that holds the claim now. A manual fire records
+     * its run here whatever its strategy, so that a polled retry of it keeps that
+     * run ({@code ScheduleFireExecutor.runIdOf}). An occurrence that ends —
+     * {@link #markCompleted}, {@link #markSkipped}, a requeued or dismissed dead
+     * letter, a re-enable — clears the record, so it never reaches the next
+     * occurrence; a failed attempt keeps it for its retry.
+     *
+     * @param runId
+     *            the occurrence ({@code ScheduleFireExecutor.runIdOf})
+     * @param conversationId
+     *            the conversation this attempt started
+     * @param replacedConversationId
+     *            the conversation recorded for {@code runId} that this attempt
+     *            found unusable and replaces; {@code null} when it found none
+     * @param expectedFireId
+     *            the attempt's claim ({@link #fireIdOf}); the write is a no-op
+     *            unless the row still holds it. {@code null} does not fence.
+     * @return whether this call recorded it; {@code false} when the row records
+     *         another conversation for {@code runId}, no longer holds the attempt's
+     *         claim, or no longer exists
+     */
+    boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId,
+                                         String expectedFireId)
+            throws IResourceStore.ResourceStoreException;
+
     void deleteSchedule(String scheduleId) throws IResourceStore.ResourceStoreException;
 
     /**
@@ -183,6 +267,20 @@ public interface IScheduleStore {
      * @return number of pending schedules with that name
      */
     int countPendingSchedulesByName(String name) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * How many enabled schedules have a {@code createdBy} — the figure the
+     * per-owner and the overall schedule caps are judged on. Every schedule created
+     * through the API carries one: the caller's principal, or
+     * {@code system:scheduler} when the create had no authenticated principal (so
+     * with authorization off the overall cap still counts them). Schedules the
+     * engine minted itself carry none and are not counted.
+     *
+     * @param createdBy
+     *            count only this creator's schedules; {@code null} for every
+     *            creator
+     */
+    int countEnabledSchedulesCreatedBy(String createdBy) throws IResourceStore.ResourceStoreException;
 
     /**
      * Deletes the used-up one-shots with the given name, with their fire logs:
@@ -403,27 +501,66 @@ public interface IScheduleStore {
      * @param lease
      *            how long a claim is held: a CLAIMED row whose {@code claimedAt} is
      *            at least this old by the database's clock is reclaimable
-     * @return true if this instance successfully claimed the schedule
+     * @return the row as it stood immediately before this claim — read by the same
+     *         atomic write, so from the primary — when this instance claimed it;
+     *         empty when it did not. See
+     *         {@link #tryClaim(String, String, Instant, Duration, Instant)} for why
+     *         the caller fires that row and not the copy it polled.
      */
-    boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException;
+    Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #tryClaim(String, String, Instant, Duration)} that also requires the
+     * row's {@code nextFire} to still be {@code expectedNextFire} — the due time
+     * the poller read. The fire's run id and idempotency key derive from that due
+     * time ({@code ScheduleFireExecutor.runIdOf}); an edit between the poller's
+     * read and its claim that moved {@code nextFire} but left the row due (a
+     * one-time schedule whose {@code oneTimeAt} is set to the past is stored as due
+     * now) would otherwise fire under the stale due time's run id and be answered
+     * by a turn an earlier attempt stored under it, instead of sending the edited
+     * message. A refused claim is picked up by the next poll with the current row.
+     *
+     * <p>
+     * <b>The claim returns the row it claimed.</b> The poller reads due rows where
+     * it is cheapest (MongoDB: {@code ReadPreference.nearest()}), so the copy it
+     * holds can lag the primary. The fire derives its run id from the row's
+     * {@code fireStatus} and {@code occurrenceRunId}, and its conversation from
+     * {@code persistentConversationId} / {@code occurrenceConversationId}; from a
+     * stale copy a retry of a manual fire missed that fire's run id, and a
+     * persistent schedule started a new conversation and overwrote the pointer an
+     * earlier attempt had recorded — either way the occurrence's key could not find
+     * the turn that attempt committed, and the input ran twice. The row returned is
+     * the pre-claim state of the row the claim matched, read by the same write; the
+     * caller sets the new {@code fireId} itself ({@link #fireIdOf}).
+     *
+     * @param expectedNextFire
+     *            the {@code nextFire} the caller read; {@code null} does not check
+     * @return the claimed row as it stood immediately before the claim; empty when
+     *         the claim was refused
+     */
+    Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
+            throws IResourceStore.ResourceStoreException;
 
     /**
      * {@link #tryClaim} without the due check: claims a schedule whose
      * {@code nextFire} has not arrived yet. For a manual fire ({@code POST
      * /schedules/{id}/fire}, {@code fire_schedule_now}), which an operator may
      * trigger at any time. Every other condition of the claim — enabled, claimable
-     * state, a live lease never taken over — applies unchanged.
+     * state, a live lease never taken over — applies unchanged, and so does the
+     * returned row.
      */
-    boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException;
+    Optional<ScheduleConfiguration> tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException;
 
     /**
      * The idempotency key {@link #tryClaim} persists for a claim.
      * <p>
-     * Single source of truth for the formula. {@code tryClaim} returns only a
-     * boolean, so the poller has to reconstruct the value it just wrote in order to
-     * correlate the fire log and the agent context with the claimed row — and it
-     * did so by re-typing the expression, in a third place. Any edit to one copy
-     * silently broke that correlation.
+     * Single source of truth for the formula. {@code tryClaim} returns the row as
+     * it stood before the claim, so the poller has to reconstruct the value it just
+     * wrote in order to correlate the fire log and the agent context with the
+     * claimed row — and it did so by re-typing the expression, in a third place.
+     * Any edit to one copy silently broke that correlation.
      */
     static String fireIdOf(String scheduleId, Instant claimedAt) {
         return scheduleId + "_" + claimedAt;
@@ -459,7 +596,25 @@ public interface IScheduleStore {
      *            makes the stale write land nowhere, which is the correct outcome —
      *            B owns the row and will report its own result.
      */
-    void markCompleted(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException;
+    default void markCompleted(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException {
+        markCompleted(scheduleId, expectedFireId, nextFire, null);
+    }
+
+    /**
+     * {@link #markCompleted(String, String, Instant)} that, when {@code nextFire}
+     * is null, also records why the schedule is disabled — in the same fenced
+     * write. A cron with no further match is completed and disabled with
+     * {@code disabledReason=no-next-fire} as ONE operation that applies only while
+     * this fire still holds the claim: a second, unfenced write by id would
+     * overwrite an operator who re-enabled the schedule, or changed its cron, in
+     * between.
+     *
+     * @param disabledReason
+     *            stored with the disable when {@code nextFire} is null;
+     *            {@code null} leaves the reason as it is (a used-up one-shot)
+     */
+    void markCompleted(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason)
+            throws IResourceStore.ResourceStoreException;
 
     /** @see #markCompleted(String, String, Instant) */
     default void markCompleted(String scheduleId, Instant nextFire) throws IResourceStore.ResourceStoreException {
