@@ -5913,7 +5913,7 @@
     "noteBounces": "การตอบกลับที่ตีกลับถาวรจะทำให้ที่อยู่นั้นถูกใส่ในรายการระงับของการผสานรวมนี้ และ {{productName}} จะไม่ส่งอะไรไปอีกจนกว่าผู้ดูแลระบบจะล้างรายการ (POST /channelstore/channels/<id>/email-suppressions/clear)",
     "transport": "การรับส่ง",
     "transportImap": "IMAP และ SMTP",
-    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "transportGraph": "Microsoft Graph (สำหรับ Exchange Online)",
     "graphConnectionHint": "จำเป็น ชื่อของการเชื่อมต่อ OAUTH2_CLIENT_CREDENTIALS ไปยัง Microsoft Graph (ใบรับรองหรือ client secret) ที่รายการอนุญาตมี https://graph.microsoft.com",
     "mailbox": "กล่องจดหมาย Graph",
     "mailboxHint": "ไม่บังคับ ชื่อหลักของผู้ใช้หรือรหัสออบเจ็กต์ที่จะอ่าน เมื่อแตกต่างจากที่อยู่กล่องจดหมาย",

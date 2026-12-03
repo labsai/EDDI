@@ -5968,7 +5968,7 @@
     "noteBounces": "Uma resposta que retorna permanentemente coloca o endereço na lista de supressão desta integração, e o {{productName}} não envia mais nada a ele até que um administrador o remova (POST /channelstore/channels/<id>/email-suppressions/clear).",
     "transport": "Transporte",
     "transportImap": "IMAP e SMTP",
-    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "transportGraph": "Microsoft Graph (para Exchange Online)",
     "graphConnectionHint": "Obrigatório. O nome de uma conexão OAUTH2_CLIENT_CREDENTIALS ao Microsoft Graph (um certificado ou um segredo do cliente) cuja lista de permissões contém https://graph.microsoft.com.",
     "mailbox": "Caixa de correio do Graph",
     "mailboxHint": "Opcional. O nome principal do usuário ou o ID do objeto a ler, quando difere do endereço da caixa de correio.",

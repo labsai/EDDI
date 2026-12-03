@@ -364,7 +364,14 @@ public class GraphMailTransport implements MailTransport {
             try {
                 return list(current, cursor, Math.max(1, max), reset);
             } catch (GraphException e) {
-                if (e.kind() != GraphException.Kind.CURSOR_INVALID || (current.link() == null && current.settled().isEmpty())) {
+                // No expiry signal for a message delta token is documented: besides 410 and the
+                // resync codes, a 400 on a stored link (never on the initial request, which
+                // EDDI
+                // builds) is taken as a link Graph no longer accepts, or the poll would fail on
+                // the same link forever.
+                boolean staleLink = e.kind() == GraphException.Kind.CURSOR_INVALID
+                        || (e.kind() == GraphException.Kind.BAD_REQUEST && current.link() != null);
+                if (!staleLink || (current.link() == null && current.settled().isEmpty())) {
                     throw mailboxFailure(e, MailboxException.Category.FOLDER, "Listing the folder");
                 }
                 LOGGER.infof("Email integration %s: Graph no longer accepts the delta token (%s); restarting from the cursor's floor",

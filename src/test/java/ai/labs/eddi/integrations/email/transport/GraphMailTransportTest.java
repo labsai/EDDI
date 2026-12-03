@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.email.transport;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.engine.mail.MailSendException;
+import ai.labs.eddi.integrations.email.reply.EmailReplyComposer;
 import ai.labs.eddi.integrations.email.transport.MailTransport.Batch;
 import ai.labs.eddi.integrations.email.transport.MailTransport.MailboxSession;
 import ai.labs.eddi.integrations.microsoft.graph.GraphCall;
@@ -252,6 +253,24 @@ class GraphMailTransportTest {
         }
 
         @Test
+        void aBadRequestOnAStoredLinkRestartsButNotOnTheInitialRequest() throws Exception {
+            MailboxSession session = open();
+            MailboxCursor stored = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=odd", Set.of())
+                    .toMailboxCursor();
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=odd")))
+                    .thenThrow(new GraphException(GraphException.Kind.BAD_REQUEST, 400, "BadRequest", null, "bad", null));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=new"));
+            assertTrue(session.messagesAfter(stored, 10).cursorReset());
+
+            // The initial request is EDDI's own: a 400 there is a real error, not a stale
+            // link.
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenThrow(new GraphException(GraphException.Kind.BAD_REQUEST, 400, "BadRequest", null, "bad", null));
+            assertThrows(MailboxException.class, () -> session.messagesAfter(session.startCursor(), 10));
+        }
+
+        @Test
         void otherFailuresAreNotResets() throws Exception {
             MailboxSession session = open();
             MailboxCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=t", Set.of())
@@ -384,6 +403,24 @@ class GraphMailTransportTest {
             assertEquals("graph 202", transport.send("int-1", settings, mime, "alice@example.org"));
             verify(graph).postText(any(), eq("/users/support%40example.com/sendMail"), eq(Base64.getEncoder().encodeToString(mime)),
                     eq("text/plain"));
+        }
+
+        @Test
+        void sendsWhatTheRealReplyComposerRenders() throws Exception {
+            // The composer the reply sender uses, with a Graph conversation integration (no
+            // smtpHost)
+            // and a non-ASCII sender name: its To must pass the one-recipient check
+            // unchanged.
+            when(graph.postText(any(), anyString(), anyString(), anyString())).thenReturn(202);
+            EmailChannelSettings named = settings(Map.of("fromName", "Zoë's Support"));
+            byte[] mime = new EmailReplyComposer(null)
+                    .render(named, "Alice.Smith@Example.org", new EmailReplyComposer.Thread("Invoice 42", "<m1@example.org>", List.of()),
+                            "Thanks, it is paid.", "<r1@eddi.example>")
+                    .mime();
+            assertEquals("graph 202", transport.send("int-1", named, mime, "Alice.Smith@Example.org"));
+            String sent = new String(mime, StandardCharsets.UTF_8);
+            assertTrue(sent.contains("<m1@example.org>"), sent);
+            assertTrue(sent.contains("<r1@eddi.example>"), sent);
         }
 
         @Test

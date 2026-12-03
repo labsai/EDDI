@@ -18,8 +18,8 @@ The shared `GraphClient` it builds on is its own commit, with its own entry ("a 
   the page settled so far, the last entry of a page at the next link. A poll stopped inside a page (the 50-per-poll
   cap, a budget) lists the page again and skips exactly the settled messages — not a position, so a page Graph returns
   in another order or with another message loses nothing (the local review caught that an "after this id" position
-  could drop mail) — instead of replaying the page — without this, a page of more than 50 new mails would replay forever, since ledger duplicates
-  count toward the cap. `410` / `resyncRequired` restarts the chain from the floor with `cursorReset`.
+  could drop mail) — instead of replaying the page — replaying a whole page instead could stall a mailbox whose page holds more mail than one poll
+  processes, since ledger duplicates count toward the cap (reasoned from the poller, not tested end to end). `410` / `resyncRequired` restarts the chain from the floor with `cursorReset`.
 - **Raw MIME** from `GET /messages/{id}/$value`, capped by `maxMessageBytes`.
 - **Processed marker:** `move:<folder>` only (save-time rule; the folder is resolved by well-known name or display-name
   path and created if missing). Never delete, never mark read, never flag.
@@ -63,8 +63,11 @@ recordings of a real tenant:
 1. **DKIM over `$value`.** Exchange generates MIME on request; whether the bytes still verify is unknown. If they do
    not, every sender is `unauthenticated` and the channel processes nothing in conversation mode.
 2. **Delta ordering and completeness** with `changeType=created` and a `receivedDateTime` filter (order is not
-   guaranteed; a filtered delta returns at most 5,000 messages).
-3. **The expired-token signal.** No status or code is documented; 410 and the resync codes are mapped.
+   guaranteed; a filtered delta returns at most 5,000 messages). The floor never advances, so if that cap applies to the
+   whole delta chain rather than one sync round, a mailbox would go silent after 5,000 mails. A live run must settle
+   it; the fix would be to restart the chain from a later floor.
+3. **The expired-token signal.** No status or code is documented; 410, the resync codes and a `400` on a stored link
+   (never on the initial request) restart the chain, so a link Graph stopped accepting cannot fail every poll forever.
 4. **`findByMessageId`** on a moved message (`internetMessageId` filter).
 5. **Message-ID / In-Reply-To / References preservation and recipient semantics** of MIME `sendMail`.
 6. Whether the `$select` on a delta request is honoured together with `changeType` and `$filter`.

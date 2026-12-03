@@ -5913,7 +5913,7 @@
     "noteBounces": "जो जवाब स्थायी रूप से बाउंस होता है, वह पते को इस इंटीग्रेशन की दमन सूची में डाल देता है, और जब तक कोई प्रशासक इसे साफ़ नहीं करता, {{productName}} उसे कुछ नहीं भेजता (POST /channelstore/channels/<id>/email-suppressions/clear)।",
     "transport": "ट्रांसपोर्ट",
     "transportImap": "IMAP और SMTP",
-    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "transportGraph": "Microsoft Graph (Exchange Online के लिए)",
     "graphConnectionHint": "आवश्यक। Microsoft Graph के लिए OAUTH2_CLIENT_CREDENTIALS कनेक्शन (प्रमाणपत्र या क्लाइंट सीक्रेट) का नाम, जिसकी अनुमति-सूची में https://graph.microsoft.com हो।",
     "mailbox": "Graph मेलबॉक्स",
     "mailboxHint": "वैकल्पिक। पढ़ने के लिए यूज़र प्रिंसिपल नाम या ऑब्जेक्ट आईडी, जब वह मेलबॉक्स पते से अलग हो।",
