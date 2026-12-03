@@ -1381,6 +1381,23 @@ only the defaults (which inherit no key) are accepted. Before, an absent
 the provider's most expensive model on the parent's key. An explicit allow-list
 works as before.
 
+**Only a vault reference is inherited, never a plaintext key.** When the vault is
+unconfigured, `vaultApiKey` falls back to storing the key in clear; copying such a
+value into a second config would multiply that fallback's blast radius. A parent
+whose key is plaintext therefore inherits nothing, and creation fails with the
+ordinary "API key is required" error.
+
+**The allow-lists are checked against the *effective* provider and model** — the
+values after inheritance and defaults are applied, not the raw arguments. Omitting
+`provider` does not skip `allowedProviders`. For `allowedModels`:
+
+- **Provider named** (or inherited): an absent or empty entry for that provider
+  means *no restriction for that provider*.
+- **No provider named**: the model is about to be paired with the default
+  provider, so that provider must itself appear in `allowedModels`. A config
+  restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
+  agent running `gpt-4o-mini`.
+
 #### Cost ceilings across delegations
 
 A delegated turn — `converse_with_agent`, or `create_sub_agent`'s initial message
@@ -1402,15 +1419,18 @@ A new callee conversation's start turn and its message turn share one allowance:
 what the start turn spent is subtracted before the message turn is sent. A message
 that is skipped on a continued conversation is not charged. A delegation that times out is charged what the callee had recorded when the caller gave up, and the rest of the allowance it handed down is held for the remainder of that caller turn, so the same money is not handed out twice in the turn. That hold is not persisted: spend the callee makes after the caller's turn has ended is not charged back to the caller's conversation (it is still metered to the tenant, and the callee stays held to the allowance passed down).
 
+A delegated turn that pauses for human approval (`AWAITING_HUMAN`) is not over: a reviewer can resume it within the allowance it was handed. It is charged what it spent so far, and the rest of its allowance stays held for the caller's turn, as for a timeout. A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance.
+
 A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
-**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in three cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in two of them repeatedly:
+**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in four cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
 
 - a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
+- a later caller turn, while a paused callee waits for its reviewer: the hold ends with the caller's turn, so a later turn can hand the same money out again, and what the callee spends once resumed is not charged back to the caller (a later continuation reads its baseline after the resume);
 - the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
 - a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
 
-The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing the three gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation.
+The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation.
 
 #### Sub-agents outside a group discussion
 
@@ -1451,23 +1471,6 @@ in the [configuration reference](configuration-reference.md)).
 A teardown skipped at purge time (the lease could not be taken) is not retried: the purge deletes the memory snapshot
 the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
 until an administrator undeploys and deletes it.
-
-**Only a vault reference is inherited, never a plaintext key.** When the vault is
-unconfigured, `vaultApiKey` falls back to storing the key in clear; copying such a
-value into a second config would multiply that fallback's blast radius. A parent
-whose key is plaintext therefore inherits nothing, and creation fails with the
-ordinary "API key is required" error.
-
-**The allow-lists are checked against the *effective* provider and model** — the
-values after inheritance and defaults are applied, not the raw arguments. Omitting
-`provider` does not skip `allowedProviders`. For `allowedModels`:
-
-- **Provider named** (or inherited): an absent or empty entry for that provider
-  means *no restriction for that provider*.
-- **No provider named**: the model is about to be paired with the default
-  provider, so that provider must itself appear in `allowedModels`. A config
-  restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
-  agent running `gpt-4o-mini`.
 
 ### Tenant Quota Enforcement
 

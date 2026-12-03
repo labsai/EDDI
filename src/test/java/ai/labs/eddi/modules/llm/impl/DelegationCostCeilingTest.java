@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
@@ -276,6 +277,57 @@ class DelegationCostCeilingTest {
         // 0.5 allowance: 0.1 charged, 0.4 held — nothing left to hand out again this
         // turn.
         assertEquals(0.0, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a delegated turn that pauses for approval is charged what it spent, and the rest of its allowance stays held")
+    void pausedTurnKeepsTheRestHeld() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.0));
+        calleeTurn.setConversationState(ConversationState.AWAITING_HUMAN);
+        calleeTurn.setConversationCost(0.25);
+
+        String result = tool().converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(result.contains("PAUSED_FOR_APPROVAL"), result);
+        assertEquals(0.25, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9);
+        // 0.5 allowance: 0.25 charged, 0.25 held — a reviewer can resume the paused
+        // turn within it, so it is not handed to another delegation of this turn.
+        assertEquals(0.0, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a start turn that pauses for approval and uses the whole allowance is reported as a pause, with the conversation id")
+    void startPausedWithNothingLeftReportsTheApproval() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        var started = spentSoFar(0.5);
+        started.setConversationState(ConversationState.AWAITING_HUMAN);
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(started);
+
+        String result = tool().converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(result.contains("PAUSED_FOR_APPROVAL"), result);
+        assertTrue(result.contains("conv-b"), result);
+        assertEquals(0.5, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9);
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("a start turn that pauses for approval with allowance left is reported, not messaged, and the rest stays held")
+    void startPausedWithAllowanceLeftHoldsTheRest() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        var started = spentSoFar(0.2);
+        started.setConversationState(ConversationState.AWAITING_HUMAN);
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(started);
+
+        String result = tool().converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(result.contains("PAUSED_FOR_APPROVAL"), result);
+        assertEquals(0.0, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "0.2 charged, 0.3 held");
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 
     private static ConversationMemorySnapshot spentSoFar(double usd) {

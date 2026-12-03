@@ -362,7 +362,8 @@ public class ConverseWithAgentTool {
                 // One allowance for both turns: what the start turn spent is not handed
                 // to the message turn again.
                 if (remaining.isPresent()) {
-                    double startCost = DelegationBudget.costOf(conversationService, conversationId, Double.NaN);
+                    DelegationBudget.Observed started = DelegationBudget.observe(conversationService, conversationId);
+                    double startCost = started.cost();
                     if (Double.isNaN(startCost)) {
                         // The start turn's spend could not be read. Fail closed on the message
                         // (the start may have used the whole allowance), but charge nothing:
@@ -374,6 +375,15 @@ public class ConverseWithAgentTool {
                                 .formatted(agentId);
                     }
                     knownCost = startCost;
+                    if (started.awaitingHuman()) {
+                        // The start turn paused for approval: the message is not sent,
+                        // and the caller is told so with the conversation id — also when
+                        // the start used up the whole allowance. The paused turn can still
+                        // be resumed, so the rest of its allowance stays held.
+                        DelegationBudget.settlePaused(budget, hold, startCost, remaining);
+                        settled = true;
+                        return pausedForApprovalMessage(conversationId, null);
+                    }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                     if (!(messageAllowance.getAsDouble() > 0.0)) {
                         budget.charge(startCost);
@@ -436,10 +446,22 @@ public class ConverseWithAgentTool {
             // not charged here — it was held to the ceiling passed down above.
             // A skipped message ran nothing for this call; only a conversation started
             // here still owes its start turn.
-            if (!skipped.get() || startedHere) {
-                budget.charge(DelegationBudget.spentSince(costBefore, snapshot));
+            //
+            // The baseline is the callee conversation's total read before say(): a turn
+            // of that conversation finishing in between would be charged to this call
+            // too (the snapshot carries no per-turn cost). That needs the same user to
+            // drive the same callee conversation concurrently, and it can only exhaust
+            // the caller's ceiling early, never charge the tenant twice.
+            boolean ranHere = !skipped.get() || startedHere;
+            double spent = ranHere ? DelegationBudget.spentSince(costBefore, snapshot) : 0.0;
+            if (ranHere && snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                // Paused for approval, not finished: a reviewer can resume the turn within
+                // the allowance it was handed, so the rest stays held for this turn.
+                DelegationBudget.settlePaused(budget, hold, spent, delegatedAllowance);
+            } else {
+                budget.charge(spent);
+                hold.release();
             }
-            hold.release();
             settled = true;
 
             // Finding 25: the delegated conversation paused for human approval on

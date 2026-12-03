@@ -536,7 +536,8 @@ public class CreateSubAgentTool {
                     // One allowance for both turns: the start turn's spend is not handed to
                     // the message turn again.
                     if (remaining.isPresent()) {
-                        double startCost = DelegationBudget.costOf(conversationService, conversationId, Double.NaN);
+                        DelegationBudget.Observed started = DelegationBudget.observe(conversationService, conversationId);
+                        double startCost = started.cost();
                         if (Double.isNaN(startCost)) {
                             // Unreadable start spend: the message is not sent, nothing is
                             // charged, and the allowance stays held for the rest of this turn.
@@ -545,6 +546,15 @@ public class CreateSubAgentTool {
                             throw new IllegalStateException("what the sub-agent spent starting could not be read");
                         }
                         knownCost = startCost;
+                        if (started.awaitingHuman()) {
+                            // The start turn paused for approval: the message is not sent,
+                            // and the pause is reported (below) — also when the start used up
+                            // the whole allowance. The rest stays held: it can be resumed.
+                            DelegationBudget.settlePaused(budget, hold, startCost, remaining);
+                            charged = true;
+                            throw new IConversationService.ConversationAwaitingApprovalException(
+                                    "the sub-agent's start turn is awaiting approval");
+                        }
                         messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                         if (!(messageAllowance.getAsDouble() > 0.0)) {
                             budget.charge(startCost);
@@ -587,8 +597,15 @@ public class CreateSubAgentTool {
                     var snapshot = responseFuture.get(60, TimeUnit.SECONDS);
                     // Charge-back: the new conversation's whole spend so far is this
                     // tool's doing.
-                    budget.charge(DelegationBudget.spentSince(0.0, snapshot));
-                    hold.release();
+                    double spent = DelegationBudget.spentSince(0.0, snapshot);
+                    if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                        // Paused for approval, not finished: a reviewer can resume the turn
+                        // within the allowance it was handed, so the rest stays held.
+                        DelegationBudget.settlePaused(budget, hold, spent, remaining);
+                    } else {
+                        budget.charge(spent);
+                        hold.release();
+                    }
                     charged = true;
                     // Finding 25: a sub-agent that pauses for approval on its first
                     // message must report the pending approval, not "[no response]".

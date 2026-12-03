@@ -7,6 +7,8 @@ package ai.labs.eddi.modules.llm.tools;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.ClientContextGuard;
@@ -258,10 +260,52 @@ public interface DelegationBudget {
      * anything).
      */
     static double costOf(IConversationService conversationService, String conversationId, double ifUnknown) {
+        double cost = observe(conversationService, conversationId).cost();
+        return Double.isNaN(cost) ? ifUnknown : cost;
+    }
+
+    /**
+     * A delegated conversation as read once: its recorded spend ({@code NaN} when
+     * it could not be read) and whether it is paused for human approval.
+     */
+    record Observed(double cost, boolean awaitingHuman) {
+    }
+
+    /**
+     * Reads the delegated conversation once — its spend and whether its last turn
+     * paused for approval (a start turn can pause before the message is sent).
+     */
+    static Observed observe(IConversationService conversationService, String conversationId) {
         try {
-            return ConversationMemoryUtilities.totalCost(conversationService.getConversationMemorySnapshot(conversationId));
+            ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
+            return new Observed(ConversationMemoryUtilities.totalCost(snapshot),
+                    snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN);
         } catch (Exception e) {
-            return ifUnknown;
+            return new Observed(Double.NaN, false);
+        }
+    }
+
+    /**
+     * Settles a delegated turn that paused for human approval: {@code spent} is
+     * charged, and the rest of {@code allowance} — the ORIGINAL allowance handed
+     * down — stays held for the rest of the caller's turn instead of being
+     * released. The paused turn is not over: a reviewer can resume it on the same
+     * step, within the ceiling it was handed, so that money must not be handed to
+     * another delegation of this turn.
+     */
+    static void settlePaused(DelegationBudget budget, Hold hold, double spent, OptionalDouble allowance) {
+        double charged = Double.isFinite(spent) && spent > 0.0 ? spent : 0.0;
+        if (budget != null) {
+            budget.charge(charged);
+        }
+        if (hold == null) {
+            return;
+        }
+        double rest = allowance != null && allowance.isPresent() ? Math.max(0.0, allowance.getAsDouble() - charged) : 0.0;
+        if (rest > 0.0) {
+            hold.keep(rest);
+        } else {
+            hold.release();
         }
     }
 

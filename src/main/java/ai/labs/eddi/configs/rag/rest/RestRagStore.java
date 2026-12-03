@@ -115,6 +115,11 @@ public class RestRagStore implements IRestRagStore {
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
         prepareForWrite(ragConfiguration);
+        // Resolved once (version 0 means "current"): the version the restricted-
+        // provider check and the schedule cleanup read is the version updated. A
+        // version saved in between makes the write a stale-version 409 rather than
+        // replacing a document the check never saw.
+        version = restVersionInfo.validateParameters(id, version);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
         RagConfiguration previous = readQuietly(id, version);
