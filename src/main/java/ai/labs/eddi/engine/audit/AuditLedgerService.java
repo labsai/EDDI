@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.audit;
 
 import ai.labs.eddi.engine.cluster.KvKeys;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -564,7 +566,9 @@ public class AuditLedgerService implements UserErasureParticipant {
         // erasure check, which compares the id as the caller gave it.
         UnaryOperator<String> storableText = auditStore.storableText();
         if (storableText != null) {
+            String callerUserId = entry.userId();
             entry = withStorableIdentifiers(entry, storableText);
+            rememberCallerUserId(callerUserId, entry.userId());
         }
 
         // Take the queue slot BEFORE a chain position is consumed. G18 puts the
@@ -1629,6 +1633,7 @@ public class AuditLedgerService implements UserErasureParticipant {
         if (userId == null) {
             return;
         }
+        String key = erasureKey(userId);
         Instant now = Instant.now();
         recentlyErasedUsers.entrySet().removeIf(e -> {
             boolean expired = e.getValue().isBefore(now);
@@ -1637,16 +1642,60 @@ public class AuditLedgerService implements UserErasureParticipant {
             }
             return expired;
         });
-        recentlyErasedUsers.put(userId, now.plus(ERASED_USER_REWRITE_WINDOW));
+        recentlyErasedUsers.put(key, now.plus(ERASED_USER_REWRITE_WINDOW));
         if (clusterSupport != null) {
-            // Cluster mode: every other node rewrites this user's late entries too.
+            // Cluster mode: every other node rewrites this user's late entries too. A
+            // queued entry there carries the stored form of the id, so that is announced
+            // as well when it differs (see erasureKey).
             clusterSupport.announceUserErased(userId);
+            if (!key.equals(userId)) {
+                clusterSupport.announceUserErased(key);
+            }
         }
         // Counting starts at the mark, not at the erasure's own flush: the GDPR cascade
         // marks the user first and only reaches the ledger step after every other
         // store, and the scheduled flush drains (and redacts) the user's queued entries
         // in between.
-        redactedOnDrain.computeIfAbsent(userId, k -> new DrainCounts());
+        redactedOnDrain.computeIfAbsent(key, k -> new DrainCounts());
+    }
+
+    /**
+     * The form of a user id the erasure bookkeeping is keyed by: what the store
+     * holds for it ({@link IAuditStore#storableText()}), the id itself on a store
+     * that keeps every character.
+     * <p>
+     * {@link #submit} replaces the identifiers of an entry with their stored form
+     * before it is signed and queued, so an entry drained from the queue - or
+     * re-queued after a failed flush - no longer carries the id the erasure was
+     * started with when that id contains U+0000 or an unpaired surrogate on
+     * PostgreSQL. Marks, counters, the pseudonym and the drain-time check all use
+     * this one form, so the check finds such an entry and the pseudonym it gets is
+     * the one {@link #eraseUser} sweeps for. Ids that differ only in those
+     * characters are one id in that store anyway: its lookups apply the same
+     * replacement.
+     */
+    private String erasureKey(String userId) {
+        UnaryOperator<String> storable = auditStore.storableText();
+        return storable == null || userId == null ? userId : storable.apply(userId);
+    }
+
+    /**
+     * Stored user id -> hashes ({@code KvKeys.sha256}) of the ids callers submitted
+     * that the store turned into it. Only filled for an id the store changes, which
+     * is rare. Cluster mode: a {@code gdpr-stop} from another node names the erased
+     * user by the hash of the id as that node was asked to erase it, and an entry
+     * this node queued carries the stored form; this is what connects the two, on
+     * the node that queued the entry. Bounded: past the bound, an entry queued
+     * before the erasure is still caught once the erasing node's
+     * {@code gdpr.user-erased} event for the stored form arrives
+     * ({@link #markUserErased}).
+     */
+    private final Cache<String, Set<String>> callerUserIdHashes = Caffeine.newBuilder().maximumSize(10_000).build();
+
+    private void rememberCallerUserId(String callerUserId, String storedUserId) {
+        if (callerUserId != null && storedUserId != null && !callerUserId.equals(storedUserId)) {
+            callerUserIdHashes.get(storedUserId, k -> ConcurrentHashMap.newKeySet()).add(KvKeys.sha256(callerUserId));
+        }
     }
 
     /**
@@ -1706,11 +1755,34 @@ public class AuditLedgerService implements UserErasureParticipant {
         recentlyErasedUserHashes.put(userIdHash, now.plus(ERASED_USER_REWRITE_WINDOW));
     }
 
-    private boolean erasedElsewhere(String userId) {
+    /**
+     * Whether another node announced the erasure of {@code userId}: under its own
+     * hash, the hash of its stored form ({@code key}), or the hash of an id a
+     * caller submitted that the store turned into it.
+     */
+    private boolean erasedElsewhere(String userId, String key) {
         if (recentlyErasedUserHashes.isEmpty()) {
             return false;
         }
-        Instant until = recentlyErasedUserHashes.get(KvKeys.sha256(userId));
+        if (erasedElsewhereByHash(KvKeys.sha256(userId))) {
+            return true;
+        }
+        if (!key.equals(userId) && erasedElsewhereByHash(KvKeys.sha256(key))) {
+            return true;
+        }
+        Set<String> callerHashes = callerUserIdHashes.getIfPresent(key);
+        if (callerHashes != null) {
+            for (String hash : callerHashes) {
+                if (erasedElsewhereByHash(hash)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean erasedElsewhereByHash(String userIdHash) {
+        Instant until = recentlyErasedUserHashes.get(userIdHash);
         return until != null && !until.isBefore(Instant.now());
     }
 
@@ -1729,11 +1801,14 @@ public class AuditLedgerService implements UserErasureParticipant {
         if (userId == null || (recentlyErasedUsers.isEmpty() && recentlyErasedUserHashes.isEmpty())) {
             return entry;
         }
-        Instant until = recentlyErasedUsers.get(userId);
-        if ((until == null || until.isBefore(Instant.now())) && !erasedElsewhere(userId)) {
+        // the caller's id on the submit path, its stored form on the drain path: both
+        // map to the same key
+        String key = erasureKey(userId);
+        Instant until = recentlyErasedUsers.get(key);
+        if ((until == null || until.isBefore(Instant.now())) && !erasedElsewhere(userId, key)) {
             return entry;
         }
-        AuditEntry rewritten = entry.withUserId(pseudonymForErasure(userId));
+        AuditEntry rewritten = entry.withUserId(pseudonymForErasure(key));
         if (!redactContentOnErasure || isComplianceRecord(entry)) {
             return rewritten;
         }
@@ -1741,7 +1816,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             // The submit path: nothing is signed yet, and the entry is signed right after
             // this — so it lands redacted and the sweep never sees its content. Count it
             // for the erasure that caused it.
-            DrainCounts counts = drainCountsFor(userId);
+            DrainCounts counts = drainCountsFor(key);
             (isSigningEnabled() ? counts.resealed() : counts.keptUnverified()).incrementAndGet();
             return rewritten.withPayload(redactionMarker(null, null), null, null, null);
         }
@@ -1751,7 +1826,7 @@ public class AuditLedgerService implements UserErasureParticipant {
         AuditVerificationStatus before = entry.hmac() != null ? verifyHmac(entry, newRecoveryBudget()) : null;
         AuditEntry redacted = rewritten.withPayload(redactionMarker(entry.hmac(), before), null, null, null);
         boolean verified = before == AuditVerificationStatus.VALID || before == AuditVerificationStatus.VALID_RECOVERED;
-        DrainCounts counts = drainCountsFor(userId);
+        DrainCounts counts = drainCountsFor(key);
         (verified ? counts.resealed() : counts.keptUnverified()).incrementAndGet();
         return verified ? reseal(redacted) : redacted;
     }
@@ -1884,6 +1959,10 @@ public class AuditLedgerService implements UserErasureParticipant {
             throw new IllegalArgumentException("userId must not be null");
         }
         markUserErased(userId);
+        // From here on the stored form: it is what the rows, the marks and the
+        // counters carry (see erasureKey), and the store's own lookups apply the same
+        // replacement to a raw id.
+        userId = erasureKey(userId);
         DrainCounts drained = redactedOnDrain.computeIfAbsent(userId, k -> new DrainCounts());
         if (enabled) {
             flush();
@@ -2037,6 +2116,7 @@ public class AuditLedgerService implements UserErasureParticipant {
      * hash otherwise.
      */
     private String pseudonymForErasure(String userId) {
+        userId = erasureKey(userId);
         AuditHmac.SigningKey signingKey = keyring != null ? keyring.signingKey() : null;
         return signingKey != null ? AuditHmac.keyedPseudonymFor(userId, signingKey.pseudonymKey()) : AuditHmac.pseudonymFor(userId);
     }
@@ -2381,7 +2461,7 @@ public class AuditLedgerService implements UserErasureParticipant {
         dlMap.put("toolCalls", entry.toolCalls());
 
         try {
-            return objectMapper.writeValueAsString(dlMap);
+            return escapeUnpairedSurrogates(objectMapper.writeValueAsString(dlMap));
         } catch (JsonProcessingException e) {
             // Degrade to the metadata, do not vanish. The entry most likely to reach
             // this branch is the one carrying a payload Jackson cannot render — which
@@ -2394,6 +2474,39 @@ public class AuditLedgerService implements UserErasureParticipant {
                     sanitize(entry.id()), e.getMessage());
             return serializeMetadataOnly(entry, type, reason, e);
         }
+    }
+
+    /**
+     * JSON text with every unpaired UTF-16 surrogate written as its six-character
+     * JSON escape (backslash, u, four hex digits) instead of the raw code unit; the
+     * same instance when there is none. Jackson writes the raw unit, which no UTF-8
+     * encoder can represent: the lenient one below would turn it into U+FFFD, and
+     * the record would no longer carry the value the HMAC was computed over. The
+     * escape is plain ASCII, so the line is valid UTF-8, and a JSON parser reading
+     * it back restores the original code unit, so a replayed entry verifies. Raw
+     * surrogates can only occur inside JSON strings (every structural character is
+     * ASCII), where the escape is legal, and never as part of an existing escape.
+     */
+    static String escapeUnpairedSurrogates(String json) {
+        int length = json.length();
+        StringBuilder out = null;
+        for (int i = 0; i < length; i++) {
+            char c = json.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < length && Character.isLowSurrogate(json.charAt(i + 1))) {
+                if (out != null) {
+                    out.append(c).append(json.charAt(i + 1));
+                }
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                if (out == null) {
+                    out = new StringBuilder(length + 8).append(json, 0, i);
+                }
+                out.append(String.format("\\u%04X", (int) c));
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? json : out.toString();
     }
 
     /**
@@ -2556,7 +2669,7 @@ public class AuditLedgerService implements UserErasureParticipant {
         dlMap.put("actions", entry.actions());
         dlMap.put("payloadError", "serialization_failed: " + cause.getOriginalMessage());
         try {
-            return objectMapper.writeValueAsString(dlMap);
+            return escapeUnpairedSurrogates(objectMapper.writeValueAsString(dlMap));
         } catch (JsonProcessingException e) {
             // Absolute fallback — should never happen, every value above is a String,
             // a number or null. Do NOT embed entry fields here by hand: we'd

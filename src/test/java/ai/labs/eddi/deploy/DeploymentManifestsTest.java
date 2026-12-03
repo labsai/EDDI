@@ -2673,11 +2673,10 @@ class DeploymentManifestsTest {
         @Test
         @DisplayName("the datastore type is compared as exactly as the Java that reads it")
         void datastoreTypeIsComparedTheWayJavaComparesIt() throws IOException {
-            // EDDI reads the type through DatastoreType: trimmed, case-insensitive,
-            // \"mongodb\", \"postgres\"
-            // and the alias \"postgresql\", anything else refused at startup. The chart may
-            // be stricter
-            // than that (it renders only the two lower-case names) but never looser.
+            // EDDI reads the type through DatastoreType: "mongodb" (trimmed, any case) or
+            // exactly "postgres", anything else refused at startup. The chart may be
+            // stricter than that (it renders only the two lower-case names) but never
+            // looser.
             String producers = read(DATASTORE_PRODUCERS);
             assertTrue(producers.contains("DatastoreType.isPostgres(datastoreType)"),
                     DATASTORE_PRODUCERS + " no longer selects the store through DatastoreType. The chart's "
@@ -2687,9 +2686,9 @@ class DeploymentManifestsTest {
             String datastoreType = read(DATASTORE_PRODUCERS.resolveSibling("DatastoreType.java"));
             assertTrue(
                     datastoreType.contains("case \"mongodb\" -> MONGODB;")
-                            && datastoreType.contains("case \"postgres\", \"postgresql\" -> POSTGRES;"),
-                    "DatastoreType no longer accepts exactly mongodb, postgres and postgresql; the chart renders only "
-                            + "the first two and must stay within what EDDI accepts");
+                            && datastoreType.contains("case \"postgres\", \"postgresql\" -> exactPostgres(raw);"),
+                    "DatastoreType no longer reads mongodb and postgres the way this test expects; the chart renders only "
+                            + "those two and must stay within what EDDI accepts");
 
             String configmap = stripGoComments(read(HELM_TEMPLATES.resolve("configmap.yaml")));
             assertTrue(configmap.contains("$declaredType := toString (default \"\" .Values.eddi.datastoreType)"),

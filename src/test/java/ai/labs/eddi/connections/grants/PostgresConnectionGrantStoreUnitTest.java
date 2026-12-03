@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -279,6 +281,44 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(statement, times(2)).execute(ddl.capture());
         assertTrue(ddl.getAllValues().stream().allMatch(sql -> sql.contains("CREATE TABLE")),
                 "both attempts must start at the CREATE TABLE, proving a failed create was not recorded as done");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"alice\u0000", "alice\uD800", "alice\uDC00"})
+    @DisplayName("a principal PostgreSQL cannot store as given is refused, never folded onto the U+FFFD principal's row")
+    void principalThatWouldBeNormalisedNeverReachesTheDatabase(String lossy) throws Exception {
+        var grant = grant();
+        grant.setPrincipal(lossy);
+
+        assertThrows(IllegalArgumentException.class, () -> store.upsert(grant));
+        assertTrue(store.find(TENANT, CONNECTION, lossy).isEmpty());
+        assertFalse(store.claimRefresh(TENANT, CONNECTION, lossy, CLAIMANT, LEASE));
+        assertFalse(store.completeRefresh(grant, 1L));
+        assertDoesNotThrow(() -> store.releaseRefresh(TENANT, CONNECTION, lossy, CLAIMANT));
+        assertFalse(store.delete(TENANT, CONNECTION, lossy));
+        assertFalse(store.deleteIfSealedWith(TENANT, CONNECTION, lossy, "iv-access"));
+        assertTrue(store.findByPrincipal(TENANT, lossy).isEmpty());
+        assertTrue(store.findAllByPrincipal(lossy).isEmpty());
+        assertEquals(0, store.deleteAllByPrincipal(lossy));
+        assertFalse(store.updateSealedTokens(grant, 1L));
+
+        // the sanitising data source would have bound "alice" + U+FFFD - another
+        // principal's key - for every one of these
+        verify(connection, never()).prepareStatement(anyString());
+    }
+
+    @Test
+    @DisplayName("a principal that already contains U+FFFD is stored and found as it is")
+    void principalWithALiteralReplacementCharacterIsUsedAsGiven() throws Exception {
+        String literal = "alice\uFFFD";
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        var grant = grant();
+        grant.setPrincipal(literal);
+
+        store.upsert(grant);
+        assertTrue(store.delete(TENANT, CONNECTION, literal));
+
+        verify(preparedStatement, times(2)).setString(3, literal);
     }
 
     @Test

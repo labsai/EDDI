@@ -97,7 +97,18 @@ public class PostgresDatabaseLogs implements IDatabaseLogs {
     public void addLogsBatch(List<LogEntry> entries) {
         if (entries == null || entries.isEmpty())
             return;
-        ensureSchema();
+        try {
+            ensureSchema();
+        } catch (IllegalStateException e) {
+            // A failed or backed-off schema step (no DDL rights, a lock timeout) says
+            // nothing about whether the table is there: it usually is, from an earlier
+            // start. BoundedLogStore has already taken this batch off its queue and
+            // does not put it back, so refusing to try would lose entries the existing
+            // table can hold. Write anyway; if the table really is missing, the insert
+            // fails and is reported below, as it always was.
+            LOGGER.warnv("database_logs schema step did not complete ({0}); writing {1} log entries to the existing table anyway",
+                    e.getMessage(), entries.size());
+        }
 
         String sql = """
                 INSERT INTO database_logs (message, level, logger_name, timestamp, environment,

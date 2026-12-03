@@ -10,6 +10,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.checkNotNull;
 
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.datastore.postgres.PostgresText;
 import ai.labs.eddi.datastore.postgres.PostgresTimestamps;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -105,6 +106,26 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
+    /**
+     * Whether {@code principal} is stored exactly as given. The sanitising data
+     * source replaces U+0000 and unpaired surrogates with U+FFFD in every bound
+     * parameter ({@link PostgresText}), and that is not injective: {@code "a<NUL>"}
+     * and a literal {@code "a�"} would be one row. The authorization layer compares
+     * the principal as the identity provider gave it, so a lossy key here would let
+     * one principal read, refresh or delete another's grant. Such a principal is
+     * therefore refused, never normalised: a write throws, and a read or delete
+     * finds nothing - no row can have been stored under it.
+     */
+    private static boolean storable(String principal) {
+        return principal == null || PostgresText.text(principal).equals(principal);
+    }
+
+    private static void requireStorable(String principal) {
+        if (!storable(principal)) {
+            throw new IllegalArgumentException("A connection grant principal must not contain U+0000 or an unpaired surrogate");
+        }
+    }
+
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
@@ -123,6 +144,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public Optional<ConnectionGrant> find(String tenantId, String connectionName, String principal) {
+        if (!storable(principal)) {
+            return Optional.empty();
+        }
         createSchema();
         String sql = "SELECT " + SELECT_COLUMNS
                 + " FROM connection_grants WHERE tenant_id = ? AND connection_name = ? AND principal = ?";
@@ -140,6 +164,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public void upsert(ConnectionGrant grant) {
+        requireStorable(grant.getPrincipal());
         createSchema();
         String sql = """
                 INSERT INTO connection_grants (tenant_id, connection_name, principal, encrypted_access_token, access_token_iv,
@@ -183,6 +208,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public boolean claimRefresh(String tenantId, String connectionName, String principal, String claimantId, Duration lease) {
+        if (!storable(principal)) {
+            return false;
+        }
         // A null lease is not a shorter lease, it is a permanent one: the claim
         // predicate asks whether the lease has expired, and in SQL `NULL < now` is
         // NULL rather than true, so a row claimed without an expiry can never be
@@ -231,6 +259,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
+        if (!storable(grant.getPrincipal())) {
+            return false;
+        }
         createSchema();
         String sql = """
                 UPDATE connection_grants
@@ -261,6 +292,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public void releaseRefresh(String tenantId, String connectionName, String principal, String claimantId) {
+        if (!storable(principal)) {
+            return;
+        }
         createSchema();
         String sql = """
                 UPDATE connection_grants SET refresh_in_progress = NULL, refresh_lease_expires_at = NULL
@@ -279,6 +313,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public boolean delete(String tenantId, String connectionName, String principal) {
+        if (!storable(principal)) {
+            return false;
+        }
         createSchema();
         String sql = "DELETE FROM connection_grants WHERE tenant_id = ? AND connection_name = ? AND principal = ?";
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -293,6 +330,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public boolean deleteIfSealedWith(String tenantId, String connectionName, String principal, String accessTokenIv) {
+        if (!storable(principal)) {
+            return false;
+        }
         if (accessTokenIv == null) {
             return false;
         }
@@ -324,6 +364,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public List<ConnectionGrant> findByPrincipal(String tenantId, String principal) {
+        if (!storable(principal)) {
+            return List.of();
+        }
         createSchema();
         String sql = "SELECT " + SELECT_COLUMNS + " FROM connection_grants WHERE tenant_id = ? AND principal = ?";
         var results = new ArrayList<ConnectionGrant>();
@@ -343,6 +386,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public List<ConnectionGrant> findAllByPrincipal(String principal) {
+        if (!storable(principal)) {
+            return List.of();
+        }
         createSchema();
         String sql = "SELECT " + SELECT_COLUMNS + " FROM connection_grants WHERE principal = ?";
         var results = new ArrayList<ConnectionGrant>();
@@ -361,6 +407,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public int deleteAllByPrincipal(String principal) {
+        if (!storable(principal)) {
+            return 0;
+        }
         createSchema();
         String sql = "DELETE FROM connection_grants WHERE principal = ?";
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -391,6 +440,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
+        if (!storable(grant.getPrincipal())) {
+            return false;
+        }
         createSchema();
         // Neither version nor the lease columns appear in the SET clause: a re-seal
         // must be invisible to a refresh that is mid-flight, or it turns a rotation

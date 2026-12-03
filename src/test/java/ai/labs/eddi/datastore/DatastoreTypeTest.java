@@ -15,11 +15,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DatastoreTypeTest {
 
+    @Test
+    void exactlyPostgresSelectsPostgres() {
+        assertEquals(DatastoreType.POSTGRES, DatastoreType.parse("postgres"));
+        assertTrue(DatastoreType.isPostgres("postgres"));
+    }
+
+    /**
+     * Every one of these selected MongoDB before the type was parsed (the readers
+     * compared with "postgres".equals). Selecting PostgreSQL for them now would
+     * move a running deployment to another database on upgrade; refusing them keeps
+     * every configuration that started before on the store it used.
+     */
     @ParameterizedTest
-    @ValueSource(strings = {"postgres", "Postgres", "POSTGRES", " postgres ", "postgresql", "PostgreSQL", "\tpostgresql\n"})
-    void postgresSpellings(String raw) {
-        assertEquals(DatastoreType.POSTGRES, DatastoreType.parse(raw));
-        assertTrue(DatastoreType.isPostgres(raw));
+    @ValueSource(strings = {"Postgres", "POSTGRES", " postgres ", "postgres\n", "postgresql", "PostgreSQL", "\tpostgresql\n"})
+    void otherSpellingsOfPostgresAreRefusedBecauseTheySelectedMongoBefore(String raw) {
+        var failure = assertThrows(IllegalArgumentException.class, () -> DatastoreType.parse(raw));
+        assertTrue(failure.getMessage().contains("'" + raw + "'"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("MongoDB") && failure.getMessage().contains("exactly 'postgres'"), failure.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> DatastoreType.isPostgres(raw));
     }
 
     @ParameterizedTest

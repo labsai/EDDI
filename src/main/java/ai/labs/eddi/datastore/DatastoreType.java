@@ -13,17 +13,23 @@ import java.util.Locale;
  * Each reader used to compare the raw string with
  * {@code "postgres".equals(...)}, so {@code Postgres}, {@code postgresql} or a
  * typo selected MongoDB, silently, against the built-in default connection
- * string. The value is now trimmed and matched case-insensitively against the
- * known names, and anything else is an error that stops the startup with a
- * message naming the accepted values:
+ * string. Now anything that is not a known name is an error that stops the
+ * startup with a message naming the accepted values:
  * <ul>
  * <li>{@code mongodb} - MongoDB (the default; also what an unset or blank value
- * means)</li>
- * <li>{@code postgres} - PostgreSQL; {@code postgresql} is accepted as an
- * alias, the name of the JDBC protocol and of the database</li>
+ * means). Trimmed and not case-sensitive: every such spelling selected MongoDB
+ * before as well.</li>
+ * <li>{@code postgres}, exactly - PostgreSQL. Other spellings of it
+ * ({@code Postgres}, {@code postgresql}, a padded value) are refused rather
+ * than accepted: they selected MongoDB in every earlier release, so a
+ * deployment running with one keeps its data in MongoDB. Accepting them would
+ * switch that deployment to PostgreSQL on upgrade, with the old and the new
+ * version writing to different databases during a rolling update and a rollback
+ * that does not bring the writes back. No configuration that started before
+ * selects a different store now; it either selects the same one or does not
+ * start.</li>
  * </ul>
- * The Helm chart is stricter than this (it renders only the two lower-case
- * names); a guard may be stricter than its consumer, never looser.
+ * The Helm chart renders only the two lower-case names, which both pass.
  */
 public enum DatastoreType {
     MONGODB, POSTGRES;
@@ -41,13 +47,29 @@ public enum DatastoreType {
         }
         return switch (raw.trim().toLowerCase(Locale.ROOT)) {
             case "mongodb" -> MONGODB;
-            case "postgres", "postgresql" -> POSTGRES;
+            case "postgres", "postgresql" -> exactPostgres(raw);
             default -> throw new IllegalArgumentException("Unknown eddi.datastore.type '" + raw
-                    + "'. Use 'mongodb' or 'postgres' ('postgresql' is accepted as "
-                    + "an alias of 'postgres'); the value is trimmed and not case-sensitive. EDDI refuses to start rather than guess, because an "
+                    + "'. Use 'mongodb' or exactly 'postgres'. EDDI refuses to start rather than guess, because an "
                     + "unrecognised value used to select MongoDB against the default connection string.");
         };
     }
+
+    /**
+     * {@link #POSTGRES} for the exact name; any other spelling of it selected
+     * MongoDB before, see the class comment, and is refused.
+     */
+    private static DatastoreType exactPostgres(String raw) {
+        if (POSTGRES_NAME.equals(raw)) {
+            return POSTGRES;
+        }
+        throw new IllegalArgumentException("eddi.datastore.type '" + raw + "' is not accepted. Earlier releases selected MongoDB for every "
+                + "value but exactly 'postgres', so a deployment configured with it has been running on MongoDB. Set 'mongodb' to keep "
+                + "that, or exactly 'postgres' once the data has been moved to PostgreSQL. Starting on PostgreSQL with this value would "
+                + "let old and new instances write to different databases during a rolling update, and a rollback would not move the "
+                + "writes back.");
+    }
+
+    private static final String POSTGRES_NAME = "postgres";
 
     /**
      * {@code true} for PostgreSQL; throws like {@link #parse} for an unknown value.

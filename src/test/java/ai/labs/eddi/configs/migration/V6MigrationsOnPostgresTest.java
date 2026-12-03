@@ -78,14 +78,14 @@ class V6MigrationsOnPostgresTest {
     }
 
     @Test
-    @DisplayName("the datastore type is read as DataStoreProducers reads it: not case-sensitive, and an unknown value is refused")
+    @DisplayName("the datastore type is read as DataStoreProducers reads it: MongoDB in any case, PostgreSQL exactly, anything else refused")
     void datastoreTypeIsReadLikeEveryOtherReader() {
-        // "Postgres" selects the PostgreSQL stores in DataStoreProducers, so it must
-        // switch
-        // these migrations to the PostgreSQL behaviour as well.
-        var migration = new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "Postgres");
+        var migration = new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "MongoDB");
 
-        assertFalse(migration.holdsRetention());
+        assertTrue(migration.holdsRetention());
+        // "Postgres" selected MongoDB in earlier releases; it is refused, not switched
+        assertThrows(IllegalArgumentException.class,
+                () -> new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "Postgres"));
         assertThrows(IllegalArgumentException.class, () -> new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "mongo"));
     }
 }

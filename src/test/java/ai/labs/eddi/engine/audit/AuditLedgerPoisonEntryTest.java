@@ -154,8 +154,21 @@ class AuditLedgerPoisonEntryTest {
 
         List<String> lines = Files.readAllLines(deadLetter, StandardCharsets.UTF_8);
         assertEquals(2, lines.size());
-        assertTrue(lines.get(0).contains("bad � here"), lines.get(0));
+        // escaped, not replaced: reading the record back restores the code unit the
+        // HMAC was computed over, so a replayed entry still verifies
+        assertTrue(lines.get(0).contains("bad \\uD83D here"), lines.get(0));
+        Map<String, Object> record = new ObjectMapper().readValue(lines.get(0), new TypeReference<>() {
+        });
+        assertEquals("bad \uD83D here", ((Map<?, ?>) record.get("input")).get("text"));
         assertTrue(lines.get(1).contains("\"id\":\"poison-2\""));
+    }
+
+    @Test
+    @DisplayName("escapeUnpairedSurrogates escapes lone surrogates only and leaves pairs and clean text as they are")
+    void escapeUnpairedSurrogates() {
+        String clean = "{\"t\":\"h\u00e9llo \uD83D\uDE00\"}";
+        assertSame(clean, AuditLedgerService.escapeUnpairedSurrogates(clean));
+        assertEquals("{\"t\":\"a\\uDE00b\\uD83D\"}", AuditLedgerService.escapeUnpairedSurrogates("{\"t\":\"a\uDE00b\uD83D\"}"));
     }
 
     @Test

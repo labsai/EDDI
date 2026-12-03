@@ -17,8 +17,12 @@ class DatastoreTypeGuardTest {
         assertDoesNotThrow(() -> DatastoreTypeGuard.check("mongodb", false));
         assertDoesNotThrow(() -> DatastoreTypeGuard.check(null, false));
         assertDoesNotThrow(() -> DatastoreTypeGuard.check("postgres", true));
-        assertDoesNotThrow(() -> DatastoreTypeGuard.check("Postgres", true));
-        assertDoesNotThrow(() -> DatastoreTypeGuard.check("postgresql", true));
+    }
+
+    @Test
+    void aSpellingOfPostgresThatUsedToSelectMongoStopsTheStartup() {
+        assertThrows(IllegalArgumentException.class, () -> DatastoreTypeGuard.check("Postgres", true));
+        assertThrows(IllegalArgumentException.class, () -> DatastoreTypeGuard.check("postgresql", false));
     }
 
     @Test

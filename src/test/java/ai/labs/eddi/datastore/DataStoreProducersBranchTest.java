@@ -508,16 +508,14 @@ class DataStoreProducersBranchTest {
     }
 
     @Test
-    @DisplayName("Postgres, postgresql and padded values select PostgreSQL")
+    @DisplayName("Postgres, postgresql and padded values selected MongoDB before, so they are refused, not taken for PostgreSQL")
     void isPostgres_spellings() throws Exception {
         for (String spelling : new String[]{"Postgres", "POSTGRESQL", " postgres "}) {
             producers.datastoreType = spelling;
             Instance<MongoScheduleStore> mongo = mock(Instance.class);
             Instance<PostgresScheduleStore> pg = mock(Instance.class);
-            var pgStore = mock(PostgresScheduleStore.class);
-            when(pg.get()).thenReturn(pgStore);
 
-            assertSame(pgStore, producers.scheduleStore(mongo, pg), spelling);
+            assertThrows(IllegalArgumentException.class, () -> producers.scheduleStore(mongo, pg), spelling);
         }
     }
 }
