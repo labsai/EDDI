@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -191,9 +192,19 @@ public class TeamsActivityHandler {
             metrics.activity(TeamsMetrics.TENANT_REFUSED);
             return;
         }
-        if (!credentials.holdsRequiredIdentity(channelType, integration)) {
+        ChannelConnectionCredentials.IdentityCheck identity = credentials.checkRequiredIdentity(channelType, integration);
+        if (identity == ChannelConnectionCredentials.IdentityCheck.UNVERIFIED) {
+            // The token endpoint could not be reached to prove the connection: an outage,
+            // not a wrong connection. Dropped all the same (fail closed), but said so.
+            LOGGER.warnf("[TEAMS] Could not prove the connection of integration '%s' right now (the token endpoint is unavailable) — "
+                    + "ignoring this activity; the proof is retried within minutes", sanitize(integration.getName()));
+            metrics.activity(TeamsMetrics.IDENTITY_UNVERIFIED);
+            return;
+        }
+        if (identity != ChannelConnectionCredentials.IdentityCheck.HELD) {
             LOGGER.warnf("[TEAMS] Integration '%s' names a connection that is not app %s's own (oauth.clientId, tokenUrl and scope "
-                    + "must match) — ignoring", sanitize(integration.getName()), sanitize(verifiedAppId));
+                    + "must match, and Entra must accept its credential) — ignoring", sanitize(integration.getName()),
+                    sanitize(verifiedAppId));
             metrics.activity(TeamsMetrics.IDENTITY_MISMATCH);
             return;
         }
@@ -278,7 +289,10 @@ public class TeamsActivityHandler {
         ResolvedTarget locked = router.resolveThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity));
         if (locked != null) {
             resolved = channelBound ? locked : router.threadCredentialsForDm(locked.target(), origin);
-            if (resolved == null || !sameIntegration(resolved.integration(), integration)) {
+            // The lock names a target; it holds only while this integration still serves
+            // it. An agent removed from the targets must not go on answering for the
+            // lifetime of the lock.
+            if (resolved == null || !sameIntegration(resolved.integration(), integration) || !serves(integration, locked.target())) {
                 LOGGER.warnf("[TEAMS] Conversation %s is locked to a target integration '%s' no longer serves — resolving afresh",
                         sanitize(activity.baseConversationId()), sanitize(integration.getName()));
                 resolved = null;
@@ -316,6 +330,19 @@ public class TeamsActivityHandler {
      */
     static String threadKey(String appId, Activity activity) {
         return appId + "|" + activity.conversationId();
+    }
+
+    /**
+     * Whether {@code target} (by name, type and target id) is still one of the
+     * integration's targets.
+     */
+    static boolean serves(ChannelIntegrationConfiguration integration, ChannelTarget target) {
+        if (integration.getTargets() == null || target == null) {
+            return false;
+        }
+        return integration.getTargets().stream()
+                .anyMatch(t -> t != null && Objects.equals(t.getName(), target.getName()) && t.getType() == target.getType()
+                        && Objects.equals(t.getTargetId(), target.getTargetId()));
     }
 
     private static boolean sameIntegration(ChannelIntegrationConfiguration a, ChannelIntegrationConfiguration b) {

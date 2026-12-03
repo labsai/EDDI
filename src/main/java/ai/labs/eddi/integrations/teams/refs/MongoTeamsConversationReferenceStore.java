@@ -9,7 +9,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
-import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.UpdateOptions;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -53,9 +53,15 @@ public class MongoTeamsConversationReferenceStore implements ITeamsConversationR
         references.createIndex(Indexes.ascending(USER_ID), new IndexOptions().name("idx_teams_ref_user").sparse(true));
     }
 
+    /**
+     * Sets the reference's fields. A {@code userId} is only ever set, never
+     * cleared: an activity that carries no Entra object id (a conversation update,
+     * say) must not drop the link that GDPR erasure and export find the reference
+     * by.
+     */
     @Override
     public void upsert(TeamsConversationReference reference) {
-        Document document = new Document(APP_ID, reference.appId())
+        Document fields = new Document(APP_ID, reference.appId())
                 .append(CONVERSATION_ID, reference.conversationId())
                 .append(CONVERSATION_TYPE, reference.conversationType())
                 .append(SERVICE_URL, reference.serviceUrl())
@@ -63,9 +69,10 @@ public class MongoTeamsConversationReferenceStore implements ITeamsConversationR
                 .append(BOT_ID, reference.botId())
                 .append(UPDATED_AT, Date.from(reference.updatedAt() != null ? reference.updatedAt() : Instant.now()));
         if (reference.userId() != null) {
-            document.append(USER_ID, reference.userId());
+            fields.append(USER_ID, reference.userId());
         }
-        references.replaceOne(key(reference.appId(), reference.conversationId()), document, new ReplaceOptions().upsert(true));
+        references.updateOne(key(reference.appId(), reference.conversationId()), new Document("$set", fields),
+                new UpdateOptions().upsert(true));
     }
 
     @Override

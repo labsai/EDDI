@@ -447,7 +447,7 @@ public class ConnectionResolver {
     }
 
     /**
-     * Checks, without any network call, that a {@link Binding#SERVICE} OAuth
+     * Checks, without a network call, that a {@link Binding#SERVICE} OAuth
      * service-account connection is the identity a channel type demands: its
      * {@code oauth.clientId} is {@code clientId} (compared case-insensitively, the
      * ids being GUIDs), its {@code oauth.tokenUrl} is exactly {@code tokenUrl} (a
@@ -494,9 +494,14 @@ public class ConnectionResolver {
      * exactly as it is now: remembered from an earlier proof of the same identity
      * fields, or obtained now (one token exchange). For inbound traffic of an
      * integration that never passed save validation (a ZIP import, a direct store
-     * write) or whose connection was edited since. A failed proof is remembered for
-     * {@link #FAILED_PROOF_TTL}, so a stream of activities for a bad connection
-     * does not become a stream of token requests.
+     * write) or whose connection was edited since. So a check that finds no
+     * remembered proof (after a restart, on another node, or {@link #PROOF_TTL}
+     * after the last one) costs one token request. A failed proof is remembered for
+     * {@link #FAILED_PROOF_TTL} with its reason, so a stream of activities for a
+     * bad connection does not become a stream of token requests; while it is
+     * remembered the check fails with that same reason, so an unreachable token
+     * endpoint ({@link ConnectionException.Reason#TOKEN_ENDPOINT_UNAVAILABLE})
+     * still reads as an outage and not as a refused identity.
      *
      * @throws ConnectionException
      *             naming the rule that failed, or the reason no token was issued
@@ -508,8 +513,9 @@ public class ConnectionResolver {
         if (provenIdentities.getIfPresent(fingerprint) != null) {
             return;
         }
-        if (failedProofs.getIfPresent(fingerprint) != null) {
-            throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE,
+        ConnectionException.Reason failed = failedProofs.getIfPresent(fingerprint);
+        if (failed != null) {
+            throw new ConnectionException(failed,
                     "Connection '" + connection.getName() + "' recently failed to obtain a token; retrying after a short pause.");
         }
         mintProof(connection);
@@ -522,7 +528,8 @@ public class ConnectionResolver {
     static final Duration FAILED_PROOF_TTL = Duration.ofMinutes(5);
 
     private final Cache<String, Boolean> provenIdentities = Caffeine.newBuilder().expireAfterWrite(PROOF_TTL).maximumSize(10_000).build();
-    private final Cache<String, Boolean> failedProofs = Caffeine.newBuilder().expireAfterWrite(FAILED_PROOF_TTL).maximumSize(10_000)
+    private final Cache<String, ConnectionException.Reason> failedProofs = Caffeine.newBuilder().expireAfterWrite(FAILED_PROOF_TTL)
+            .maximumSize(10_000)
             .build();
 
     private void mintProof(ConnectionConfiguration connection) {
@@ -530,7 +537,9 @@ public class ConnectionResolver {
         try {
             accessTokenSupplier.freshServiceToken(connection);
         } catch (RuntimeException e) {
-            failedProofs.put(fingerprint, Boolean.TRUE);
+            failedProofs.put(fingerprint, e instanceof ConnectionException refused && refused.getReason() != null
+                    ? refused.getReason()
+                    : ConnectionException.Reason.GRANT_UNUSABLE);
             provenIdentities.invalidate(fingerprint);
             throw e;
         }

@@ -86,9 +86,14 @@ saving obtains one access token from that endpoint** with the connection's own s
 names somebody else's client id with an invented secret fails there, because Entra refuses it. A save therefore needs
 Entra to be reachable.
 
-The client id, token endpoint and scope are checked again (without a network call) on every inbound activity, because
-a ZIP import or a direct store write skips save validation and the connection can be edited later. An activity for an
-integration whose connection no longer matches is dropped with a WARN.
+The client id, token endpoint and scope are checked again on every inbound activity, because a ZIP import or a direct
+store write skips save validation and the connection can be edited later. The proof of possession is reused for six hours
+for the connection exactly as it is (any edit of its client id, endpoint, scopes or credential references needs a new
+one); when none is remembered, after a restart, on another node or after the six hours, the check obtains one token from
+Entra. An activity for an integration whose connection no longer matches is dropped with a WARN and counted as
+`identity_mismatch`. When the token endpoint cannot be reached, the activity is dropped too (the check fails closed) but
+logged as such and counted as `identity_unverified`, and the proof is retried after five minutes. Rotating a secret behind
+the same vault reference keeps the remembered proof until it expires.
 
 Who may name the connection is checked too: the saver needs **use** access to it, and a channel-less integration,
 which takes the bot's personal chats, needs **edit** access. Sharing a connection for use therefore lets someone send
@@ -116,7 +121,10 @@ requires. Optional query parameters: `developerName`, `websiteUrl`, `privacyUrl`
 3. **Tenant.** The activity's tenant must be `tenantId` or one of `allowedTenantIds`. A single-tenant bot gets no
    tenant isolation from the platform for this, so the check is the boundary. Anything else is dropped.
 4. **Routing.** The bot's own mention (`<at>…</at>`) is removed from the text; mentions of other people stay.
-   Targets and trigger keywords work as for Slack, and a conversation keeps its target once chosen.
+   Targets and trigger keywords work as for Slack, and a conversation keeps its target once chosen: a channel
+   thread keeps it per thread, while a personal or group chat, which has no threads, keeps one target for the whole
+   chat (24 hours from its last message), so a trigger keyword chooses it only on the first message. A target removed
+   from the integration stops answering at once: the conversation is routed afresh.
 5. **The turn.** Each (conversation, user, agent) has one EDDI conversation, replaced by a fresh one if it has ended.
    The user is `teams:<tenantId>:<aadObjectId>`: the user's Entra object id, stable across chats. This is a channel
    identity, not an authenticated EDDI login, so a `PER_USER` connection is never resolved for it. Messages without an

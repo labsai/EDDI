@@ -94,6 +94,24 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   described as groundwork, sources for the 2027 file-token rule and the archived Emulator, GCC's different service
   URL, and per-deployment uniqueness of `conversationId`.
 
+### Fixes from the pre-PR review (after merging `main`)
+
+- **An unreachable token endpoint is no longer an identity mismatch.** The per-activity identity check reuses a
+  proof for six hours, so a check with no remembered proof (after a restart, on another node) asks Entra for a token,
+  and a failure was cached and logged as "not app X's own" and counted as `identity_mismatch`.
+  `ConnectionResolver` now remembers why a proof failed. `ChannelConnectionCredentials.checkRequiredIdentity` answers
+  `HELD`, `MISMATCH` or `UNVERIFIED` (`TOKEN_ENDPOINT_UNAVAILABLE`). The handler still drops the activity (fail
+  closed), but logs the outage as such and counts it as `identity_unverified`. The docs and Javadoc that said "without a
+  network call" now say when the call is made.
+- **The GDPR link of a personal chat survives updates without a user.** An activity without an Entra object id
+  overwrote the stored `userId` with null, and erasure and export then missed the reference. Mongo now `$set`s the
+  fields and never clears the user; Postgres keeps it with `COALESCE`.
+- **A removed target stops answering at once.** On the channel-bound path, a thread lock was used without checking
+  that the integration still has the locked target, so a removed agent answered for the life of the lock (24 hours).
+- **Dashboard panel id.** `main` added "Org context fallbacks" as panel 460, the id the Teams panel had, so the Teams
+  panel is now 469 (`MetricsDashboardCoverageTest` caught it).
+- Tests for each fix, mutation-checked.
+
 ### Design decisions
 
 - **Routing keys follow the Phase 0 default** (`conversationId`, else the app key), not "both": indexing both would

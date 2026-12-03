@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -157,6 +158,19 @@ class ConnectionResolverServiceIdentityTest {
                 .thenThrow(new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "invalid_client"));
         assertThrows(ConnectionException.class, () -> resolver.requireProvenServiceIdentity(REF, APP_ID, TOKEN_URL, SCOPE));
         assertThrows(ConnectionException.class, () -> resolver.requireProvenServiceIdentity(REF, APP_ID, TOKEN_URL, SCOPE));
+        verify(accessTokenSupplier, times(1)).freshServiceToken(any());
+    }
+
+    @Test
+    @DisplayName("a remembered failure keeps its reason: an unreachable token endpoint does not turn into a refusal")
+    void failedProofKeepsItsReason() {
+        when(accessTokenSupplier.freshServiceToken(any()))
+                .thenThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "connect timed out"));
+        var first = assertThrows(ConnectionException.class, () -> resolver.requireProvenServiceIdentity(REF, APP_ID, TOKEN_URL, SCOPE));
+        var remembered = assertThrows(ConnectionException.class,
+                () -> resolver.requireProvenServiceIdentity(REF, APP_ID, TOKEN_URL, SCOPE));
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, first.getReason());
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, remembered.getReason());
         verify(accessTokenSupplier, times(1)).freshServiceToken(any());
     }
 

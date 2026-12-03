@@ -50,7 +50,7 @@ public class PostgresTeamsConversationReferenceStore implements ITeamsConversati
 
     private static final String CREATE_USER_INDEX = "CREATE INDEX IF NOT EXISTS idx_teams_ref_user ON teams_conversation_references (user_id)";
 
-    private static final String UPSERT = """
+    static final String UPSERT = """
             INSERT INTO teams_conversation_references
                 (app_id, conversation_id, conversation_type, service_url, tenant_id, bot_id, user_id, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -59,7 +59,7 @@ public class PostgresTeamsConversationReferenceStore implements ITeamsConversati
                 service_url = EXCLUDED.service_url,
                 tenant_id = EXCLUDED.tenant_id,
                 bot_id = EXCLUDED.bot_id,
-                user_id = EXCLUDED.user_id,
+                user_id = COALESCE(EXCLUDED.user_id, teams_conversation_references.user_id),
                 updated_at = EXCLUDED.updated_at
             """;
 

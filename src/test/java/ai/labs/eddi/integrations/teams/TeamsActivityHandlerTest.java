@@ -25,6 +25,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -93,7 +95,7 @@ class TeamsActivityHandlerTest {
                 cacheFactory, TeamsChannelTypeTest.registry());
 
         credentials = mock(ChannelConnectionCredentials.class);
-        when(credentials.holdsRequiredIdentity(any(), any())).thenReturn(true);
+        when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.HELD);
         threads = mock(ChatThreadConversations.class);
         when(threads.open(anyString(), anyString(), anyString())).thenReturn(new ChatThreadConversations.ThreadConversation("conv-1", false, null));
         conversationService = mock(IConversationService.class);
@@ -210,10 +212,51 @@ class TeamsActivityHandlerTest {
     @DisplayName("an integration whose connection is not the app's own is ignored")
     void connectionNotTheAppsOwn() throws Exception {
         integration("dm", APP, null, "agent-dm");
-        when(credentials.holdsRequiredIdentity(any(), any())).thenReturn(false);
+        when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.MISMATCH);
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an identity that cannot be proven right now is dropped too, but counted apart from a mismatch")
+    void identityUnverified() throws Exception {
+        var registry = new SimpleMeterRegistry();
+        handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
+                new TeamsMetrics(registry), 5);
+        integration("dm", APP, null, "agent-dm");
+        when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED);
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+        assertEquals(1.0, registry.counter("eddi_teams_activities_total", "outcome", TeamsMetrics.IDENTITY_UNVERIFIED).count());
+        assertEquals(0.0, registry.counter("eddi_teams_activities_total", "outcome", TeamsMetrics.IDENTITY_MISMATCH).count());
+    }
+
+    @Test
+    @DisplayName("a conversation locked to a target the integration no longer has is routed afresh")
+    void lockedTargetRemoved() throws Exception {
+        integration("general", APP, CHANNEL, "agent-general");
+        var removed = new ChannelTarget();
+        removed.setName("assistant");
+        removed.setTargetId("agent-removed");
+        removed.setType(ChannelTarget.TargetType.AGENT);
+        var activity = message(CHANNEL + ";messageid=r1", "channel", TENANT, "<at>Bot</at> hi");
+        router.lockThreadTarget("teams", CHANNEL, TeamsActivityHandler.threadKey(APP, TeamsActivityHandler.parse(activity)), removed);
+        handler.handle(APP, activity);
+        verify(threads, never()).open(eq("agent-removed"), anyString(), anyString());
+        verify(threads).open(eq("agent-general"), anyString(), anyString());
+    }
+
+    @Test
+    void servesComparesNameTypeAndTargetId() throws Exception {
+        var config = integration("general", APP, CHANNEL, "agent-general");
+        ChannelTarget same = new ChannelTarget();
+        same.setName("assistant");
+        same.setTargetId("agent-general");
+        same.setType(ChannelTarget.TargetType.AGENT);
+        assertTrue(TeamsActivityHandler.serves(config, same));
+        same.setTargetId("agent-other");
+        assertFalse(TeamsActivityHandler.serves(config, same));
     }
 
     @Test

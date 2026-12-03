@@ -205,24 +205,57 @@ public class ChannelConnectionCredentials {
      * configuration is too incomplete to say which identity.
      */
     public boolean holdsRequiredIdentity(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
+        return checkRequiredIdentity(descriptor, integration) == IdentityCheck.HELD;
+    }
+
+    /** The outcome of {@link #checkRequiredIdentity}. */
+    public enum IdentityCheck {
+        /** The connection holds the identity and has proven it. */
+        HELD,
+        /**
+         * The connection is not the identity the type demands, or the identity provider
+         * refused its credential.
+         */
+        MISMATCH,
+        /**
+         * The identity could not be proven right now: the token endpoint was
+         * unreachable or failed transiently. Nothing says the connection is wrong; the
+         * proof is retried after {@code ConnectionResolver.FAILED_PROOF_TTL}.
+         */
+        UNVERIFIED
+    }
+
+    /**
+     * {@link #holdsRequiredIdentity}, telling a connection that is not the right
+     * identity ({@link IdentityCheck#MISMATCH}) apart from one whose proof could
+     * not be obtained because the token endpoint was unavailable
+     * ({@link IdentityCheck#UNVERIFIED}). Both refuse the traffic; they are counted
+     * apart ({@code identity_mismatch}, {@code identity_unverified}) so that an
+     * outage at the identity provider does not read as a misconfiguration.
+     */
+    public IdentityCheck checkRequiredIdentity(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
         if (descriptor == null || integration == null) {
-            return false;
+            return IdentityCheck.MISMATCH;
         }
         Optional<ConnectionIdentityRequirement> identity = descriptor.requiredConnectionIdentity(integration.getPlatformConfig());
         if (identity.isEmpty()) {
-            return !descriptor.applicationIdIsConnectionClientId();
+            return descriptor.applicationIdIsConnectionClientId() ? IdentityCheck.MISMATCH : IdentityCheck.HELD;
         }
         String reference = connectionReference(integration.getPlatformConfig());
         if (reference == null || connectionResolver == null || !connectionResolver.isResolvable()) {
-            return false;
+            return IdentityCheck.MISMATCH;
         }
         ConnectionIdentityRequirement required = identity.get();
         try {
             connectionResolver.get().requireProvenServiceIdentity(reference, required.clientId(), required.tokenUrl(), required.scope());
-            return true;
+            return IdentityCheck.HELD;
         } catch (ConnectionException e) {
+            if (e.getReason() == ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE) {
+                channelTypes.recordCredentialRefused(descriptor.id(), "identity_unverified");
+                return IdentityCheck.UNVERIFIED;
+            }
             channelTypes.recordCredentialRefused(descriptor.id(), "identity_mismatch");
-            return false;
+            return IdentityCheck.MISMATCH;
         }
     }
 

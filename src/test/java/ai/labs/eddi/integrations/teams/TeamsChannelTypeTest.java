@@ -196,7 +196,7 @@ class TeamsChannelTypeTest {
     }
 
     @Test
-    @DisplayName("at runtime the identity is re-checked without a network call")
+    @DisplayName("at runtime the identity is re-checked, reusing a remembered proof")
     void runtimeIdentityCheck() {
         var integration = new ChannelIntegrationConfiguration();
         integration.setPlatformConfig(config());
@@ -206,6 +206,23 @@ class TeamsChannelTypeTest {
                 .requireProvenServiceIdentity(any(), any(), any(), any());
         assertFalse(credentials.holdsRequiredIdentity(type, integration));
         verify(resolver, never()).proveServiceIdentity(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an unreachable token endpoint is UNVERIFIED, not a mismatch; a refused credential is a mismatch")
+    void outageIsNotAMismatch() {
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setPlatformConfig(config());
+        assertEquals(ChannelConnectionCredentials.IdentityCheck.HELD, credentials.checkRequiredIdentity(type, integration));
+
+        doThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "503")).when(resolver)
+                .requireProvenServiceIdentity(any(), any(), any(), any());
+        assertEquals(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED, credentials.checkRequiredIdentity(type, integration));
+        assertFalse(credentials.holdsRequiredIdentity(type, integration), "an unverified identity is still refused");
+
+        doThrow(new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "invalid_client")).when(resolver)
+                .requireProvenServiceIdentity(any(), any(), any(), any());
+        assertEquals(ChannelConnectionCredentials.IdentityCheck.MISMATCH, credentials.checkRequiredIdentity(type, integration));
     }
 
     @Test

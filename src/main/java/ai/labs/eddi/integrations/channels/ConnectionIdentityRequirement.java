@@ -11,8 +11,10 @@ package ai.labs.eddi.integrations.channels;
  * client id (the application the integration says it is), the exact token
  * endpoint and a scope. At save time the connection must also prove it by
  * obtaining a token (see {@link ChannelConnectionCredentials#validateForSave});
- * on every inbound request the three values are checked again without a network
- * call.
+ * on every inbound request the three values are checked again, and the proof is
+ * reused while one is remembered for the connection as it is now, else obtained
+ * again (one token request; see
+ * {@code ConnectionResolver.requireProvenServiceIdentity}).
  *
  * @param clientId
  *            the application id the connection's {@code oauth.clientId} must

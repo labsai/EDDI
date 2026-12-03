@@ -19,8 +19,9 @@ import java.util.Locale;
  * case).</li>
  * <li>{@code eddi_teams_activities_total{outcome}}: verified activities by what
  * became of them ({@code handled}, {@code duplicate}, {@code no_integration},
- * {@code tenant_refused}, {@code identity_mismatch}, {@code targeted_ignored},
- * {@code bot_removed}).</li>
+ * {@code tenant_refused}, {@code identity_mismatch},
+ * {@code identity_unverified} (the token endpoint could not be reached to prove
+ * the connection), {@code targeted_ignored}, {@code bot_removed}).</li>
  * </ul>
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
@@ -35,6 +36,7 @@ public class TeamsMetrics {
     public static final String NO_INTEGRATION = "no_integration";
     public static final String TENANT_REFUSED = "tenant_refused";
     public static final String IDENTITY_MISMATCH = "identity_mismatch";
+    public static final String IDENTITY_UNVERIFIED = "identity_unverified";
     public static final String TARGETED_IGNORED = "targeted_ignored";
     public static final String BOT_REMOVED = "bot_removed";
 

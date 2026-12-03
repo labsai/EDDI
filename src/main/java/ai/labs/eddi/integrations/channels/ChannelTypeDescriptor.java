@@ -148,8 +148,9 @@ public interface ChannelTypeDescriptor {
      * endpoint (see {@link ChannelConnectionCredentials#validateForSave}). Pinning
      * the endpoint is what makes the proof worth anything: a connection pointed at
      * the author's own server could "mint" for any client id. The client id, token
-     * endpoint and scope are re-checked without a network call on every inbound
-     * request ({@link ChannelConnectionCredentials#holdsRequiredIdentity}). Empty
+     * endpoint and scope are re-checked on every inbound request, with the proof
+     * reused while one is remembered and obtained again (one token request)
+     * otherwise ({@link ChannelConnectionCredentials#holdsRequiredIdentity}). Empty
      * for a type that binds no identity this way.
      */
     default Optional<ConnectionIdentityRequirement> requiredConnectionIdentity(Map<String, String> platformConfig) {
