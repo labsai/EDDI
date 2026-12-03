@@ -581,12 +581,40 @@ model, the re-embed records the model it ran with, and the next search or write 
 refused with `VECTOR_SPACE_MISMATCH` until it is re-embedded again — loud, never mixed vectors. A source the
 save added is not run by that re-embed; run it, as any newly added source.
 
+**Known limits of a re-embed.** None of these mixes old and new vectors; each is a way for a knowledge base
+to end up with fewer of them than its status suggests, and each is put right by running the sources, or by
+re-embedding again.
+
+- **A late removal that does not come back.** The re-mark after a lost claim runs only when the removal
+  returns. A removal that stalls past the lease, then deletes by tag after the successor rebuilt, and then
+  reports an error (or the process dies before it checks the claim) leaves the successor's record in place
+  over the vectors it deleted. The caller sees `REEMBED_INCOMPLETE`, the knowledge base is not marked.
+- **Source state and the source's own claim.** Each source is purged while the re-embed still holds the
+  knowledge-base claim, but the purge deletes the source's state by its key and does not check the source's
+  maintenance claim, which has a deadline of its own. If that claim went stale and a new run of the source
+  started after the record was reset, the purge removes that run's state too, its run record included. A
+  purge conditioned on the claim would need the three deletes of a purge to check it in one step; they do not. A source whose purge fails gets its maintenance claim finished (by the
+  claim's own id; a run that replaced it is left alone), so it is not blocked until the claim goes stale.
+- **Interrupted between the reset and the runs.** The record is reset before the sources are run. A
+  re-embed interrupted in between (the process dies) leaves a compatible, unmarked knowledge base whose
+  sources' content is invalidated but not run: the next run of each, scheduled or manual, embeds it all,
+  and a source with no schedule stays empty until someone runs it. The `202` response lists the runs it
+  started; a source missing from it was not run.
+- **A write whose failure was not one.** `POST /ingest` reconciles after a write that returned. If
+  `addAll` throws although the store committed the rows (an acknowledgement lost on the way back), the
+  ingestion reports failure without taking them out; a re-embed that started meanwhile can then leave them
+  as old-model vectors under the new record. Re-embed after a failed direct ingest during a re-embed.
+- **The second scan for sharers.** The other knowledge bases are read again right before the record is
+  marked, and a re-embed that finds one now sharing its chunk tag stops there (`SHARED_CHUNKS`, nothing
+  changed). A knowledge base repointed at the store between that scan and the removal is still missed; a
+  pgvector table drop re-checks the table's rows under its lock, a removal by tag does not.
+
 **Cost per call.** Steady state, the check adds no query to a search or a document: per knowledge base and
 node, two state-store reads every 30 seconds (the model and the size record), and for pgvector three catalogue
 queries a minute (table, layout, column size). A write adds one state-store read per source run, and four per
 `POST /ingest` call (the record and the re-embed claim, each read twice). A search of a pgvector knowledge base whose table does not exist yet costs one catalogue
-query (the table is not created by a read). A re-embed reads every knowledge base's current configuration once
-(to find the ones sharing its store) and, for pgvector, scans the table once for other knowledge bases' rows.
+query (the table is not created by a read). A re-embed reads every knowledge base's current configuration twice
+(to find the ones sharing its store, before the probe and before it marks the record) and, for pgvector, scans the table once for other knowledge bases' rows.
 
 The `202` answer has, per source, the `runId` to follow in
 `GET /ragstore/rags/{id}/sources/{sourceId}/runs`, and a list `notReEmbedded`. **Documents sent
@@ -1016,7 +1044,7 @@ every prompt that retrieves it. So an **uploaded** file is read the way a person
 
 | Format | Left out |
 | --- | --- |
-| Word | runs marked hidden (`w:vanish`, `w:specVanish` or `w:webHidden`, unless switched off) and runs set at one point or smaller (`w:sz` 2 or less). A paragraph whose *mark* is hidden keeps its text |
+| Word | runs marked hidden (`w:vanish` or `w:webHidden`, unless switched off; `w:specVanish` alone hides nothing, as in Word) and runs set at one point or smaller (`w:sz` 2 or less). A paragraph whose *mark* is hidden keeps its text |
 | Excel | sheets marked `hidden` or `veryHidden`, rows and columns hidden by hand (columns are kept as empty cells, so the others stay aligned). **Kept:** a hidden row that lies inside the sheet's `autoFilter` range (a filter can be the reason), and rows or columns collapsed by grouping (`outlineLevel`) — also when they are explicitly hidden as well, because a collapsed group is not the author hiding text. **Dropped:** a row or column hidden by hand that is neither grouped nor inside a filter's range; a row without a row number (`r`) is the one after the previous row, and a cell without a reference (`r`) the one after the previous cell. A workbook whose every sheet is hidden is refused at upload with a message saying so ("only hidden sheets"), not "unreadable" |
 | PowerPoint | slides marked "hide slide" (`show="0"`) and any shape marked hidden — text boxes, pictures, groups (with everything in them), connectors and any other shape kind; a hidden shape ends where it ends and never takes the next one's text with it |
 | HTML | elements the markup hides outright — the `hidden` attribute, `display:none`, zero `opacity`, off-screen or zero-size elements — on top of what the page converter always drops (comments, one-pixel text, transparent text, text the same colour as an explicitly set background) |
@@ -1033,8 +1061,10 @@ sections that script reveals and that a knowledge base wants — the crawler kee
 `visibleTextOnly: true` on a web source whose content you do not control to remove the elements the
 markup hides outright as well; set it to `false` on an upload whose hidden sheets are data you do want.
 This is a behaviour change for existing knowledge bases: hidden text in an **uploaded** file is no longer
-extracted. Documents already embedded are not touched until the file changes or the source is
-re-embedded.
+extracted. The source's next run re-extracts and re-embeds every one of its documents once, unchanged
+files included, because the policy they were extracted under is recorded per source and a source with
+no record counts as extracted with `visibleTextOnly: false`; their hidden text then leaves retrieval.
+Changing `visibleTextOnly` on any source later does the same on its next run.
 
 #### Limits, and why each one is there
 
@@ -1139,7 +1169,7 @@ filters on the run id.
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/schedule?version=N` | VIEW | The source's schedule: next and last fire, failure count, the scheduler's disable reason, and the recent fires with their errors |
 | `GET` | `/ragstore/rags/cron/preview?cron=...&count=3` | — | Whether a cron would be accepted on save (parseable, able to match a date, no more frequent than `eddi.schedule.min-interval-seconds`), and its next fire times in UTC |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/documents?version=N&q=&offset=&limit=` | VIEW | The documents the source has ingested — URL or file name, first and last embedded, missed runs, removed — most recent first, filterable |
-| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/chunks?version=N&documentId=...` | EDIT | The chunks one document was stored as, in document order (one embedding call; 501 on a store that cannot filter by metadata). At most `limit` chunks (default 100, ceiling 200) come back, and `"truncated": true` says the document has more — the stores cannot list everything, so the chunks are the best similarity matches |
+| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/chunks?version=N&documentId=...` | EDIT | The chunks one document was stored as, in document order (one embedding call; 501 on a store that cannot filter by metadata — EDDI's own sentence, or a fixed one when the store raised it, whose text stays in the server log). At most `limit` chunks (default 100, ceiling 200) come back, and `"truncated": true` says the document has more — the stores cannot list everything, so the chunks are the best similarity matches |
 | `POST` | `/ragstore/rags/{id}/search?version=N` | EDIT | Test retrieval: `{query, maxResults?, minScore?, sourceId?}` searched exactly as an agent's retrieval does, with each chunk's score and metadata (one embedding call; 502 with a fixed sentence — rejected credentials, unknown model, store error — never the provider's or the driver's text, which stays in the server log; 409 `VECTOR_SPACE_MISMATCH` when the store holds another embedding model's vectors) |
 | `POST` | `/ragstore/rags/{id}/evaluate?version=N` | EDIT | Benchmark retrieval: golden queries `{query, expected[], k?}` run through the same search and scored — first-hit rank, hit@k, reciprocal rank, recall@k, MRR — optionally against a baseline (one embedding call per query; see [Evaluating retrieval](#evaluating-retrieval)) |
 | `DELETE` | `/ragstore/rags/{id}/sources/{sourceId}/documents?version=N` | EDIT | Forget what the source has ingested |

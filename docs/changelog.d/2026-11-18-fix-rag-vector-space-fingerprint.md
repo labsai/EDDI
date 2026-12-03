@@ -332,6 +332,31 @@ this branch.
   name layout is not filtered at retrieval, that a probe accepts a recreated collection, that a bare pgvector table name is
   compared as `public` (schema-qualify under another `search_path`), and what a configuration save during a re-embed does.
 
+**CodeRabbit round on `031aaf7` (2026-12-03):**
+
+- **A failed first ingestion no longer pins its model.** Writers check with
+  `VectorSpaceGuard.requireCompatibleBeforeEmbedding` (fresh, records nothing) before embedding, and record the
+  model with `requireCompatibleForWrite` only once an embedding came back, so a provider error or a wrong model
+  name leaves an empty knowledge base free to take the corrected model.
+- **The vector size comes from the provider's own parameter:** `outputDimensionality` for Gemini, `dimensions`
+  for OpenAI, Azure OpenAI and Bedrock, none for the others (measured on the first embedding).
+- **An invalid inline-style value claims no `!important` priority** (`color:bogus!important;color:transparent`
+  is transparent); invalid `visibility`/`display` values are dropped as a browser drops them.
+- **A source whose purge fails gets its maintenance claim finished by id**, so its runs are not blocked until
+  the claim goes stale; also when the re-embed lost its own claim.
+- **The re-embed scans for sharers again right before it marks the record.**
+- **Smaller ones:** `ReservedPrincipalsTest` classifies `extraction-policy:`; `PgVectorVectorSpaceIT` seeds the
+  records through the write path; a store's own `UnsupportedOperationException` text is replaced by a fixed
+  sentence (`RagFailures.UNSUPPORTED`); the save-time refusal of EDDI's table names applies only to EDDI's
+  database (`database` omitted, `eddi`, or a reference); an update resolves `${vars:…}` before comparing
+  embedding spaces; Excel table metadata has a budget of its own and is read only for `visibleTextOnly`;
+  `w:specVanish` alone hides nothing; a global-variable change forgets remembered pgvector column sizes; a
+  filtered delete that fails on an undefined relation is a no-op only when the table itself is gone; the
+  pgvector layout check compares the vector type by OID; the status endpoint compares the configured size with
+  a pgvector table's real column; `rag.md` states the re-extraction of uploads and lists the known limits of a
+  re-embed (late removal, source-claim purge, interruption before the runs, a write whose failure was not one,
+  the window after the second sharer scan).
+
 ```decision-log
 | 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
 ```
