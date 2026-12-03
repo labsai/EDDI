@@ -66,6 +66,11 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   keeps its status. Only a 2xx answer becomes a size skip; an oversized error answer is classified
   and retried like any other, where it used to come back as a size skip with status 200 (the file
   was then skipped, not marked seen, and could be tombstoned). Pinned by `OutboundDriveTransportTest`.
+- `OutboundDriveTransport.declaredLength` parses `Content-Length` directly inside its
+  `try` instead of through a `Long::parseLong` method reference, so the `NumberFormatException`
+  catch it already had is visible to the code-quality scan. Behaviour is unchanged: an unparsable
+  or overflowing value counts as absent and the body is still read under the stream cap. Pinned by
+  two new `OutboundDriveTransportTest` cases.
 
 ### Not done
 

@@ -95,4 +95,30 @@ class OutboundDriveTransportTest {
         assertArrayEquals(bytes(CAP), response.body());
         assertEquals("Bearer fixture-token", engine.lastHop().headers().get("Authorization").getFirst());
     }
+
+    @Test
+    @DisplayName("an unparsable Content-Length is treated as absent: a body within the cap is returned whole")
+    void unparsableDeclaredLengthWithinTheCapIsReturned() throws Exception {
+        ScriptedEngine engine = new ScriptedEngine()
+                .respond(200, Map.of("Content-Length", List.of("not-a-number")), bytes(CAP));
+
+        DriveResponse response = get(engine);
+
+        assertFalse(response.tooLarge());
+        assertEquals(200, response.status());
+        assertArrayEquals(bytes(CAP), response.body());
+    }
+
+    @Test
+    @DisplayName("a Content-Length too large for a long is treated as absent: the stream cap still skips an oversized body")
+    void overflowingDeclaredLengthStillHitsTheStreamCap() throws Exception {
+        ScriptedEngine engine = new ScriptedEngine()
+                .respond(200, Map.of("Content-Length", List.of("99999999999999999999")), bytes(CAP + 1));
+
+        DriveResponse response = get(engine);
+
+        assertTrue(response.tooLarge());
+        assertEquals(200, response.status());
+        assertEquals(0, response.body().length);
+    }
 }

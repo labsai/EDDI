@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Optional;
 
 /**
  * The Drive API over {@link OutboundHttp}: the {@code DEFAULT} profile, so the
@@ -101,9 +102,18 @@ public class OutboundDriveTransport implements DriveTransport {
         }
     }
 
+    /**
+     * The declared {@code Content-Length}, or -1 when it is absent or not a number.
+     * An unparsable value is treated as absent: the body is then read under the
+     * stream cap, which still refuses anything over {@code maxBytes}.
+     */
     private static long declaredLength(OutboundResponse<?> response) {
+        Optional<String> declared = response.firstHeader("Content-Length");
+        if (declared.isEmpty()) {
+            return -1;
+        }
         try {
-            return response.firstHeader("Content-Length").map(String::trim).map(Long::parseLong).orElse(-1L);
+            return Long.parseLong(declared.get().trim());
         } catch (NumberFormatException e) {
             return -1;
         }
