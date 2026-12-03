@@ -2008,6 +2008,15 @@ your tool schemas do not cover it, not as a routine first step:
   /channelstore/channels/<id>/email-suppressions (you have no tool for it).
   Every platformConfig field, Exchange Online setup and metrics: docs
   "email-integration".
+  A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
+  connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
+  eddi-admin links each mailbox on the connection's page ("Link mailbox", signing
+  in to Google AS the mailbox, never as themselves). Save warning
+  email.mailbox-not-linked or poll failures NOT_CONNECTED (owner notice
+  mailbox_not_linked) mean no usable grant: read GET
+  /connections/{name}/mailbox-grants and tell the admin to link it again. A
+  MAILBOX grant serves only the email channel's IMAP/SMTP login; httpcalls, MCP,
+  A2A and the system mailer are refused.
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: use the helpdesk's trigger
   to call a platform "webhook" channel, and answer through httpcalls against the
