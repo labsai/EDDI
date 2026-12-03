@@ -619,7 +619,8 @@ public class RagIngestionService {
      * Replacement: the new chunks are stored first and then every older chunk of
      * the document — whatever its {@code sourceKey}, so a re-index after an owner
      * change leaves nothing under the previous owner — is removed, under the
-     * document's lock.
+     * document's lock and cluster lease ({@link #underDocumentLease}, keyed by the
+     * {@code doclib:} tag and the document id).
      *
      * @param ragConfigId
      *            the document index's RAG configuration id
@@ -635,7 +636,11 @@ public class RagIngestionService {
      * @throws IllegalStateException
      *             when the configuration is not an eligible document index, or the
      *             store cannot delete the document's previous chunks (the new ones
-     *             are then stored alongside them)
+     *             are then stored alongside them), or the lease was lost
+     * @throws LeaseUnavailableException
+     *             when the document stayed held by another replacement or delete
+     *             past the wait, or its lease could not be had at all; nothing was
+     *             stored
      * @throws IllegalArgumentException
      *             when an argument is missing or malformed
      */
@@ -675,10 +680,12 @@ public class RagIngestionService {
         EmbeddingStoreIngestor ingestor = EmbeddingStoreIngestor.builder().documentSplitter(splitter).embeddingModel(model).embeddingStore(store)
                 .build();
 
-        ReentrantLock lock = documentLock(ragConfigId, kbId, documentId);
-        lock.lock();
-        try {
+        // The document's lock and cluster lease, keyed by the doclib: tag and the
+        // document id: exactly the scope the cleanup below deletes by.
+        return underDocumentLease(kbId, documentId, replaceLeaseWait, lease -> {
+            requireHeld(lease, documentId, "storing its chunks");
             IngestionResult result = ingestor.ingest(documents);
+            requireHeld(lease, documentId, "removing its previous chunks");
             try {
                 store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
             } catch (UnsupportedOperationException | UnsupportedFeatureException e) {
@@ -687,9 +694,7 @@ public class RagIngestionService {
             }
             LOGGER.infof("Indexed %d prepared segment(s) of a document into document index %s", segments.size(), sanitize(ragConfigId));
             return result;
-        } finally {
-            lock.unlock();
-        }
+        });
     }
 
     /**
@@ -698,7 +703,7 @@ public class RagIngestionService {
      * {@code documentId}, <b>whatever their {@code sourceKey}</b> — a filter built
      * from the document's current owner would miss chunks written before an owner
      * change. Never refused for eligibility: removing a user's chunks must always
-     * be possible. Synchronous; takes the document's lock, as
+     * be possible. Synchronous; takes the document's lock and cluster lease, as
      * {@link #ingestPrepared} does.
      *
      * @param ragConfigId
@@ -716,24 +721,24 @@ public class RagIngestionService {
     public DeleteOutcome deleteByDocumentId(String ragConfigId, RagConfiguration ragConfig, String documentId) {
         requireDocumentId(documentId);
         String kbId = KnowledgeBaseStorage.docLibKbId(ragConfigId);
-        ReentrantLock lock = documentLock(ragConfigId, kbId, documentId);
         try {
-            if (!lock.tryLock(deleteLockTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                return DeleteOutcome.BUSY;
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            return underDocumentLease(kbId, documentId, deleteLockTimeout, lease -> {
+                try {
+                    EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig);
+                    if (lease != null && lease.isLost()) {
+                        return DeleteOutcome.BUSY;
+                    }
+                    store.removeAll(documentChunks(kbId, documentId));
+                    return DeleteOutcome.DELETED;
+                } catch (UnsupportedOperationException | UnsupportedFeatureException e) {
+                    LOGGER.warnf("Document index %s cannot delete by metadata, so a document's chunks were not deleted: %s", sanitize(ragConfigId),
+                            e.getMessage());
+                    return DeleteOutcome.UNSUPPORTED;
+                }
+            });
+        } catch (LeaseUnavailableException e) {
+            LOGGER.infof("Delete of a document from document index %s not run (%s)", sanitize(ragConfigId), e.reason());
             return DeleteOutcome.BUSY;
-        }
-        try {
-            embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig).removeAll(documentChunks(kbId, documentId));
-            return DeleteOutcome.DELETED;
-        } catch (UnsupportedOperationException | UnsupportedFeatureException e) {
-            LOGGER.warnf("Document index %s cannot delete by metadata, so a document's chunks were not deleted: %s", sanitize(ragConfigId),
-                    e.getMessage());
-            return DeleteOutcome.UNSUPPORTED;
-        } finally {
-            lock.unlock();
         }
     }
 

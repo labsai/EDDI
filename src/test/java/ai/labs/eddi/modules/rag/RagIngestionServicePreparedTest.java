@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.rag;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -21,8 +22,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -183,5 +188,38 @@ class RagIngestionServicePreparedTest {
         ordinary.setDocumentIndex(null);
         assertEquals(RagIngestionService.DeleteOutcome.DELETED, service.deleteByDocumentId(INDEX_ID, ordinary, ROOT));
         assertThrows(IllegalArgumentException.class, () -> service.deleteByDocumentId(INDEX_ID, index(), ""));
+    }
+
+    @Test
+    @DisplayName("both writes take the document's lock under the doclib tag: a held document is not indexed or deleted")
+    void heldDocumentIsNotWritten() throws Exception {
+        service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A", null)), OWNER_A, ROOT);
+        service.deleteLockTimeout = Duration.ofMillis(50);
+        service.replaceLeaseWait = Duration.ofMillis(50);
+        ReentrantLock lock = service.documentLock("doclib:" + INDEX_ID, ROOT);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            lock.lock();
+            try {
+                held.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lock.unlock();
+            }
+        });
+        try {
+            assertTrue(held.await(5, TimeUnit.SECONDS));
+            assertEquals(RagIngestionService.DeleteOutcome.BUSY, service.deleteByDocumentId(INDEX_ID, index(), ROOT));
+            assertThrows(LeaseUnavailableException.class,
+                    () -> service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A v2", null)), OWNER_A, ROOT));
+            assertEquals(List.of("doc A"), all().stream().map(TextSegment::text).toList());
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+        assertEquals(RagIngestionService.DeleteOutcome.DELETED, service.deleteByDocumentId(INDEX_ID, index(), ROOT));
     }
 }
