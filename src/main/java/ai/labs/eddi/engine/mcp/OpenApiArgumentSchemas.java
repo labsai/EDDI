@@ -559,6 +559,12 @@ final class OpenApiArgumentSchemas {
             }
             out.put("maxItems", 0);
         }
+        if ("array".equals(out.get("type")) && out.get("minItems") != null && out.get("maxItems") != null
+                && compare(out.get("minItems"), out.get("maxItems")) > 0) {
+            // No length fits both bounds. Checked on every merge, so a maxItems: 0 an
+            // earlier merge set meets a later minItems the same way in either order.
+            return null;
+        }
         // An untyped side admits null; a typed side admits it only when it says so.
         boolean nullable = admitsNull(a) && admitsNull(b);
         if (nullable && (a.containsKey("nullable") || b.containsKey("nullable"))) {

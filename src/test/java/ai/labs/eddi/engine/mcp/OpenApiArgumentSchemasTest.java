@@ -543,6 +543,35 @@ class OpenApiArgumentSchemasTest {
     }
 
     @Test
+    void aRequiredArrayThatMustHoldAnItemNoItemFitsIsDroppedWhateverThePartOrder() {
+        String strings = "{\"type\":\"object\",\"required\":[\"tenant\"],\"additionalProperties\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}";
+        String integers = "{\"type\":\"object\",\"required\":[\"tenant\"],\"additionalProperties\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}";
+        String nonEmpty = "{\"type\":\"object\",\"required\":[\"tenant\"],\"additionalProperties\":{\"type\":\"array\",\"minItems\":1}}";
+        for (String parts : new String[]{strings + "," + integers + "," + nonEmpty, strings + "," + nonEmpty + "," + integers,
+                nonEmpty + "," + integers + "," + strings}) {
+            OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                    {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                     "components":{"schemas":{"S":{"allOf":[
+                       {"type":"object","properties":{"legacy":false}},%s]}}}}
+                    """.formatted(parts), null);
+
+            Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+            assertFalse(((Map<?, ?>) converted.get("properties")).containsKey("tenant"), "no array fits all three: " + converted);
+            assertNull(converted.get("required"), converted.toString());
+        }
+
+        // The same three schemas merged pairwise, as intersect sees them: the order the
+        // bounds arrive in does not matter.
+        Map<String, Object> stringItems = Map.of("type", "array", "items", Map.of("type", "string"));
+        Map<String, Object> integerItems = Map.of("type", "array", "items", Map.of("type", "integer"));
+        Map<String, Object> atLeastOne = Map.of("type", "array", "minItems", 1);
+        assertNull(OpenApiArgumentSchemas.intersect(OpenApiArgumentSchemas.intersect(stringItems, integerItems), atLeastOne));
+        assertNull(OpenApiArgumentSchemas.intersect(atLeastOne, OpenApiArgumentSchemas.intersect(stringItems, integerItems)));
+        assertNull(OpenApiArgumentSchemas.intersect(OpenApiArgumentSchemas.intersect(stringItems, atLeastOne), integerItems));
+    }
+
+    @Test
     void manyRequiredNamesMergeOnceEach() {
         List<String> names = new ArrayList<>();
         for (int i = 0; i < 2000; i++) {

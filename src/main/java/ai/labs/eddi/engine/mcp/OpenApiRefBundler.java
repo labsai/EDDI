@@ -1121,8 +1121,9 @@ final class OpenApiRefBundler {
     /**
      * The checks a downloaded document gets - no {@code file:}, {@code classpath:},
      * UNC or drive-letter {@code $ref}, no local {@code $id} base - over its
-     * structure only: the downloaded root and every document a {@code $ref} names.
-     * A {@code $ref} inside literal data is a value, not a reference.
+     * structure only: the downloaded root, and every node a {@code $ref} inlines
+     * from another document, in the context it is read in. A {@code $ref} inside
+     * literal data is a value, not a reference.
      */
     static void rejectUnsafeStructuralRefs(JsonNode tree) {
         rejectUnsafeStructuralRefs(tree, Context.KEYWORDS);
