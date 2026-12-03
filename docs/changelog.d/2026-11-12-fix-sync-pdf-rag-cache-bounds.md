@@ -40,7 +40,10 @@ was partly mitigated and is hardened, and one was already fully mitigated.
   and its closing line, and the header says only that id closes it. The body rewrite also catches
   any `[retrieved context` opening now that the header carries an id. Only what the model sees
   changes: `rag:context:*` and what guardrails get stay unwrapped, and `markRagProvenance: false`
-  still turns the envelope off. The tool-result envelope (`mark`) is unchanged.
+  still turns the envelope off. The tool-result envelope (`mark`) is unchanged. Text inlined from
+  an attachment (`AttachmentForwarder`, added on `main` by #1491) uses the same envelope, so it gets
+  the id too; `AttachmentForwarderTest` now checks for the one id-carrying closing line instead of
+  the old fixed string.
 - **Tool-result cache: bounded by size.** It was bounded at 10,000 entries of any size, and a
   web-scraper result can be 5 MB. `CacheFactory` now builds `tool-results` with a Caffeine weigher:
   `eddi.tools.cache.max-total-chars` (default 64 Mi characters, keys included), and every entry is
