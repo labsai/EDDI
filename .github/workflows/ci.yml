@@ -5,7 +5,9 @@ on:
     branches: [main]
     tags: ["[0-9]*"]
   pull_request:
-    branches: [main]
+    # integration/** carries work packages whose dependencies are still in
+    # review; this line lives only on those branches and never reaches main.
+    branches: [main, 'integration/**']
   # The merge queue: GitHub tests main + the queued PR(s) on a temporary
   # gh-readonly-queue/main/... branch and merges only that tested commit. These runs
   # take the full pipeline (detect-changes forces every filter, as for a tag) and
