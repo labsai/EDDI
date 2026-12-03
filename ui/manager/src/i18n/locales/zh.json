@@ -5864,13 +5864,20 @@
       "fromNameInvalid": "发件人名称最多 {{max}} 个字符，且不能包含换行。",
       "replyTemplateTooLong": "回复模板最多 {{max}} 个字符。",
       "aiDisclosureTooLong": "AI 声明最多 {{max}} 个字符。",
-      "maxRepliesPerThreadPerHour": "回复上限必须是 1 到 1000 之间的整数。"
+      "maxRepliesPerThreadPerHour": "回复上限必须是 1 到 1000 之间的整数。",
+      "graphMoveRequired": "Microsoft Graph 会将已处理的邮件移动到文件夹：请选择一个。",
+      "mailboxInvalid": "请输入邮箱地址或其 Entra 对象 ID。",
+      "canaryInvalid": "请输入金丝雀邮箱的地址或其 Entra 对象 ID。",
+      "canarySameMailbox": "金丝雀必须是另一个邮箱：应用不应能读取的邮箱。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
       "toolsWithoutApprovals": "已保存，但此集成指向的某个智能体有工具却没有工具审批。邮件内容是不可信的输入：请为会更改内容的工具添加 hitlConfig.toolApprovals。",
       "aiDisclosureDisabled": "已保存，但回复不再说明由 AI 撰写。欧盟《人工智能法案》等透明度规则要求人们知道自己在与 AI 交流。",
-      "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。"
+      "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。",
+      "graphCanaryReadable": "已保存，但应用可以读取金丝雀邮箱：其邮件权限并未限定于此邮箱。请删除所有 Entra Mail.* 同意，并将 Exchange 角色限定于此邮箱；角色更改最多需要 2 小时生效。",
+      "graphCanaryUnchecked": "已保存，但无法检查金丝雀邮箱（未找到或 Graph 出错），因此未测试邮箱范围限制。",
+      "graphNoCanary": "已保存。请指定一个金丝雀邮箱，以测试应用只能读取此邮箱：没有它，就无法检查范围限制。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
     "triggerLabel": "加号标签或主题词",
@@ -5903,7 +5910,16 @@
     "replyTemplate": "回复模板",
     "replyTemplateHint": "包裹智能体的回答；回答作为文本插入，绝不会作为模板执行。变量：",
     "noteDkim": "回复需要一台为邮箱所在域使用 DKIM 签名外发邮件的邮件服务器，以及该域的 DMARC 记录——{{productName}} 不签名。缺少它们，回复会进入垃圾邮件或被拒收。为该域启用 DKIM 后，Exchange Online 和大多数托管商都会对提交的邮件签名。",
-    "noteBounces": "永久退信的回复会把该地址加入此集成的抑制列表，在管理员清除之前，{{productName}} 不会再向其发送任何内容（POST /channelstore/channels/<id>/email-suppressions/clear）。"
+    "noteBounces": "永久退信的回复会把该地址加入此集成的抑制列表，在管理员清除之前，{{productName}} 不会再向其发送任何内容（POST /channelstore/channels/<id>/email-suppressions/clear）。",
+    "transport": "传输方式",
+    "transportImap": "IMAP 和 SMTP",
+    "transportGraph": "Microsoft Graph（Exchange Online）",
+    "graphConnectionHint": "必填。指向 Microsoft Graph 的 OAUTH2_CLIENT_CREDENTIALS 连接名称（证书或客户端密钥），其允许列表需包含 https://graph.microsoft.com。",
+    "mailbox": "Graph 邮箱",
+    "mailboxHint": "可选。要读取的用户主体名称或对象 ID（与邮箱地址不同时填写）。",
+    "canaryMailbox": "金丝雀邮箱",
+    "canaryMailboxHint": "推荐。应用不应能读取的邮箱；如果能读取，保存时会发出警告。",
+    "graphSendNote": "回复通过 Microsoft Graph（sendMail）从该邮箱发送，并保存在其“已发送邮件”中；不使用 SMTP 服务器。"
   },
   "feedback": {
     "title": "反馈",

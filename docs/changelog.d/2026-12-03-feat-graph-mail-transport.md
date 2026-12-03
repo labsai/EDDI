@@ -1,0 +1,63 @@
+## ✨ feat(email): Microsoft Graph mail transport and a shared GraphClient (2026-12-03)
+
+**Repo:** EDDI (`feat/graph-mail-transport`) — row 4 of the Discord / Teams / Microsoft 365 integrations plan (§7.1, §10),
+the email plan's Phase 4.
+
+### What changed and why
+
+The shared `GraphClient` it builds on is its own commit, with its own entry ("a shared Microsoft Graph client").
+
+**`GraphMailTransport`** (`transport: graph`, [`integrations/email/transport`](../../src/main/java/ai/labs/eddi/integrations/email/transport/GraphMailTransport.java)):
+
+- **Inbound** is message delta on the folder with `changeType=created`; `startCursor` begins at
+  `receivedDateTime ge <now>` because message delta has no "latest" token. `@removed` entries are dropped; an item
+  listed again is deduplicated by the ledger. **Every request** sends `Prefer: IdType="ImmutableId"`.
+- **Cursor** (`GraphCursor`, `g1|mailbox|folderId|floor|afterId|link`): bound to the mailbox and folder id, so a
+  cursor of another mailbox, folder or transport is never continued (`cursorReset`). Delta gives one link per page;
+  entries inside a page settle at *that page's* link plus the last settled id, the last entry of a page at the next
+  link. A poll stopped inside a page (the 50-per-poll cap, a budget) resumes after the last settled message instead of
+  replaying the page — without this, a page of more than 50 new mails would replay forever, since ledger duplicates
+  count toward the cap. `410` / `resyncRequired` restarts the chain from the floor with `cursorReset`.
+- **Raw MIME** from `GET /messages/{id}/$value`, capped by `maxMessageBytes`.
+- **Processed marker:** `move:<folder>` only (save-time rule; the folder is resolved by well-known name or display-name
+  path and created if missing). Never delete, never mark read, never flag.
+- **`findByMessageId`:** `$filter=internetMessageId eq '…'` (quotes doubled) in the polled and the move folder, then an
+  exact comparison.
+- **Outbound:** MIME `sendMail`, base64 as `text/plain`, at most 4 MB. Because Graph delivers to the MIME headers, the
+  rendered reply must name exactly its one recipient in To/Cc/Bcc, or it is refused permanently before sending.
+- **`MailTransports`** routes the poller and the reply sender by `settings.transport()` (missing = `imap`); their
+  `@Inject` constructors take it instead of `ImapMailTransport`, test constructors unchanged.
+
+**Settings and save time** ([`EmailChannelSettings`](../../src/main/java/ai/labs/eddi/configs/channels/model/EmailChannelSettings.java),
+[`EmailChannelSupport`](../../src/main/java/ai/labs/eddi/integrations/email/EmailChannelSupport.java)): `transport` is `imap` or
+`graph`; Graph refuses `host`, `port`, `smtpHost`, `smtpPort` and requires `move:`; new Graph-only keys `mailbox` (UPN or
+object id, default `address`) and `canaryMailbox`. Saving a Graph integration checks the connection with
+`requireServiceTarget` against the Graph origin and reads the configured folder (refused with the reason). After the
+save, the canary is read: `403` is the good outcome; success warns `email.graph-canary-readable`, a `404` or failure
+`email.graph-canary-unchecked`, no canary `email.graph-no-canary`.
+
+**Manager:** a transport select, Mailbox and Canary fields for Graph, the flag option and SMTP fields hidden for
+Graph, the new problems and warning codes, in all 11 locales. **Operator:** the prompt describes `transport: graph`
+(it said `"imap" (fixed)`), revision bumped. **Docs:** [`email-providers.md` → Microsoft 365 over Graph](../email-providers.md#microsoft-365-over-graph)
+(RBAC for Applications setup, the canary, behaviour, the unverified list), the key table in
+[`email-integration.md`](../email-integration.md#every-key), [`configuration-reference.md`](../configuration-reference.md) and
+[`metrics.md`](../metrics.md). `docs/microsoft-365.md` is not on `main` (it comes with Teams T1), so it is not created here.
+
+### Not verified (no Exchange Online tenant was available)
+
+Designed defensively and covered by unit tests over response shapes written from the Microsoft Learn pages, **not**
+recordings of a real tenant:
+
+1. **DKIM over `$value`.** Exchange generates MIME on request; whether the bytes still verify is unknown. If they do
+   not, every sender is `unauthenticated` and the channel processes nothing in conversation mode.
+2. **Delta ordering and completeness** with `changeType=created` and a `receivedDateTime` filter (order is not
+   guaranteed; a filtered delta returns at most 5,000 messages).
+3. **The expired-token signal.** No status or code is documented; 410 and the resync codes are mapped.
+4. **`findByMessageId`** on a moved message (`internetMessageId` filter).
+5. **Message-ID / In-Reply-To / References preservation and recipient semantics** of MIME `sendMail`.
+6. Whether the `$select` on a delta request is honoured together with `changeType` and `$filter`.
+
+### Next
+
+A live run against a Microsoft 365 test mailbox settles 1–6 before the transport is called verified. Graph change
+notifications and the Outlook-3 send tools stay out of scope (plan §16).

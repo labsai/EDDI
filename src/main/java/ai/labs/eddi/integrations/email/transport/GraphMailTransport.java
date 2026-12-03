@@ -1,0 +1,586 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.email.transport;
+
+import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.engine.mail.MailSendException;
+import ai.labs.eddi.integrations.microsoft.graph.GraphCall;
+import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
+import ai.labs.eddi.integrations.microsoft.graph.GraphException;
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.InternetHeaders;
+import org.jboss.logging.Logger;
+
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * A mailbox over Microsoft Graph (email plan Phase 4, integrations plan §10):
+ * the same mailbox an IMAP integration would read, through the Graph API with
+ * an app-only token, so it works where IMAP or SMTP AUTH is switched off.
+ * <ul>
+ * <li><b>Inbound</b> is message delta on the polled folder,
+ * {@code changeType=created}, started with {@code receivedDateTime ge <now>} so
+ * connecting a full mailbox processes no old mail (message delta has no
+ * "latest" token). {@code @removed} entries (EDDI's own move, a deletion) are
+ * skipped; an item Graph lists again is deduplicated by the message ledger. A
+ * token Graph no longer accepts ({@code 410}, {@code resyncRequired},
+ * {@code syncStateNotFound}) restarts the chain from the cursor's floor with
+ * {@code cursorReset}.</li>
+ * <li><b>Every request</b> sends {@code Prefer: IdType="ImmutableId"}: moving a
+ * processed message would otherwise change its id.</li>
+ * <li><b>The raw message</b> is {@code GET /messages/{id}/$value}. Exchange
+ * generates that MIME on request; whether it is byte-faithful enough for DKIM
+ * verification has not been tested against a real tenant.</li>
+ * <li><b>Processed mail is moved</b> ({@code move:<folder>}, the only
+ * {@code processedAction} a Graph integration accepts). Never deleted, never
+ * marked as read, never flagged.</li>
+ * <li><b>Replies</b> are MIME {@code sendMail}, base64 as {@code text/plain},
+ * from the polled mailbox. The rendered MIME must name exactly the one
+ * recipient in To, Cc and Bcc together, since Graph delivers to the MIME
+ * headers.</li>
+ * </ul>
+ * Credentials: an {@code OAUTH2_CLIENT_CREDENTIALS} connection to Graph
+ * (certificate or client secret) whose {@code baseUrlAllowlist} names the Graph
+ * origin; scope it to the mailbox with Exchange RBAC for Applications
+ * ({@code docs/email-providers.md}).
+ */
+@ApplicationScoped
+public class GraphMailTransport implements MailTransport {
+
+    private static final Logger LOGGER = Logger.getLogger(GraphMailTransport.class);
+
+    /** Sent on every request: ids survive a move. */
+    static final String PREFER_IMMUTABLE_ID = "IdType=\"ImmutableId\"";
+    /** Messages per delta page. */
+    static final int PAGE_SIZE = 50;
+    /** Delta pages one listing follows at most. */
+    static final int MAX_PAGES_PER_LISTING = 5;
+    /** {@code sendMail} takes a request of at most 4 MB. */
+    static final int MAX_SEND_BASE64_BYTES = 4 * 1024 * 1024;
+    /** The ledger's sourceRef column holds this many characters. */
+    static final int MAX_SOURCE_REF = 255;
+    /** Graph's well-known folder names a {@code folder} setting may use. */
+    static final Set<String> WELL_KNOWN_FOLDERS = Set.of("inbox", "archive", "junkemail", "deleteditems", "drafts", "sentitems", "outbox");
+
+    private final GraphClient graph;
+    private final Supplier<Instant> clock;
+
+    @Inject
+    public GraphMailTransport(GraphClient graph) {
+        this(graph, Instant::now);
+    }
+
+    /** For tests: a fixed clock. */
+    GraphMailTransport(GraphClient graph, Supplier<Instant> clock) {
+        this.graph = graph;
+        this.clock = clock;
+    }
+
+    @Override
+    public String id() {
+        return EmailChannelSettings.TRANSPORT_GRAPH;
+    }
+
+    /** The origin the connection's {@code baseUrlAllowlist} has to name. */
+    public URI graphOrigin() {
+        return graph.origin();
+    }
+
+    /** The calls of one integration: app-only, one concurrency key per mailbox. */
+    static GraphCall call(EmailChannelSettings settings, String operation) {
+        return GraphCall.service(settings.connection(), settings.graphMailbox(), operation).withHeader("Prefer", PREFER_IMMUTABLE_ID);
+    }
+
+    static String mailboxPath(EmailChannelSettings settings) {
+        return "/users/" + GraphClient.segment(settings.graphMailbox());
+    }
+
+    @Override
+    public MailboxSession open(String integrationId, EmailChannelSettings settings) throws MailboxException {
+        String folderId;
+        try {
+            folderId = resolveFolder(settings, settings.folder(), false).orElseThrow(() -> new MailboxException(MailboxException.Category.FOLDER,
+                    "The folder '" + settings.folder() + "' does not exist in the mailbox.", null));
+        } catch (GraphException e) {
+            throw mailboxFailure(e, MailboxException.Category.FOLDER, "Opening the folder '" + settings.folder() + "'");
+        }
+        return new GraphMailboxSession(integrationId, settings, folderId);
+    }
+
+    /**
+     * Save-time check: the connection's app can read the configured folder of the
+     * configured mailbox.
+     *
+     * @return why not, or empty when it can
+     */
+    public Optional<String> checkReadable(EmailChannelSettings settings) {
+        try {
+            if (resolveFolder(settings, settings.folder(), false).isEmpty()) {
+                return Optional.of("The folder '" + settings.folder() + "' does not exist in mailbox " + settings.graphMailbox() + ".");
+            }
+            return Optional.empty();
+        } catch (GraphException e) {
+            return Optional.of(switch (e.kind()) {
+                case FORBIDDEN -> "The app of connection '" + settings.connection() + "' may not read mailbox " + settings.graphMailbox()
+                        + " (403). Grant it 'Application Mail.ReadWrite' (and 'Application Mail.Send' for replies) scoped to this mailbox; "
+                        + "role changes take up to 2 hours to apply.";
+                case NOT_FOUND -> "Mailbox " + settings.graphMailbox() + " was not found in the tenant (404).";
+                case UNAUTHORIZED -> "Graph refused the token of connection '" + settings.connection() + "' (401).";
+                default -> "Could not read mailbox " + settings.graphMailbox() + ": " + e.getMessage();
+            });
+        }
+    }
+
+    /** What the canary read showed. */
+    public enum CanaryResult {
+        /** Refused (403): the grant is scoped, as it should be. */
+        REFUSED,
+        /** Readable: the grant is not scoped to the integration's mailbox. */
+        READABLE,
+        /** Neither (404, an outage): the scoping was not tested. */
+        UNCHECKED
+    }
+
+    /**
+     * Tries to read {@code settings.canaryMailbox()}, which the app must not be
+     * able to read (integrations plan §10). Only a 403 proves the scoping.
+     */
+    public CanaryResult checkCanary(EmailChannelSettings settings) {
+        if (settings.canaryMailbox() == null) {
+            return CanaryResult.UNCHECKED;
+        }
+        GraphCall canary = GraphCall.service(settings.connection(), settings.canaryMailbox(), "mail.canary").withHeader("Prefer",
+                PREFER_IMMUTABLE_ID);
+        try {
+            graph.getJson(canary, "/users/" + GraphClient.segment(settings.canaryMailbox()) + "/mailFolders/inbox?$select=id");
+            return CanaryResult.READABLE;
+        } catch (GraphException e) {
+            return e.kind() == GraphException.Kind.FORBIDDEN ? CanaryResult.REFUSED : CanaryResult.UNCHECKED;
+        }
+    }
+
+    /**
+     * A folder id from a well-known name ({@code INBOX}, {@code archive}, …) or a
+     * display-name path ({@code Support/Processed}), optionally creating the
+     * missing segments.
+     */
+    Optional<String> resolveFolder(EmailChannelSettings settings, String folder, boolean create) throws GraphException {
+        String base = mailboxPath(settings) + "/mailFolders";
+        String lowered = folder.strip().toLowerCase(Locale.ROOT);
+        if (WELL_KNOWN_FOLDERS.contains(lowered)) {
+            JsonNode node = graph.getJson(call(settings, "mail.folder"), base + "/" + lowered + "?$select=id");
+            return Optional.ofNullable(text(node, "id"));
+        }
+        String parentId = null;
+        for (String segment : folder.split("/")) {
+            String name = segment.strip();
+            if (name.isEmpty()) {
+                continue;
+            }
+            String collection = parentId == null ? base : base + "/" + GraphClient.segment(parentId) + "/childFolders";
+            String filter = "displayName eq '" + name.replace("'", "''") + "'";
+            JsonNode found = graph.getJson(call(settings, "mail.folder"),
+                    collection + "?$filter=" + GraphClient.query(filter) + "&$select=id,displayName&$top=10");
+            String id = null;
+            for (JsonNode candidate : found == null ? List.<JsonNode>of() : iterable(found.path("value"))) {
+                if (name.equalsIgnoreCase(text(candidate, "displayName"))) {
+                    id = text(candidate, "id");
+                    break;
+                }
+            }
+            if (id == null) {
+                if (!create) {
+                    return Optional.empty();
+                }
+                JsonNode created = graph.postJson(call(settings, "mail.folder.create"), collection, Map.of("displayName", name));
+                id = text(created, "id");
+                if (id == null) {
+                    return Optional.empty();
+                }
+            }
+            parentId = id;
+        }
+        return Optional.ofNullable(parentId);
+    }
+
+    @Override
+    public String send(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        if (settings == null || !settings.replies()) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true,
+                    "Email integration " + integrationId + " is not in conversation mode and never sends mail.", null);
+        }
+        requireOnlyRecipient(mime, recipient);
+        String body = Base64.getEncoder().encodeToString(mime);
+        if (body.length() > MAX_SEND_BASE64_BYTES) {
+            throw new MailSendException(MailSendException.Category.REJECTED, true,
+                    "The reply is larger than Graph sendMail accepts (4 MB base64).", null);
+        }
+        try {
+            int status = graph.postText(call(settings, "mail.send"), mailboxPath(settings) + "/sendMail", body, "text/plain");
+            return "graph " + status;
+        } catch (GraphException e) {
+            throw sendFailure(e);
+        }
+    }
+
+    /**
+     * Graph delivers to the recipients the MIME names, so the reply must name
+     * exactly {@code recipient}: in To, and nobody in Cc or Bcc.
+     */
+    static void requireOnlyRecipient(byte[] mime, String recipient) throws MailSendException {
+        List<String> named = new ArrayList<>();
+        try {
+            InternetHeaders headers = new InternetHeaders(new ByteArrayInputStream(mime));
+            for (String name : List.of("To", "Cc", "Bcc")) {
+                String[] values = headers.getHeader(name);
+                if (values == null) {
+                    continue;
+                }
+                for (String value : values) {
+                    for (InternetAddress address : InternetAddress.parseHeader(value, false)) {
+                        named.add(address.getAddress() == null ? "" : address.getAddress().toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+        } catch (AddressException e) {
+            throw new MailSendException(MailSendException.Category.REJECTED, true, "The reply's recipient headers do not parse.", e);
+        } catch (MessagingException e) {
+            throw new MailSendException(MailSendException.Category.REJECTED, true, "The reply's headers do not parse.", e);
+        }
+        if (recipient == null || named.size() != 1 || !named.getFirst().equals(recipient.strip().toLowerCase(Locale.ROOT))) {
+            throw new MailSendException(MailSendException.Category.REJECTED, true,
+                    "A Graph reply must name exactly its one recipient in To, Cc and Bcc; it names " + named.size() + " address(es).", null);
+        }
+    }
+
+    private static MailSendException sendFailure(GraphException e) {
+        return switch (e.kind()) {
+            case CREDENTIAL, UNAUTHORIZED, FORBIDDEN -> new MailSendException(MailSendException.Category.AUTHENTICATION, false,
+                    "Graph refused to send: " + e.getMessage(), e);
+            case POLICY -> new MailSendException(MailSendException.Category.SOCKET_POLICY, true, e.getMessage(), e);
+            case BAD_REQUEST, NOT_FOUND, TOO_LARGE -> new MailSendException(MailSendException.Category.REJECTED, true,
+                    "Graph rejected the reply: " + e.getMessage(), e);
+            case TRANSPORT -> new MailSendException(MailSendException.Category.CONNECT, false, e.getMessage(), e);
+            default -> new MailSendException(MailSendException.Category.OTHER, false, e.getMessage(), e);
+        };
+    }
+
+    static MailboxException mailboxFailure(GraphException e, MailboxException.Category notFound, String what) {
+        MailboxException.Category category = switch (e.kind()) {
+            case CREDENTIAL -> MailboxException.Category.CREDENTIAL;
+            case UNAUTHORIZED, FORBIDDEN -> MailboxException.Category.AUTHENTICATION;
+            case POLICY -> MailboxException.Category.POLICY;
+            case NOT_FOUND -> notFound;
+            case TOO_LARGE -> MailboxException.Category.TOO_LARGE;
+            default -> MailboxException.Category.CONNECTION;
+        };
+        return new MailboxException(category, what + " failed: " + e.getMessage(), e);
+    }
+
+    private static String text(JsonNode node, String field) {
+        if (node == null) {
+            return null;
+        }
+        JsonNode value = node.path(field);
+        return value.isTextual() && !value.asText().isBlank() ? value.asText() : null;
+    }
+
+    private static Iterable<JsonNode> iterable(JsonNode array) {
+        return array.isArray() ? array : List.of();
+    }
+
+    /** A message from a delta page. */
+    record Listed(String id, String internetMessageId, Instant received) {
+    }
+
+    /** One open folder of one mailbox. Holds no connection. */
+    final class GraphMailboxSession implements MailboxSession {
+        private final String integrationId;
+        private final EmailChannelSettings settings;
+        private final String folderId;
+        private String moveTargetId;
+
+        GraphMailboxSession(String integrationId, EmailChannelSettings settings, String folderId) {
+            this.integrationId = integrationId;
+            this.settings = settings;
+            this.folderId = folderId;
+        }
+
+        @Override
+        public MailboxCursor startCursor() {
+            return GraphCursor.start(settings.graphMailbox(), folderId, clock.get().truncatedTo(ChronoUnit.SECONDS)).toMailboxCursor();
+        }
+
+        @Override
+        public Batch messagesAfter(MailboxCursor cursor, int max) throws MailboxException {
+            Optional<GraphCursor> parsed = GraphCursor.parse(cursor);
+            boolean reset = false;
+            GraphCursor current;
+            if (parsed.isPresent() && parsed.get().mailbox().equals(settings.graphMailbox()) && parsed.get().folderId().equals(folderId)) {
+                current = parsed.get();
+            } else {
+                // Another transport's cursor, another mailbox or a rebuilt folder: start over.
+                // A foreign cursor carries no floor, so the rescan covers the last day; the
+                // poller's "older than the integration" rule and the ledger keep it safe.
+                long floor = parsed.map(GraphCursor::floor).orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, null, null);
+                reset = true;
+            }
+            try {
+                return list(current, cursor, Math.max(1, max), reset);
+            } catch (GraphException e) {
+                if (e.kind() != GraphException.Kind.CURSOR_INVALID || (current.link() == null && current.afterId() == null)) {
+                    throw mailboxFailure(e, MailboxException.Category.FOLDER, "Listing the folder");
+                }
+                LOGGER.infof("Email integration %s: Graph no longer accepts the delta token (%s); restarting from the cursor's floor",
+                        sanitize(integrationId), sanitize(e.graphCode() == null ? Integer.toString(e.status()) : e.graphCode()));
+                GraphCursor restart = new GraphCursor(current.mailbox(), current.folderId(), current.floor(), null, null);
+                try {
+                    return list(restart, restart.toMailboxCursor(), Math.max(1, max), true);
+                } catch (GraphException again) {
+                    throw mailboxFailure(again, MailboxException.Category.FOLDER, "Listing the folder");
+                }
+            }
+        }
+
+        private Batch list(GraphCursor from, MailboxCursor asked, int max, boolean reset) throws GraphException, MailboxException {
+            List<Entry> entries = new ArrayList<>();
+            GraphCursor position = from;
+            MailboxCursor start = reset ? from.toMailboxCursor() : asked;
+            MailboxCursor end = start;
+            for (int page = 0; page < MAX_PAGES_PER_LISTING && entries.size() < max; page++) {
+                String request = position.link() != null ? position.link() : initialRequest(position);
+                JsonNode body = graph.getJson(
+                        call(settings, "mail.delta").withHeader("Prefer", PREFER_IMMUTABLE_ID + ", odata.maxpagesize=" + PAGE_SIZE),
+                        request);
+                String nextLink = text(body, "@odata.nextLink");
+                String deltaLink = text(body, "@odata.deltaLink");
+                String following = nextLink != null ? nextLink : deltaLink;
+                if (following == null) {
+                    throw new MailboxException(MailboxException.Category.CONNECTION, "Graph returned a delta page without a next or delta link.",
+                            null);
+                }
+                List<Listed> listed = listed(body);
+                if (position.afterId() != null) {
+                    int at = indexOf(listed, position.afterId());
+                    if (at >= 0) {
+                        listed = listed.subList(at + 1, listed.size());
+                    }
+                }
+                // This page's own link: what a stop inside the page keeps.
+                String pageLink = position.link();
+                for (int i = 0; i < listed.size(); i++) {
+                    Listed message = listed.get(i);
+                    boolean lastOfPage = i == listed.size() - 1;
+                    GraphCursor settles = lastOfPage ? position.at(following, null) : position.at(pageLink, message.id());
+                    entries.add(new Entry(new GraphMessage(settings, message), settles.toMailboxCursor()));
+                    if (entries.size() >= max && !lastOfPage) {
+                        return new Batch(entries, start, settles.toMailboxCursor(), reset);
+                    }
+                }
+                position = position.at(following, null);
+                end = position.toMailboxCursor();
+                if (nextLink == null) {
+                    // A delta link: this round is done until new mail arrives.
+                    break;
+                }
+            }
+            return new Batch(entries, start, end, reset);
+        }
+
+        private String initialRequest(GraphCursor position) {
+            String since = Instant.ofEpochSecond(position.floor()).toString();
+            return mailboxPath(settings) + "/mailFolders/" + GraphClient.segment(position.folderId()) + "/messages/delta?changeType=created"
+                    + "&$filter=" + GraphClient.query("receivedDateTime ge " + since) + "&$select=id,internetMessageId,receivedDateTime";
+        }
+
+        /**
+         * The page's messages, {@code @removed} entries dropped, in a stable order
+         * (Graph does not order a delta page).
+         */
+        private List<Listed> listed(JsonNode body) {
+            List<Listed> listed = new ArrayList<>();
+            for (JsonNode item : iterable(body.path("value"))) {
+                String id = text(item, "id");
+                if (id == null || item.has("@removed")) {
+                    continue;
+                }
+                listed.add(new Listed(id, text(item, "internetMessageId"), instant(text(item, "receivedDateTime"))));
+            }
+            listed.sort(Comparator.comparing((Listed l) -> l.received() == null ? Instant.MIN : l.received()).thenComparing(Listed::id));
+            return listed;
+        }
+
+        private static int indexOf(List<Listed> listed, String id) {
+            for (int i = 0; i < listed.size(); i++) {
+                if (listed.get(i).id().equals(id)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public MarkResult markProcessed(MailboxMessage message, EmailChannelSettings markSettings) throws MailboxException {
+            if (!markSettings.movesProcessed()) {
+                return MarkResult.NOTHING;
+            }
+            String id = ((GraphMessage) message).listed.id();
+            try {
+                if (moveTargetId == null) {
+                    moveTargetId = resolveFolder(markSettings, markSettings.moveToFolder(), true).orElseThrow(() -> new MailboxException(
+                            MailboxException.Category.FOLDER, "The folder '" + markSettings.moveToFolder() + "' could not be created.", null));
+                }
+                graph.postJson(call(markSettings, "mail.move"), mailboxPath(markSettings) + "/messages/" + GraphClient.segment(id) + "/move",
+                        Map.of("destinationId", moveTargetId));
+                return MarkResult.MOVED;
+            } catch (GraphException e) {
+                throw mailboxFailure(e, MailboxException.Category.FETCH, "Moving a processed message");
+            }
+        }
+
+        @Override
+        public Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings findSettings, long maxBytes) throws MailboxException {
+            if (messageId == null || messageId.isBlank()) {
+                return Optional.empty();
+            }
+            try {
+                Optional<FoundMessage> found = search(folderId, messageId, maxBytes);
+                if (found.isPresent() || !findSettings.movesProcessed()) {
+                    return found;
+                }
+                Optional<String> moved = moveTargetId != null
+                        ? Optional.of(moveTargetId)
+                        : resolveFolder(findSettings, findSettings.moveToFolder(), false);
+                return moved.isEmpty() ? Optional.empty() : search(moved.get(), messageId, maxBytes);
+            } catch (GraphException e) {
+                throw mailboxFailure(e, MailboxException.Category.FETCH, "Searching the mailbox");
+            }
+        }
+
+        /** {@code internetMessageId eq '<id>'}, then an exact comparison. */
+        private Optional<FoundMessage> search(String inFolder, String messageId, long maxBytes) throws GraphException, MailboxException {
+            String filter = "internetMessageId eq '" + messageId.strip().replace("'", "''") + "'";
+            JsonNode body = graph.getJson(call(settings, "mail.find"), mailboxPath(settings) + "/mailFolders/" + GraphClient.segment(inFolder)
+                    + "/messages?$filter=" + GraphClient.query(filter) + "&$select=id,internetMessageId,receivedDateTime&$top=5");
+            for (JsonNode item : body == null ? List.<JsonNode>of() : iterable(body.path("value"))) {
+                String candidate = text(item, "internetMessageId");
+                if (candidate == null || !candidate.strip().equalsIgnoreCase(messageId.strip())) {
+                    continue;
+                }
+                GraphMessage message = new GraphMessage(settings,
+                        new Listed(text(item, "id"), candidate, instant(text(item, "receivedDateTime"))));
+                return Optional.of(new FoundMessage(message.fetchRaw(maxBytes), message.internalDate(), message.sourceRef()));
+            }
+            return Optional.empty();
+        }
+
+        @Override
+        public void close() {
+            // Nothing is held open between requests.
+        }
+    }
+
+    private static Instant instant(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(value);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /** One listed message; the body is fetched on demand. */
+    final class GraphMessage implements MailboxMessage {
+        private final EmailChannelSettings settings;
+        final Listed listed;
+
+        GraphMessage(EmailChannelSettings settings, Listed listed) {
+            this.settings = settings;
+            this.listed = listed;
+        }
+
+        @Override
+        public String envelopeMessageId() {
+            return listed.internetMessageId();
+        }
+
+        @Override
+        public long size() {
+            // Delta does not return the size; fetchRaw enforces the limit while reading.
+            return -1;
+        }
+
+        @Override
+        public Instant internalDate() {
+            return listed.received();
+        }
+
+        @Override
+        public boolean alreadyProcessed() {
+            // Processed mail is moved out of the folder; there is no keyword to read.
+            return false;
+        }
+
+        @Override
+        public String sourceRef() {
+            return sourceRefOf(listed.id());
+        }
+
+        @Override
+        public byte[] fetchRaw(long maxBytes) throws MailboxException {
+            try {
+                return graph.getBytes(call(settings, "mail.mime"),
+                        mailboxPath(settings) + "/messages/" + GraphClient.segment(listed.id()) + "/$value",
+                        maxBytes);
+            } catch (GraphException e) {
+                throw mailboxFailure(e, MailboxException.Category.FETCH, "Fetching the message");
+            }
+        }
+    }
+
+    /**
+     * {@code graph:<immutable id>}, or {@code graph:sha256:<hex>} when that is
+     * longer than the ledger column.
+     */
+    static String sourceRefOf(String id) {
+        String plain = "graph:" + id;
+        if (plain.length() <= MAX_SOURCE_REF) {
+            return plain;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
+            return "graph:sha256:" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

@@ -1,0 +1,426 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.email.transport;
+
+import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.engine.mail.MailSendException;
+import ai.labs.eddi.integrations.email.transport.MailTransport.Batch;
+import ai.labs.eddi.integrations.email.transport.MailTransport.MailboxSession;
+import ai.labs.eddi.integrations.microsoft.graph.GraphCall;
+import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
+import ai.labs.eddi.integrations.microsoft.graph.GraphException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * The Graph mail transport against recorded-shape Graph responses. These are
+ * fixtures written from the Microsoft Learn documentation, not recordings of a
+ * real tenant: delta ordering, {@code $value} fidelity and Message-ID
+ * preservation on send remain unverified.
+ */
+class GraphMailTransportTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Instant NOW = Instant.parse("2026-12-03T10:00:00Z");
+    private static final String FOLDER = "AAMkAGInbox==";
+    private static final String BASE = "https://graph.microsoft.com/v1.0";
+
+    private GraphClient graph;
+    private GraphMailTransport transport;
+    private EmailChannelSettings settings;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        graph = mock(GraphClient.class);
+        transport = new GraphMailTransport(graph, () -> NOW);
+        settings = settings(Map.of());
+        when(graph.getJson(any(), eq("/users/support%40example.com/mailFolders/inbox?$select=id"))).thenReturn(json("{\"id\":\"" + FOLDER + "\"}"));
+    }
+
+    private static EmailChannelSettings settings(Map<String, String> extra) {
+        Map<String, String> pc = new HashMap<>(Map.of("mode", "conversation", "transport", "graph", "connection", "graph-mail", "address",
+                "support@example.com", "processedAction", "move:EDDI Processed"));
+        pc.putAll(extra);
+        return EmailChannelSettings.from(pc);
+    }
+
+    private static JsonNode json(String text) throws Exception {
+        return JSON.readTree(text);
+    }
+
+    private static String item(String id, String received) {
+        return "{\"id\":\"" + id + "\",\"internetMessageId\":\"<" + id + "@example.com>\",\"receivedDateTime\":\"" + received + "\"}";
+    }
+
+    private static JsonNode page(String nextLink, String deltaLink, String... items) throws Exception {
+        String links = (nextLink != null ? ",\"@odata.nextLink\":\"" + nextLink + "\"" : "")
+                + (deltaLink != null ? ",\"@odata.deltaLink\":\"" + deltaLink + "\"" : "");
+        return json("{\"value\":[" + String.join(",", items) + "]" + links + "}");
+    }
+
+    private MailboxSession open() throws Exception {
+        return transport.open("int-1", settings);
+    }
+
+    @Nested
+    class Delta {
+        @Test
+        void startsAfterExistingMailWithAFilteredCreatedOnlyDelta() throws Exception {
+            MailboxSession session = open();
+            MailboxCursor start = session.startCursor();
+            assertEquals(EmailChannelSettings.TRANSPORT_GRAPH, start.transport());
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d1"));
+            Batch batch = session.messagesAfter(start, 100);
+            assertTrue(batch.entries().isEmpty());
+            ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
+            verify(graph, atLeastOnce()).getJson(any(), request.capture());
+            String delta = request.getAllValues().getLast();
+            assertTrue(delta.contains("changeType=created"), delta);
+            assertTrue(delta.contains("$filter=receivedDateTime%20ge%202026-12-03T10%3A00%3A00Z"), delta);
+            // Nothing listed, but the position moved to the delta link.
+            assertEquals(BASE + "/delta?$deltatoken=d1", GraphCursor.parse(batch.end()).orElseThrow().link());
+            assertFalse(batch.cursorReset());
+        }
+
+        @Test
+        void everyRequestAsksForImmutableIds() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d1", item("m1", "2026-12-03T10:01:00Z")));
+            Batch batch = session.messagesAfter(session.startCursor(), 100);
+            when(graph.getBytes(any(), anyString(), anyLong())).thenReturn("raw".getBytes(StandardCharsets.UTF_8));
+            batch.entries().getFirst().message().fetchRaw(1000);
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?"))).thenReturn(json("{\"value\":[]}"));
+            when(graph.postJson(any(), anyString(), any())).thenReturn(json("{\"id\":\"target\"}"));
+            session.markProcessed(batch.entries().getFirst().message(), settings);
+            ArgumentCaptor<GraphCall> calls = ArgumentCaptor.forClass(GraphCall.class);
+            verify(graph, atLeastOnce()).getJson(calls.capture(), anyString());
+            verify(graph, atLeastOnce()).getBytes(calls.capture(), anyString(), anyLong());
+            verify(graph, atLeastOnce()).postJson(calls.capture(), anyString(), any());
+            for (GraphCall call : calls.getAllValues()) {
+                assertTrue(call.headers().getOrDefault("Prefer", "").contains("IdType=\"ImmutableId\""), call.toString());
+                assertEquals("support@example.com", call.concurrencyKey());
+            }
+        }
+
+        @Test
+        void skipsRemovedEntriesAndOrdersByReceivedTime() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/"))).thenReturn(json("{\"id\":\"" + FOLDER + "\"}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d1", item("late", "2026-12-03T10:05:00Z"),
+                            "{\"id\":\"gone\",\"@removed\":{\"reason\":\"deleted\"}}", item("early", "2026-12-03T10:01:00Z")));
+            Batch batch = session.messagesAfter(session.startCursor(), 100);
+            assertEquals(List.of("graph:early", "graph:late"), batch.entries().stream().map(e -> e.message().sourceRef()).toList());
+            assertEquals("<early@example.com>", batch.entries().getFirst().message().envelopeMessageId());
+            assertEquals(Instant.parse("2026-12-03T10:01:00Z"), batch.entries().getFirst().message().internalDate());
+            assertFalse(batch.entries().getFirst().message().alreadyProcessed());
+        }
+
+        @Test
+        void onlyTheLastEntryOfAPageMovesToTheNextLink() throws Exception {
+            MailboxSession session = open();
+            MailboxCursor start = session.startCursor();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(BASE + "/delta?$skiptoken=p2", null, item("a", "2026-12-03T10:01:00Z"), item("b", "2026-12-03T10:02:00Z")));
+            when(graph.getJson(any(), eq(BASE + "/delta?$skiptoken=p2"))).thenReturn(page(null, BASE + "/delta?$deltatoken=d2", item("c",
+                    "2026-12-03T10:03:00Z")));
+            Batch batch = session.messagesAfter(start, 100);
+            assertEquals(3, batch.entries().size());
+            GraphCursor first = GraphCursor.parse(batch.entries().get(0).settles()).orElseThrow();
+            GraphCursor second = GraphCursor.parse(batch.entries().get(1).settles()).orElseThrow();
+            GraphCursor third = GraphCursor.parse(batch.entries().get(2).settles()).orElseThrow();
+            // Inside page 1: still page 1's request, after "a".
+            assertEquals(null, first.link());
+            assertEquals("a", first.afterId());
+            // Last of page 1: page 2, nothing of it settled.
+            assertEquals(BASE + "/delta?$skiptoken=p2", second.link());
+            assertEquals(null, second.afterId());
+            assertEquals(BASE + "/delta?$deltatoken=d2", third.link());
+            assertEquals(third, GraphCursor.parse(batch.end()).orElseThrow());
+        }
+
+        @Test
+        void aStopInsideAPageResumesAfterTheLastSettledMessage() throws Exception {
+            MailboxSession session = open();
+            String pageLink = BASE + "/delta?$skiptoken=p1";
+            MailboxCursor midPage = GraphCursor.start("support@example.com", FOLDER, NOW).at(pageLink, "b").toMailboxCursor();
+            when(graph.getJson(any(), eq(pageLink))).thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("c", "2026-12-03T10:03:00Z"),
+                    item("a", "2026-12-03T10:01:00Z"), item("b", "2026-12-03T10:02:00Z")));
+            Batch batch = session.messagesAfter(midPage, 100);
+            assertEquals(List.of("graph:c"), batch.entries().stream().map(e -> e.message().sourceRef()).toList());
+            assertFalse(batch.cursorReset());
+        }
+
+        @Test
+        void aFullBatchEndsAtItsLastEntryNotAtTheNextLink() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("a", "2026-12-03T10:01:00Z"), item("b", "2026-12-03T10:02:00Z"),
+                            item("c", "2026-12-03T10:03:00Z")));
+            Batch batch = session.messagesAfter(session.startCursor(), 2);
+            assertEquals(2, batch.entries().size());
+            GraphCursor end = GraphCursor.parse(batch.end()).orElseThrow();
+            assertEquals("b", end.afterId());
+            assertEquals(null, end.link());
+        }
+
+        @Test
+        void anExpiredTokenRestartsFromTheFloorWithAReset() throws Exception {
+            MailboxSession session = open();
+            Instant floor = Instant.parse("2026-11-01T00:00:00Z");
+            MailboxCursor stale = GraphCursor.start("support@example.com", FOLDER, floor).at(BASE + "/delta?$deltatoken=old", null)
+                    .toMailboxCursor();
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=old")))
+                    .thenThrow(new GraphException(GraphException.Kind.CURSOR_INVALID, 410, null, null, "gone", null));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=new", item("x", "2026-11-02T00:00:00Z")));
+            Batch batch = session.messagesAfter(stale, 100);
+            assertTrue(batch.cursorReset());
+            assertEquals(1, batch.entries().size());
+            ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
+            verify(graph, atLeastOnce()).getJson(any(), request.capture());
+            assertTrue(request.getAllValues().getLast().contains("2026-11-01T00%3A00%3A00Z"), request.getAllValues().getLast());
+        }
+
+        @Test
+        void aCursorOfAnotherMailboxOrTransportIsNeverContinued() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d"));
+            MailboxCursor otherMailbox = GraphCursor.start("other@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=theirs", null)
+                    .toMailboxCursor();
+            assertTrue(session.messagesAfter(otherMailbox, 10).cursorReset());
+            assertTrue(session.messagesAfter(new MailboxCursor("imap", "1:5"), 10).cursorReset());
+            verify(graph, never()).getJson(any(), eq(BASE + "/delta?$deltatoken=theirs"));
+        }
+
+        @Test
+        void otherFailuresAreNotResets() throws Exception {
+            MailboxSession session = open();
+            MailboxCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=t", null).toMailboxCursor();
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=t")))
+                    .thenThrow(new GraphException(GraphException.Kind.THROTTLED, 429, null, null, "slow down", null));
+            MailboxException e = assertThrows(MailboxException.class, () -> session.messagesAfter(cursor, 10));
+            assertEquals(MailboxException.Category.CONNECTION, e.getCategory());
+        }
+
+        @Test
+        void aMissingFolderFailsTheOpen() throws Exception {
+            when(graph.getJson(any(), eq("/users/support%40example.com/mailFolders/inbox?$select=id")))
+                    .thenThrow(new GraphException(GraphException.Kind.FORBIDDEN, 403, "ErrorAccessDenied", null, "denied", null));
+            MailboxException e = assertThrows(MailboxException.class, () -> open());
+            assertEquals(MailboxException.Category.AUTHENTICATION, e.getCategory());
+        }
+    }
+
+    @Nested
+    class Marking {
+        @Test
+        void movesToTheResolvedFolderAndCreatesItOnce() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("m1", "2026-12-03T10:01:00Z"), item("m2", "2026-12-03T10:02:00Z")));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?$filter=displayName"))).thenReturn(json("{\"value\":[]}"));
+            when(graph.postJson(any(), eq("/users/support%40example.com/mailFolders"), any())).thenReturn(json("{\"id\":\"processed-id\"}"));
+            Batch batch = session.messagesAfter(session.startCursor(), 10);
+            assertEquals(MailTransport.MarkResult.MOVED, session.markProcessed(batch.entries().get(0).message(), settings));
+            assertEquals(MailTransport.MarkResult.MOVED, session.markProcessed(batch.entries().get(1).message(), settings));
+            verify(graph).postJson(any(), eq("/users/support%40example.com/mailFolders"), eq(Map.of("displayName", "EDDI Processed")));
+            verify(graph).postJson(any(), eq("/users/support%40example.com/messages/m1/move"), eq(Map.of("destinationId", "processed-id")));
+            verify(graph).postJson(any(), eq("/users/support%40example.com/messages/m2/move"), eq(Map.of("destinationId", "processed-id")));
+        }
+
+        @Test
+        void neverDeletesOrMarksRead() throws Exception {
+            // The transport has no call that would: every write is a folder create or a
+            // move.
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("m1", "2026-12-03T10:01:00Z")));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?$filter=displayName")))
+                    .thenReturn(json("{\"value\":[{\"id\":\"p\",\"displayName\":\"eddi processed\"}]}"));
+            Batch batch = session.messagesAfter(session.startCursor(), 10);
+            session.markProcessed(batch.entries().getFirst().message(), settings);
+            ArgumentCaptor<String> paths = ArgumentCaptor.forClass(String.class);
+            verify(graph).postJson(any(), paths.capture(), any());
+            assertEquals(List.of("/users/support%40example.com/messages/m1/move"), paths.getAllValues());
+        }
+
+        @Test
+        void resolvesANestedPath() throws Exception {
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?$filter=")))
+                    .thenReturn(json("{\"value\":[{\"id\":\"parent\",\"displayName\":\"Support\"}]}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/parent/childFolders?$filter=")))
+                    .thenReturn(json("{\"value\":[{\"id\":\"child\",\"displayName\":\"Done\"}]}"));
+            assertEquals(Optional.of("child"), transport.resolveFolder(settings, "Support/Done", false));
+            verify(graph, never()).postJson(any(), anyString(), any());
+        }
+    }
+
+    @Nested
+    class Recovery {
+        @Test
+        void findsByExactMessageIdInTheMoveFolder() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages?$filter=")))
+                    .thenReturn(json("{\"value\":[]}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?$filter=displayName")))
+                    .thenReturn(json("{\"value\":[{\"id\":\"moved\",\"displayName\":\"EDDI Processed\"}]}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/moved/messages?$filter=")))
+                    .thenReturn(json("{\"value\":[" + item("near", "2026-12-03T10:00:00Z").replace("<near@", "<x-near@") + ","
+                            + item("exact", "2026-12-03T10:01:00Z") + "]}"));
+            when(graph.getBytes(any(), eq("/users/support%40example.com/messages/exact/$value"), eq(5000L)))
+                    .thenReturn("mime".getBytes(StandardCharsets.UTF_8));
+            Optional<MailTransport.FoundMessage> found = session.findByMessageId("<exact@example.com>", settings, 5000);
+            assertTrue(found.isPresent());
+            assertArrayEquals("mime".getBytes(StandardCharsets.UTF_8), found.get().raw());
+            assertEquals("graph:exact", found.get().sourceRef());
+        }
+
+        @Test
+        void quotesInTheMessageIdAreEscaped() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/"))).thenReturn(json("{\"value\":[]}"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?"))).thenReturn(json("{\"value\":[]}"));
+            session.findByMessageId("<a'b@example.com>", settings, 10);
+            ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
+            verify(graph, atLeastOnce()).getJson(any(), request.capture());
+            assertTrue(request.getAllValues().stream().anyMatch(r -> r.contains(GraphClient.query("'<a''b@example.com>'"))),
+                    request.getAllValues().toString());
+        }
+
+        @Test
+        void aTooLargeMessageIsReportedAsSuch() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("big", "2026-12-03T10:01:00Z")));
+            when(graph.getBytes(any(), anyString(), anyLong())).thenThrow(new GraphException(GraphException.Kind.TOO_LARGE, "big", null));
+            var message = session.messagesAfter(session.startCursor(), 1).entries().getFirst().message();
+            assertEquals(MailboxException.Category.TOO_LARGE, assertThrows(MailboxException.class, () -> message.fetchRaw(10)).getCategory());
+        }
+    }
+
+    @Nested
+    class Sending {
+        private byte[] mime(String headers) {
+            return (headers + "From: support@example.com\r\nSubject: Re: hi\r\nMessage-ID: <r1@example.com>\r\n\r\nBody\r\n")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Test
+        void postsTheMimeBase64AsTextPlainFromTheMailbox() throws Exception {
+            when(graph.postText(any(), anyString(), anyString(), anyString())).thenReturn(202);
+            byte[] mime = mime("To: Alice <alice@example.org>\r\n");
+            assertEquals("graph 202", transport.send("int-1", settings, mime, "alice@example.org"));
+            verify(graph).postText(any(), eq("/users/support%40example.com/sendMail"), eq(Base64.getEncoder().encodeToString(mime)),
+                    eq("text/plain"));
+        }
+
+        @Test
+        void refusesAMimeThatNamesAnyoneElse() throws Exception {
+            for (String headers : List.of("To: alice@example.org\r\nCc: eve@example.org\r\n", "To: alice@example.org, eve@example.org\r\n",
+                    "To: alice@example.org\r\nBcc: eve@example.org\r\n", "To: eve@example.org\r\n", "")) {
+                MailSendException e = assertThrows(MailSendException.class,
+                        () -> transport.send("int-1", settings, mime(headers), "alice@example.org"), headers);
+                assertTrue(e.isPermanent(), headers);
+            }
+            verify(graph, never()).postText(any(), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        void triggerModeNeverSends() throws Exception {
+            EmailChannelSettings trigger = settings(Map.of("mode", "trigger"));
+            MailSendException e = assertThrows(MailSendException.class,
+                    () -> transport.send("int-1", trigger, mime("To: alice@example.org\r\n"), "alice@example.org"));
+            assertEquals(MailSendException.Category.NOT_CONFIGURED, e.getCategory());
+            verify(graph, never()).postText(any(), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        void aForbiddenSendIsRetriableAuthenticationAndABadRequestIsPermanent() throws Exception {
+            when(graph.postText(any(), anyString(), anyString(), anyString()))
+                    .thenThrow(new GraphException(GraphException.Kind.FORBIDDEN, 403, null, null, "no", null))
+                    .thenThrow(new GraphException(GraphException.Kind.BAD_REQUEST, 400, null, null, "bad", null));
+            MailSendException forbidden = assertThrows(MailSendException.class,
+                    () -> transport.send("int-1", settings, mime("To: alice@example.org\r\n"), "alice@example.org"));
+            assertEquals(MailSendException.Category.AUTHENTICATION, forbidden.getCategory());
+            assertFalse(forbidden.isPermanent());
+            MailSendException bad = assertThrows(MailSendException.class,
+                    () -> transport.send("int-1", settings, mime("To: alice@example.org\r\n"), "alice@example.org"));
+            assertTrue(bad.isPermanent());
+        }
+    }
+
+    @Nested
+    class SaveTime {
+        @Test
+        void aRefusedCanaryIsTheGoodOutcome() throws Exception {
+            EmailChannelSettings withCanary = settings(Map.of("canaryMailbox", "ceo@example.com"));
+            when(graph.getJson(any(), eq("/users/ceo%40example.com/mailFolders/inbox?$select=id")))
+                    .thenThrow(new GraphException(GraphException.Kind.FORBIDDEN, 403, null, null, "denied", null));
+            assertEquals(GraphMailTransport.CanaryResult.REFUSED, transport.checkCanary(withCanary));
+        }
+
+        @Test
+        void aReadableCanaryWarns() throws Exception {
+            EmailChannelSettings withCanary = settings(Map.of("canaryMailbox", "ceo@example.com"));
+            when(graph.getJson(any(), eq("/users/ceo%40example.com/mailFolders/inbox?$select=id"))).thenReturn(json("{\"id\":\"x\"}"));
+            assertEquals(GraphMailTransport.CanaryResult.READABLE, transport.checkCanary(withCanary));
+        }
+
+        @Test
+        void aMissingCanaryProvesNothing() throws Exception {
+            EmailChannelSettings withCanary = settings(Map.of("canaryMailbox", "ceo@example.com"));
+            when(graph.getJson(any(), eq("/users/ceo%40example.com/mailFolders/inbox?$select=id")))
+                    .thenThrow(new GraphException(GraphException.Kind.NOT_FOUND, 404, null, null, "no", null));
+            assertEquals(GraphMailTransport.CanaryResult.UNCHECKED, transport.checkCanary(withCanary));
+        }
+
+        @Test
+        void readableMailboxPassesAndAForbiddenOneNamesTheRoles() throws Exception {
+            assertEquals(Optional.empty(), transport.checkReadable(settings));
+            when(graph.getJson(any(), eq("/users/support%40example.com/mailFolders/inbox?$select=id")))
+                    .thenThrow(new GraphException(GraphException.Kind.FORBIDDEN, 403, null, null, "denied", null));
+            assertTrue(transport.checkReadable(settings).orElseThrow().contains("Application Mail.ReadWrite"));
+        }
+    }
+
+    @Test
+    void aLongIdGetsAHashedSourceRef() {
+        String ref = GraphMailTransport.sourceRefOf("x".repeat(300));
+        assertTrue(ref.startsWith("graph:sha256:"));
+        assertTrue(ref.length() <= GraphMailTransport.MAX_SOURCE_REF);
+    }
+}

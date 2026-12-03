@@ -188,7 +188,7 @@ class EmailChannelSettingsTest {
                 pc.remove(key);
                 assertFalse(EmailChannelSettings.validate(pc).isEmpty(), key);
             }
-            assertTrue(refused(with("transport", "graph"), "Supported: imap"));
+            assertTrue(refused(with("transport", "pop3"), "Supported: imap, graph"));
         }
 
         @Test

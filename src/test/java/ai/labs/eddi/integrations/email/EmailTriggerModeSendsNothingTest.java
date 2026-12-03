@@ -78,7 +78,11 @@ class EmailTriggerModeSendsNothingTest {
 
     /** Handing bytes to a channel transport. */
     private static final Pattern TRANSPORT_SEND = Pattern.compile("transport\\.send\\s*\\(");
-    private static final Set<String> TRANSPORT_SEND_ALLOWED = Set.of("EmailReplySender.java");
+    /**
+     * The reply sender, and the router it holds: {@code MailTransports.routing()}
+     * only hands the reply sender's call to the integration's transport.
+     */
+    private static final Set<String> TRANSPORT_SEND_ALLOWED = Set.of("EmailReplySender.java", "MailTransports.java");
 
     private static List<String> offenders(Pattern pattern, Set<String> allowed) throws IOException {
         List<String> offenders = new ArrayList<>();

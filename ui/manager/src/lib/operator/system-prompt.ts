@@ -2185,12 +2185,13 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
-- Email channel (channelType "email"): the platform polls an IMAP mailbox and every
+- Email channel (channelType "email"): the platform polls a mailbox (IMAP, or Microsoft Graph) and every
   new mail starts an agent or group turn. Two modes. mode "trigger" NEVER
   replies to the sender. mode "conversation" replies in the mail thread over
   SMTP (see below). A key of the other mode is refused when it has a value, as
   is any unknown key. platformConfig, all strings, with defaults: mode
-  "trigger" or "conversation" (required) and transport "imap" (fixed);
+  "trigger" or "conversation" (required) and transport "imap" or "graph"
+  (required; "graph" is described after the conversation-mode keys);
   connection (required: a platform connection NAME, no
   \${...}, OAUTH2_CLIENT_CREDENTIALS for XOAUTH2 or BASIC for an app password,
   bound SERVICE (PER_USER is refused), whose baseUrlAllowlist holds
@@ -2283,6 +2284,32 @@ your tool schemas do not cover it, not as a routine first step:
   to call a platform "webhook" channel, and answer through httpcalls against the
   helpdesk API with a connection. Admins set it up on the Channels page; point
   them there and to the "email-integration" page.
+- Email transport "graph" reads the same kind of mailbox through Microsoft
+  Graph instead of IMAP/SMTP (Exchange Online where IMAP or SMTP AUTH is off).
+  Differences: host, port, smtpHost and smtpPort are refused; connection must
+  be a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Graph (scope
+  https://graph.microsoft.com/.default, a certificate preferred over a client
+  secret) whose baseUrlAllowlist holds https://graph.microsoft.com (the
+  deployment's eddi.microsoft.graph.base-url for a national cloud);
+  processedAction must be move:<folder> (created if missing; never flagged,
+  marked read or deleted); mailbox optional (the user principal name or Entra
+  object id to read, default address); canaryMailbox optional but recommended:
+  a mailbox the app must NOT be able to read. Saving reads the configured
+  folder (refused with the reason when the app cannot) and the canary: save
+  warning email.graph-canary-readable when the canary is readable (the mail
+  permission is not scoped: the usual cause is a leftover Entra Mail.* consent,
+  which overrides Exchange RBAC for Applications; role changes take up to 2
+  hours), email.graph-canary-unchecked when it could not be tested (404 or a
+  Graph failure), email.graph-no-canary when none is named. Least privilege:
+  no Entra Mail.* consent at all; Exchange roles "Application Mail.ReadWrite"
+  (+ "Application Mail.Send" for conversation mode) scoped by a management
+  scope to this mailbox. New mail is read by message delta from the moment the
+  integration first polls; replies go out as MIME through sendMail (kept in
+  Sent Items) and must name only their one recipient. Metrics
+  eddi_microsoft_graph_requests_total{operation, outcome} and
+  eddi_microsoft_graph_throttled_total; Graph throttling (429/503) is waited
+  out per Retry-After, then the poll backs off. Docs: the
+  "email-providers" page, section "Microsoft 365 over Graph".
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset):

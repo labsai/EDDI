@@ -91,7 +91,8 @@ describe("email channel rules", () => {
 
   it("always writes the transport and a mode, trigger unless conversation is chosen", () => {
     expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", transport: "imap" });
-    expect(withEmailFixedKeys({ ...VALID, transport: "graph" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
+    // A transport the Manager does not know is written as IMAP; "graph" is kept (email-channel-graph.test.ts).
+    expect(withEmailFixedKeys({ ...VALID, transport: "pop3" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
     expect(withEmailFixedKeys({ ...VALID, mode: "whatever" }).mode).toBe("trigger");
     expect(withEmailFixedKeys({ ...VALID, mode: "conversation", smtpHost: "smtp.example.com" }).mode).toBe("conversation");
   });

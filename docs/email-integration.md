@@ -182,9 +182,11 @@ conversation integration, which always keeps a thread in one conversation.
 | Key | Default | Meaning |
 |---|---|---|
 | `mode` | — (required) | `trigger` or `conversation` |
-| `transport` | — (required) | `imap` |
+| `transport` | — (required) | `imap`, or `graph` for Microsoft 365 over Microsoft Graph ([Microsoft 365 over Graph](email-providers.md#microsoft-365-over-graph)) |
 | `connection` | — (required) | Name of the connection (or `${connection:name}`) |
-| `host` | — (required) | IMAP server, e.g. `outlook.office365.com` |
+| `host` | — (required for `imap`) | IMAP server, e.g. `outlook.office365.com`. Refused for `graph`, like `port`, `smtpHost` and `smtpPort` |
+| `mailbox` | *(the `address`)* | `graph` only: the user principal name or Entra object id to read and send as |
+| `canaryMailbox` | *(none)* | `graph` only: a mailbox the app must **not** be able to read. Saving reads it and warns (`email.graph-canary-readable`) when that succeeds |
 | `port` | `993` | `993` (TLS) or `143` (STARTTLS, required — never a plaintext login) |
 | `address` | — (required) | The mailbox address. Unique per deployment. Mail **from** it is always refused |
 | `folder` | `INBOX` | The one folder that is polled. Poll the folder that comes *after* the server's spam filtering |
@@ -410,7 +412,8 @@ Integrations row.
 
 ### Limits of this phase
 
-- IMAP in, SMTP out, one folder per integration, polling (no IDLE). Microsoft Graph and relay webhooks are later phases.
+- IMAP in and SMTP out, or Microsoft Graph delta in and `sendMail` out (`transport: graph`); one folder per integration,
+  polling (no IDLE, no Graph change notifications). Relay webhooks are a later phase.
 - A sender who does not sign with DKIM can only be processed in trigger mode with `requireAuthentication: false`,
   without memory — and never gets a reply.
 - Mail already in the folder when the integration is created is not processed.

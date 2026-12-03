@@ -32,8 +32,8 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.ledger.LedgerRetry;
-import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
+import ai.labs.eddi.integrations.email.transport.MailTransports;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -189,12 +189,12 @@ public class EmailReplySender {
 
     @Inject
     public EmailReplySender(IEmailMessageLedger ledger, IEmailSuppressionStore suppressions, EmailIntegrationDirectory directory,
-            IConversationService conversationService, ImapMailTransport transport, EmailReplyComposer composer, EmailOwnerNotifier ownerNotifier,
+            IConversationService conversationService, MailTransports transports, EmailReplyComposer composer, EmailOwnerNotifier ownerNotifier,
             Instance<AuditLedgerService> auditLedger, GdprPseudonymizer pseudonymizer, MeterRegistry meterRegistry, ManagedExecutor executor,
             @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d") Duration retention,
             @ConfigProperty(name = "eddi.email.outbound.max-attempts", defaultValue = "6") int maxAttempts,
             @ConfigProperty(name = "eddi.email.outbound.retry-backoff", defaultValue = "1m") Duration retryBackoff) {
-        this(ledger, suppressions, directory, conversationService, (MailTransport) transport, composer, ownerNotifier, auditLedger, pseudonymizer,
+        this(ledger, suppressions, directory, conversationService, transports.routing(), composer, ownerNotifier, auditLedger, pseudonymizer,
                 meterRegistry, (Executor) executor, retention, maxAttempts, retryBackoff);
     }
 

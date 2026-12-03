@@ -70,7 +70,9 @@ public record EmailChannelSettings(
         String aiDisclosure,
         ThreadParticipants threadParticipants,
         int maxRepliesPerThreadPerHour,
-        boolean honorReplyTo) {
+        boolean honorReplyTo,
+        String mailbox,
+        String canaryMailbox) {
 
     /** The channel type this applies to. */
     public static final String CHANNEL_TYPE = "email";
@@ -105,12 +107,31 @@ public record EmailChannelSettings(
     public static final String KEY_THREAD_PARTICIPANTS = "threadParticipants";
     public static final String KEY_MAX_REPLIES_PER_THREAD_PER_HOUR = "maxRepliesPerThreadPerHour";
     public static final String KEY_HONOR_REPLY_TO = "honorReplyTo";
+    /**
+     * Graph only: the mailbox to read, as a user principal name or object id;
+     * defaults to {@code address}.
+     */
+    public static final String KEY_MAILBOX = "mailbox";
+    /**
+     * Graph only: a mailbox the app must <em>not</em> be able to read. Save-time
+     * validation reads it and warns when that succeeds (integrations plan §10).
+     */
+    public static final String KEY_CANARY_MAILBOX = "canaryMailbox";
 
     /** Every key both modes read. */
     public static final Set<String> COMMON_KEYS = Set.of(KEY_MODE, KEY_TRANSPORT, KEY_CONNECTION, KEY_HOST, KEY_PORT, KEY_ADDRESS, KEY_FOLDER,
             KEY_PROCESSED_ACTION, KEY_POLL_SECONDS, KEY_REQUIRE_AUTHENTICATION, KEY_SENDER_ALLOWLIST, KEY_SENDER_BLOCKLIST, KEY_IDENTITY_MODE,
             KEY_ATTACHMENTS, KEY_ATTACHMENT_MIME_TYPES, KEY_MAX_MESSAGE_BYTES, KEY_STRIP_QUOTED_HISTORY, KEY_INPUT_TEMPLATE,
-            KEY_MAX_TURNS_PER_SENDER_PER_DAY, KEY_DAILY_COST_BUDGET_USD, KEY_OWNER_NOTIFY_ADDRESSES);
+            KEY_MAX_TURNS_PER_SENDER_PER_DAY, KEY_DAILY_COST_BUDGET_USD, KEY_OWNER_NOTIFY_ADDRESSES, KEY_MAILBOX, KEY_CANARY_MAILBOX);
+
+    /**
+     * Keys only the IMAP transport reads: refused with a value on a Graph
+     * integration, which has no host, port or SMTP relay.
+     */
+    public static final Set<String> IMAP_ONLY_KEYS = Set.of(KEY_HOST, KEY_PORT, KEY_SMTP_HOST, KEY_SMTP_PORT);
+
+    /** Keys only the Graph transport reads. */
+    public static final Set<String> GRAPH_ONLY_KEYS = Set.of(KEY_MAILBOX, KEY_CANARY_MAILBOX);
 
     /**
      * Keys only trigger mode reads: a conversation always threads, so
@@ -147,8 +168,15 @@ public record EmailChannelSettings(
     public static final int MAX_AI_DISCLOSURE_LENGTH = 500;
     public static final int MAX_FROM_NAME_LENGTH = 100;
 
-    /** The only transport of this phase. */
+    /** IMAP in, SMTP out. */
     public static final String TRANSPORT_IMAP = "imap";
+    /**
+     * Microsoft Graph: delta in, MIME {@code sendMail} out (email plan Phase 4).
+     */
+    public static final String TRANSPORT_GRAPH = "graph";
+    /** Every transport, in the order the messages list them. */
+    public static final List<String> TRANSPORTS = List.of(TRANSPORT_IMAP, TRANSPORT_GRAPH);
+    private static final Pattern OBJECT_ID = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
     public static final int DEFAULT_PORT = 993;
     public static final int STARTTLS_PORT = 143;
@@ -336,6 +364,19 @@ public record EmailChannelSettings(
         return mode == Mode.CONVERSATION;
     }
 
+    /** Whether the Graph transport serves this integration. */
+    public boolean usesGraph() {
+        return TRANSPORT_GRAPH.equals(transport);
+    }
+
+    /**
+     * The mailbox a Graph integration reads and sends as: {@code mailbox}, else
+     * {@code address}.
+     */
+    public String graphMailbox() {
+        return mailbox != null ? mailbox : address;
+    }
+
     /**
      * Reads the settings, defaults applied. Values that do not parse read as their
      * default (or null for a required field); {@link #validate} reports them, and
@@ -387,7 +428,22 @@ public record EmailChannelSettings(
                 replyTemplate == null || replyTemplate.isBlank() ? DEFAULT_REPLY_TEMPLATE : replyTemplate, disclosure,
                 ThreadParticipants.fromId(pc.get(KEY_THREAD_PARTICIPANTS)),
                 (int) longValue(pc.get(KEY_MAX_REPLIES_PER_THREAD_PER_HOUR), DEFAULT_MAX_REPLIES_PER_THREAD_PER_HOUR),
-                bool(pc.get(KEY_HONOR_REPLY_TO), false));
+                bool(pc.get(KEY_HONOR_REPLY_TO), false), mailboxValue(pc.get(KEY_MAILBOX)), mailboxValue(pc.get(KEY_CANARY_MAILBOX)));
+    }
+
+    /**
+     * A mailbox reference as Graph takes it: an object id kept as is, an address
+     * normalised; null for blank or neither.
+     */
+    static String mailboxValue(String value) {
+        String trimmed = blankToNull(value);
+        if (trimmed == null) {
+            return null;
+        }
+        if (OBJECT_ID.matcher(trimmed).matches()) {
+            return trimmed.toLowerCase(Locale.ROOT);
+        }
+        return AddressNormalizer.tryNormalize(trimmed).orElse(null);
     }
 
     /**
@@ -433,27 +489,43 @@ public record EmailChannelSettings(
 
         String transport = blankToNull(pc.get(KEY_TRANSPORT));
         if (transport == null) {
-            errors.add("An email integration requires platformConfig.transport ('imap').");
-        } else if (!TRANSPORT_IMAP.equalsIgnoreCase(transport)) {
-            errors.add("Unknown platformConfig.transport '" + transport + "'. Supported: imap.");
+            errors.add("An email integration requires platformConfig.transport ('imap' or 'graph').");
+        } else if (!TRANSPORTS.contains(transport.toLowerCase(Locale.ROOT))) {
+            errors.add("Unknown platformConfig.transport '" + transport + "'. Supported: imap, graph.");
         }
+        boolean graph = TRANSPORT_GRAPH.equalsIgnoreCase(transport);
+        boolean imap = TRANSPORT_IMAP.equalsIgnoreCase(transport);
 
         String connection = blankToNull(pc.get(KEY_CONNECTION));
         if (connection == null) {
-            errors.add("An email integration requires platformConfig.connection: the name of an EDDI connection "
-                    + "(OAUTH2_CLIENT_CREDENTIALS for XOAUTH2, or BASIC with an app password).");
+            errors.add(graph
+                    ? "An email integration requires platformConfig.connection: the name of an OAUTH2_CLIENT_CREDENTIALS EDDI connection "
+                            + "to Microsoft Graph (a certificate or a client secret)."
+                    : "An email integration requires platformConfig.connection: the name of an EDDI connection "
+                            + "(OAUTH2_CLIENT_CREDENTIALS for XOAUTH2, or BASIC with an app password).");
         } else if (connectionName(connection) == null) {
             errors.add("platformConfig.connection must be a connection name (letters, digits, '.', '_', '-') or ${connection:<name>}.");
         }
 
-        if (blankToNull(pc.get(KEY_HOST)) == null) {
-            errors.add("An email integration requires platformConfig.host (the IMAP server, e.g. outlook.office365.com).");
-        }
-        String port = blankToNull(pc.get(KEY_PORT));
-        if (port != null) {
-            long value = longValue(port, -1);
-            if (value != DEFAULT_PORT && value != STARTTLS_PORT) {
-                errors.add("platformConfig.port must be 993 (TLS) or 143 (STARTTLS).");
+        if (graph) {
+            validateGraph(errors, pc);
+        } else {
+            if (blankToNull(pc.get(KEY_HOST)) == null) {
+                errors.add("An email integration requires platformConfig.host (the IMAP server, e.g. outlook.office365.com).");
+            }
+            String port = blankToNull(pc.get(KEY_PORT));
+            if (port != null) {
+                long value = longValue(port, -1);
+                if (value != DEFAULT_PORT && value != STARTTLS_PORT) {
+                    errors.add("platformConfig.port must be 993 (TLS) or 143 (STARTTLS).");
+                }
+            }
+            if (imap) {
+                for (String key : GRAPH_ONLY_KEYS) {
+                    if (blankToNull(pc.get(key)) != null) {
+                        errors.add("platformConfig." + key + " belongs to transport 'graph'; remove it, or set transport 'graph'.");
+                    }
+                }
             }
         }
 
@@ -481,7 +553,7 @@ public record EmailChannelSettings(
                     + "From DKIM and DMARC alignment did not authenticate, because that address may be forged.");
         }
         if (conversation) {
-            validateConversation(errors, pc);
+            validateConversation(errors, pc, graph);
         }
         booleanCheck(errors, pc, KEY_CORRELATE_THREADS);
         booleanCheck(errors, pc, KEY_STRIP_QUOTED_HISTORY);
@@ -545,12 +617,46 @@ public record EmailChannelSettings(
         return errors;
     }
 
-    private static void validateConversation(List<String> errors, Map<String, String> pc) {
-        if (blankToNull(pc.get(KEY_SMTP_HOST)) == null) {
+    /**
+     * Graph: no host, port or SMTP relay (replies go through {@code sendMail}),
+     * processed mail is moved, and the mailbox and canary are an address or an
+     * object id.
+     */
+    private static void validateGraph(List<String> errors, Map<String, String> pc) {
+        for (String key : IMAP_ONLY_KEYS) {
+            if (blankToNull(pc.get(key)) != null) {
+                errors.add("platformConfig." + key + " belongs to transport 'imap'. A Graph integration reads and sends through "
+                        + "Microsoft Graph; remove the key.");
+            }
+        }
+        String processed = blankToNull(pc.get(KEY_PROCESSED_ACTION));
+        if (processed == null || !processed.toLowerCase(Locale.ROOT).startsWith(EmailProcessedAction.MOVE_PREFIX)) {
+            errors.add("Transport 'graph' requires platformConfig.processedAction 'move:<folder>' (e.g. move:EDDI Processed). Graph mail "
+                    + "is never flagged, marked as read or deleted by EDDI.");
+        }
+        String mailbox = blankToNull(pc.get(KEY_MAILBOX));
+        if (mailbox != null && mailboxValue(mailbox) == null) {
+            errors.add("platformConfig.mailbox must be the mailbox's address (user principal name) or its Entra object id.");
+        }
+        String canary = blankToNull(pc.get(KEY_CANARY_MAILBOX));
+        if (canary != null) {
+            String canaryValue = mailboxValue(canary);
+            String own = mailbox != null ? mailboxValue(mailbox) : mailboxValue(pc.get(KEY_ADDRESS));
+            if (canaryValue == null) {
+                errors.add("platformConfig.canaryMailbox must be a mailbox address or an Entra object id.");
+            } else if (canaryValue.equals(own)) {
+                errors.add("platformConfig.canaryMailbox must be another mailbox than the one the integration reads: it is the one the "
+                        + "app must not be able to read.");
+            }
+        }
+    }
+
+    private static void validateConversation(List<String> errors, Map<String, String> pc, boolean graph) {
+        if (!graph && blankToNull(pc.get(KEY_SMTP_HOST)) == null) {
             errors.add("Conversation mode requires platformConfig.smtpHost (the SMTP submission server, e.g. smtp.office365.com).");
         }
         String smtpPort = blankToNull(pc.get(KEY_SMTP_PORT));
-        if (smtpPort != null) {
+        if (!graph && smtpPort != null) {
             long value = longValue(smtpPort, -1);
             if (value != SMTP_STARTTLS_PORT && value != SMTP_IMPLICIT_TLS_PORT) {
                 errors.add("platformConfig.smtpPort must be 587 (STARTTLS, required) or 465 (TLS).");
@@ -608,6 +714,9 @@ public record EmailChannelSettings(
                 warnings.add(WARNING_HONOR_REPLY_TO);
             }
         }
+        if (settings.usesGraph() && settings.canaryMailbox() == null) {
+            warnings.add(WARNING_GRAPH_NO_CANARY);
+        }
         return warnings;
     }
 
@@ -629,6 +738,22 @@ public record EmailChannelSettings(
     public static final String WARNING_OPEN_TRIGGER = "email.open-trigger";
     /** An agent the integration targets has tools and no tool approvals. */
     public static final String WARNING_TOOLS_WITHOUT_APPROVALS = "email.tools-without-approvals";
+    /**
+     * Graph: the app could read {@code canaryMailbox}, so its mail permission is
+     * not scoped to the integration's mailbox (a leftover Entra {@code Mail.*}
+     * consent, or an RBAC change not applied yet — up to 2 hours).
+     */
+    public static final String WARNING_GRAPH_CANARY_READABLE = "email.graph-canary-readable";
+    /**
+     * Graph: the canary read neither succeeded nor was refused (the mailbox does
+     * not exist, or Graph failed), so the scoping was not tested.
+     */
+    public static final String WARNING_GRAPH_CANARY_UNCHECKED = "email.graph-canary-unchecked";
+    /**
+     * Graph without {@code canaryMailbox}: nothing tests that the app's mail
+     * permission is scoped to this mailbox.
+     */
+    public static final String WARNING_GRAPH_NO_CANARY = "email.graph-no-canary";
 
     /**
      * The bare connection name of {@code name} or {@code ${connection:name}}; null

@@ -5864,13 +5864,20 @@
       "fromNameInvalid": "발신자 이름은 줄바꿈 없이 최대 {{max}}자까지 가능합니다.",
       "replyTemplateTooLong": "답장 템플릿은 최대 {{max}}자까지 가능합니다.",
       "aiDisclosureTooLong": "AI 고지는 최대 {{max}}자까지 가능합니다.",
-      "maxRepliesPerThreadPerHour": "답장 한도는 1에서 1000 사이의 정수여야 합니다."
+      "maxRepliesPerThreadPerHour": "답장 한도는 1에서 1000 사이의 정수여야 합니다.",
+      "graphMoveRequired": "Microsoft Graph는 처리된 메일을 폴더로 이동합니다. 폴더를 선택하세요.",
+      "mailboxInvalid": "사서함 주소 또는 Entra 개체 ID를 입력하세요.",
+      "canaryInvalid": "카나리아 사서함 주소 또는 Entra 개체 ID를 입력하세요.",
+      "canarySameMailbox": "카나리아는 다른 사서함, 즉 앱이 읽을 수 없어야 하는 사서함이어야 합니다."
     },
     "warning": {
       "openTrigger": "저장했지만 인터넷의 누구나 이 에이전트를 실행시킬 수 있습니다. 발신자 허용 목록이 없고 인증되지 않은 메일도 처리됩니다.",
       "toolsWithoutApprovals": "저장했지만 이 통합이 대상으로 하는 에이전트에 도구가 있고 도구 승인이 없습니다. 메일 내용은 신뢰할 수 없는 입력이므로, 무언가를 변경하는 도구에 hitlConfig.toolApprovals를 추가하세요.",
       "aiDisclosureDisabled": "저장했지만 답장에 더 이상 AI가 작성했다는 내용이 표시되지 않습니다. EU AI 법과 같은 투명성 규정은 사람들이 AI와 대화하고 있음을 알아야 한다고 요구합니다.",
-      "honorReplyTo": "저장했지만 답장이 DMARC가 인증하지 않는 Reply-To 주소로 갑니다: 허용된 도메인에서 인증된 메일을 보낼 수 있는 사람은 누구나 답장이 갈 곳을 정할 수 있습니다."
+      "honorReplyTo": "저장했지만 답장이 DMARC가 인증하지 않는 Reply-To 주소로 갑니다: 허용된 도메인에서 인증된 메일을 보낼 수 있는 사람은 누구나 답장이 갈 곳을 정할 수 있습니다.",
+      "graphCanaryReadable": "저장되었지만 앱이 카나리아 사서함을 읽을 수 있습니다. 메일 권한이 이 사서함으로 제한되어 있지 않습니다. Entra Mail.* 동의를 모두 제거하고 Exchange 역할을 이 사서함으로 제한하세요. 역할 변경이 적용되기까지 최대 2시간이 걸립니다.",
+      "graphCanaryUnchecked": "저장되었지만 카나리아 사서함을 확인할 수 없어(찾을 수 없거나 Graph 오류) 사서함 범위 제한을 테스트하지 못했습니다.",
+      "graphNoCanary": "저장되었습니다. 앱이 이 사서함만 읽을 수 있는지 테스트하려면 카나리아 사서함을 지정하세요. 지정하지 않으면 범위 제한을 확인하는 것이 없습니다."
     },
     "defaultTargetHint": "기본 대상은 플러스 태그(invoices+urgent@…)나 제목이 다른 대상의 트리거와 일치하지 않는 모든 메일을 받습니다. 생성 후 대상을 더 추가할 수 있습니다.",
     "triggerLabel": "플러스 태그 또는 제목 단어",
@@ -5903,7 +5910,16 @@
     "replyTemplate": "답장 템플릿",
     "replyTemplateHint": "에이전트의 답변을 감쌉니다. 답변은 텍스트로 삽입되며 템플릿으로 실행되지 않습니다. 변수:",
     "noteDkim": "답장에는 메일함 도메인에 대해 발신 메일에 DKIM 서명을 하는 메일 서버와 해당 도메인의 DMARC 레코드가 필요합니다. {{productName}}은(는) 서명하지 않습니다. 이것이 없으면 답장이 스팸으로 분류되거나 거부됩니다. Exchange Online과 대부분의 호스팅 업체는 도메인에 DKIM을 활성화하면 제출된 메일에 서명합니다.",
-    "noteBounces": "영구적으로 반송된 답장은 해당 주소를 이 통합의 수신 거부 목록에 추가하며, 관리자가 해제할 때까지 {{productName}}은(는) 그 주소로 아무것도 보내지 않습니다(POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "영구적으로 반송된 답장은 해당 주소를 이 통합의 수신 거부 목록에 추가하며, 관리자가 해제할 때까지 {{productName}}은(는) 그 주소로 아무것도 보내지 않습니다(POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "transport": "전송 방식",
+    "transportImap": "IMAP 및 SMTP",
+    "transportGraph": "Microsoft Graph(Exchange Online)",
+    "graphConnectionHint": "필수. 허용 목록에 https://graph.microsoft.com이 포함된 Microsoft Graph용 OAUTH2_CLIENT_CREDENTIALS 연결(인증서 또는 클라이언트 암호)의 이름입니다.",
+    "mailbox": "Graph 사서함",
+    "mailboxHint": "선택 사항. 사서함 주소와 다를 때 읽을 사용자 계정 이름 또는 개체 ID입니다.",
+    "canaryMailbox": "카나리아 사서함",
+    "canaryMailboxHint": "권장. 앱이 읽을 수 없어야 하는 사서함입니다. 읽을 수 있으면 저장 시 경고합니다.",
+    "graphSendNote": "회신은 Microsoft Graph(sendMail)를 통해 사서함에서 보내지고 해당 보낸 편지함에 보관됩니다. SMTP 서버는 사용되지 않습니다."
   },
   "feedback": {
     "title": "피드백",

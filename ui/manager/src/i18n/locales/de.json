@@ -5864,13 +5864,20 @@
       "fromNameInvalid": "Der Absendername darf höchstens {{max}} Zeichen lang sein, ohne Zeilenumbrüche.",
       "replyTemplateTooLong": "Die Antwortvorlage darf höchstens {{max}} Zeichen lang sein.",
       "aiDisclosureTooLong": "Der KI-Hinweis darf höchstens {{max}} Zeichen lang sein.",
-      "maxRepliesPerThreadPerHour": "Das Antwortlimit muss eine ganze Zahl von 1 bis 1000 sein."
+      "maxRepliesPerThreadPerHour": "Das Antwortlimit muss eine ganze Zahl von 1 bis 1000 sein.",
+      "graphMoveRequired": "Microsoft Graph verschiebt verarbeitete Mails in einen Ordner: Wählen Sie einen.",
+      "mailboxInvalid": "Geben Sie die Adresse des Postfachs oder seine Entra-Objekt-ID ein.",
+      "canaryInvalid": "Geben Sie die Adresse des Kanarien-Postfachs oder seine Entra-Objekt-ID ein.",
+      "canarySameMailbox": "Das Kanarien-Postfach muss ein anderes sein: eines, das die App nicht lesen dürfen soll."
     },
     "warning": {
       "openTrigger": "Gespeichert, aber jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und nicht authentifizierte E-Mails werden verarbeitet.",
       "toolsWithoutApprovals": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat Tools ohne Tool-Freigaben. E-Mail-Inhalt ist nicht vertrauenswürdige Eingabe: Fügen Sie hitlConfig.toolApprovals für Tools hinzu, die etwas verändern.",
       "aiDisclosureDisabled": "Gespeichert, aber Antworten sagen nicht mehr, dass eine KI sie geschrieben hat. Transparenzregeln wie der EU AI Act erwarten, dass Menschen wissen, dass sie mit einer KI sprechen.",
-      "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht."
+      "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht.",
+      "graphCanaryReadable": "Gespeichert, aber die App kann das Kanarien-Postfach lesen: Ihre Mail-Berechtigung ist nicht auf dieses Postfach beschränkt. Entfernen Sie jede Entra-Mail.*-Zustimmung und beschränken Sie die Exchange-Rolle auf dieses Postfach; Rollenänderungen werden erst nach bis zu 2 Stunden wirksam.",
+      "graphCanaryUnchecked": "Gespeichert, aber das Kanarien-Postfach konnte nicht geprüft werden (nicht gefunden, oder Graph ist fehlgeschlagen), daher wurde die Beschränkung auf das Postfach nicht getestet.",
+      "graphNoCanary": "Gespeichert. Geben Sie ein Kanarien-Postfach an, um zu testen, dass die App nur dieses Postfach lesen kann: Ohne eines prüft nichts die Beschränkung."
     },
     "defaultTargetHint": "Das Standardziel erhält jede E-Mail, deren Plus-Tag (invoices+urgent@…) oder Betreff zu keinem Trigger eines anderen Ziels passt. Weitere Ziele können Sie nach dem Erstellen hinzufügen.",
     "triggerLabel": "Plus-Tags oder Betreffwörter",
@@ -5903,7 +5910,16 @@
     "replyTemplate": "Antwortvorlage",
     "replyTemplateHint": "Umschließt die Antwort des Agenten, die als Text eingefügt und nie als Vorlage ausgeführt wird. Variablen:",
     "noteDkim": "Antworten brauchen einen Mailserver, der ausgehende E-Mails für die Domain des Postfachs mit DKIM signiert, und einen DMARC-Eintrag für diese Domain — {{productName}} signiert nicht. Ohne beides landen Antworten im Spam oder werden abgelehnt. Exchange Online und die meisten Hoster signieren eingelieferte E-Mails, sobald DKIM für die Domain aktiviert ist.",
-    "noteBounces": "Eine Antwort, die dauerhaft unzustellbar ist, setzt die Adresse auf die Sperrliste dieser Integration, und {{productName}} sendet ihr nichts mehr, bis ein Administrator den Eintrag löscht (POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "Eine Antwort, die dauerhaft unzustellbar ist, setzt die Adresse auf die Sperrliste dieser Integration, und {{productName}} sendet ihr nichts mehr, bis ein Administrator den Eintrag löscht (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "transport": "Transport",
+    "transportImap": "IMAP und SMTP",
+    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "graphConnectionHint": "Erforderlich. Der Name einer OAUTH2_CLIENT_CREDENTIALS-Verbindung zu Microsoft Graph (ein Zertifikat oder ein Client-Secret), deren Allowlist https://graph.microsoft.com enthält.",
+    "mailbox": "Graph-Postfach",
+    "mailboxHint": "Optional. Der User Principal Name oder die Objekt-ID des zu lesenden Postfachs, wenn sie von der Postfachadresse abweicht.",
+    "canaryMailbox": "Kanarien-Postfach",
+    "canaryMailboxHint": "Empfohlen. Ein Postfach, das die App nicht lesen dürfen soll; beim Speichern wird gewarnt, wenn sie es kann.",
+    "graphSendNote": "Antworten werden über Microsoft Graph (sendMail) aus dem Postfach gesendet und in dessen „Gesendete Elemente“ abgelegt; kein SMTP-Server ist beteiligt."
   },
   "feedback": {
     "title": "Feedback",

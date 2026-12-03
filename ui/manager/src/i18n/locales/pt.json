@@ -5919,13 +5919,20 @@
       "fromNameInvalid": "O nome do remetente pode ter no máximo {{max}} caracteres, sem quebras de linha.",
       "replyTemplateTooLong": "O modelo de resposta pode ter no máximo {{max}} caracteres.",
       "aiDisclosureTooLong": "O aviso de IA pode ter no máximo {{max}} caracteres.",
-      "maxRepliesPerThreadPerHour": "O limite de respostas deve ser um número inteiro de 1 a 1000."
+      "maxRepliesPerThreadPerHour": "O limite de respostas deve ser um número inteiro de 1 a 1000.",
+      "graphMoveRequired": "O Microsoft Graph move o e-mail processado para uma pasta: escolha uma.",
+      "mailboxInvalid": "Informe o endereço da caixa de correio ou o ID do objeto do Entra.",
+      "canaryInvalid": "Informe o endereço da caixa de correio canário ou o ID do objeto do Entra.",
+      "canarySameMailbox": "O canário deve ser outra caixa de correio: uma que o aplicativo não deve conseguir ler."
     },
     "warning": {
       "openTrigger": "Salvo, mas qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail não autenticado é processado.",
       "toolsWithoutApprovals": "Salvo, mas um agente que esta integração atende tem ferramentas sem aprovações. O conteúdo do e-mail é entrada não confiável: adicione hitlConfig.toolApprovals para as ferramentas que alteram coisas.",
       "aiDisclosureDisabled": "Salvo, mas as respostas não dizem mais que uma IA as escreveu. Regras de transparência como o AI Act da UE esperam que as pessoas saibam que estão falando com uma IA.",
-      "honorReplyTo": "Salvo, mas as respostas vão para o endereço Reply-To, que o DMARC não autentica: quem puder enviar e-mail autenticado de um domínio permitido decide para onde vai a resposta."
+      "honorReplyTo": "Salvo, mas as respostas vão para o endereço Reply-To, que o DMARC não autentica: quem puder enviar e-mail autenticado de um domínio permitido decide para onde vai a resposta.",
+      "graphCanaryReadable": "Salvo, mas o aplicativo consegue ler a caixa de correio canário: a permissão de e-mail não está limitada a esta caixa. Remova qualquer consentimento Entra Mail.* e limite a função do Exchange a esta caixa; alterações de função levam até 2 horas para entrar em vigor.",
+      "graphCanaryUnchecked": "Salvo, mas não foi possível verificar a caixa de correio canário (não encontrada, ou o Graph falhou), então a limitação à caixa de correio não foi testada.",
+      "graphNoCanary": "Salvo. Informe uma caixa de correio canário para testar que o aplicativo só consegue ler esta caixa: sem ela, nada verifica a limitação."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
     "triggerLabel": "Plus-tags ou palavras do assunto",
@@ -5958,7 +5965,16 @@
     "replyTemplate": "Modelo de resposta",
     "replyTemplateHint": "Envolve a resposta do agente, que é inserida como texto e nunca executada como modelo. Variáveis:",
     "noteDkim": "As respostas precisam de um servidor de e-mail que assine o e-mail de saída com DKIM para o domínio da caixa postal, e de um registro DMARC para esse domínio — o {{productName}} não assina. Sem eles, as respostas caem no spam ou são rejeitadas. O Exchange Online e a maioria dos provedores assinam o e-mail enviado assim que o DKIM é ativado para o domínio.",
-    "noteBounces": "Uma resposta que retorna permanentemente coloca o endereço na lista de supressão desta integração, e o {{productName}} não envia mais nada a ele até que um administrador o remova (POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "Uma resposta que retorna permanentemente coloca o endereço na lista de supressão desta integração, e o {{productName}} não envia mais nada a ele até que um administrador o remova (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "transport": "Transporte",
+    "transportImap": "IMAP e SMTP",
+    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "graphConnectionHint": "Obrigatório. O nome de uma conexão OAUTH2_CLIENT_CREDENTIALS ao Microsoft Graph (um certificado ou um segredo do cliente) cuja lista de permissões contém https://graph.microsoft.com.",
+    "mailbox": "Caixa de correio do Graph",
+    "mailboxHint": "Opcional. O nome principal do usuário ou o ID do objeto a ler, quando difere do endereço da caixa de correio.",
+    "canaryMailbox": "Caixa de correio canário",
+    "canaryMailboxHint": "Recomendado. Uma caixa de correio que o aplicativo não deve conseguir ler; ao salvar, há um aviso se conseguir.",
+    "graphSendNote": "As respostas são enviadas da caixa de correio pelo Microsoft Graph (sendMail) e guardadas nos seus Itens Enviados; nenhum servidor SMTP é usado."
   },
   "feedback": {
     "title": "Avaliações",

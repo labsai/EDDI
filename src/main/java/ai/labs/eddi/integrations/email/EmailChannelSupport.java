@@ -14,6 +14,8 @@ import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.email.transport.GraphMailTransport;
+import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -59,6 +61,13 @@ public class EmailChannelSupport {
     @Inject
     Instance<GdprPseudonymizer> pseudonymizer;
 
+    /**
+     * The Graph transport, for a Graph integration's save-time read and canary
+     * check. Field-injected for the same reason as {@link #suppressions}.
+     */
+    @Inject
+    Instance<GraphMailTransport> graphTransport;
+
     @Inject
     public EmailChannelSupport(SafeSocketConnector connector, Instance<ConnectionResolver> connectionResolver, EmailIntegrationDirectory directory,
             EmailPollScheduler scheduler, EmailAgentToolsInspector toolsInspector) {
@@ -83,6 +92,47 @@ public class EmailChannelSupport {
     public void validateAgainstDeployment(ChannelIntegrationConfiguration configuration, String excludeId) {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration.getPlatformConfig());
         List<String> errors = new ArrayList<>();
+        if (settings.usesGraph()) {
+            validateGraph(settings, errors);
+        } else {
+            validateImap(settings, errors);
+        }
+        requireUniqueAddress(settings, excludeId, errors);
+        if (!errors.isEmpty()) {
+            throw new BadRequestException(String.join(" ", errors));
+        }
+    }
+
+    /**
+     * Graph: the connection is a SERVICE client-credentials connection allowed to
+     * reach the Graph origin, and its app can read the configured folder of the
+     * mailbox (one live read).
+     */
+    private void validateGraph(EmailChannelSettings settings, List<String> errors) {
+        if (graphTransport == null || !graphTransport.isResolvable()) {
+            errors.add("The Graph mail transport is not available in this deployment.");
+            return;
+        }
+        if (connectionResolver == null || !connectionResolver.isResolvable()) {
+            errors.add("Connections are not available in this deployment, so platformConfig.connection cannot be checked.");
+            return;
+        }
+        GraphMailTransport transport = graphTransport.get();
+        URI origin = transport.graphOrigin();
+        try {
+            connectionResolver.get().requireServiceTarget("${connection:" + settings.connection() + "}", origin, GraphClient.SERVICE_AUTH_TYPES);
+        } catch (ConnectionException e) {
+            errors.add("platformConfig.connection: " + e.getMessage() + " A Graph mailbox needs a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS "
+                    + "connection whose baseUrlAllowlist contains " + origin + ".");
+            return;
+        } catch (IllegalArgumentException e) {
+            errors.add("platformConfig.connection: " + e.getMessage());
+            return;
+        }
+        transport.checkReadable(settings).ifPresent(problem -> errors.add("platformConfig.mailbox: " + problem));
+    }
+
+    private void validateImap(EmailChannelSettings settings, List<String> errors) {
         try {
             connector.resolve(settings.host(), settings.port(), SafeSocketConnector.Protocol.IMAP);
         } catch (SocketPolicyException e) {
@@ -112,6 +162,9 @@ public class EmailChannelSupport {
                 }
             }
         }
+    }
+
+    private void requireUniqueAddress(EmailChannelSettings settings, String excludeId, List<String> errors) {
         List<EmailIntegration> others;
         try {
             others = directory.scan();
@@ -128,9 +181,6 @@ public class EmailChannelSupport {
                 break;
             }
         }
-        if (!errors.isEmpty()) {
-            throw new BadRequestException(String.join(" ", errors));
-        }
     }
 
     /** Stable warning codes for a saved email integration (never a refusal). */
@@ -140,6 +190,21 @@ public class EmailChannelSupport {
         if (warnings.contains(EmailChannelSettings.WARNING_OPEN_TRIGGER)) {
             LOGGER.warnf("Email integration '%s' accepts unauthenticated mail from any sender: anyone on the internet can make its agent "
                     + "run. Set a senderAllowlist, or requireAuthentication: true.", sanitize(configuration.getName()));
+        }
+        if (settings.usesGraph() && settings.canaryMailbox() != null && graphTransport != null && graphTransport.isResolvable()) {
+            switch (graphTransport.get().checkCanary(settings)) {
+                case READABLE -> {
+                    warnings.add(EmailChannelSettings.WARNING_GRAPH_CANARY_READABLE);
+                    LOGGER.warnf("Email integration '%s': the app of connection '%s' can read the canary mailbox, so its mail permission is "
+                            + "not scoped to this mailbox. Remove any Entra Mail.* consent (it overrides Exchange RBAC for Applications) and "
+                            + "scope the Exchange role to the mailbox; role changes take up to 2 hours to apply.",
+                            sanitize(configuration.getName()), sanitize(settings.connection()));
+                }
+                case UNCHECKED -> warnings.add(EmailChannelSettings.WARNING_GRAPH_CANARY_UNCHECKED);
+                case REFUSED -> {
+                    // The scoping holds: nothing to say.
+                }
+            }
         }
         List<String> ungated = toolsInspector.targetsWithUngatedTools(configuration.getTargets());
         if (!ungated.isEmpty()) {

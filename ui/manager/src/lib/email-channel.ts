@@ -1,5 +1,6 @@
 /**
- * The `email` channel integration: EDDI polls an IMAP mailbox and every new mail
+ * The `email` channel integration: EDDI polls a mailbox (IMAP, or Microsoft
+ * Graph with `transport: graph`) and every new mail
  * starts an agent turn. In `trigger` mode no reply is ever sent; in
  * `conversation` mode the agent replies in the thread over SMTP, to the
  * authenticated sender only.
@@ -11,8 +12,26 @@
  * stricter.
  */
 
-/** The keys that are always written, whatever the user chose. */
+/** The keys a fresh integration starts with: the IMAP transport. */
 export const EMAIL_FIXED_KEYS = { transport: "imap" } as const;
+
+/** `imap` (IMAP in, SMTP out) or `graph` (Microsoft Graph: delta in, sendMail out). */
+export const EMAIL_TRANSPORTS = ["imap", "graph"] as const;
+export type EmailTransport = (typeof EMAIL_TRANSPORTS)[number];
+
+/** Keys only the IMAP transport reads; the backend refuses them with a value on a Graph integration. */
+export const EMAIL_IMAP_ONLY_KEYS = ["host", "port", "smtpHost", "smtpPort"] as const;
+
+/** Keys only the Graph transport reads. */
+export const EMAIL_GRAPH_ONLY_KEYS = ["mailbox", "canaryMailbox"] as const;
+
+/** The folder a Graph integration moves processed mail to unless the user names another. */
+export const EMAIL_GRAPH_DEFAULT_MOVE = "move:EDDI Processed";
+
+/** The transport of a platformConfig: `graph` when it says so, in any case, else `imap`. */
+export function emailTransport(pc: Record<string, string>): EmailTransport {
+  return (pc.transport ?? "").trim().toLowerCase() === "graph" ? "graph" : "imap";
+}
 
 export const EMAIL_MODES = ["trigger", "conversation"] as const;
 export type EmailMode = (typeof EMAIL_MODES)[number];
@@ -117,9 +136,12 @@ export function initialEmailPlatformConfig(): Record<string, string> {
  */
 export function withEmailFixedKeys(pc: Record<string, string>): Record<string, string> {
   const mode = emailMode(pc);
-  const next: Record<string, string> = { ...pc, mode, ...EMAIL_FIXED_KEYS };
+  const transport = emailTransport(pc);
+  const next: Record<string, string> = { ...pc, mode, transport };
   const foreign: readonly string[] = mode === "conversation" ? EMAIL_TRIGGER_ONLY_KEYS : EMAIL_CONVERSATION_KEYS;
   for (const key of foreign) delete next[key];
+  const otherTransport: readonly string[] = transport === "graph" ? EMAIL_IMAP_ONLY_KEYS : EMAIL_GRAPH_ONLY_KEYS;
+  for (const key of otherTransport) delete next[key];
   if (mode === "conversation") delete next.requireAuthentication;
   return next;
 }
@@ -190,7 +212,11 @@ export type EmailProblem =
   | "fromNameInvalid"
   | "replyTemplateTooLong"
   | "aiDisclosureTooLong"
-  | "maxRepliesPerThreadPerHour";
+  | "maxRepliesPerThreadPerHour"
+  | "graphMoveRequired"
+  | "mailboxInvalid"
+  | "canaryInvalid"
+  | "canarySameMailbox";
 
 export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] {
   const problems: EmailProblem[] = [];
@@ -198,16 +224,21 @@ export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] 
   if (!connection) problems.push("connectionRequired");
   else if (connection.includes("${")) problems.push("connectionReference");
 
-  const host = (pc.host ?? "").trim();
-  if (!host) problems.push("hostRequired");
-  else if (IPV4_RE.test(host) || host.includes(":") || host.startsWith("[")) problems.push("hostIpLiteral");
-  else if (!HOST_RE.test(host)) problems.push("hostInvalid");
+  const graph = emailTransport(pc) === "graph";
+  if (graph) {
+    problems.push(...graphProblems(pc));
+  } else {
+    const host = (pc.host ?? "").trim();
+    if (!host) problems.push("hostRequired");
+    else if (IPV4_RE.test(host) || host.includes(":") || host.startsWith("[")) problems.push("hostIpLiteral");
+    else if (!HOST_RE.test(host)) problems.push("hostInvalid");
+  }
 
   const address = (pc.address ?? "").trim();
   if (!address) problems.push("addressRequired");
   else if (!EMAIL_RE.test(address)) problems.push("addressInvalid");
 
-  if (pc.port !== undefined && pc.port.trim() !== "" && !(EMAIL_PORTS as readonly string[]).includes(pc.port.trim())) {
+  if (!graph && pc.port !== undefined && pc.port.trim() !== "" && !(EMAIL_PORTS as readonly string[]).includes(pc.port.trim())) {
     problems.push("port");
   }
 
@@ -233,21 +264,42 @@ export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] 
   if (owners.length > EMAIL_MAX_OWNER_ADDRESSES) problems.push("ownerNotifyTooMany");
   else if (!owners.every((a) => EMAIL_RE.test(a))) problems.push("ownerNotifyInvalid");
 
-  if (emailMode(pc) === "conversation") problems.push(...conversationProblems(pc));
+  if (emailMode(pc) === "conversation") problems.push(...conversationProblems(pc, graph));
+  return problems;
+}
+
+const OBJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A Graph mailbox reference: an address (user principal name) or an Entra object id. */
+function isMailboxRef(value: string): boolean {
+  return EMAIL_RE.test(value) || OBJECT_ID_RE.test(value);
+}
+
+function graphProblems(pc: Record<string, string>): EmailProblem[] {
+  const problems: EmailProblem[] = [];
+  if (!(pc.processedAction ?? "").trim().startsWith("move:")) problems.push("graphMoveRequired");
+  const mailbox = (pc.mailbox ?? "").trim();
+  if (mailbox && !isMailboxRef(mailbox)) problems.push("mailboxInvalid");
+  const canary = (pc.canaryMailbox ?? "").trim();
+  const own = (mailbox || (pc.address ?? "")).trim().toLowerCase();
+  if (canary && !isMailboxRef(canary)) problems.push("canaryInvalid");
+  else if (canary && canary.toLowerCase() === own) problems.push("canarySameMailbox");
   return problems;
 }
 
 // eslint-disable-next-line no-control-regex -- control characters are exactly what a header value may not hold
 const CONTROL_RE = /[\u0000-\u001f\u007f\u2028\u2029]/;
 
-function conversationProblems(pc: Record<string, string>): EmailProblem[] {
+function conversationProblems(pc: Record<string, string>, graph: boolean): EmailProblem[] {
   const problems: EmailProblem[] = [];
-  const smtpHost = (pc.smtpHost ?? "").trim();
-  if (!smtpHost) problems.push("smtpHostRequired");
-  else if (IPV4_RE.test(smtpHost) || smtpHost.includes(":") || smtpHost.startsWith("[")) problems.push("smtpHostIpLiteral");
-  else if (!HOST_RE.test(smtpHost)) problems.push("smtpHostInvalid");
-  if (pc.smtpPort !== undefined && pc.smtpPort.trim() !== "" && !(EMAIL_SMTP_PORTS as readonly string[]).includes(pc.smtpPort.trim())) {
-    problems.push("smtpPort");
+  if (!graph) {
+    const smtpHost = (pc.smtpHost ?? "").trim();
+    if (!smtpHost) problems.push("smtpHostRequired");
+    else if (IPV4_RE.test(smtpHost) || smtpHost.includes(":") || smtpHost.startsWith("[")) problems.push("smtpHostIpLiteral");
+    else if (!HOST_RE.test(smtpHost)) problems.push("smtpHostInvalid");
+    if (pc.smtpPort !== undefined && pc.smtpPort.trim() !== "" && !(EMAIL_SMTP_PORTS as readonly string[]).includes(pc.smtpPort.trim())) {
+      problems.push("smtpPort");
+    }
   }
   const fromName = pc.fromName ?? "";
   if (fromName.length > EMAIL_MAX_FROM_NAME_CHARS || CONTROL_RE.test(fromName)) problems.push("fromNameInvalid");

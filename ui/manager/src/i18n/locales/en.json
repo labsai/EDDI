@@ -5864,13 +5864,20 @@
       "fromNameInvalid": "The sender name may be at most {{max}} characters, without line breaks.",
       "replyTemplateTooLong": "The reply template may be at most {{max}} characters.",
       "aiDisclosureTooLong": "The AI disclosure may be at most {{max}} characters.",
-      "maxRepliesPerThreadPerHour": "The reply limit must be a whole number from 1 to 1000."
+      "maxRepliesPerThreadPerHour": "The reply limit must be a whole number from 1 to 1000.",
+      "graphMoveRequired": "Microsoft Graph moves processed mail to a folder: choose one.",
+      "mailboxInvalid": "Enter the mailbox's address or its Entra object id.",
+      "canaryInvalid": "Enter the canary mailbox's address or its Entra object id.",
+      "canarySameMailbox": "The canary must be another mailbox: one the app must not be able to read."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
       "toolsWithoutApprovals": "Saved, but an agent this integration targets has tools and no tool approvals. Mail content is untrusted input: add hitlConfig.toolApprovals for tools that change things.",
       "aiDisclosureDisabled": "Saved, but replies no longer say that an AI wrote them. Transparency rules such as the EU AI Act expect people to know they are talking to an AI.",
-      "honorReplyTo": "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes."
+      "honorReplyTo": "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
+      "graphCanaryReadable": "Saved, but the app can read the canary mailbox: its mail permission is not limited to this mailbox. Remove any Entra Mail.* consent and scope the Exchange role to this mailbox; role changes take up to 2 hours to apply.",
+      "graphCanaryUnchecked": "Saved, but the canary mailbox could not be checked (it was not found, or Graph failed), so the mailbox scoping was not tested.",
+      "graphNoCanary": "Saved. Name a canary mailbox to test that the app can read only this mailbox: without one, nothing checks the scoping."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
     "triggerLabel": "Plus-tags or subject words",
@@ -5903,7 +5910,16 @@
     "replyTemplate": "Reply template",
     "replyTemplateHint": "Wraps the agent's answer, which is inserted as text and never run as a template. Variables:",
     "noteDkim": "Replies need a mail server that signs outgoing mail with DKIM for the mailbox's domain, and a DMARC record for that domain — {{productName}} does not sign. Without them replies land in spam or are rejected. Exchange Online and most hosters sign submitted mail once DKIM is enabled for the domain.",
-    "noteBounces": "A reply that bounces permanently puts the address on this integration's suppression list, and {{productName}} sends it nothing more until an administrator clears it (POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "A reply that bounces permanently puts the address on this integration's suppression list, and {{productName}} sends it nothing more until an administrator clears it (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "transport": "Transport",
+    "transportImap": "IMAP and SMTP",
+    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "graphConnectionHint": "Required. The name of an OAUTH2_CLIENT_CREDENTIALS connection to Microsoft Graph (a certificate, or a client secret) whose allowlist contains https://graph.microsoft.com.",
+    "mailbox": "Graph mailbox",
+    "mailboxHint": "Optional. The user principal name or object id to read, when it differs from the mailbox address.",
+    "canaryMailbox": "Canary mailbox",
+    "canaryMailboxHint": "Recommended. A mailbox the app must not be able to read; saving warns if it can.",
+    "graphSendNote": "Replies are sent from the mailbox through Microsoft Graph (sendMail) and kept in its Sent Items; no SMTP server is involved."
   },
   "feedback": {
     "title": "Feedback",

@@ -5919,13 +5919,20 @@
       "fromNameInvalid": "El nombre del remitente puede tener como máximo {{max}} caracteres, sin saltos de línea.",
       "replyTemplateTooLong": "La plantilla de respuesta puede tener como máximo {{max}} caracteres.",
       "aiDisclosureTooLong": "El aviso de IA puede tener como máximo {{max}} caracteres.",
-      "maxRepliesPerThreadPerHour": "El límite de respuestas debe ser un número entero de 1 a 1000."
+      "maxRepliesPerThreadPerHour": "El límite de respuestas debe ser un número entero de 1 a 1000.",
+      "graphMoveRequired": "Microsoft Graph mueve el correo procesado a una carpeta: elija una.",
+      "mailboxInvalid": "Introduzca la dirección del buzón o su id. de objeto de Entra.",
+      "canaryInvalid": "Introduzca la dirección del buzón canario o su id. de objeto de Entra.",
+      "canarySameMailbox": "El canario debe ser otro buzón: uno que la aplicación no debe poder leer."
     },
     "warning": {
       "openTrigger": "Guardado, pero cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo no autenticado.",
       "toolsWithoutApprovals": "Guardado, pero un agente al que apunta esta integración tiene herramientas sin aprobaciones. El contenido del correo es entrada no fiable: añada hitlConfig.toolApprovals para las herramientas que cambian cosas.",
       "aiDisclosureDisabled": "Guardado, pero las respuestas ya no dicen que las escribió una IA. Normas de transparencia como la Ley de IA de la UE esperan que las personas sepan que hablan con una IA.",
-      "honorReplyTo": "Guardado, pero las respuestas van a la dirección Reply-To, que DMARC no autentica: quien pueda enviar correo autenticado desde un dominio permitido decide adónde va la respuesta."
+      "honorReplyTo": "Guardado, pero las respuestas van a la dirección Reply-To, que DMARC no autentica: quien pueda enviar correo autenticado desde un dominio permitido decide adónde va la respuesta.",
+      "graphCanaryReadable": "Guardado, pero la aplicación puede leer el buzón canario: su permiso de correo no está limitado a este buzón. Elimine cualquier consentimiento Entra Mail.* y limite el rol de Exchange a este buzón; los cambios de rol tardan hasta 2 horas en aplicarse.",
+      "graphCanaryUnchecked": "Guardado, pero no se pudo comprobar el buzón canario (no se encontró o Graph falló), por lo que no se probó la limitación al buzón.",
+      "graphNoCanary": "Guardado. Indique un buzón canario para comprobar que la aplicación solo puede leer este buzón: sin él, nada comprueba la limitación."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -5958,7 +5965,16 @@
     "replyTemplate": "Plantilla de respuesta",
     "replyTemplateHint": "Envuelve la respuesta del agente, que se inserta como texto y nunca se ejecuta como plantilla. Variables:",
     "noteDkim": "Las respuestas necesitan un servidor de correo que firme el correo saliente con DKIM para el dominio del buzón, y un registro DMARC para ese dominio — {{productName}} no firma. Sin ellos, las respuestas acaban en spam o se rechazan. Exchange Online y la mayoría de los proveedores firman el correo enviado en cuanto DKIM está activado para el dominio.",
-    "noteBounces": "Una respuesta que rebota de forma permanente pone la dirección en la lista de supresión de esta integración, y {{productName}} no le envía nada más hasta que un administrador la borre (POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "Una respuesta que rebota de forma permanente pone la dirección en la lista de supresión de esta integración, y {{productName}} no le envía nada más hasta que un administrador la borre (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "transport": "Transporte",
+    "transportImap": "IMAP y SMTP",
+    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "graphConnectionHint": "Obligatorio. El nombre de una conexión OAUTH2_CLIENT_CREDENTIALS a Microsoft Graph (un certificado o un secreto de cliente) cuya lista de permitidos contiene https://graph.microsoft.com.",
+    "mailbox": "Buzón de Graph",
+    "mailboxHint": "Opcional. El nombre principal de usuario o el id. de objeto que se leerá, si difiere de la dirección del buzón.",
+    "canaryMailbox": "Buzón canario",
+    "canaryMailboxHint": "Recomendado. Un buzón que la aplicación no debe poder leer; al guardar se avisa si puede.",
+    "graphSendNote": "Las respuestas se envían desde el buzón a través de Microsoft Graph (sendMail) y se guardan en sus Elementos enviados; no interviene ningún servidor SMTP."
   },
   "feedback": {
     "title": "Valoraciones",
