@@ -734,8 +734,14 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
     private Set<String> readDeployedKeysStrictly() {
         try {
             Set<String> keys = new HashSet<>();
-            for (DeploymentInfo info : deploymentStore.readDeploymentInfos(deployed)) {
-                keys.add(keyOf(info.getEnvironment(), info.getAgentId(), info.getAgentVersion()));
+            // Every record, not only the deployed ones: a status filter in the query
+            // would leave out a row whose status this release cannot read, and the
+            // agent would look undeployed. Unfiltered, such a row fails the read, and
+            // the undeploy is held.
+            for (DeploymentInfo info : deploymentStore.readDeploymentInfos()) {
+                if (info.getDeploymentStatus() == deployed) {
+                    keys.add(keyOf(info.getEnvironment(), info.getAgentId(), info.getAgentVersion()));
+                }
             }
             if (strictReadFailing.compareAndSet(true, false)) {
                 LOGGER.info("Deployment records are all readable again: undeploys for missing records resume");
@@ -1230,15 +1236,6 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                             }
                         }
                     });
-            // The sweep ran to completion with the migration no longer pending, so
-            // the agents this instance is supposed to serve are deployed. If the
-            // startup path had to defer readiness, this is where it is granted —
-            // there is no other scheduled path that would, and without this the
-            // instance stays not-ready for the life of the process after a single
-            // transient migration-log read failure at boot.
-            if (readinessDeferred.compareAndSet(true, false)) {
-                reportReady();
-            }
             // A deployed record the lenient read left out is an agent meant to be
             // deployed that is not: counted with the failing ones, so a sweep that
             // skipped a row is not reported as a clean one. Taken from this sweep's own
@@ -1248,6 +1245,17 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                     .map(info -> info.getEnvironment() + "/" + info.getAgentId() + "/" + info.getAgentVersion()).toList());
             inError.addAll(ReadableDeploymentInfos.unreadableDeployedRowsOf(readable));
             agentsReadiness.setAgentsInError(inError.stream().sorted().toList());
+            // The sweep ran to completion with the migration no longer pending, so
+            // the agents this instance is supposed to serve are deployed. If the
+            // startup path had to defer readiness, this is where it is granted —
+            // there is no other scheduled path that would, and without this the
+            // instance stays not-ready for the life of the process after a single
+            // transient migration-log read failure at boot.
+            // Granted only after this sweep's error list is published: a health check in
+            // between would otherwise see UP with the previous count (zero at boot).
+            if (readinessDeferred.compareAndSet(true, false)) {
+                reportReady();
+            }
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
         }

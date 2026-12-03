@@ -623,8 +623,12 @@ class LlmTaskTest {
     void logSizeLimit_invalidWithoutTaskLimitUsesTheDefaultNotUnlimited() {
         IConversationMemory memory = mock(IConversationMemory.class);
         assertEquals(-1, LlmTask.resolveLogSizeLimit(null, null, memory), "absent stays unlimited");
-        assertEquals(-1, LlmTask.resolveLogSizeLimit("  ", null, memory), "blank stays unlimited");
+        assertEquals(-1, LlmTask.resolveLogSizeLimit("", null, memory), "empty stays unlimited");
         int defaultLimit = LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT;
+        // Whitespace only failed the turn at the merge base (Integer.parseInt): it is
+        // an invalid value, so it gets the default too, not unlimited.
+        assertEquals(defaultLimit, LlmTask.resolveLogSizeLimit("  ", null, memory), "whitespace only is invalid");
+        assertEquals(defaultLimit, LlmTask.resolveLogSizeLimit(" \t ", null, memory), "whitespace only is invalid");
         assertEquals(10, defaultLimit);
         assertEquals(defaultLimit, LlmTask.resolveLogSizeLimit("ten", null, memory));
         assertEquals(defaultLimit, LlmTask.resolveLogSizeLimit("-2", null, memory));

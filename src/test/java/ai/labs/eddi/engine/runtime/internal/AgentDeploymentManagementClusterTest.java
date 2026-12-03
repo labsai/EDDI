@@ -106,6 +106,7 @@ class AgentDeploymentManagementClusterTest {
         info.setEnvironment(Environment.production);
         info.setAgentId(agentId);
         info.setAgentVersion(1);
+        info.setDeploymentStatus(DeploymentInfo.DeploymentStatus.deployed);
         return info;
     }
 
@@ -417,10 +418,12 @@ class AgentDeploymentManagementClusterTest {
         Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
         sweepAt(t0);
 
-        // The row became unreadable: the lenient read leaves it out, the strict one
-        // fails.
+        // The row became unreadable: the lenient read leaves it out, and so would a
+        // strict read filtered on status in SQL (an unknown status is not 'deployed').
+        // The unfiltered strict read fails on it.
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfos())
                 .thenThrow(new IResourceStore.ResourceStoreException("1 deployment row(s) have a status or environment this release does not know"));
         sweepAt(t0.plusSeconds(10));
         sweepAt(t0.plusSeconds(20));
@@ -428,7 +431,7 @@ class AgentDeploymentManagementClusterTest {
         verify(agentFactory, never()).undeployAgent(any(), any(), any());
 
         // Readable again and genuinely gone: the pending absence is acted on.
-        doReturn(List.of()).when(deploymentStore).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+        doReturn(List.of()).when(deploymentStore).readDeploymentInfos();
         sweepAt(t0.plusSeconds(40));
         verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
     }
@@ -446,11 +449,32 @@ class AgentDeploymentManagementClusterTest {
         sweepAt(t0);
 
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readDeploymentInfos()).thenReturn(List.of(deployed("agent1")));
         sweepAt(t0.plusSeconds(10));
         sweepAt(t0.plusSeconds(20));
         sweepAt(t0.plusSeconds(30));
         verify(agentFactory, never()).undeployAgent(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("the confirmation read counts only deployed records: an undeployed one does not keep the agent")
+    void anUndeployedRecordInTheStrictReadIsGone() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        DeploymentInfo undeployedRecord = deployed("agent1");
+        undeployedRecord.setDeploymentStatus(DeploymentInfo.DeploymentStatus.undeployed);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfos()).thenReturn(List.of(undeployedRecord));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
     }
 
     @Test

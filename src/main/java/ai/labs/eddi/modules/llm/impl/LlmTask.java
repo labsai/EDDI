@@ -1552,8 +1552,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     /**
      * The {@code logSizeLimit} parameter (already templated) as a step count.
      * {@code -1} (unlimited) and {@code 0} keep their meaning. When it is absent or
-     * blank, the task's {@code conversationHistoryLimit} applies, and {@code -1}
+     * empty, the task's {@code conversationHistoryLimit} applies, and {@code -1}
      * (unlimited) when that is not set either, as before. When it is not an integer
+     * (whitespace only included: it used to fail the turn, as any other non-number)
      * or below {@code -1}, the task's {@code conversationHistoryLimit} applies, and
      * {@link LlmConfiguration.Task#DEFAULT_CONVERSATION_HISTORY_LIMIT} when that is
      * not set: a broken value must not widen the history to unlimited. A bad value
@@ -1564,7 +1565,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * it is the rendered template, so it can carry conversation or user data.
      */
     static int resolveLogSizeLimit(String rawValue, Integer configuredLimit, IConversationMemory memory) {
-        if (rawValue == null || rawValue.isBlank()) {
+        if (rawValue == null || rawValue.isEmpty()) {
             return configuredLimit != null ? configuredLimit : -1;
         }
         int fallback = configuredLimit != null ? configuredLimit : LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT;

@@ -101,6 +101,20 @@ Three small robustness fixes, independent of each other.
   `LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT` (`10`, the field's default)
   in that case; an explicit task value, `-1` included, is still honoured. Test:
   `LlmTaskTest.logSizeLimit_invalidWithoutTaskLimitUsesTheDefaultNotUnlimited`.
+- **Review follow-up: fail-safe confirmation read, whitespace `logSizeLimit`, readiness
+  order (CodeRabbit).** The confirmation read before a cluster-mode undeploy was
+  `readDeploymentInfos(deployed)`, filtered on status in SQL: a row whose status this
+  release cannot read was simply not returned, so its agent looked undeployed and was
+  undeployed locally. It is now the unfiltered strict `readDeploymentInfos()`, which
+  fails on such a row (the undeploy is held), keeping only `deployed` records. Test:
+  `AgentDeploymentManagementClusterTest.anUnreadableRowIsNotARecordGone` (now stubs the
+  filtered read as empty) and `anUndeployedRecordInTheStrictReadIsGone`. A
+  whitespace-only `logSizeLimit` failed the turn at the merge base (`Integer.parseInt`)
+  but was treated as blank here, so with a `null` task limit it meant unlimited; it now
+  counts as invalid (WARN, task limit, else `10`); only an empty value means unset.
+  And the sweep that grants readiness deferred at startup now publishes its
+  agents-in-error list first, so a health check in between cannot see UP with the old
+  count (`AgentDeploymentManagementBranchTest.deferredReadinessIsGrantedAfterTheErrorListIsPublished`).
 
 ### Design decisions
 

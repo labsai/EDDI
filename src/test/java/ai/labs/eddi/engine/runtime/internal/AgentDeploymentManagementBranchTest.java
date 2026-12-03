@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
@@ -190,6 +191,29 @@ class AgentDeploymentManagementBranchTest {
             management.checkDeployments();
 
             verify(agentsReadiness).setAgentsReadiness(true);
+        }
+
+        /**
+         * A health check between the two updates must not see UP with the previous
+         * error count (zero at boot) while this sweep skipped an unreadable row.
+         */
+        @Test
+        @DisplayName("the sweep that grants deferred readiness publishes its error list first")
+        void deferredReadinessIsGrantedAfterTheErrorListIsPublished() throws Exception {
+            when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);
+            when(deploymentStore.readReadableDeploymentInfos(deployed))
+                    .thenReturn(new ReadableDeploymentInfos(List.of(), List.of("unrestricted/agent-legacy/2")));
+            doAnswer(inv -> {
+                ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
+                return null;
+            }).when(migrationManager).startMigrationIfFirstTimeRun(any());
+
+            management.autoDeployAgents();
+            management.checkDeployments();
+
+            InOrder order = inOrder(agentsReadiness);
+            order.verify(agentsReadiness).setAgentsInError(List.of("unrestricted/agent-legacy/2"));
+            order.verify(agentsReadiness).setAgentsReadiness(true);
         }
 
         @Test
