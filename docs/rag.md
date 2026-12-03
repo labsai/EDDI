@@ -517,8 +517,10 @@ text — is kept. It then compares a content hash
 against the last successful ingest, and re-embeds only what changed — replacing that document's chunks
 rather than adding to them. Pages that disappear from the source lose their vectors after
 `tombstoneAfterMissedRuns` consecutive *complete* runs miss them; a run that stopped at a limit
-concludes nothing. A page cut at `maxBytesPerPage` counts as one: its links past the cut were never
-read, so the run is not complete.
+concludes nothing. A page cut at `maxBytesPerPage` whose links the crawl follows counts as one: its
+links past the cut were never read, so the run is not complete. A page cut at `maxDepth`, whose links
+are not followed anyway, does not; but a cut page keeps no ETag or Last-Modified, so the next run
+downloads it in full instead of keeping the fragment on a 304.
 
 **Conditional requests are made only where a 304 hides nothing.** ETag and Last-Modified from the
 previous run are sent back for a page at `maxDepth`, whose links the crawl would not follow anyway, so

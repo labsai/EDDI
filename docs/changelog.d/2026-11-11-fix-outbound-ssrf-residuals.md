@@ -198,3 +198,7 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   required array as `maxItems: 0` instead of dropping it, unless an item is required. A crawled page
   cut at the per-page cap marks link discovery incomplete, so pages linked only past the cut are not
   reconciled as missing.
+- **2026-12-03 review of `df23cfde53`**: only a cut page whose links the crawl follows marks
+  discovery incomplete (`docs/rag.md` now says so; a page at `maxDepth` does not), and a page cut at
+  the per-page cap stores no ETag or Last-Modified, so a later 304 cannot keep the fragment after the
+  cap is raised: the next run downloads it in full.
