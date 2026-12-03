@@ -369,4 +369,28 @@ public class ConversationMemoryTest {
         memory.undoLastStep();
         Assertions.assertEquals(0.0, (Double) memory.getCurrentStep().getData(MemoryKeys.AUDIT_PENDING_COST).getResult());
     }
+
+    /**
+     * A timed-out fire's stop and the commit of a pause are ordered by one
+     * compare-and-set: whichever comes first wins, and the loser has no effect.
+     */
+    @Test
+    @DisplayName("scheduled stop vs pause commit: a stop after the commit began is refused, one before it cancels the turn")
+    void scheduledStopIsOrderedAgainstThePauseCommit() {
+        var committing = new ConversationMemory("conv-a", "agent-1", 1, "user-1");
+        Assertions.assertTrue(committing.closeToScheduledStop());
+        Assertions.assertFalse(committing.requestScheduledStop(), "the pause is being committed: the stop must not withdraw it");
+        Assertions.assertFalse(committing.isCancelled());
+        Assertions.assertTrue(committing.closeToScheduledStop(), "closing is idempotent");
+
+        var stopped = new ConversationMemory("conv-b", "agent-1", 1, "user-1");
+        Assertions.assertTrue(stopped.requestScheduledStop());
+        Assertions.assertTrue(stopped.isCancelled());
+        Assertions.assertFalse(stopped.closeToScheduledStop(), "the stop came first: no pause may be committed");
+
+        var explicit = new ConversationMemory("conv-c", "agent-1", 1, "user-1");
+        Assertions.assertTrue(explicit.closeToScheduledStop());
+        explicit.setCancelled(true);
+        Assertions.assertTrue(explicit.isCancelled(), "an explicit cancel is not gated");
+    }
 }
