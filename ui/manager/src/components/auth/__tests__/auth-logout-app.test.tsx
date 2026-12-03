@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@eddi/app-kit/components/auth/auth-provider";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
+import { api } from "@eddi/app-kit/lib/api-client";
 import { onSignOut } from "@eddi/app-kit/lib/session-events";
 import { clearWorkforceThreads, principalOf, threadsStorageKey } from "@eddi/app-kit/lib/workforce-threads-storage";
 
@@ -11,6 +12,7 @@ const kc = vi.hoisted(() => ({
   logout: vi.fn(),
   login: vi.fn(),
   updateToken: vi.fn(),
+  instance: null as { onTokenExpired: (() => void) | null } | null,
 }));
 
 vi.mock("keycloak-js", () => ({
@@ -25,6 +27,9 @@ vi.mock("keycloak-js", () => ({
     updateToken = kc.updateToken;
     loadUserInfo() {
       return Promise.resolve({});
+    }
+    constructor() {
+      kc.instance = this;
     }
   },
 }));
@@ -107,6 +112,59 @@ describe("AuthProvider — sign-out is the app's own", () => {
     const error = await screen.findByTestId("auth-error");
     expect(error).toHaveTextContent(/Workforce could not complete sign-in/);
     expect(error).not.toHaveTextContent(/The Manager/);
+  });
+});
+
+describe("AuthProvider — sign-out fences the bearer", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.clearAuthToken();
+    kc.init.mockResolvedValue(true);
+    kc.updateToken.mockResolvedValue(true);
+  });
+
+  async function signedIn() {
+    render(
+      <AuthProvider configOverride={config}>
+        <SignOut />
+        <div data-testid="app" />
+      </AuthProvider>,
+    );
+    await screen.findByRole("button", { name: "sign out" });
+    expect(api.getAuthHeader()).toEqual({ Authorization: "Bearer tok" });
+  }
+
+  it("no refresh after sign-out puts the bearer back: pre-flight, forced, or keycloak's expiry timer", async () => {
+    await signedIn();
+    await userEvent.click(screen.getByRole("button", { name: "sign out" }));
+    expect(api.getAuthHeader()).toEqual({});
+    kc.updateToken.mockClear();
+
+    await api.ensureFreshToken();
+    await expect(api.recoverFromUnauthorized()).resolves.toBe(false);
+    await act(async () => kc.instance?.onTokenExpired?.());
+
+    expect(api.getAuthHeader()).toEqual({});
+    // Nothing even asks Keycloak for a new token once the user signed out.
+    expect(kc.updateToken).not.toHaveBeenCalled();
+    // And a request turned away for it is not reported as an expired session.
+    expect(screen.queryByTestId("session-expired-banner")).not.toBeInTheDocument();
+  });
+
+  it("a refresh already running when the user signs out cannot restore the bearer when it lands", async () => {
+    await signedIn();
+    let land!: (renewed: boolean) => void;
+    kc.updateToken.mockImplementation(() => new Promise<boolean>((resolve) => (land = resolve)));
+    const inFlight = api.recoverFromUnauthorized();
+
+    await userEvent.click(screen.getByRole("button", { name: "sign out" }));
+    await act(async () => {
+      land(true);
+      await inFlight;
+    });
+
+    await expect(inFlight).resolves.toBe(false);
+    expect(api.getAuthHeader()).toEqual({});
   });
 });
 

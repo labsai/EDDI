@@ -80,4 +80,33 @@ describe("calls that used to be a bare fetch", () => {
     await listAttachments("conv-1");
     expect(refresher).toHaveBeenCalledWith(false);
   });
+
+  it("a call waiting on its pre-flight refresh when the user signs out goes out without the bearer it captured", async () => {
+    let settle!: (renewed: boolean) => void;
+    refresher
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => (settle = resolve)))
+      // the auth provider's fence: once signed out, no refresh renews anything
+      .mockImplementation(async () => false);
+    // listAttachments reads api.getAuthHeader() ("Bearer stale") before the refresh.
+    const call = listAttachments("conv-1");
+    await vi.waitFor(() => expect(refresher).toHaveBeenCalledWith(false));
+
+    api.clearAuthToken(); // sign-out
+    settle(false);
+    await expect(call).rejects.toMatchObject({ status: 401 });
+
+    expect(tokens).toEqual([""]);
+  });
+
+  it("the client's bearer, read at send time, wins over one the caller passed", async () => {
+    api.setAuthToken("fresh");
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      tokens.push(new Headers(init?.headers).get("Authorization") ?? "");
+      return json(200, []);
+    });
+    await api.authorizedFetch("/x", { headers: { Authorization: "Bearer someone-else" } });
+    api.clearAuthToken();
+    await api.authorizedFetch("/x", { headers: { Authorization: "Bearer stale" } });
+    expect(tokens).toEqual(["Bearer fresh", ""]);
+  });
 });

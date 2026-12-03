@@ -109,6 +109,16 @@ function KeycloakAuthProvider({
   const idTokenRef = useRef<string | undefined>(undefined);
 
   /**
+   * Set first thing in {@link logout}. From then on no token refresh may put a
+   * bearer back on the API client: a refresh that was already running, the
+   * pre-flight refresh of a request started before sign-out, keycloak's expiry
+   * timer. The provider stays mounted until the browser has left for the logout
+   * endpoint, and the access token is a JWT the backend verifies locally, so it
+   * stays usable until it expires whatever Keycloak does with the session.
+   */
+  const signedOutRef = useRef(false);
+
+  /**
    * The one `keycloak.init()` call, shared by every run of the effect below.
    *
    * keycloak-js refuses a second `init()` on the same instance. React's
@@ -131,7 +141,7 @@ function KeycloakAuthProvider({
         // while the tab was throttled is otherwise only noticed as a 401) and
         // once more, forced, after a 401.
         const syncTokens = (refreshed: boolean) => {
-          if (!mounted || !keycloak.token) return false;
+          if (!mounted || signedOutRef.current || !keycloak.token) return false;
           api.setAuthToken(keycloak.token);
           // Keep idTokenRef in sync — Keycloak may or may not return a
           // new id_token in the refresh response. We always preserve the
@@ -145,6 +155,8 @@ function KeycloakAuthProvider({
           return true;
         };
         const refresh = async (force: boolean) => {
+          // Signed out: no new token is asked for, let alone installed.
+          if (signedOutRef.current) return false;
           const refreshed = await keycloak.updateToken(force ? -1 : 30);
           return syncTokens(refreshed);
         };
@@ -156,12 +168,13 @@ function KeycloakAuthProvider({
             })
             .catch(() => {
               console.warn("[EDDI Auth] Token refresh failed, session expired");
-              if (mounted) setSessionExpired(true);
+              if (mounted && !signedOutRef.current) setSessionExpired(true);
             });
         };
         api.setTokenRefresher(refresh);
         api.setUnauthorizedHandler(() => {
-          if (mounted) setSessionExpired(true);
+          // A request fenced off by sign-out is not a session that expired.
+          if (mounted && !signedOutRef.current) setSessionExpired(true);
         });
 
         initRef.current ??= keycloak.init({
@@ -247,6 +260,8 @@ function KeycloakAuthProvider({
   }, [keycloak]);
 
   const logout = useCallback(() => {
+    // Fence first: nothing that settles after this line may restore the bearer.
+    signedOutRef.current = true;
     api.clearAuthToken();
     // Pinned Workforce responses are agent output kept in localStorage, which
     // outlives the session. Whoever uses this browser next must not inherit them.

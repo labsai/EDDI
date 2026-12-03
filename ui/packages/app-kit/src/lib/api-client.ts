@@ -380,7 +380,9 @@ class ApiClient {
    * `ApiClientError` with status 0. Unlike them it returns any status — the
    * caller decides what a non-2xx means — and it leaves an abort an
    * `AbortError`, which a stream reader stopping on purpose relies on. Caller
-   * headers are kept; no `Content-Type` is added.
+   * headers are kept except `Authorization`, which is always this client's, read
+   * at send time: a bearer the caller captured before sign-out is dropped once
+   * {@link clearAuthToken} ran. No `Content-Type` is added.
    */
   async authorizedFetch(url: string, init: RequestInit = {}): Promise<Response> {
     await this.refreshToken(false);
@@ -389,6 +391,7 @@ class ApiClient {
       const headers = new Headers(init.headers);
       const auth = this.headers["Authorization"];
       if (auth) headers.set("Authorization", auth);
+      else headers.delete("Authorization");
       try {
         return await fetch(url, { ...init, headers });
       } catch (networkError) {

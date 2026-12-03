@@ -148,6 +148,22 @@ Code review wave 2, section Q (shared client code of the Manager, Workforce and 
 - Trade-off: an embed whose API host is unreachable or whose CORS is misconfigured now keeps the message with the
   "may still be working" notice rather than returning the draft as not sent.
 
+### Review round: sign-out fences the bearer
+
+- `KeycloakAuthProvider` sets a signed-out fence first thing in `logout()`. From then on its token refresher returns
+  false without asking Keycloak, and `syncTokens` no longer calls `api.setAuthToken`. That covers a refresh already
+  running, the pre-flight refresh of a request started before sign-out, a forced refresh after a 401 and keycloak's
+  expiry timer. Before, any of them could put the bearer back while the provider was still mounted, which lasts until
+  the browser has left for the logout endpoint. A request turned away by the fence does not raise the
+  "session expired" banner.
+- `ApiClient.authorizedFetch` treats `Authorization` as its own: it is read at send time, and removed when the client
+  holds none. The attachment, vault, ratings, branding and group calls pass `api.getAuthHeader()` captured before the
+  awaited refresh. Once `clearAuthToken()` ran, that copy used to go out anyway.
+- Why it matters: the backend verifies the access token locally (a JWT, `quarkus.oidc.application-type=service`), so
+  ending the Keycloak session does not revoke it before it expires. A request already on the wire at sign-out still
+  completes. It is the user's own call, sent before they signed out, under their own token.
+- Tests: `auth-logout-app.test.tsx` ("sign-out fences the bearer") and two cases in `refreshing-fetch.test.ts`.
+
 ### Not done
 
 - `Last-Event-ID` for `BearerEventSource` (named in I10): the log and cluster streams do not send event ids.
