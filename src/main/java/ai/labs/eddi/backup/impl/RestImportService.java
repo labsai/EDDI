@@ -2085,9 +2085,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     /**
      * {@code RestParserStore.createParser}'s reference check, on the repointed
-     * parser about to be stored: a dictionary the archive left out keeps the
-     * archive's reference, which may name a dictionary of this deployment the
-     * caller cannot read.
+     * parser about to be stored: on a merge, a dictionary the archive left out
+     * keeps the archive's reference, which may name a dictionary of this deployment
+     * the caller cannot read (a create has dropped such an entry).
      */
     private URI createNewParser(ParserConfiguration config, ImportTransaction transaction) {
         WorkflowReferenceAccess.requireAccessToParserReferences(resourceAccessGuard, config);

@@ -39,6 +39,7 @@ import static org.mockito.Mockito.verify;
  * sources' schedules were armed.
  */
 @DisplayName("RestImportService — rollback of an imported knowledge base's schedules")
+@SharedWorkingDirTmp
 class RestImportServiceRagScheduleCompensationTest {
 
     private static final String KB_ID = "6a1f0c2b3d4e5f60718293a4";

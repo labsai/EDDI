@@ -90,3 +90,15 @@ Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Merged `ori
   status; `undeployAgent` removes a version whatever its status.
 - **Dashboard.** The "Failed deployments by reason" panel plots a per-second rate; it is now "Deployment failure rate by
   reason" with unit `ops`, and the Kubernetes copy is regenerated.
+
+## 🧪 test(configs): tests brought in line with the save-time checks and the strict parser import (2026-12-03)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Merged `origin/main`; three tests failed on CI.
+
+- `RestImportServiceRagScheduleCompensationTest` constructs `RestImportService`, so it shares `<working directory>/tmp/`
+  and now carries `@SharedWorkingDirTmp` (`SharedWorkingDirTmpGuardTest`).
+- `RestImportServiceReviewFixesTest.parserDocumentReferenceIsChecked` relied on a create keeping a parser document's
+  reference to a dictionary the archive left out. A create now refuses that with `422`, so the VIEW check is exercised on
+  a merge (where the entry is kept), and a new test pins the create's `422` with nothing written.
+- `LlmStoreRescueValidationTest`'s fixture had no provider `type`, which the new `LlmConfigSaveValidator` requires. The
+  fixture names `openai`; `convertToObject` `"TRUE"` and templated values are still accepted, as on `main`.
