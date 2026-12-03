@@ -96,7 +96,7 @@ class RagSourceTypeChangeCleanupTest {
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(segments.stream().map(_ -> Embedding.from(new float[]{0.1f})).toList());
         });
         connector = new Scripted();
         pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,

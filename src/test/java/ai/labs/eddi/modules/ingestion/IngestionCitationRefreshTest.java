@@ -72,13 +72,13 @@ class IngestionCitationRefreshTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenAnswer(i -> embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenAnswer(i -> embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenAnswer(_ -> embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenAnswer(_ -> embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             embedCalls.incrementAndGet();
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(segments.stream().map(_ -> Embedding.from(new float[]{0.1f})).toList());
         });
         connector = new Versioned();
     }

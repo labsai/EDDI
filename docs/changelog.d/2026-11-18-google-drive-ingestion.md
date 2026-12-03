@@ -55,6 +55,18 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
 - `SourceFilters` / `SourcePartitions` (the shared config models) are not adopted: the source follows
   the plan's §6 config shape. Unifying them is a later decision.
 
+### Code-quality follow-up
+
+- `SegmentMetadataUpdates.updateMetadata` now declares the `UnsupportedFeatureException` its
+  Javadoc documents (the ingestion pipeline catches it), so the `@throws` tag is no longer flagged.
+- The embedding-model and store-factory stubs in `GoogleDriveIngestionPipelineTest`,
+  `IngestionCitationRefreshTest` and `RagSourceTypeChangeCleanupTest` name their unused lambda
+  parameters `_`.
+- `OutboundDriveTransport` reads the body as a capped stream, so an answer over `maxFileBytes`
+  keeps its status. Only a 2xx answer becomes a size skip; an oversized error answer is classified
+  and retried like any other, where it used to come back as a size skip with status 200 (the file
+  was then skipped, not marked seen, and could be tombstoned). Pinned by `OutboundDriveTransportTest`.
+
 ### Not done
 
 - No save-time check of the connection's binding or allowlist (the run refuses, naming the rule).

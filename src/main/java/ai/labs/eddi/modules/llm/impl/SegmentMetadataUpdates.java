@@ -39,7 +39,7 @@ public interface SegmentMetadataUpdates {
      *             for an empty {@code match}, which would change every segment, or
      *             a key outside {@link #METADATA_KEY}
      */
-    int updateMetadata(Map<String, String> match, Map<String, String> values);
+    int updateMetadata(Map<String, String> match, Map<String, String> values) throws UnsupportedFeatureException;
 
     /** The argument checks every implementation applies. */
     static void requireValid(Map<String, String> match, Map<String, String> values) {

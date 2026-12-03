@@ -18,6 +18,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.time.Duration;
 
@@ -35,6 +36,12 @@ public class OutboundDriveTransport implements DriveTransport {
      */
     private static final Duration HOP_TIMEOUT = Duration.ofSeconds(30);
 
+    /**
+     * The time a whole body may take to arrive, from its headers: the facade's
+     * buffered read budget for this hop timeout.
+     */
+    private static final Duration BODY_READ_BUDGET = HOP_TIMEOUT.multipliedBy(4);
+
     private final OutboundHttp http;
 
     @Inject
@@ -48,11 +55,30 @@ public class OutboundDriveTransport implements DriveTransport {
                 .header(credential.headerName(), credential.headerValue())
                 .timeout(HOP_TIMEOUT)
                 .build();
+        // Streamed rather than buffered so that the status survives a body over the
+        // cap: only a successful answer may become a size skip. An error answer that
+        // is too long is still an error, classified by its status and retried when
+        // that says so.
         try {
-            OutboundResponse<byte[]> response = http.send(request, BodyMode.bytes(maxBytes, BodyMode.OnOverflow.FAIL));
-            return new DriveResponse(response.status(), response.headers(), response.body(), false);
-        } catch (BodyTooLargeException e) {
-            return DriveResponse.ofTooLarge(200);
+            OutboundResponse<InputStream> response = http.send(request, BodyMode.stream(maxBytes, BODY_READ_BUDGET));
+            int status = response.status();
+            boolean success = status >= 200 && status < 300;
+            InputStream body = response.body();
+            try {
+                if (success && declaredLength(response) > maxBytes) {
+                    // Known to be over the cap before a byte is read: not downloaded.
+                    return DriveResponse.ofTooLarge(status);
+                }
+                try {
+                    return new DriveResponse(status, response.headers(), body.readAllBytes(), false);
+                } catch (BodyTooLargeException e) {
+                    return success
+                            ? DriveResponse.ofTooLarge(status)
+                            : new DriveResponse(status, response.headers(), new byte[0], false);
+                }
+            } finally {
+                closeQuietly(body);
+            }
         } catch (OutboundBlockedException e) {
             // The API origin is fixed in code, so this is a deployment's SSRF policy
             // or proxy refusing it — a fault in the request, not in any document.
@@ -64,6 +90,22 @@ public class OutboundDriveTransport implements DriveTransport {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SourceException(new SourceError.Transient("Interrupted while calling the Google Drive API"), e);
+        }
+    }
+
+    private static void closeQuietly(InputStream body) {
+        try {
+            body.close();
+        } catch (IOException e) {
+            // The answer is already read, or already a failure; closing adds nothing.
+        }
+    }
+
+    private static long declaredLength(OutboundResponse<?> response) {
+        try {
+            return response.firstHeader("Content-Length").map(String::trim).map(Long::parseLong).orElse(-1L);
+        } catch (NumberFormatException e) {
+            return -1;
         }
     }
 
