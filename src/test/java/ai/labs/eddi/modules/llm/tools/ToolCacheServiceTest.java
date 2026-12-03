@@ -68,6 +68,16 @@ class ToolCacheServiceTest {
                 WebSearchTool.class, WebScraperTool.class, WeatherTool.class, PdfReaderTool.class, TextSummarizerTool.class};
 
         @Test
+        @DisplayName("getCurrentDateTime is never cached, the pure DateTime conversions still are")
+        void currentTimeIsNeverCached() throws Exception {
+            DateTimeTool bean = mock(DateTimeTool.class);
+            assertTrue(ToolCacheService
+                    .isConversationBound(new DefaultToolExecutor(bean, DateTimeTool.class.getMethod("getCurrentDateTime", String.class))));
+            assertFalse(ToolCacheService.isConversationBound(new DefaultToolExecutor(bean,
+                    DateTimeTool.class.getMethod("convertTimezone", String.class, String.class, String.class))));
+        }
+
+        @Test
         @DisplayName("ReadAttachmentTool — the class the hand-kept list forgot — is conversation-bound")
         void readAttachmentToolIsConversationBound() throws Exception {
             Method listAttachments = ReadAttachmentTool.class.getMethod("listAttachments");
@@ -234,6 +244,29 @@ class ToolCacheServiceTest {
             service.put(SCOPE_A, "myTool", "args", "result", 120, TimeUnit.SECONDS);
 
             verify(cache).put(eq(SCOPE_A + "|myTool:args"), any(), eq(120L), eq(TimeUnit.SECONDS));
+        }
+
+        @SuppressWarnings("unchecked")
+        @Test
+        @DisplayName("a result longer than eddi.tools.cache.max-entry-chars is not cached; one at the limit is")
+        void put_oversizedResultIsNotCached() {
+            service.maxEntryChars = 100;
+
+            service.put(SCOPE_A, "webscraper", "huge", "x".repeat(101));
+            service.put(SCOPE_A, "webscraper", "fits", "x".repeat(100));
+
+            verify(cache, never()).put(eq(SCOPE_A + "|webscraper:huge"), any(), anyLong(), any());
+            verify(cache).put(eq(SCOPE_A + "|webscraper:fits"), any(), anyLong(), any());
+        }
+
+        @Test
+        @DisplayName("the per-entry limit defaults when it is not positive")
+        void put_nonPositiveLimitDefaults() {
+            service.maxEntryChars = 0;
+
+            service.put(SCOPE_A, "webscraper", "page", "x".repeat(ToolCacheService.DEFAULT_MAX_ENTRY_CHARS + 1));
+
+            verify(cache, never()).put(anyString(), any(), anyLong(), any());
         }
     }
 

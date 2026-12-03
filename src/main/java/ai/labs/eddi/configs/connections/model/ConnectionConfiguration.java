@@ -181,6 +181,9 @@ public class ConnectionConfiguration {
 
     private OAuthConfig oauth;
 
+    /** The {@link AuthType#SMIME_SIGNING} block; null for every other type. */
+    private SmimeSigningConfig smimeSigning;
+
     /**
      * Origins this connection's credential may be sent to. A list because one
      * provider's credential legitimately spans hosts (Google:
@@ -229,15 +232,53 @@ public class ConnectionConfiguration {
         }
         if (authType == null) {
             throw new IllegalArgumentException(
-                    "authType is required (STATIC, BASIC, OAUTH2_CLIENT_CREDENTIALS, OAUTH2_JWT_BEARER or OAUTH2_AUTHORIZATION_CODE).");
+                    "authType is required (STATIC, BASIC, OAUTH2_CLIENT_CREDENTIALS, OAUTH2_JWT_BEARER, OAUTH2_AUTHORIZATION_CODE or "
+                            + "SMIME_SIGNING).");
         }
         validateBinding();
         validateUnverifiedPrincipalFlag();
         validateAllowlist();
         validateTimeout();
+        if (authType != AuthType.SMIME_SIGNING && smimeSigning != null) {
+            throw new IllegalArgumentException("smimeSigning belongs to authType SMIME_SIGNING; on a " + authType + " connection it would "
+                    + "never be used. Remove it.");
+        }
         switch (authType) {
             case STATIC, BASIC -> validateStaticAuth();
+            case SMIME_SIGNING -> validateSmimeSigning();
             case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> validateOAuth();
+        }
+        validateAccountCheck();
+    }
+
+    /**
+     * {@link AuthType#SMIME_SIGNING}: a {@code smimeSigning} block whose
+     * {@code certificate} is a vault reference and whose optional {@code password}
+     * is one too; no header, OAuth or BASIC field (they would read as load-bearing
+     * and never be used). The allowlist entries must be SMTP origins: signed mail
+     * is only ever submitted to a mail relay, so an http origin here could only be
+     * a mistake.
+     */
+    private void validateSmimeSigning() {
+        if (smimeSigning == null) {
+            throw new IllegalArgumentException("authType SMIME_SIGNING requires a smimeSigning block with certificate (a ${vault:…} "
+                    + "reference to a base64 PKCS#12 keystore, or to PEM text with the private key and the certificate chain) and, "
+                    + "optionally, password.");
+        }
+        requireReference(smimeSigning.getCertificate(), "smimeSigning.certificate");
+        if (smimeSigning.getPassword() != null && !smimeSigning.getPassword().isBlank()) {
+            requireReference(smimeSigning.getPassword(), "smimeSigning.password");
+        }
+        if (staticAuth != null || oauth != null) {
+            throw new IllegalArgumentException("authType SMIME_SIGNING takes only a smimeSigning block: a staticAuth or oauth block would "
+                    + "never be used. Remove it.");
+        }
+        for (String origin : baseUrlAllowlist) {
+            String scheme = URI.create(requireCanonicalAllowlistOrigin(origin, "baseUrlAllowlist")).getScheme();
+            if (!"smtp".equals(scheme) && !"smtps".equals(scheme)) {
+                throw new IllegalArgumentException("baseUrlAllowlist of an SMIME_SIGNING connection names the SMTP relays whose mail it may "
+                        + "sign (smtps://<host> or smtp://<host>:587); got: " + origin);
+            }
         }
     }
 
@@ -255,6 +296,10 @@ public class ConnectionConfiguration {
      * anywhere naming the cause.
      */
     private void validateBinding() {
+        if (authType == AuthType.SMIME_SIGNING && binding != Binding.SERVICE) {
+            throw new IllegalArgumentException("authType SMIME_SIGNING requires binding SERVICE. The certificate belongs to a mailbox, "
+                    + "not to the person a turn runs for, and it is used by the email transport outside any conversation.");
+        }
         if (authType == AuthType.OAUTH2_JWT_BEARER && binding != Binding.SERVICE) {
             throw new IllegalArgumentException("authType OAUTH2_JWT_BEARER requires binding SERVICE. The assertion is signed with one "
                     + "key that belongs to the deployment, so the token it buys is the same for everybody; acting as an individual "
@@ -269,12 +314,82 @@ public class ConnectionConfiguration {
                     + "value, so there is nothing for EDDI to encode, exchange or refresh — a BASIC username or an oauth block on such a "
                     + "connection would read as load-bearing and be silently ignored.");
         }
-        if (authType == AuthType.OAUTH2_AUTHORIZATION_CODE && binding != Binding.PER_USER) {
-            throw new IllegalArgumentException("authType OAUTH2_AUTHORIZATION_CODE requires binding PER_USER. The flow files its grant under "
-                    + "the user who completed the consent screen, so a SERVICE-bound one would look for a grant under the service principal "
-                    + "that nothing can ever create — it would save and deploy and then fail every call as 'not connected'. Use "
-                    + "OAUTH2_CLIENT_CREDENTIALS for a service account.");
+        if (binding == Binding.MAILBOX && authType != AuthType.OAUTH2_AUTHORIZATION_CODE) {
+            throw new IllegalArgumentException("MAILBOX binding requires authType OAUTH2_AUTHORIZATION_CODE. A mailbox grant is obtained by "
+                    + "an administrator signing in as the dedicated mailbox once; a mailbox reachable with a static password or a "
+                    + "client-credentials token uses a SERVICE-bound BASIC or OAuth connection instead.");
         }
+        if (authType == AuthType.OAUTH2_AUTHORIZATION_CODE && binding != Binding.PER_USER && binding != Binding.MAILBOX) {
+            throw new IllegalArgumentException("authType OAUTH2_AUTHORIZATION_CODE requires binding PER_USER (or MAILBOX for a dedicated "
+                    + "mailbox of an email integration). The flow files its grant under the user who completed the consent screen, so a "
+                    + "SERVICE-bound one would look for a grant under the service principal that nothing can ever create — it would save "
+                    + "and deploy and then fail every call as 'not connected'. Use OAUTH2_CLIENT_CREDENTIALS for a service account.");
+        }
+    }
+
+    /**
+     * The account check a {@link Binding#MAILBOX} connection must name, and that
+     * every other binding must not.
+     * <p>
+     * Required because linking a mailbox is an administrator signing in to
+     * somebody's mail on EDDI's behalf: without a check that the provider account
+     * IS the requested address, the admin could sign in as themselves (or as any
+     * account they control) and EDDI would read that mailbox under the dedicated
+     * address's name. Refused elsewhere rather than ignored, for the reason
+     * {@code allowUnverifiedPrincipal} is: a field that reads as a safeguard on a
+     * document where nothing runs it is a posture nobody actually has.
+     */
+    private void validateAccountCheck() {
+        String accountCheck = oauth == null ? null : oauth.getAccountCheck();
+        boolean set = accountCheck != null && !accountCheck.isBlank();
+        if (binding != Binding.MAILBOX) {
+            if (set) {
+                throw new IllegalArgumentException("oauth.accountCheck applies only to binding MAILBOX: it verifies that a linked mailbox's "
+                        + "provider account is the mailbox address. Remove it, or set binding MAILBOX.");
+            }
+            return;
+        }
+        if (!set) {
+            throw new IllegalArgumentException("binding MAILBOX requires oauth.accountCheck (one of " + OAuthConfig.ACCOUNT_CHECKS
+                    + "): it is how EDDI proves the account an administrator signed in with really is the mailbox being linked.");
+        }
+        if (!OAuthConfig.ACCOUNT_CHECKS.contains(accountCheck)) {
+            throw new IllegalArgumentException("oauth.accountCheck must be one of " + OAuthConfig.ACCOUNT_CHECKS + ", got: '"
+                    + quoteName(accountCheck) + "'.");
+        }
+        if (OAuthConfig.ACCOUNT_CHECK_GOOGLE_GMAIL_PROFILE.equals(accountCheck)
+                && !allowlistNames(GMAIL_API_ORIGIN)) {
+            throw new IllegalArgumentException("oauth.accountCheck " + OAuthConfig.ACCOUNT_CHECK_GOOGLE_GMAIL_PROFILE + " reads the account "
+                    + "from the Gmail API with the mailbox's own access token, so baseUrlAllowlist must contain " + GMAIL_API_ORIGIN
+                    + " beside the mail origins (imaps://imap.gmail.com, smtps://smtp.gmail.com).");
+        }
+    }
+
+    /**
+     * The origin of the Gmail API, where the google-gmail-profile check is sent.
+     */
+    public static final String GMAIL_API_ORIGIN = "https://gmail.googleapis.com";
+
+    /**
+     * Whether the allowlist names {@code origin}, compared canonically. A malformed
+     * entry counts as no match here: {@link #validateAllowlist} has already refused
+     * it with its own message.
+     */
+    public boolean allowlistNames(String origin) {
+        if (baseUrlAllowlist == null) {
+            return false;
+        }
+        String wanted = canonicalOrigin(URI.create(origin));
+        for (String entry : baseUrlAllowlist) {
+            try {
+                if (wanted.equals(requireCanonicalAllowlistOrigin(entry, "baseUrlAllowlist"))) {
+                    return true;
+                }
+            } catch (IllegalArgumentException e) {
+                // not a match; see the method comment
+            }
+        }
+        return false;
     }
 
     /**
@@ -1061,6 +1176,14 @@ public class ConnectionConfiguration {
 
     public void setOauth(OAuthConfig oauth) {
         this.oauth = oauth;
+    }
+
+    public SmimeSigningConfig getSmimeSigning() {
+        return smimeSigning;
+    }
+
+    public void setSmimeSigning(SmimeSigningConfig smimeSigning) {
+        this.smimeSigning = smimeSigning;
     }
 
     public List<String> getBaseUrlAllowlist() {
