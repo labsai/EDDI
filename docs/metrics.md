@@ -201,12 +201,13 @@ eddi_tool_execution_timeout_total           # Executions abandoned at their per-
 eddi_tool_execution_abandoned               # Timed-out workers still running, nobody waiting (gauge)
 eddi_tool_repeat_refused_total             # Repeated identical failing calls refused without running (tags: source, reason)
 eddi_tool_arguments_refused_total          # Calls refused before the approval gate because their arguments violate the tool's argumentSchema (tag: source)
+eddi_httpcalls_tool_argument_refused_total # httpcall tool request attempts the argument guard refused, before the first send or on a retry after an attempt was sent (`raw_alias` is a template error, refused whatever the value); tagged by reason, not tool (tag: reason = structure | not_json | bare_value | empty | reference | header | raw_alias)
 eddi_tool_quota_decisions_total            # toolQuotas decisions per call (tags: tool, outcome = allowed | refused | precheck_refused | unavailable | released)
 eddi_tool_quota_store_failures_total      # toolQuotas counter-store operations that failed, calls refused fail closed (tag: operation = reserve | precheck | release)
 eddi_tool_execution_duration_seconds        # Execution duration (timer)
 ```
 
-All execution metrics support a `tool` label for per-tool breakdown:
+All execution metrics support a `tool` label for per-tool breakdown (except `eddi_httpcalls_tool_argument_refused_total`, which is labelled by `reason` only):
 ```promql
 rate(eddi_tool_execution_success_total{tool="weather"}[5m])
 ```
@@ -345,6 +346,7 @@ eddi_team_cadence_runs_started_total        # Cadence fires that started a discu
 eddi_team_cadence_runs_skipped_total        # Fires skipped (run still in flight, empty backlog, claim lost)
 eddi_team_cadence_writebacks_total          # Completed runs written back to the backlog
 eddi_team_cadence_claims_reclaimed_total    # Stale claims reclaimed after claim-ttl
+eddi_team_cadence_runs_parked_total         # Paused runs parked so a new run could start (hitlConfig.maxPausedCadenceRuns)
 eddi_team_handoff_total{trigger,mode,outcome}  # Cross-team handoff attempts (see team-handoff.md)
 eddi_group_outcomes_total{outcome}  # Team outcome reports: recorded, duplicate, disabled, invalid, not_found, subject_full (see team-learning-loop.md)
 eddi_group_lessons_total{outcome}  # Team lesson consolidation: merged, retired, rejected, skipped_changed, run_completed, run_skipped, run_failed (see team-learning-loop.md)
@@ -786,6 +788,9 @@ Full guide: [hitl.md](hitl.md).
 eddi_hitl_pause_count_total                 # Turn-level pauses; tag: surface
 eddi_hitl_resume_count_total                # Turn-level resumes; tag: surface
 eddi_hitl_timeout_count_total               # Approvals that expired unanswered
+eddi_hitl_timeout_arm_failures_total        # Timeouts that could not be scheduled at pause time, or that crash recovery could not re-arm because reading the pause's timeout rows kept failing (nothing written; an armed timeout for the pause still fires, and without one the pause waits for a human); tag: surface (regular, group, group-human) — a later recovery pass re-creates them
+eddi_hitl_timeout_undecidable_total         # Timeout decisions that can never apply (the stored plan changed); tags: surface (regular), reason (plan_changed: the pause was cancelled; unbound_plan_changed: an older build's row names no pause, so it was NOT cancelled — under a finite policy recovery arms a bound timeout about an hour later, a single node at its next start; under WAIT_INDEFINITELY nothing automatic ends it, a person must cancel it)
+eddi_hitl_timeout_rearmed_spent_total       # Timeouts that fired and completed while their pause still waits, re-armed an hour later by crash recovery; tag: surface
 eddi_hitl_tool_pause_count_total            # Per-tool-call pauses
 eddi_hitl_tool_resume_count_total           # Per-tool-call resumes; tag: verdict
 eddi_hitl_tool_guard_count_total            # Guard evaluations; tag: guard
@@ -1082,7 +1087,7 @@ eddi_mcp_discovery_total                    # Remote tool discoveries; tag: outc
 eddi_mcp_tool_schema_governed_total         # Remote tool parameter schemas changed before prompting; tag: outcome (redacted|truncated|dropped|dropped_server_cap)
 eddi_mcp_response_truncation_count_total    # Tool responses truncated to fit the context
 eddi_mcp_conversation_access_denied_total   # MCP conversation access refused; tag: tool
-eddi_openai_requests_total                  # OpenAI-compatible API requests; tags: mode, outcome
+eddi_openai_requests_total                  # OpenAI-compatible API requests; tags: mode (sync|stream), outcome (ok|paused|busy|timeout|error|client_gone)
 eddi_openai_request_duration_seconds        # Request latency (timer)
 eddi_openai_conversations_created_total     # Conversations created via the /v1 adapter
 eddi_openai_conversations_rolled_over_total # /v1 conversations ended at max-conversation-steps

@@ -426,9 +426,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // it: deleting discloses nothing, and refusing would strand personal data.
             String requester = PostgresText.text(requestingConversationId);
             if (owner != null && !owner.equals(requester)) {
-                throw new AttachmentAccessDeniedException(
-                        "Delete denied: attachment belongs to '%s', requested from '%s'"
-                                .formatted(owner, requester));
+                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requester));
             }
             // The blob and the grants on it in one transaction: a grant never outlives
             // its blob.
@@ -665,9 +663,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (rs.getBoolean("granted")) {
             return;
         }
-        throw new AttachmentAccessDeniedException(
-                "Cross-conversation access denied: attachment belongs to '%s', requested from '%s'"
-                        .formatted(owner, requester));
+        // The owner is not named: see GridFsAttachmentStore#authorize.
+        throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
     private static boolean grantsContain(ResultSet rs, String value) throws SQLException {
