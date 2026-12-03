@@ -257,6 +257,136 @@ your own — it adds them, and escapes what is inside:
 When a call's `contentType` is JSON, deploying the agent logs a warning that
 names every `{...}` expression found inside a string literal of the body.
 
+#### Exception: arguments the model supplies as an LLM tool
+
+When the call is executed **as an LLM tool**, a value the *model* supplies can
+no longer change the structure of the JSON body (`escapeToolArguments`, default
+`true`; applies to the JSON `contentType`s `application/json`, `text/json` and
+any `+json` suffix, with or without parameters such as `; charset=utf-8`):
+
+- **Inside a string literal** the value is JSON-escaped, however the template
+  reads it: `"{name}"`, `"{user.name}"`, `"{data:name}"`, an alias such as
+  `{#let v=name}{v}`, `{#each tags}"{it}"…{/each}` or `{#for t in tags}`, a
+  `forEach` item of an array argument, a map key, or the text of a whole map or
+  list (`"{meta}"` prints the map as its own JSON, escaped). `x","role":"admin`
+  stays the content of that one string.
+- **A plain `{name}` outside a string** (`"count": {count}`,
+  `"filter": {filter}`) is written as the argument's JSON. With an
+  `argumentSchema` it is the value exactly as the schema check validated it —
+  a declared string is always a quoted string, numbers keep their digits
+  (`12345678901234567890.12` is sent as written). Without a schema, text that
+  is valid JSON is sent as that JSON (`"5"` becomes `5`, `"[1,2]"` an array), any
+  other text as a quoted string (`abc` becomes `"abc"`, `1,2` becomes `"1,2"`).
+  A number too large for a double (`1e999`) is refused — in a plain slot and in
+  any other use outside a string (`{n ?: 0}`) alike; inside a string it is text.
+  The check is per value: a template that joins two finite fragments into one
+  number (`{a ?: 0}{b ?: 0}`, two 155-digit integers) is not caught, and sends
+  that out-of-range number. Do not build a number from more than one argument.
+  A plain `{name}` whose position the guard cannot classify — sections before it
+  leave it inside a string in one branch and outside in another, as in
+  `{#if q}"{/if}{name}{#if q}"{/if}` — is refused when the schema declares
+  `name` a string, because it could go out as a number; put the quoted and the
+  bare read in separate branches.
+- **Anything else outside a string that reads an argument** — `{id ?: 0}`,
+  `{n.or(10)}`, an alias like `[{#each ids}{it}…{/each}]` — is checked on every
+  call: the body is rendered a second time with inert stand-ins and must parse
+  as JSON of the same structure. A value that is a single JSON token (a number,
+  `true`, `false` or `null`) passes; a plain word such as `ready` is not JSON
+  there, so `{status ?: 'ready'}` sending it is refused, and so is `1,2,3` — with
+  a tool error, and the request is not sent. Text belongs in a quoted position
+  (`"{status ?: 'ready'}"`) or in a plain `{status}` slot, which quotes it. Deploying the agent logs a warning naming each such
+  construct, so the operator sees it before a user does. A value with no
+  character that can form JSON structure (no quote, backslash, brace, bracket,
+  comma, colon, `$` or control character — `express delivery` qualifies) is
+  kept as it is in the second render, so a condition such as
+  `{#if mode == 'express delivery'}` takes the same branch in both. The
+  converse is a known limit: a value — or a key of a map argument — that does
+  hold such a character is replaced in the second render, so a condition that
+  compares it with a literal holding one (`{#if mode == 'a:b'}`), or a lookup by
+  such a literal key (`{meta['sku:retail'] ?: 'unknown'}`), can take a different
+  path in the two renders, and the call is then refused (`reason=structure`)
+  although it was safe. It fails closed; set `escapeToolArguments: false` on a
+  call that needs such a lookup, which turns off the argument guards for it.
+- **Every body rendered this way must be valid JSON** once the arguments are in;
+  one that is not — or that renders **empty**, for example because an argument
+  switched off the section holding the whole document — is refused rather than
+  sent. The refusal never quotes the value.
+- **No `${...}` reference from an argument**: `${vars:…}`, `${vault:…}` and the
+  other references are resolved *after* the body is rendered, and a variable's
+  value is not escaped when it expands. So every `{` an argument puts into the
+  body is sent as the JSON escape `\u007b`: the API receives the same text, but
+  `${vars:greeting}` from an argument stays that literal text and is never
+  expanded. An argument read by `{json:…}`, which prints it unescaped, is
+  refused when it could form a reference there: a `${name:` inside it for
+  `json:serialize`, and for `json:deserialize`, which prints the decoded text,
+  also decoded text that starts with the `{name:` part. References the template or author data write are resolved as usual.
+- **`json:` reads the argument by its own name**: a `{json:…}` expression that
+  reads an argument through a section variable — `{#let v=name}{json:serialize(v)}`,
+  `{#for t in tags}{json:serialize(t)}`, `{json:serialize(it)}` in an `{#each}`
+  over an argument, a name inside a `{#with}` over an argument (or any argument
+  name inside a `{#with}`), `{json:serialize(this.name)}` — would serialise the
+  escaped copy that variable holds, and the API would decode extra backslashes.
+  Every call of such a template is refused (`reason=raw_alias`) and deploying the
+  agent logs a warning naming the expression. Read the argument itself inside
+  `json:` (`{json:serialize(name)}`, or `{json:serialize(data:name)}` inside a
+  `{#with}`). Each `{#let}` variable is judged on its own value
+  (`{#let v=name label=properties.label}` only taints `v`), and a `data:` read
+  of a named root that is not an argument (`data:properties.label`) is author
+  data; `data:this`, `data:values`, `data:entrySet`, `data:get(…)` and the other
+  views of the whole data map count as reading arguments.
+- **Headers**: a rendered header value that contains a control character (such
+  as a line break) is refused, whichever way the template read the value. It is
+  judged after `${vars:…}` expansion, so a variable an argument names cannot
+  carry one past the check. This check applies to every tool call with a
+  templated header, whatever its `contentType`, and `escapeToolArguments: false`
+  turns it off together with the body escaping.
+- **`forEach` over an argument array**: the item is model text too (the path's
+  first key is read the way the selector reads it, so `order-items` is one
+  key). An item that is refused refuses the whole call before any item is sent.
+- **Retries**: each attempt is rendered from the live template data. A typed
+  argument's validated value (and with it the JSON type the schema declared) is
+  used only while the live binding still equals it — a response saved under the
+  argument's name with different text, or a value a `scope: "secret"`
+  instruction vaulted and scrubbed, is what the retry renders. A retry refused
+  here is not sent; the tool result is the attempt that was, with a
+  `retryNotSent` entry saying so.
+
+The check costs one extra render of the body and two JSON parses for every
+guarded body render — each `forEach` item and each retry renders the body again
+and pays it again. It runs for a JSON body that names an argument, or that reads
+the template data map itself through `this` or `data:` (which reach every
+argument without naming one). In a `forEach`, the guarded copies of the array
+and the other arguments are made once per call, not once per item; the rendered
+body and the parsed trees are not cached. Refusals are counted in
+`eddi.httpcalls.tool.argument.refused` (tag `reason`: `bare_value`, `not_json`,
+`empty`, `structure`, `reference`, `header`, `raw_alias`). A call refused before
+its first attempt was sent counts as not executed for the tool loop (an audit
+sample of executed calls never records it). A refused retry only stops that
+retry: the attempt sent before it was executed and counts as such, and its
+result carries `retryNotSent`.
+
+Not changed: the body of a call whose template is a single variable
+(`{requestBody}`, the model writes the whole document and the body guard
+validates it), the value `{json:serialize(...)}` expressions read (still the
+raw argument — they are the author's own escaping; an argument they read that
+could form a reference is refused before serialisation, see **No `${...}`
+reference from an argument** above), a body that does not mention any
+argument, URL path and query values (percent-encoded per segment), a call
+triggered by a behavior rule (a call with `actions` runs there unescaped, so the
+deploy-time warning keeps naming its argument expressions), and everything the
+author controls
+(`{properties.x}`, `{context.y}`, `{memory...}`, API responses) — those keep
+the rules above, including the deploy-time warning. A `preRequest` property
+instruction that copies an argument into a property makes it author data from
+then on: `{properties.x}` is not escaped. Set `"escapeToolArguments": false` on a
+call that builds JSON out of argument text on purpose; the author then owns
+escaping, and the warning applies to that call again.
+
+String methods on an argument (`{name.length}`, `{name.substring(0,10)}`)
+operate on the escaped text inside a string literal; a cut that leaves a
+dangling `\` makes the body invalid JSON and the call is refused. Prefer
+`argumentSchema` constraints (`maxLength`) over cutting in the template.
+
 ### Running behind a reverse proxy
 
 The origin is taken from the inbound request as EDDI sees it. Behind a
@@ -417,7 +547,8 @@ You can use _**`{memory.current.httpCalls.<responseObjectName>}`**_ to access yo
 | httpCall.responseHeaderObjectName                                           | (`String`) name under which the RESPONSE headers are stored, reachable as `{memory.current.httpCalls.<responseHeaderObjectName>.<Header-Name>}` and, for an LLM tool, returned under the result's `headers` key. Unset by default — set it only when the answer you need is in a header (a `201`'s `Location`, say) rather than the body, since headers reach conversation memory unredacted. Header names are matched case-insensitively, and credential-bearing headers (`Set-Cookie`, `WWW-Authenticate`, …) are never stored. |
 | httpCall.description                                                        | (`String`) what the call does, in natural language — shown to an LLM when the call is offered as a tool.                                                                                                                       |
 | httpCall.parameters                                                         | (`Map<String, String>`) parameter name → description, for an LLM calling the call as a tool.                                                                                                                                    |
-| httpCall.argumentSchema                                                     | (`Object`, unset by default) JSON Schema of the tool arguments: one object whose `properties` are the tool parameters. When set, the tool's parameters are **typed** from it and a call that violates it is refused **before the approval gate** — see [Argument schema](#argument-schema-for-llm-tools). Unset keeps string parameters and today's rendering exactly. Generated by the OpenAPI tool builder. |
+| httpCall.argumentSchema                                                     | (`Object`, unset by default) JSON Schema of the tool arguments: one object whose `properties` are the tool parameters. When set, the tool's parameters are **typed** from it and a call that violates it is refused **before the approval gate** — see [Argument schema](#argument-schema-for-llm-tools). Unset keeps string parameters and no validation; tool arguments are still escaped in a JSON body unless `escapeToolArguments` is `false`. Generated by the OpenAPI tool builder. |
+| httpCall.escapeToolArguments                                                | (`Boolean`, default `true`) values the model supplies as tool arguments cannot change the structure of a JSON body, and a header carrying a control character is refused (see [Exception: arguments the model supplies as an LLM tool](#exception-arguments-the-model-supplies-as-an-llm-tool)); `false` restores raw substitution. |
 | httpCall.unknownFields                                                      | (`String`, default `reject` when a schema is set) what happens to an argument field the schema does not declare: `reject` refuses the call, `drop` removes the field before the request is built, `allow` passes it through. An explicit `additionalProperties: true` keeps the field under every mode; an explicit `false` is refused under `reject` and `allow`, and under `drop` the field is removed (so it is never sent). Any other value is refused at save time. |
 | httpCall.actions                                                            | (`List<String>`) the behavior-rule actions that trigger this call (`"*"` matches any action).                                                                                                                                   |
 | httpCall.timeoutInMillis                                                    | (`Integer`) request timeout for this call; unset falls back to `eddi.httpcalls.default-timeout-millis` (30 s).                                                                                                                  |
@@ -534,7 +665,11 @@ Supported keywords: `type`, `properties`, `required`, `items`, `enum`, boolean
 `additionalProperties`, `description`, `nullable`, `minimum`/`maximum` (and the exclusive forms),
 `minLength`/`maxLength`, `minItems`/`maxItems`. Anything else — `$ref`, `pattern`, `format`,
 compositions — is ignored and accepts any value, so the check never refuses what it cannot read.
-Without `argumentSchema` nothing here applies and the request is rendered byte for byte as before.
+Without `argumentSchema` nothing here applies: there is no validation and the parameters stay strings.
+That does not mean raw rendering — in a JSON body, string substitutions are still escaped, plain bare
+values are written as canonical JSON and unsafe bodies are refused
+([escapeToolArguments](#exception-arguments-the-model-supplies-as-an-llm-tool)); only
+`"escapeToolArguments": false` restores raw substitution.
 
 ### Turn deadline
 

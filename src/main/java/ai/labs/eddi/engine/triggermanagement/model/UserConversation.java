@@ -13,6 +13,8 @@ public class UserConversation {
     private Deployment.Environment environment;
     private String agentId;
     private String conversationId;
+    private String channelSigner;
+    private Boolean silentObserver;
 
     public UserConversation() {
     }
@@ -65,5 +67,40 @@ public class UserConversation {
 
     public void setConversationId(String conversationId) {
         this.conversationId = conversationId;
+    }
+
+    /**
+     * For a mapping a channel adapter wrote: a reference to the app (integration or
+     * legacy connector) whose credentials started the conversation — for Slack
+     * {@code integration:<name>} or {@code legacy:<channelId>}. It lets a reply
+     * that is posted later without an inbound event (the outcome of an approval in
+     * a DM) use exactly that app's bot token. Not a credential. {@code null} for
+     * every other mapping and for one an earlier release stored: "unknown".
+     */
+    public String getChannelSigner() {
+        return channelSigner;
+    }
+
+    public void setChannelSigner(String channelSigner) {
+        this.channelSigner = channelSigner;
+    }
+
+    /**
+     * {@code true} only on a thread mapping a Slack observer created — a turn
+     * nobody addressed — while the bot has not yet been seen to take part in the
+     * thread: no answer of it was accepted by Slack and nobody has mentioned it
+     * there since. Such a mapping keeps the thread's conversation but is no
+     * evidence that the bot takes part in the thread, so an unmentioned reply there
+     * is not answered on its strength. Cleared by
+     * {@code IUserConversationStore#confirmThreadParticipation} once the bot does
+     * take part. {@code null} for every other mapping, including every one an
+     * earlier release stored.
+     */
+    public Boolean getSilentObserver() {
+        return silentObserver;
+    }
+
+    public void setSilentObserver(Boolean silentObserver) {
+        this.silentObserver = silentObserver;
     }
 }

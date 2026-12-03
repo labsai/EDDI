@@ -17,6 +17,7 @@
 
 import {
   cancelConversation as coreCancel,
+  defaultHttp,
   endManagedConversation,
   loadManagedConversation,
   readConversation,
@@ -39,6 +40,12 @@ export interface TurnOptions {
   context?: ContextMap;
   /** Stop and New conversation abort the turn through it, on every transport. */
   signal: AbortSignal;
+  /**
+   * One per user submission, the same on every retry of it: sent as the
+   * `Idempotency-Key` header so the backend runs the turn once. Absent on the
+   * local (demo) transport.
+   */
+  idempotencyKey?: string;
 }
 
 export interface LocalWelcome {
@@ -71,6 +78,12 @@ export interface AgentTransport {
   cancel(conversationId: string): Promise<unknown>;
   /** `local`: the quick replies a scripted turn ends with. */
   quickRepliesAfter?(text: string): QuickReply[];
+  /**
+   * Whether a turn's Idempotency-Key is actually sent (on another origin only
+   * after an opt-in). Default: yes. A turn sent without one cannot be told apart
+   * from a new message, so its notices never promise that resending is safe.
+   */
+  sendsIdempotencyKeys?(): boolean;
 }
 
 /** The calls a server-backed transport makes; @eddi/core's by default. */
@@ -126,10 +139,12 @@ export function createConversationTransport(
   return {
     mode: "conversation",
     ...common(calls),
+    sendsIdempotencyKeys: () => defaultHttp.sendsIdempotencyKeys(),
     start: () => calls().startConversation(target.environment, target.agentId, target.userId),
-    stream: (id, text, { context, signal }) => calls().sendMessageStreaming(id ?? "", text, { context, signal }),
-    say: (id, text, { context, signal }) =>
-      calls().sendMessage(id ?? "", text, { userId: target.userId, context, signal }),
+    stream: (id, text, { context, signal, idempotencyKey }) =>
+      calls().sendMessageStreaming(id ?? "", text, { context, signal, idempotencyKey }),
+    say: (id, text, { context, signal, idempotencyKey }) =>
+      calls().sendMessage(id ?? "", text, { userId: target.userId, context, signal, idempotencyKey }),
   };
 }
 
@@ -141,11 +156,12 @@ export function createManagedTransport(
   return {
     mode: "managed",
     ...common(calls),
+    sendsIdempotencyKeys: () => defaultHttp.sendsIdempotencyKeys(),
     openManaged: async (fresh) => {
       if (fresh) await calls().endManagedConversation(target.intent, target.userId);
       return calls().loadManagedConversation(target.intent, target.userId);
     },
-    say: (_id, text, { context, signal }) =>
-      calls().sendManagedAgentMessage(target.intent, target.userId, text, context, signal),
+    say: (_id, text, { context, signal, idempotencyKey }) =>
+      calls().sendManagedAgentMessage(target.intent, target.userId, text, context, signal, idempotencyKey),
   };
 }
