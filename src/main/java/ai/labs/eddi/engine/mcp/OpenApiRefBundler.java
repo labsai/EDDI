@@ -109,6 +109,11 @@ final class OpenApiRefBundler {
     private final Map<String, Integer> nextSuffix = new HashMap<>();
     /** Component schema names the root document already has. */
     private final Set<String> rootSchemaNames = new HashSet<>();
+    /**
+     * Referenced nodes already given the downloaded-document checks, by key and
+     * context: a node referenced many times is checked once.
+     */
+    private final Set<String> checkedTargets = new HashSet<>();
 
     private record Doc(String url, JsonNode tree, boolean root) {
     }
@@ -282,9 +287,15 @@ final class OpenApiRefBundler {
         /**
          * A Link Object: keywords, but its {@code parameters} and {@code requestBody}
          * are the values the link supplies - constants or runtime expressions - not
-         * OpenAPI structure.
+         * OpenAPI structure. A Link Reference Object sits here too: its {@code $ref} is
+         * followed, and the Link Object it names is read in this context.
          */
-        LINK
+        LINK,
+        /**
+         * A Discriminator Object: its {@code mapping} maps payload labels to schema
+         * names, so a label may be {@code "$ref"} without being a reference.
+         */
+        DISCRIMINATOR
     }
 
     static boolean isLiteralField(String name, JsonNode value, Context context) {
@@ -295,6 +306,7 @@ final class OpenApiRefBundler {
             // A link's constant request body or parameter value may well be an object
             // with a "$ref" field: it is data the link sends, never fetched.
             case LINK -> name.startsWith("x-") || "parameters".equals(name) || "requestBody".equals(name);
+            case DISCRIMINATOR -> name.startsWith("x-");
             // The Paths, Responses and Callback Objects allow extensions beside their
             // names.
             case NAMES_WITH_EXTENSIONS -> name.startsWith("x-");
@@ -316,11 +328,17 @@ final class OpenApiRefBundler {
             // A callbacks map holds Callback Objects (expressions plus extensions) or a
             // Reference Object in their place, whose $ref must be followed.
             case CALLBACKS -> value.has("$ref") ? Context.KEYWORDS : Context.NAMES_WITH_EXTENSIONS;
-            // A Link Reference Object's $ref is followed; a Link Object's payload is not.
-            case LINKS -> value.has("$ref") ? Context.KEYWORDS : Context.LINK;
+            // A Link Reference Object's $ref is followed (LINK is a keyword context), and
+            // the Link Object it names is read as one; a Link Object's payload is not.
+            case LINKS -> Context.LINK;
+            // The mapping's keys are labels, its values schema names.
+            case DISCRIMINATOR -> "mapping".equals(name) ? Context.NAMES : Context.KEYWORDS;
             case KEYWORDS, COMPONENTS, LINK -> {
                 if ("links".equals(name) && context != Context.LINK) {
                     yield Context.LINKS;
+                }
+                if ("discriminator".equals(name) && context == Context.KEYWORDS) {
+                    yield Context.DISCRIMINATOR;
                 }
                 if ("components".equals(name) && context == Context.KEYWORDS) {
                     yield Context.COMPONENTS;
@@ -452,7 +470,7 @@ final class OpenApiRefBundler {
                         throw new IllegalArgumentException("OpenAPI spec has a relative $ref inside a schema whose $id changes the base "
                                 + "URI; such references are not resolved. Write the $ref as an absolute http(s) URL; refused");
                     }
-                    JsonNode replaced = resolveRef(refText, node, doc, chain);
+                    JsonNode replaced = resolveRef(refText, node, doc, chain, context);
                     if (replaced != null) {
                         return replaced;
                     }
@@ -491,17 +509,21 @@ final class OpenApiRefBundler {
      * What replaces the object holding {@code ref}, or {@code null} when it stays
      * as it is (an internal reference of the root document).
      */
-    private JsonNode resolveRef(String ref, JsonNode holder, Doc doc, Deque<String> chain) {
+    private JsonNode resolveRef(String ref, JsonNode holder, Doc doc, Deque<String> chain, Context context) {
         if (ref.startsWith("#") && doc.root()) {
             return null;
         }
+        // What the target is read as: a Link Reference Object names a Link Object,
+        // whose constant payload is data wherever the link is defined; anything else
+        // names a schema or another OpenAPI object read by its keywords.
+        Context targetContext = context == Context.LINK ? Context.LINK : Context.KEYWORDS;
         URI target = absolute(ref, doc);
         String docUrl = withoutFragment(target);
         String fragment = target.getFragment() == null ? "" : target.getFragment();
         if (docUrl.equals(rootUrl)) {
             // Points back into the root document: keep it a reference the parser
             // resolves locally.
-            ObjectNode local = copySiblings(holder, NODES.objectNode(), doc, chain);
+            ObjectNode local = copySiblings(holder, NODES.objectNode(), doc, chain, context);
             local.put("$ref", "#" + fragment);
             return local;
         }
@@ -516,6 +538,12 @@ final class OpenApiRefBundler {
         }
         Doc referenced = load(docUrl, target);
         JsonNode node = pointAt(referenced.tree(), fragment, target);
+        if (checkedTargets.add(key + " " + targetContext)) {
+            // The downloaded-document checks, over the part that is inlined and in the
+            // context it is read in: from the document's root they read a standalone
+            // Link Object's constant payload - or a bare map of them - as structure.
+            rejectUnsafeStructuralRefs(node, targetContext);
+        }
         chain.push(key);
         // The referenced document is its own base scope: an $id around the reference
         // does not reach into it. An $id ABOVE the fragment in that document does: it
@@ -525,7 +553,7 @@ final class OpenApiRefBundler {
         foreignBaseDepth = ancestorChangesBase(referenced, fragment) ? 1 : 0;
         JsonNode expanded;
         try {
-            expanded = expand(node, referenced, chain);
+            expanded = expand(node, referenced, chain, targetContext);
         } finally {
             foreignBaseDepth = outerForeignBaseDepth;
             chain.pop();
@@ -538,7 +566,7 @@ final class OpenApiRefBundler {
         }
         if (expanded.isObject() && holder.size() > 1) {
             // OpenAPI 3.1 lets a reference carry a summary or description beside it.
-            expanded = copySiblings(holder, (ObjectNode) expanded, doc, chain);
+            expanded = copySiblings(holder, (ObjectNode) expanded, doc, chain, context);
         }
         return expanded;
     }
@@ -563,16 +591,16 @@ final class OpenApiRefBundler {
      * takes the holder's value (the author's local refinement — a description, a
      * pattern).
      */
-    private ObjectNode copySiblings(JsonNode holder, ObjectNode into, Doc doc, Deque<String> chain) {
+    private ObjectNode copySiblings(JsonNode holder, ObjectNode into, Doc doc, Deque<String> chain, Context context) {
         ObjectNode siblings = NODES.objectNode();
         for (Map.Entry<String, JsonNode> field : holder.properties()) {
             String name = field.getKey();
             if ("$ref".equals(name) || "$id".equals(name) && field.getValue().isTextual()) {
                 continue;
             }
-            siblings.set(name, isLiteralField(name, field.getValue(), Context.KEYWORDS)
+            siblings.set(name, isLiteralField(name, field.getValue(), context)
                     ? field.getValue()
-                    : expand(field.getValue(), doc, chain, childContext(name, field.getValue(), Context.KEYWORDS)));
+                    : expand(field.getValue(), doc, chain, childContext(name, field.getValue(), context)));
         }
         return mergeSchemas(into, siblings);
     }
@@ -949,7 +977,7 @@ final class OpenApiRefBundler {
         relocated.set(name, NODES.objectNode());
         ObjectNode holder = NODES.objectNode();
         holder.put("$ref", ref);
-        JsonNode schema = resolveRef(ref, holder, doc, chain);
+        JsonNode schema = resolveRef(ref, holder, doc, chain, Context.KEYWORDS);
         relocated.set(name, schema == null ? NODES.objectNode() : schema);
         return "#/components/schemas/" + name;
     }
@@ -1023,6 +1051,11 @@ final class OpenApiRefBundler {
             if (doc.url() == null) {
                 target = parsed;
             } else if (parsed.getScheme() == null && parsed.getRawAuthority() == null && parsed.getRawPath().isEmpty()
+                    && parsed.getRawQuery() == null) {
+                // "" or "#/Pet" is the current document itself (RFC 3986 5.2.2). URI.resolve
+                // turned "" into the containing directory: /v1/openapi.json became /v1/.
+                target = new URI(doc.url() + (parsed.getRawFragment() == null ? "" : "#" + parsed.getRawFragment()));
+            } else if (parsed.getScheme() == null && parsed.getRawAuthority() == null && parsed.getRawPath().isEmpty()
                     && parsed.getRawQuery() != null) {
                 // "?part=pet#/Pet" is the same path with another query (RFC 3986 5.2.2).
                 // URI.resolve follows RFC 2396 here and drops the last path segment:
@@ -1074,9 +1107,10 @@ final class OpenApiRefBundler {
         if (tree == null) {
             throw new IllegalArgumentException("OpenAPI spec $ref " + OpenApiSpecFetcher.forMessage(target) + " points at an empty document");
         }
-        // Over the document's structure only, as the bundler itself reads it: a
-        // "$ref" inside an example payload is data, and must not refuse the import.
-        rejectUnsafeStructuralRefs(tree);
+        // Its structure is checked where it is inlined (resolveRef), in the context the
+        // referencing object gives it: a "$ref" inside an example payload or a link's
+        // constant request body is data, and must not refuse the import. A part no
+        // reference reaches is never handed to the parser.
         // Relative references in it resolve beside the URL it was finally read from.
         Doc doc = new Doc(withoutFragment(URI.create(fetched.location())), tree, false);
         documents.put(docUrl, doc);
@@ -1091,8 +1125,16 @@ final class OpenApiRefBundler {
      * A {@code $ref} inside literal data is a value, not a reference.
      */
     static void rejectUnsafeStructuralRefs(JsonNode tree) {
+        rejectUnsafeStructuralRefs(tree, Context.KEYWORDS);
+    }
+
+    /**
+     * {@link #rejectUnsafeStructuralRefs(JsonNode)} for a node read in
+     * {@code context}.
+     */
+    static void rejectUnsafeStructuralRefs(JsonNode tree, Context context) {
         if (tree != null) {
-            forEachKeywordObject(tree, Context.KEYWORDS, node -> McpApiToolBuilder.rejectUnsafeRefAt(node, true));
+            forEachKeywordObject(tree, context, node -> McpApiToolBuilder.rejectUnsafeRefAt(node, true));
         }
     }
 

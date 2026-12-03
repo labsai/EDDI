@@ -371,6 +371,11 @@ public class WebCrawler {
         // this made them unreachable.
         if (linksWanted) {
             enqueueLinks(document, candidate.depth() + 1, seedHost, request, excludes, frontier, counters);
+            if (page.truncated()) {
+                // Links were read from the prefix the per-page cap kept only: a page linked
+                // only past it was never seen, so a run that misses it is not coverage.
+                counters.discoveryIncomplete = true;
+            }
         }
 
         String canonical = candidate.ignoreCanonical()

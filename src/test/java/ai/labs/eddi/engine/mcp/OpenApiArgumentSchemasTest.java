@@ -482,4 +482,85 @@ class OpenApiArgumentSchemasTest {
         assertNull(OpenApiArgumentSchemas.intersect(Map.of("enum", List.of(1L)), Map.of("enum", List.of(2L))));
         assertEquals(Map.of("type", "string"), OpenApiArgumentSchemas.intersect(Map.of(), Map.of("type", "string")));
     }
+
+    @Test
+    void anAnnotationOnlyNotIsAFalseSchemaAndAConstrainedOneIsNot() {
+        assertTrue(OpenApiArgumentSchemas.isFalseSchema(new Schema<>().not(new Schema<>().description("Any value").title("T"))),
+                "not: {description} admits nothing, like not: {}");
+        assertFalse(OpenApiArgumentSchemas.isFalseSchema(new Schema<>().not(new Schema<>().description("d").minimum(BigDecimal.ZERO))),
+                "a constraint beside the annotation still lets negative numbers through");
+
+        OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"type":"object","properties":{
+                   "gone":{"not":{"description":"Any value","x-note":"n"}},"kept":{"type":"string"}}}}}}
+                """, null);
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+        assertFalse(((Map<?, ?>) converted.get("properties")).containsKey("gone"), converted.toString());
+        assertEquals(Boolean.FALSE, converted.get("additionalProperties"), converted.toString());
+    }
+
+    @Test
+    void anOptionalPartsTypedAdditionalPropertiesGovernsASynthesizedKeyWhateverThePartOrder() {
+        String requiring = "{\"type\":\"object\",\"required\":[\"tenant\"],\"additionalProperties\":{\"type\":\"string\"}}";
+        String limiting = "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\",\"maxLength\":3}}";
+        for (String parts : new String[]{requiring + "," + limiting, limiting + "," + requiring}) {
+            OpenAPI openAPI = McpApiToolBuilder.parseSpec("""
+                    {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                     "components":{"schemas":{"S":{"allOf":[
+                       {"type":"object","properties":{"legacy":false}},%s]}}}}
+                    """.formatted(parts), null);
+
+            Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+
+            Map<?, ?> tenant = (Map<?, ?>) ((Map<?, ?>) converted.get("properties")).get("tenant");
+            assertEquals("string", tenant.get("type"), converted.toString());
+            assertEquals(3, ((Number) tenant.get("maxLength")).intValue(), "the part that does not require it still limits it: " + converted);
+            assertEquals(List.of("tenant"), converted.get("required"), converted.toString());
+        }
+    }
+
+    @Test
+    void aRequiredArrayWhoseItemSchemasContradictKeepsOnlyTheEmptyArray() {
+        String template = """
+                {"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"S":{"allOf":[
+                   {"type":"object","properties":{"legacy":false}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"type":"array","items":{"type":"string"}%s}},
+                   {"type":"object","required":["tenant"],"additionalProperties":{"type":"array","items":{"type":"integer"}}}]}}}}
+                """;
+        OpenAPI openAPI = McpApiToolBuilder.parseSpec(template.formatted(""), null);
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(openAPI.getComponents().getSchemas().get("S"), openAPI);
+        Map<?, ?> tenant = (Map<?, ?>) ((Map<?, ?>) converted.get("properties")).get("tenant");
+        assertEquals("array", tenant.get("type"), "[] satisfies both: " + converted);
+        assertEquals(0, ((Number) tenant.get("maxItems")).intValue(), converted.toString());
+        assertEquals(List.of("tenant"), converted.get("required"), converted.toString());
+
+        OpenAPI nonEmpty = McpApiToolBuilder.parseSpec(template.formatted(",\"minItems\":1"), null);
+        Map<String, Object> refused = OpenApiArgumentSchemas.bodySchema(nonEmpty.getComponents().getSchemas().get("S"), nonEmpty);
+        assertFalse(((Map<?, ?>) refused.get("properties")).containsKey("tenant"), "an item is required, and none fits: " + refused);
+        assertNull(refused.get("required"), refused.toString());
+    }
+
+    @Test
+    void manyRequiredNamesMergeOnceEach() {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < 2000; i++) {
+            names.add("k" + i);
+        }
+        Schema<?> first = new ObjectSchema();
+        Schema<?> second = new ObjectSchema();
+        for (String name : names) {
+            first.addProperty(name, new StringSchema());
+        }
+        first.setRequired(names);
+        second.setRequired(names);
+        second.addProperty("legacy", new Schema<>().not(new Schema<>()));
+
+        Map<String, Object> converted = OpenApiArgumentSchemas.bodySchema(new Schema<>().allOf(List.of(first, second)), null);
+
+        List<?> required = (List<?>) converted.get("required");
+        assertEquals(names.size(), required.size(), "each name once");
+        assertEquals(new HashSet<>(names), new HashSet<>(required));
+    }
 }

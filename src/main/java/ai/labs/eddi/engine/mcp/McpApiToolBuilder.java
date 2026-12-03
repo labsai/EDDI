@@ -517,18 +517,9 @@ public final class McpApiToolBuilder {
         }
         while (!pending.isEmpty()) {
             JsonNode node = pending.pop();
-            if (node.isObject()) {
-                JsonNode ref = node.get("$ref");
-                if (ref != null && ref.isValueNode()) {
-                    checkRef(ref.asText(), downloaded);
-                }
-                // An OpenAPI 3.1 schema $id is the base its relative refs resolve against:
-                // under "file:///etc/" a bare "secret.yaml" is a local file.
-                JsonNode id = downloaded ? node.get("$id") : null;
-                if (id != null && id.isTextual()) {
-                    checkSchemaId(id.asText());
-                }
-            }
+            // Every object, literal data included: an editor's own document gets the
+            // strict walk.
+            rejectUnsafeRefAt(node, false);
             if (node.isContainerNode()) {
                 node.forEach(pending::push);
             }
@@ -555,15 +546,12 @@ public final class McpApiToolBuilder {
     private static final Pattern EXPLICIT_SCHEME = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*:");
 
     /**
-     * Refuses a schema {@code $id} that would turn relative references into local
-     * reads: {@code file:}, {@code jar:}, {@code classpath:}, a drive or UNC path.
-     * Other schemes ({@code urn:}, http) cannot be read from the filesystem.
-     */
-    /**
      * The checks {@link #rejectUnsafeRefs} applies to one object: its {@code $ref}
-     * and, in a downloaded document, its {@code $id}. For a caller that walks only
-     * the document's structure, so a {@code $ref} inside an example payload is left
-     * alone.
+     * and, in a downloaded document, its {@code $id} (an OpenAPI 3.1 schema
+     * {@code $id} is the base its relative refs resolve against: under
+     * {@code file:///etc/} a bare {@code secret.yaml} is a local file). For a
+     * caller that walks only the document's structure, so a {@code $ref} inside an
+     * example payload is left alone.
      */
     static void rejectUnsafeRefAt(JsonNode node, boolean downloaded) {
         if (node == null || !node.isObject()) {
@@ -579,6 +567,11 @@ public final class McpApiToolBuilder {
         }
     }
 
+    /**
+     * Refuses a schema {@code $id} that would turn relative references into local
+     * reads: {@code file:}, {@code jar:}, {@code classpath:}, a drive or UNC path.
+     * Other schemes ({@code urn:}, http) cannot be read from the filesystem.
+     */
     private static void checkSchemaId(String rawId) {
         String id = rawId.trim();
         String lower = id.toLowerCase(Locale.ROOT);

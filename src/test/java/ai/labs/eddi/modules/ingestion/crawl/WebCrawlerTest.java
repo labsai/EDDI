@@ -687,6 +687,32 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("links read from a page cut at the per-page cap are not coverage: a page linked past the cut was never seen")
+        void truncatedPageIsNotCoverage() {
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/", "<html><body><a href=\"" + SITE + "/a\">a</a>" + "x".repeat(4096)
+                            + "<a href=\"" + SITE + "/b\">b</a></body></html>")
+                    .page(SITE + "/a", "<html><body>a</body></html>")
+                    .page(SITE + "/b", "<html><body>b</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            CrawlSummary summary = new WebCrawler(site).crawl(
+                    request(SITE + "/", Scope.defaults(),
+                            new Limits(10, 10, 1024, 0, Duration.ofMinutes(1), Duration.ofSeconds(5))),
+                    sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/a"), "what was read is still crawled");
+            assertFalse(sink.documentIds().contains(SITE + "/b"), sink.documentIds().toString());
+            assertFalse(summary.coveredWholeSource(), "the rest of the page was never read");
+
+            CrawlSummary whole = new WebCrawler(site).crawl(
+                    request(SITE + "/", Scope.defaults(),
+                            new Limits(10, 10, 1024 * 1024, 0, Duration.ofMinutes(1), Duration.ofSeconds(5))),
+                    new RecordingSink());
+            assertTrue(whole.coveredWholeSource(), "control: read in full, the same site is covered: " + whole);
+        }
+
+        @Test
         @DisplayName("stops when the time budget is spent")
         void stopsAtTimeLimit() {
             FakeSite site = new FakeSite().page(SITE + "/", linkTo(SITE + "/a"))

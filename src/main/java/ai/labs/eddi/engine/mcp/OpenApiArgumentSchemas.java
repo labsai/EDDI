@@ -13,6 +13,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -242,15 +243,33 @@ final class OpenApiArgumentSchemas {
     }
 
     /**
-     * Whether {@code schema} has no keyword at all - judged from the whole schema
-     * as serialized, not from a list of getters: {@code not: {minimum: 0}} keeps
-     * its {@code minimum}, which a getter list without it would miss, and would
-     * forbid a property that accepts every negative number.
+     * Keywords that annotate a schema and constrain no value: a schema holding only
+     * these accepts every value, as {@code {}} does.
+     */
+    private static final Set<String> ANNOTATIONS = Set.of("title", "description", "$comment", "default", "example", "examples",
+            "deprecated", "readOnly", "writeOnly", "externalDocs");
+
+    /**
+     * Whether {@code schema} constrains nothing - judged from the whole schema as
+     * serialized, not from a list of getters: {@code not: {minimum: 0}} keeps its
+     * {@code minimum}, which a getter list without it would miss, and would forbid
+     * a property that accepts every negative number. Annotations and {@code x-}
+     * extensions are not constraints: {@code not: {description: "..."}} forbids
+     * every value just as {@code not: {}} does.
      */
     private static boolean isEmptySchema(Schema<?> schema) {
         try {
             JsonNode tree = Json31.mapper().valueToTree(schema);
-            return tree != null && tree.isObject() && tree.isEmpty();
+            if (tree == null || !tree.isObject()) {
+                return false;
+            }
+            for (var names = tree.fieldNames(); names.hasNext();) {
+                String name = names.next();
+                if (!ANNOTATIONS.contains(name) && !name.startsWith("x-")) {
+                    return false;
+                }
+            }
+            return true;
         } catch (IllegalArgumentException e) {
             // Not serializable: not provably empty, so not treated as false.
             return false;
@@ -265,7 +284,9 @@ final class OpenApiArgumentSchemas {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> mergeAllOf(Schema<?> schema, OpenAPI openAPI, Set<String> resolving, int depth) {
         Map<String, Object> properties = new LinkedHashMap<>();
-        List<String> required = new ArrayList<>();
+        // A set: membership is checked for every name added, and both lists are the
+        // spec author's to make long.
+        Set<String> required = new LinkedHashSet<>();
         Boolean additional = null;
         // A name one part forbids (its schema is false) stays forbidden in the merge:
         // allOf applies every part. Without this, the part closed itself, another
@@ -296,11 +317,7 @@ final class OpenApiArgumentSchemas {
                 properties.putAll((Map<String, Object>) partProperties);
             }
             if (converted.get("required") instanceof List<?> partRequired) {
-                partRequired.forEach(name -> {
-                    if (!required.contains(name)) {
-                        required.add((String) name);
-                    }
-                });
+                partRequired.forEach(name -> required.add((String) name));
             }
             if (Boolean.TRUE.equals(converted.get("additionalProperties"))) {
                 additional = true;
@@ -317,8 +334,28 @@ final class OpenApiArgumentSchemas {
             Map<String, Map<String, Object>> undeclared = new LinkedHashMap<>();
             Set<String> declared = new HashSet<>();
             Set<String> unsatisfiable = new HashSet<>();
+            List<TypedAdditional> typedAdditional = new ArrayList<>();
             undeclaredRequired(schema, openAPI, resolving, depth,
-                    new UndeclaredWalk(new HashSet<>(), declared, undeclared, unsatisfiable), 0);
+                    new UndeclaredWalk(new HashSet<>(), declared, undeclared, unsatisfiable, typedAdditional), 0);
+            // Second phase: every part's typed additionalProperties governs a name that
+            // part does not declare, whether or not that part requires it - JSON Schema
+            // applies all of them. Intersected after the walk, so part order is moot.
+            for (Map.Entry<String, Map<String, Object>> entry : undeclared.entrySet()) {
+                Map<String, Object> governing = entry.getValue();
+                for (TypedAdditional part : typedAdditional) {
+                    if (governing == null) {
+                        break;
+                    }
+                    if (!part.declared().contains(entry.getKey())) {
+                        governing = intersect(governing, part.schema());
+                    }
+                }
+                if (governing == null) {
+                    unsatisfiable.add(entry.getKey());
+                } else {
+                    entry.setValue(governing);
+                }
+            }
             undeclared.forEach((name, governing) -> {
                 // A name some part declares is that part's to govern: left out (readOnly,
                 // say), it stays out. A name whose governing schemas contradict each other
@@ -326,9 +363,7 @@ final class OpenApiArgumentSchemas {
                 if (!forbidden.contains(name) && !declared.contains(name) && !properties.containsKey(name)
                         && !unsatisfiable.contains(name)) {
                     properties.put(name, governing);
-                    if (!required.contains(name)) {
-                        required.add(name);
-                    }
+                    required.add(name);
                 }
             });
             additional = false;
@@ -337,7 +372,7 @@ final class OpenApiArgumentSchemas {
         // survived into the merged properties, whichever part declared it. A read-only
         // or forbidden name is not in them, and stays out.
         for (String name : requiredAnywhere) {
-            if (!forbidden.contains(name) && properties.containsKey(name) && !required.contains(name)) {
+            if (!forbidden.contains(name) && properties.containsKey(name)) {
                 required.add(name);
             }
         }
@@ -346,7 +381,7 @@ final class OpenApiArgumentSchemas {
         putDescription(out, schema);
         out.put("properties", properties);
         if (!required.isEmpty()) {
-            out.put("required", required);
+            out.put("required", new ArrayList<>(required));
         }
         if (additional != null) {
             out.put("additionalProperties", additional);
@@ -360,10 +395,19 @@ final class OpenApiArgumentSchemas {
      * required name its own part does not declare, with the converted
      * {@code additionalProperties} schema that governs it there - the intersection
      * of all of them when several parts require it - and the names whose governing
-     * schemas no single value satisfies.
+     * schemas no single value satisfies - plus every part's typed
+     * {@code additionalProperties}, which governs each name that part does not
+     * declare.
      */
     private record UndeclaredWalk(Set<String> visited, Set<String> declared, Map<String, Map<String, Object>> governed,
-            Set<String> unsatisfiable) {
+            Set<String> unsatisfiable, List<TypedAdditional> typedAdditional) {
+    }
+
+    /**
+     * One part's schema-valued {@code additionalProperties}, converted, and the
+     * names that part declares (which it does not govern).
+     */
+    private record TypedAdditional(Set<String> declared, Map<String, Object> schema) {
     }
 
     /**
@@ -392,6 +436,9 @@ final class OpenApiArgumentSchemas {
         @SuppressWarnings("rawtypes")
         Map<String, Schema> properties = part.getProperties() == null ? Map.of() : part.getProperties();
         walk.declared().addAll(properties.keySet());
+        if (part.getAdditionalProperties() instanceof Schema<?> typed && typed.getBooleanSchemaValue() == null && !isFalseSchema(typed)) {
+            walk.typedAdditional().add(new TypedAdditional(Set.copyOf(properties.keySet()), convert(typed, openAPI, resolving, depth + 1)));
+        }
         if (part.getRequired() != null) {
             Object additional = part.getAdditionalProperties();
             boolean closed = Boolean.FALSE.equals(additional)
@@ -427,7 +474,9 @@ final class OpenApiArgumentSchemas {
      * Two converted schemas that both apply, as one: bounds keep the stricter
      * value, {@code enum} the values both allow, {@code required} the union,
      * {@code properties} the union with shared names intersected, {@code items}
-     * intersected, a boolean {@code additionalProperties} false when either is, and
+     * intersected (when no item satisfies both, only the empty array does: the
+     * array is kept with {@code maxItems: 0}, unless it must hold an item), a
+     * boolean {@code additionalProperties} false when either is, and
      * {@code nullable} only when both sides admit null. A key one side lacks is
      * taken from the other, so an untyped side changes nothing. The result does not
      * depend on the order of the two. {@code null} when no value satisfies both
@@ -436,6 +485,7 @@ final class OpenApiArgumentSchemas {
     @SuppressWarnings("unchecked")
     static Map<String, Object> intersect(Map<String, Object> a, Map<String, Object> b) {
         Map<String, Object> out = new LinkedHashMap<>(a);
+        boolean noItemFits = false;
         for (Map.Entry<String, Object> entry : b.entrySet()) {
             String key = entry.getKey();
             Object bValue = entry.getValue();
@@ -474,9 +524,12 @@ final class OpenApiArgumentSchemas {
                 case "items" -> {
                     Map<String, Object> items = intersect((Map<String, Object>) aValue, (Map<String, Object>) bValue);
                     if (items == null) {
-                        return null;
+                        // Decided after the loop: minItems may not be merged yet.
+                        noItemFits = true;
+                        out.put(key, new LinkedHashMap<>());
+                    } else {
+                        out.put(key, items);
                     }
-                    out.put(key, items);
                 }
                 case "properties" -> {
                     Map<String, Object> properties = new LinkedHashMap<>((Map<String, Object>) aValue);
@@ -498,6 +551,13 @@ final class OpenApiArgumentSchemas {
                 default -> {
                 }
             }
+        }
+        if (noItemFits) {
+            // [] satisfies both item schemas vacuously; any element would fail one.
+            if (out.get("minItems") != null && compare(out.get("minItems"), 0) > 0) {
+                return null;
+            }
+            out.put("maxItems", 0);
         }
         // An untyped side admits null; a typed side admits it only when it says so.
         boolean nullable = admitsNull(a) && admitsNull(b);

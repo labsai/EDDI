@@ -927,4 +927,66 @@ class OpenApiRefBundlerTest {
         OpenApiSpecFetcher refusing = fetcherServing(Map.of("https://example.com/defs.json", "{\"Pet\":{\"$ref\":\"customer-record:42\"}}"));
         assertThrows(IllegalArgumentException.class, () -> OpenApiRefBundler.bundle(spec, null, refusing));
     }
+
+    @Test
+    @DisplayName("a referenced Link Object's constant payload is data, whether it sits in a links map or is the whole document")
+    void remoteLinkPayloadsAreData() throws Exception {
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of(
+                "https://example.com/links.json",
+                "{\"Next\":{\"operationId\":\"create\",\"requestBody\":{\"$ref\":\"file:///etc/passwd\"},"
+                        + "\"parameters\":{\"p\":{\"$ref\":\"https://example.com/param.json\"}}}}",
+                "https://example.com/link.json",
+                "{\"operationId\":\"create\",\"requestBody\":{\"$ref\":\"https://example.com/payload.json\"}}"));
+        String spec = """
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},
+                 "paths":{"/items":{"post":{"operationId":"create","responses":{"200":{"description":"ok",
+                   "links":{"Mapped":{"$ref":"https://example.com/links.json#/Next"},
+                            "Whole":{"$ref":"https://example.com/link.json"}}}}}}}}
+                """;
+
+        JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(spec, null, fetcher));
+
+        JsonNode links = bundled.at("/paths/~1items/post/responses/200/links");
+        assertEquals("file:///etc/passwd", links.at("/Mapped/requestBody/$ref").asText(), "a constant body is sent, not read");
+        assertEquals("https://example.com/param.json", links.at("/Mapped/parameters/p/$ref").asText());
+        assertEquals("https://example.com/payload.json", links.at("/Whole/requestBody/$ref").asText());
+        verify(fetcher, times(2)).fetchSpec(anyString());
+    }
+
+    @Test
+    @DisplayName("a discriminator mapping label may be \"$ref\": it is a label, and its value is still checked")
+    void discriminatorMappingKeysAreLabels() throws Exception {
+        String spec = """
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},"paths":{},
+                 "components":{"schemas":{"Pet":{"type":"object","properties":{"kind":{"type":"string"},
+                     "name":{"$ref":"https://example.com/defs.json#/Name"}},
+                   "discriminator":{"propertyName":"kind","mapping":{"$ref":"%s"}}},
+                   "Dog":{"type":"object"}}}}
+                """;
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of("https://example.com/defs.json", "{\"Name\":{\"type\":\"string\"}}"));
+
+        JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(spec.formatted("Dog"), "https://example.com/openapi.json", fetcher));
+
+        assertEquals("Dog", bundled.at("/components/schemas/Pet/discriminator/mapping/$ref").asText());
+        assertEquals("string", bundled.at("/components/schemas/Pet/properties/name/type").asText());
+        verify(fetcher).fetchSpec("https://example.com/defs.json");
+        verify(fetcher, times(1)).fetchSpec(anyString());
+
+        OpenApiSpecFetcher refusing = fetcherServing(Map.of("https://example.com/defs.json", "{\"Name\":{\"type\":\"string\"}}"));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> OpenApiRefBundler.bundle(spec.formatted("https://evil.example/dog.json"), "https://example.com/openapi.json", refusing));
+        assertTrue(e.getMessage().contains("discriminator mapping"), e.getMessage());
+        verify(refusing, never()).fetchSpec("https://evil.example/dog.json");
+    }
+
+    @Test
+    @DisplayName("an empty $ref is the current document, not its directory")
+    void emptyRefIsTheCurrentDocument() throws Exception {
+        OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
+
+        JsonNode bundled = JSON.readTree(OpenApiRefBundler.bundle(specReferencing(""), "https://docs.example/v1/openapi.json", fetcher));
+
+        assertEquals("#", bundled.at("/paths/~1items/post/requestBody/content/application~1json/schema/$ref").asText());
+        verify(fetcher, never()).fetchSpec(anyString());
+    }
 }

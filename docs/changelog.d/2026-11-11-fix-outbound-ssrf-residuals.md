@@ -187,3 +187,14 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   characters escaped. A redirect the crawl's scope refuses before it is requested is counted as
   skipped, like a redirect whose final URL lands out of scope, instead of a transport failure that
   marked the page unreachable and kept it.
+- **2026-12-03 review**: a Link Object reached through a Link Reference Object (in a referenced
+  document, or as a whole referenced document) keeps its `parameters` and `requestBody` as data; the
+  downloaded-document checks now run on each referenced node in the context it is read in, not on the
+  referenced document from its root. A discriminator `mapping` key is a label (`"$ref"` included); its
+  values are still checked. An empty `$ref` is the current document, not its directory. `not: {...}`
+  holding only annotations (`description`, `title`, `x-`...) is a forbidden property schema. In an
+  `allOf`, every part's typed `additionalProperties` limits a synthesized required key that part does
+  not declare, whether or not that part requires it; two item schemas no element satisfies leave a
+  required array as `maxItems: 0` instead of dropping it, unless an item is required. A crawled page
+  cut at the per-page cap marks link discovery incomplete, so pages linked only past the cut are not
+  reconciled as missing.
