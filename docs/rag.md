@@ -364,9 +364,13 @@ store holds** and refuses to work in any other.
 **What is recorded — two things, because two different things are true.**
 
 - *Which model made a knowledge base's vectors*: the embedding provider, the model (or Azure
-  `deploymentName`) and Gemini's `taskType`. That is a fact about the **knowledge base**: retrieval and
-  deletion are filtered by the chunk tag, so two knowledge bases that share one table can hold different
-  models without touching each other. The record is keyed by the store *location* (store type, server,
+  `deploymentName`) and Gemini's `taskType`. An omitted model is recorded as the provider's default
+  (`text-embedding-3-small` for OpenAI, and so on), so writing the default out later is not a model change;
+  a record from before the default was filled in reads the same way. That is a fact about the
+  **knowledge base**. Deletion is filtered by the chunk tag in both layouts, but retrieval only in the id
+  layout: two id-layout knowledge bases that share one table can hold different models without touching
+  each other. A 6.5.0 name-layout knowledge base is not filtered at retrieval, so it must not share a table
+  with a knowledge base that uses another model. The record is keyed by the store *location* (store type, server,
   database, table or collection) **and the chunk tag** — the knowledge base's id, or in the 6.5.0 name
   layout its name, so two same-named knowledge bases there share one record, by definition.
 - *The vector size*: configured through `dimensions`/`outputDimensionality`, or measured from the first
@@ -446,10 +450,13 @@ configured space and whether they match. `POST /ragstore/rags/{id}/reembed?versi
        dropped and recreated, which is refused while other knowledge bases keep rows in it
        (`SHARED_TABLE_SIZE`);
      - *Qdrant, Chroma, Elasticsearch, MongoDB Atlas*: a collection keeps its vector size and EDDI cannot
-       recreate it. If a size is recorded for it and differs, the re-embed is refused —
-       `SHARED_TABLE_SIZE` while other knowledge bases keep vectors there, `STORE_CANNOT_CHANGE_SIZE` when
-       this one is alone, which says to recreate the collection with the new size (or point
-       `collectionName`/`indexName` at a new one) and re-embed. Most collections have no recorded size
+       recreate it. If a size is recorded for it and differs, the re-embed is refused with
+       `SHARED_TABLE_SIZE` while other knowledge bases keep vectors there. When this one is alone, the
+       collection is first searched once with the probe vector: the record cannot know that the collection
+       was recreated at the new size since, so a collection that accepts the probe is taken at its word and
+       the re-embed goes ahead (that is the recovery `STORE_CANNOT_CHANGE_SIZE` asks for). Only a collection
+       that still rejects the probe is refused with `STORE_CANNOT_CHANGE_SIZE`, which says to recreate the
+       collection with the new size (or point `collectionName`/`indexName` at a new one) and re-embed. Most collections have no recorded size
        (nothing records one for vectors written before sizes were tracked), so EDDI then **searches the
        collection once with the probe vector**: a collection of another size rejects it, and the re-embed is
        refused (`STORE_PROBE_FAILED`) before anything is deleted. The same answer comes when the collection
@@ -541,15 +548,38 @@ is taken before the re-embed probes the model, scans the other knowledge bases a
 re-embed that has started but not marked yet is seen too. A source run holds its source's claim, which a
 re-embed on any node must take first. A direct `POST /ingest` holds no claim of its own, so one window is
 left: a re-embed that takes its claim **after** the ingest's last read and has begun removing vectors
-**before** the ingest's write lands. Both of the re-embed's steps then fall inside a single vector-store
-write. Such a write may be removed with the old vectors, which a re-embed does to every direct ingest anyway
-(`notReEmbedded` says so). Or, if the configuration changed while the ingest was embedding, its vectors may
-land in the rebuilt store under the old model. Closing that window needs a lease that every writer shares
-and a re-embed holds exclusively. Do not ingest directly into a knowledge base while it is being re-embedded. The
+**before** the ingest's write lands. A delete does not see rows that are not committed yet, so such a write
+can outlive the removal. So `POST /ingest` runs the same two reads **again after the write**: a re-embed
+marks the record and holds its claim before it removes anything, so a write its removal missed meets the
+mark, the claim, or (once it finished) the record it reset. Unless that record is the model the ingest
+embedded with, the ingest takes its own chunks out again (by its ingestion id) and fails with
+`VECTOR_SPACE_MISMATCH`; they are not left as old-model vectors in a rebuilt knowledge base. What remains: a
+store that cannot delete by metadata cannot take them out (the failure is logged at `ERROR`, and the
+knowledge base needs a re-embed), and between the write and that removal a search may briefly see them. A
+re-embed removes every direct ingest anyway (`notReEmbedded` says so): do not ingest directly into a
+knowledge base while it is being re-embedded. The
 column size read from a pgvector table is remembered for up to a minute (or until the store is rebuilt or
 its table dropped); a stale value there is fail-safe, because PostgreSQL itself refuses a vector of the wrong
 size. Sources and the knowledge base itself are claimed in the shared state store, so concurrent runs and a
 concurrent second re-embed (on any node, with or without sources) are refused with `409` and change nothing.
+
+**A re-embed that outlives its claim.** The knowledge-base claim expires after 30 minutes and has no
+heartbeat, so a re-embed that stalls (a long GC pause, a store that hangs) can find it taken over by
+another. It checks that it still holds the claim right before every step that acts on the knowledge base:
+before it marks the record, before it removes the vectors (and, for a pgvector table it drops, once more
+under the table's exclusive lock, right before the `DROP`), before it resets the record, and before it
+purges or runs each source. A re-embed that loses its claim **while** removing — the removal may have
+landed after its successor had rebuilt, taking the new vectors — marks the knowledge base as being rebuilt
+again, so it is refused until the next re-embed instead of being answered from what is left. The residual is
+a stall between one of these checks and the store call right after it; closing that would need the vector
+store to check a fencing token, which none of them can. At worst the knowledge base is refused when it did
+not need to be: re-embed it.
+
+**A configuration saved during a re-embed.** A re-embed works from the version it was given (the latest,
+when it started); saving the knowledge base meanwhile is not blocked. If the save changed the embedding
+model, the re-embed records the model it ran with, and the next search or write under the saved one is
+refused with `VECTOR_SPACE_MISMATCH` until it is re-embedded again — loud, never mixed vectors. A source the
+save added is not run by that re-embed; run it, as any newly added source.
 
 **Cost per call.** Steady state, the check adds no query to a search or a document: per knowledge base and
 node, two state-store reads every 30 seconds (the model and the size record), and for pgvector three catalogue
@@ -614,7 +644,9 @@ Rules enforced when a knowledge base is saved:
   for Elasticsearch) may not start with `eddi_kb` — that prefix is where EDDI's own default locations
   live; a schema-qualified `public.eddi_kb_x` or a differently-cased spelling counts too — and may name a
   location another knowledge base already uses only if you may edit that knowledge base too (`public.t`
-  and `t` are the same pgvector table). A pgvector `table` must be a plain identifier, optionally
+  and `t` are the same pgvector table — under PostgreSQL's default `search_path`. With a `search_path` that
+  starts with another schema, schema-qualify every `table`: the comparison does not ask the server where a
+  bare name resolves, so a bare name and a qualified one are compared as `public`). A pgvector `table` must be a plain identifier, optionally
   qualified with a schema (letters, digits, `_`, `$`; no quotes, spaces or punctuation), because the
   store puts it into SQL as it is. An Elasticsearch `indexName` must name one index (lower-case letters,
   digits, `_`, `-`, `.`, not starting with `-`/`_`/`+`): Elasticsearch reads it as an index expression, so

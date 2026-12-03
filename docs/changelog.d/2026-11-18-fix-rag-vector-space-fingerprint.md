@@ -295,6 +295,43 @@ this branch.
 
 - **No exception object in a RAG failure log line.** Every log call in the PR's RAG paths that can receive an embedding-model or vector-store exception now logs `KnowledgeBaseFailureRedactor.logText(...)` (the cause chain redacted of the knowledge base's secrets) instead of the exception: `RestRagIngestion` (document-owner check, document delete, source schedule read, vector-space read, both re-embed failures), `KnowledgeBaseReembedService` (source run start, rebuild-mark restore, embedding probe, both store probes), `VectorSpaceGuard` (pgvector column size) and `RagContextProvider` (retrieval failure). Calls whose exception can only come from EDDI's own state or config store keep their stack trace. `KnowledgeBaseReembedServiceTest.aFailingProbeLogsNoSecret` checks a vaulted key echoed by the provider never reaches the log.
 
+**CodeRabbit round on `2f39095` (2026-12-03):**
+
+- **Re-embed fenced on its claim at every destructive step.** The claim has no heartbeat, so a re-embed that stalled past
+  its 30-minute lease could delete a successor's freshly built vectors. `KnowledgeBaseReembedService` now checks
+  `holdsReembed` before it marks the record, before it removes the vectors, before it resets, and before each source purge
+  and run; for a pgvector table it drops, `EmbeddingStoreFactory.dropKnowledgeBaseTable(…, stillEntitled)` asks once more
+  under the exclusive lock right before `DROP` (new outcome `NOT_ENTITLED`, nothing removed; `PgVectorVectorSpaceIT`). A re-embed that finds the
+  claim gone *after* its removal re-marks the knowledge base as rebuilding, so it is refused until re-embedded rather than
+  answered from what is left. Residual (documented in [`rag.md`](../rag.md)): a stall between a check and the store call
+  right after it; a vector store cannot check a fencing token.
+- **Direct `/ingest` verified after the write.** The same two reads (record, re-embed claim) run again once `addAll` is in;
+  a write a re-embed's removal missed meets its mark, claim or reset record, and the ingest removes its own chunks by
+  ingestion id and fails. Residual: a store that cannot delete by metadata (logged at `ERROR`).
+- **Delete-then-cleanup no longer reads as "nothing removed".** `removeKnowledgeBaseVectors` deletes the chunks before
+  dropping an empty pgvector table; a layout change found at that point threw `IllegalArgumentException`, which the
+  re-embed took for "untouched" and restored the record over deleted vectors. It is now an `IllegalStateException`
+  (incomplete, mark kept).
+- **An omitted embedding model is the provider's default.** `VectorSpace` fills in the builder's default (one table,
+  `EmbeddingParameters.defaultModel`, which `EmbeddingModelFactory` now reads too; Azure's default `deploymentName`), also on
+  decode, so a record written with the model omitted and an edit that writes the default out compare as one model.
+- **Every write overload of the pgvector wrapper evicts on a missing table**, not only the three-list `addAll`: ingestion
+  writes through the two-list one, whose delegate default bypassed the wrapper.
+- **`visibleTextOnly` changes re-extract unchanged content.** `IngestionPipeline` records the effective policy per source
+  (`extraction-policy:<source key>`) and re-embeds everything on a difference; no record counts as the old behaviour
+  (`visibleTextOnly=false`), so uploads indexed before their default was on are re-extracted once and crawls are not.
+- **Excel table filters.** A table keeps its `autoFilter` in its own part; `ExcelTextExtractor` now reads the sheet's table
+  relationships, so rows a table filter hides are kept and hand-hidden rows outside every filter are still dropped.
+- **`!important` in inline styles.** `HiddenContentFilter.declarations` lets an important declaration beat a later normal one,
+  as the cascade does, so `visibility:visible!important;visibility:hidden` is not removed.
+- **A search no longer records a model** for a knowledge base with none recorded; a writer does, and so does a search or chunk
+  listing that returned chunks (`VectorSpaceGuard.adoptAfterRetrieval`), which keeps legacy, search-only knowledge bases protected.
+- **Smaller ones:** the status endpoint reports a configured size that differs from the location's recorded size before the
+  knowledge base has a model record; a blank Ollama `baseUrl` means the default server, as for every other provider;
+  `StoreParameterChecksTablesTest` matches `CREATE TABLE` across line breaks and without `IF NOT EXISTS`; `rag.md` now says the
+  name layout is not filtered at retrieval, that a probe accepts a recreated collection, that a bare pgvector table name is
+  compared as `public` (schema-qualify under another `search_path`), and what a configuration save during a re-embed does.
+
 ```decision-log
 | 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
 ```

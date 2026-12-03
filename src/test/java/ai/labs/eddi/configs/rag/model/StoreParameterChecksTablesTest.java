@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
@@ -27,7 +29,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 @DisplayName("StoreParameterChecks.EDDI_TABLES follows the CREATE TABLE statements")
 class StoreParameterChecksTablesTest {
 
-    private static final Pattern CREATE = Pattern.compile("CREATE TABLE IF NOT EXISTS\s+([A-Za-z_][A-Za-z0-9_]*)", Pattern.CASE_INSENSITIVE);
+    /**
+     * {@code CREATE TABLE [IF NOT EXISTS] name}, across any SQL whitespace (a text
+     * block breaks lines). The name is never {@code IF}: a Javadoc that wraps "IF
+     * NOT EXISTS" over a line leaves the clause unmatched, and its first word is
+     * not a table.
+     */
+    static final Pattern CREATE = Pattern.compile(
+            "CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?!IF\\b)([A-Za-z_][A-Za-z0-9_]*)", Pattern.CASE_INSENSITIVE);
 
     @Test
     @DisplayName("every table EDDI creates by a literal statement is on the list")
@@ -46,5 +55,24 @@ class StoreParameterChecksTablesTest {
         Set<String> missing = new TreeSet<>(created);
         missing.removeAll(StoreParameterChecks.EDDI_TABLES);
         assertEquals(Set.of(), missing, "tables EDDI creates that a knowledge base could be pointed at");
+    }
+
+    @Test
+    @DisplayName("the scan recognises a declaration on one line, across a line break, and without IF NOT EXISTS")
+    void patternRecognisesEveryForm() {
+        assertEquals(List.of("one_line"), names("CREATE TABLE IF NOT EXISTS one_line (id text)"));
+        assertEquals(List.of("broken"), names("CREATE TABLE IF NOT EXISTS\n        broken (\n id text)"));
+        assertEquals(List.of("plain"), names("create table\tplain (id text)"));
+        // Prose and a clause wrapped in a comment are not tables.
+        assertEquals(List.of(), names("{@code CREATE TABLE IF NOT\n * EXISTS} and {@code CREATE TABLE} or \"CREATE TABLE \" + quoted"));
+    }
+
+    private static List<String> names(String source) {
+        List<String> found = new ArrayList<>();
+        Matcher matcher = CREATE.matcher(source);
+        while (matcher.find()) {
+            found.add(matcher.group(1));
+        }
+        return found;
     }
 }
