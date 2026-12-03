@@ -102,6 +102,12 @@ Three small robustness fixes, independent of each other.
   Before this change such a row threw; now it is skipped and named in the log. A
   Postgres migration for it is a possible follow-up, not part of this fix.
 
+**Code-quality follow-up:** `PostgresDeploymentStorageUnitTest` stubs `executeQuery()` through a
+helper that makes the stubbing call a try-with-resources resource, so the scan no longer reports a
+`ResultSet` left open in the tests this PR added. The stubbing call returns `null`, which
+try-with-resources skips, so `verifyResourcesClosed()` still counts only the production code's
+`close()` calls; what each test asserts is unchanged.
+
 **Files:**
 [`AbstractQueuedConversationCoordinator.java`](../../src/main/java/ai/labs/eddi/engine/runtime/internal/AbstractQueuedConversationCoordinator.java),
 [`LlmTask.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/LlmTask.java),

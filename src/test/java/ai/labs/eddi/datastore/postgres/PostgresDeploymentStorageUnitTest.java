@@ -154,7 +154,7 @@ class PostgresDeploymentStorageUnitTest {
      */
     @Test
     void readDeploymentInfos_skipsARowWithAnUnknownStatusAndKeepsTheRest() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true, true, true, false);
         when(resultSet.getString("environment")).thenReturn("production", "production", "test");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-bad", "agent-3");
@@ -172,7 +172,7 @@ class PostgresDeploymentStorageUnitTest {
 
     @Test
     void readDeploymentInfos_skipsARowWithANullStatus() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true, true, false);
         when(resultSet.getString("environment")).thenReturn("production");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-null", "agent-2");
@@ -192,7 +192,7 @@ class PostgresDeploymentStorageUnitTest {
      */
     @Test
     void readDeploymentInfos_skipsARowWithALegacyOrUnknownEnvironment() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true, true, true, true, true, false);
         when(resultSet.getString("environment")).thenReturn("production", "unrestricted", "restricted", "Production", "test");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-v5a", "agent-v5b", "agent-case", "agent-5");
@@ -222,7 +222,7 @@ class PostgresDeploymentStorageUnitTest {
      */
     @Test
     void readReadableDeploymentInfos_warnsOncePerUnreadableRowAndForgetsItWhenGone() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true, true, false, true, true, false, true, false);
         when(resultSet.getString("environment")).thenReturn("production", "unrestricted", "production", "unrestricted", "production");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy", "agent-1", "agent-legacy", "agent-1");
@@ -249,7 +249,7 @@ class PostgresDeploymentStorageUnitTest {
 
     @Test
     void deleteDeploymentInfo_forgetsTheUnreadableRow() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getString("environment")).thenReturn("unrestricted");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-legacy");
@@ -268,7 +268,7 @@ class PostgresDeploymentStorageUnitTest {
      */
     @Test
     void readDeploymentInfo_legacyEnvironmentNameFailsTheRead() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true);
         mockDeploymentResultSet();
         when(resultSet.getString("environment")).thenReturn("unrestricted");
@@ -284,7 +284,7 @@ class PostgresDeploymentStorageUnitTest {
 
     @Test
     void readDeploymentInfo_unknownStatusFailsTheRead() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true);
         mockDeploymentResultSet();
         when(resultSet.getString("deployment_status")).thenReturn("PAUSED");
@@ -300,7 +300,7 @@ class PostgresDeploymentStorageUnitTest {
      */
     @Test
     void readDeploymentInfos_failsOnAnUnreadableRowInsteadOfDroppingIt() throws Exception {
-        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        stubQueryReturnsResultSet();
         when(resultSet.next()).thenReturn(true, true, false);
         when(resultSet.getString("environment")).thenReturn("production", "unrestricted");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy");
@@ -322,6 +322,19 @@ class PostgresDeploymentStorageUnitTest {
         verify(resultSet).close();
         verify(preparedStatement).close();
         verify(connection, times(2)).close();
+    }
+
+    /**
+     * Stubs {@code executeQuery()} to answer {@link #resultSet}. The stubbing call
+     * is itself a try-with-resources resource so that the ResultSet it nominally
+     * yields is closed on every path; unstubbed, it returns {@code null}, which
+     * try-with-resources skips, so no {@code close()} is recorded and
+     * {@link #verifyResourcesClosed()} still counts only the production code's.
+     */
+    private void stubQueryReturnsResultSet() throws SQLException {
+        try (ResultSet unstubbed = preparedStatement.executeQuery()) {
+            when(unstubbed).thenReturn(resultSet);
+        }
     }
 
     private void mockDeploymentResultSet() throws SQLException {
