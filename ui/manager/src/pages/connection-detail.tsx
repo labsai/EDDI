@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { useCan } from "@eddi/app-kit/hooks/use-auth";
 import { toast } from "sonner";
 import {
   ChevronDown,
@@ -96,6 +97,8 @@ export function ConnectionDetailPage() {
 
   const { data: config, isLoading, isError, error, refetch } = useConnection(id!, version);
   const updateMutation = useUpdateConnection();
+  // An editor may read a connection; saving or deleting it is admin-only.
+  const mayManage = useCan("connections.manage");
   const deleteMutation = useDeleteConnection();
 
   const [draft, setDraft] = useState<ConnectionConfiguration | null>(null);
@@ -558,6 +561,12 @@ export function ConnectionDetailPage() {
             {t("common.versionShort", "v{{version}}", { version })}
           </p>
         </div>
+        {!mayManage && (
+          <p className="text-xs text-muted-foreground" data-testid="connection-read-only">
+            {t("connections.readOnlyForRole", "Read-only: changing a connection needs the administrator role.")}
+          </p>
+        )}
+        {mayManage && (<>
         <Button
           variant="outline"
           size="sm"
@@ -579,8 +588,14 @@ export function ConnectionDetailPage() {
             ? t("common.saving", "Saving…")
             : t("common.save", "Save")}
         </Button>
+        </>)}
       </div>
 
+      {/* Read-only without connections.manage: a disabled fieldset disables
+          every control inside it, so an editor cannot change a draft it has
+          no way to save (and trip the unsaved-changes guard on the way out).
+          `contents` keeps the sections' own spacing; links stay usable. */}
+      <fieldset disabled={!mayManage} className="contents" data-testid="connection-fields">
       {/* General */}
       <section className="space-y-4 rounded-xl border border-border/50 p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -693,14 +708,19 @@ export function ConnectionDetailPage() {
                   "connections.bindingPerUserWhere",
                   "People connect their own accounts from",
                 )}{" "}
-                <button
-                  type="button"
-                  onClick={() => leaveFor("/manage/linked-accounts")}
+                {/* A link, not a button: it sits inside the fieldset that is
+                    disabled for a read-only role, and navigating stays allowed. */}
+                <a
+                  href="/manage/linked-accounts"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    leaveFor("/manage/linked-accounts");
+                  }}
                   className="text-primary hover:underline"
                   data-testid="connection-linked-accounts-link"
                 >
                   {t("pages.linkedAccounts.title", "Linked accounts")}
-                </button>
+                </a>
                 .
               </p>
             )}
@@ -911,6 +931,7 @@ export function ConnectionDetailPage() {
           />
         </div>
       </section>
+      </fieldset>
 
       {/* Raw */}
       <section className="overflow-hidden rounded-xl border border-border/50">

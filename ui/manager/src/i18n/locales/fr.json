@@ -33,6 +33,22 @@
     "license": "EDDI est un logiciel libre, distribué sous licence Apache 2.0.",
     "licenseLink": "Lire la licence"
   },
+  "access": {
+    "title": "Indisponible pour votre rôle",
+    "body": "Vous êtes connecté en tant que {{held}}. Cette page nécessite le rôle {{needed}}.",
+    "role": {
+      "admin": "administrateur",
+      "editor": "éditeur",
+      "user": "utilisateur",
+      "viewer": "lecteur",
+      "approver": "approbateur",
+      "none": "aucun rôle"
+    },
+    "guidedSetup": "La configuration guidée stocke des clés d'API dans le coffre ; elle nécessite donc un administrateur. En tant qu'éditeur, vous pouvez créer un agent avec la création rapide sur la page Agents, puis le configurer.",
+    "quickCreate": "Ouvrir Agents (création rapide)",
+    "goTo": "Aller à {{page}}",
+    "openWorkforce": "Ouvrir Workforce"
+  },
   "auth": {},
   "nav": {
     "health": "Santé des agents",
@@ -786,6 +802,8 @@
     "monitorActive": "Surveiller les actives",
     "filterByAgent": "Filtrer par agent",
     "filterByVersion": "Filtrer par version d'agent",
+    "agentFilterActive": "Filtre d'agent : {{agent}}",
+    "clearAgentFilter": "Retirer le filtre d'agent",
     "allVersions": "Toutes les versions",
     "version": "v{{version}}",
     "showingRange": "Affichage de {{from}} à {{to}}",
@@ -2871,7 +2889,8 @@
     "quickCreateDesc": "Définissez un nom, puis configurez plus tard.",
     "guidedSetup": "Assistant de configuration",
     "guidedSetupDesc": "Configuration pas à pas : fournisseur LLM, prompts et déploiement.",
-    "guidedSetupDescGroup": "Assistant pas à pas pour l'équipe, le style de discussion et les approbations facultatives — il peut aussi créer les agents membres."
+    "guidedSetupDescGroup": "Assistant pas à pas pour l'équipe, le style de discussion et les approbations facultatives — il peut aussi créer les agents membres.",
+    "guidedSetupAdminOnly": "La configuration guidée nécessite un administrateur car elle stocke des clés d'API dans le coffre. Utilisez la création rapide, puis configurez l'agent."
   },
   "groups": {
     "actionConflict": "Une autre opération est encore en cours, ou cette discussion n'accepte plus cette action. Veuillez réessayer.",
@@ -3448,7 +3467,9 @@
     "presetsNote": "Ce sont des préréglages qui remplissent cet assistant. Pour utiliser une discussion prête à l'emploi et affecter vos agents existants à ses rôles, consultez",
     "presetsLink": "Modèles de groupe",
     "agentNotDeployed": "Agent créé mais non déployé",
-    "deployingAgents": "Déploiement des agents..."
+    "deployingAgents": "Déploiement des agents...",
+    "blockerCreateNeedsAdmin": "{{member}} : la création d'un nouvel agent nécessite un administrateur. Choisissez plutôt un agent existant.",
+    "createNewAdminOnly": "La création d'un nouvel agent nécessite un administrateur. Utilisez un agent existant."
   },
   "groupTemplates": {
     "assignRoles": "Attribuer les rôles",
@@ -4930,6 +4951,7 @@
         "description": "Les API Google en tant que compte de service, signées avec sa clé privée (jeton porteur JWT, RFC 7523). Stockez le fichier de clé JSON téléchargé comme UNE seule entrée du coffre et référencez-la comme clé privée ; l'émetteur et l'ID de clé y sont lus. Ajoutez https://oauth2.googleapis.com à la liste d'autorisation des points de terminaison d'identifiants. Sans délégation à l'échelle du domaine, le compte ne voit que ce qui est partagé avec lui."
       }
     },
+    "readOnlyForRole": "Lecture seule : modifier une connexion nécessite le rôle d'administrateur.",
     "bindingChooserOAuth": "Quel compte est associé",
     "bindingMailboxTitle": "Résolu comme une boîte aux lettres dédiée",
     "bindingMailboxBody": "Un administrateur associe chaque boîte dédiée en se connectant en tant qu’elle. Seule la connexion IMAP et SMTP du canal e-mail peut utiliser ces autorisations — httpcalls, MCP, A2A et les outils sont refusés.",
