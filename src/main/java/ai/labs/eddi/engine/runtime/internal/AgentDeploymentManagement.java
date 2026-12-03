@@ -67,6 +67,7 @@ import java.util.function.Supplier;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -721,6 +722,9 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         missingSince.keySet().retainAll(seenMissing);
     }
 
+    /** Whether the last strict read failed: its WARN is logged once per streak. */
+    private final AtomicBoolean strictReadFailing = new AtomicBoolean();
+
     /**
      * Every {@code deployed} record as an environment/agent/version key, read with
      * the strict read, which fails rather than leave a row out; {@code null} when
@@ -732,10 +736,18 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             for (DeploymentInfo info : deploymentStore.readDeploymentInfos(deployed)) {
                 keys.add(keyOf(info.getEnvironment(), info.getAgentId(), info.getAgentVersion()));
             }
+            if (strictReadFailing.compareAndSet(true, false)) {
+                LOGGER.info("Deployment records are all readable again: undeploys for missing records resume");
+            }
             return keys;
         } catch (ResourceStoreException | RuntimeException e) {
-            LOGGER.warnf("Not every deployment record could be read (%s): no agent is undeployed for a missing record "
-                    + "until they can be", e.getMessage());
+            // Retried on every sweep while an undeploy is due: WARN once per streak.
+            if (strictReadFailing.compareAndSet(false, true)) {
+                LOGGER.warnf("Not every deployment record could be read (%s): no agent is undeployed for a missing record "
+                        + "until they can be", e.getMessage());
+            } else {
+                LOGGER.debugf("Deployment records still not all readable (%s); undeploys for missing records stay held", e.getMessage());
+            }
             return null;
         }
     }
@@ -1225,8 +1237,16 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             if (readinessDeferred.compareAndSet(true, false)) {
                 reportReady();
             }
-            agentsReadiness.setAgentsInError(failingDeployments.keySet().stream()
-                    .map(info -> info.getEnvironment() + "/" + info.getAgentId() + "/" + info.getAgentVersion()).sorted().toList());
+            // A deployed record the lenient read left out is an agent meant to be
+            // deployed that is not: counted with the failing ones, so a sweep that
+            // skipped a row is not reported as a clean one.
+            List<String> inError = new ArrayList<>(failingDeployments.keySet().stream()
+                    .map(info -> info.getEnvironment() + "/" + info.getAgentId() + "/" + info.getAgentVersion()).toList());
+            List<String> unreadable = deploymentStore.unreadableDeployedRows();
+            if (unreadable != null) {
+                inError.addAll(unreadable);
+            }
+            agentsReadiness.setAgentsInError(inError.stream().sorted().toList());
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
         }

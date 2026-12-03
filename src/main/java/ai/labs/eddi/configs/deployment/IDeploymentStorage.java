@@ -47,6 +47,16 @@ public interface IDeploymentStorage {
     }
 
     /**
+     * The {@code deployed} records this node met and could not read, as
+     * {@code environment/agentId/version}: agents meant to be deployed that
+     * {@link #readReadableDeploymentInfos} leaves out, so the readiness check can
+     * count them. Empty for a storage that never leaves a record out.
+     */
+    default List<String> unreadableDeployedRows() {
+        return List.of();
+    }
+
+    /**
      * Deletes every deployment record belonging to an Agent, across all
      * environments and versions. For when the Agent itself is gone — a deployment
      * record whose Agent no longer exists makes the runtime attempt (and fail) a

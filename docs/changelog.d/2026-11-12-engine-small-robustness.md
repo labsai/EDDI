@@ -71,6 +71,19 @@ Three small robustness fixes, independent of each other.
   `aRecordTheStrictReadFindsIsNotGone`. `langchain.md` now also says that a blank
   `logSizeLimit` falls back without a warning; only a non-integer or a number below
   `-1` warns (CodeRabbit).
+- **Review follow-up: an unreadable row is logged once and counted in readiness.**
+  `PostgresDeploymentStorage` logged a WARN for an unreadable row on every read, so
+  one bad row produced a WARN every ten seconds from the sweep. It now remembers the
+  rows it cannot read (keyed by the stored environment, agent and version): WARN the
+  first time or when the reason changes, DEBUG on later reads, INFO when the row reads
+  cleanly again. It forgets a row once it is deleted or a read that would return it no
+  longer does, so the map holds at most the bad rows in the table. The cluster sweep's
+  strict-read failure WARN is likewise once per streak. And a skipped `deployed` row
+  is no longer invisible to health: `IDeploymentStore.unreadableDeployedRows()`
+  (empty on MongoDB, which never skips) lists them, and the sweep adds them to the
+  agents in error, so `agentsInErrorCount` in the readiness check counts an agent
+  that is meant to be deployed but could not be read (CodeRabbit). Readiness itself
+  is unchanged: the other agents stay in rotation.
 
 ### Design decisions
 

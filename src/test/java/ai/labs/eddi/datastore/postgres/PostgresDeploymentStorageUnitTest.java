@@ -216,6 +216,53 @@ class PostgresDeploymentStorageUnitTest {
     }
 
     /**
+     * The sweep reads every ten seconds: a bad row is logged at WARN once, not on
+     * every read, is reported while it is in the table, and is forgotten once a
+     * read that would return it no longer does.
+     */
+    @Test
+    void readReadableDeploymentInfos_warnsOncePerUnreadableRowAndForgetsItWhenGone() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false, true, true, false, true, false);
+        when(resultSet.getString("environment")).thenReturn("production", "unrestricted", "production", "unrestricted", "production");
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy", "agent-1", "agent-legacy", "agent-1");
+        when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2, 1, 2, 1);
+        when(resultSet.getString("deployment_status")).thenReturn("deployed");
+
+        var records = LogCaptureSupport.captureRecordsOf(PostgresDeploymentStorage.class, () -> {
+            try {
+                assertEquals(1, storage.readReadableDeploymentInfos("deployed").size());
+                assertEquals(1, storage.readReadableDeploymentInfos("deployed").size());
+                assertEquals(List.of("unrestricted/agent-legacy/2"), storage.unreadableDeployedRows());
+                // The row was deleted or rewritten out of band: the next read no longer returns
+                // it.
+                assertEquals(1, storage.readReadableDeploymentInfos("deployed").size());
+            } catch (IResourceStore.ResourceStoreException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        var warnings = records.stream().filter(LogCaptureSupport.CapturedRecord::isWarning).toList();
+        assertEquals(1, warnings.size(), "one WARN for the row across two reads: " + records);
+        assertEquals(List.of(), storage.unreadableDeployedRows());
+    }
+
+    @Test
+    void deleteDeploymentInfo_forgetsTheUnreadableRow() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString("environment")).thenReturn("unrestricted");
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent-legacy");
+        when(resultSet.getInt("AGENT_VERSION")).thenReturn(2);
+        when(resultSet.getString("deployment_status")).thenReturn("deployed");
+        storage.readReadableDeploymentInfos("deployed");
+        assertEquals(List.of("unrestricted/agent-legacy/2"), storage.unreadableDeployedRows());
+
+        storage.deleteDeploymentInfo("unrestricted", "agent-legacy", 2);
+        assertEquals(List.of(), storage.unreadableDeployedRows());
+    }
+
+    /**
      * A caller asking whether this version is deployed must not be told "no row"
      * for a row it cannot read.
      */

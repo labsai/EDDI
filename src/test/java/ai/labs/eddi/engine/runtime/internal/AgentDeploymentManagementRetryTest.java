@@ -163,6 +163,21 @@ class AgentDeploymentManagementRetryTest {
     }
 
     @Test
+    @DisplayName("a deployed record the lenient read left out is reported as in error, not as a clean sweep")
+    void anUnreadableDeployedRowCountsAsInError() throws Exception {
+        deployed(info("agent-a", 1));
+        when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
+        when(deploymentStore.unreadableDeployedRows()).thenReturn(List.of("unrestricted/agent-legacy/2"));
+
+        sweepAt(Duration.ZERO);
+        assertEquals(List.of("unrestricted/agent-legacy/2"), readiness.getAgentsInError());
+
+        when(deploymentStore.unreadableDeployedRows()).thenReturn(List.of());
+        sweepAt(Duration.ofSeconds(10));
+        assertEquals(List.of(), readiness.getAgentsInError());
+    }
+
+    @Test
     @DisplayName("an agent that stays in ERROR is retried with a doubling delay, capped, not on every sweep")
     void persistentErrorBacksOff() throws Exception {
         deployed(info("agent-a", 1));

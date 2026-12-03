@@ -18,9 +18,15 @@ import javax.sql.DataSource;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+import static java.lang.String.format;
 
 /**
  * PostgreSQL implementation of {@link IDeploymentStorage}.
@@ -32,6 +38,24 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class PostgresDeploymentStorage implements IDeploymentStorage {
 
     private static final Logger LOGGER = Logger.getLogger(PostgresDeploymentStorage.class);
+
+    /** A row by its primary key, with the stored (raw) environment name. */
+    private record RowKey(String environment, String agentId, int agentVersion) {
+    }
+
+    /** Why a row could not be read, and the raw status it was stored with. */
+    private record Unreadable(String status, String reason) {
+    }
+
+    /**
+     * The rows this node has met that it cannot read. A row is logged at WARN when
+     * it first turns up here (or its reason changes) and at DEBUG on every later
+     * read: the sweep reads every ten seconds, and one bad row used to log one WARN
+     * per sweep. An entry leaves when its row reads cleanly, is deleted, or is no
+     * longer returned by a read that would have returned it, so the map holds at
+     * most the bad rows currently in the table.
+     */
+    private final Map<RowKey, Unreadable> unreadableRows = new ConcurrentHashMap<>();
 
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS deployments (
@@ -97,7 +121,7 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
                 }
                 // An unreadable row is not "no row": a caller deciding whether this
                 // version is deployed must not be told it is not.
-                DeploymentInfo info = toDeploymentInfo(rs);
+                DeploymentInfo info = toDeploymentInfo(rs, null);
                 if (info == null) {
                     throw unreadable(1);
                 }
@@ -141,9 +165,10 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
                 ps.setString(1, deploymentStatus);
             }
             int unreadable = 0;
+            Set<RowKey> seen = new HashSet<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    DeploymentInfo info = toDeploymentInfo(rs);
+                    DeploymentInfo info = toDeploymentInfo(rs, seen);
                     if (info != null) {
                         results.add(info);
                     } else {
@@ -151,6 +176,10 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
                     }
                 }
             }
+            // A bad row this read would have returned and did not is gone (deleted or
+            // rewritten out of band): forget it.
+            unreadableRows.entrySet().removeIf(entry -> (deploymentStatus == null || deploymentStatus.equals(entry.getValue().status()))
+                    && !seen.contains(entry.getKey()));
             if (unreadable > 0 && !skipUnreadable) {
                 throw unreadable(unreadable);
             }
@@ -166,7 +195,9 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement("DELETE FROM deployments WHERE AGENT_ID = ?")) {
             ps.setString(1, agentId);
-            return ps.executeUpdate();
+            int deleted = ps.executeUpdate();
+            unreadableRows.keySet().removeIf(key -> Objects.equals(key.agentId(), agentId));
+            return deleted;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to delete deployment infos", e);
         }
@@ -180,7 +211,9 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             ps.setString(1, environment);
             ps.setString(2, agentId);
             ps.setInt(3, agentVersion);
-            return ps.executeUpdate();
+            int deleted = ps.executeUpdate();
+            unreadableRows.remove(new RowKey(environment, agentId, agentVersion));
+            return deleted;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to delete deployment info", e);
         }
@@ -210,22 +243,29 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
      * place first. EDDI 5 never ran on PostgreSQL, so this table holds v5 names
      * only if it was written by a pre-6.0 development build.
      */
-    private DeploymentInfo toDeploymentInfo(ResultSet rs) throws SQLException {
+    private DeploymentInfo toDeploymentInfo(ResultSet rs, Set<RowKey> seen) throws SQLException {
         String environment = rs.getString("environment");
         String agentId = rs.getString("AGENT_ID");
         int agentVersion = rs.getInt("AGENT_VERSION");
         String status = rs.getString("deployment_status");
+        RowKey key = new RowKey(environment, agentId, agentVersion);
+        if (seen != null) {
+            seen.add(key);
+        }
         DeploymentInfo.DeploymentStatus deploymentStatus = parseStatus(status);
         if (deploymentStatus == null) {
-            LOGGER.warnf("Skipping deployment row agentId=%s version=%d: unknown deployment_status '%s' (expected one of %s)",
-                    sanitize(agentId), agentVersion, sanitize(status), Arrays.toString(DeploymentInfo.DeploymentStatus.values()));
+            noteUnreadable(key, status, format("Skipping deployment row agentId=%s version=%d: unknown deployment_status '%s' (expected one of %s)",
+                    sanitize(agentId), agentVersion, sanitize(status), Arrays.toString(DeploymentInfo.DeploymentStatus.values())));
             return null;
         }
         Environment deploymentEnvironment = parseEnvironment(environment);
         if (deploymentEnvironment == null) {
-            LOGGER.warnf("Skipping deployment row agentId=%s version=%d: unknown environment '%s' (expected one of %s)",
-                    sanitize(agentId), agentVersion, sanitize(environment), Arrays.toString(Environment.values()));
+            noteUnreadable(key, status, format("Skipping deployment row agentId=%s version=%d: unknown environment '%s' (expected one of %s)",
+                    sanitize(agentId), agentVersion, sanitize(environment), Arrays.toString(Environment.values())));
             return null;
+        }
+        if (unreadableRows.remove(key) != null) {
+            LOGGER.infof("Deployment row agentId=%s version=%d is readable again", sanitize(agentId), agentVersion);
         }
         DeploymentInfo info = new DeploymentInfo();
         info.setEnvironment(deploymentEnvironment);
@@ -233,6 +273,31 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         info.setAgentVersion(agentVersion);
         info.setDeploymentStatus(deploymentStatus);
         return info;
+    }
+
+    /**
+     * WARN the first time a row is unreadable for this reason, DEBUG after that.
+     */
+    private void noteUnreadable(RowKey key, String status, String message) {
+        Unreadable previous = unreadableRows.put(key, new Unreadable(status, message));
+        if (previous == null || !Objects.equals(previous.reason(), message)) {
+            LOGGER.warn(message + " — logged once; later reads log it at DEBUG until the row is readable again");
+        } else {
+            LOGGER.debug(message);
+        }
+    }
+
+    /**
+     * The {@code deployed} rows this node could not read, as
+     * {@code environment/agentId/version} with the stored environment name: agents
+     * meant to be deployed that the sweep leaves out.
+     */
+    @Override
+    public List<String> unreadableDeployedRows() {
+        String deployed = DeploymentInfo.DeploymentStatus.deployed.name();
+        return unreadableRows.entrySet().stream().filter(entry -> deployed.equals(entry.getValue().status()))
+                .map(entry -> entry.getKey().environment() + "/" + entry.getKey().agentId() + "/" + entry.getKey().agentVersion()).sorted()
+                .toList();
     }
 
     /** A read that met rows it cannot read; each was logged by toDeploymentInfo. */
