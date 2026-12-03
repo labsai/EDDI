@@ -3631,8 +3631,14 @@ public class ConversationService implements IConversationService, UserErasurePar
             LeaseHandle held = lease;
             Long fence = held != null ? held.fence() : null;
             // Fence first, as a turn does: before anything is read.
-            if (fence != null && !conversationStepRunner.fenceRaised(conversationId, held)) {
-                return false;
+            if (fence != null) {
+                if (!conversationStepRunner.fenceRaised(conversationId, held)) {
+                    return false;
+                }
+                // Read again: raising may have lifted this lease's fence above one another
+                // holder left on the document, and the write must carry the lifted value,
+                // as a turn's writes do.
+                fence = held.fence();
             }
             // Between turns: nothing of this conversation runs now (an abandoned body's
             // late outcome is inert), so the stored state is the conversation's state.

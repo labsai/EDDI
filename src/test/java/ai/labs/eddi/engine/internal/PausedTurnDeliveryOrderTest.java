@@ -352,6 +352,7 @@ class PausedTurnDeliveryOrderTest {
             assertEquals(false, ended.get());
             verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
             verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), anyLong());
+            verify(conversationMemoryStore, never()).getConversationState(CONVERSATION_ID);
         }
 
         @Test
@@ -370,6 +371,39 @@ class PausedTurnDeliveryOrderTest {
             assertEquals(true, ended.get());
             verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY, ConversationState.ENDED, 7L);
             verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+        }
+
+        /**
+         * The lease arrives with fence 7 while the document carries 9 from another
+         * holder: confirmed, the raise lifts both to 10, and the end must write with 10
+         * — the original 7 would be refused, or fence out nothing.
+         */
+        @Test
+        @DisplayName("cluster: a lease below the document's fence is lifted, and the end writes with the lifted fence")
+        void leaseBelowTheDocumentsFence_writesWithTheLiftedFence() throws Exception {
+            storeFollowsCompareAndSet();
+            doReturn(9L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+            doReturn(true).when(conversationMemoryStore).liftFence(CONVERSATION_ID, 9L, 10L);
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY,
+                    ConversationState.ENDED, 10L);
+            AtomicReference<Long> fence = new AtomicReference<>(7L);
+            LeaseHandle lease = mock(LeaseHandle.class);
+            doAnswer(inv -> fence.get()).when(lease).fence();
+            doReturn(false).when(lease).isLost();
+            doReturn(true).when(lease).confirmHeld();
+            doAnswer(inv -> {
+                fence.set(inv.getArgument(0));
+                return null;
+            }).when(lease).liftFence(anyLong());
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            ((ILeaseAwareTask) task).bindLease(lease);
+
+            task.call();
+
+            assertEquals(true, ended.get());
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY, ConversationState.ENDED, 10L);
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), eq(7L));
         }
 
         @Test
