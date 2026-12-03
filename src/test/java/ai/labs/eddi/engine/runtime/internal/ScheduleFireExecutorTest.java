@@ -1266,6 +1266,26 @@ class ScheduleFireExecutorTest {
     }
 
     /**
+     * A turn admitted between the liveness check and the CAS to ENDED: the stored
+     * state still reads READY, so the CAS succeeds; the check after it sees the
+     * turn, and the end is undone.
+     */
+    @Test
+    void endPersistentConversation_aTurnAdmittedDuringTheEnd_undoesIt() throws Exception {
+        var schedule = makeCronSchedule("sched-end2", "persistent");
+        schedule.setPersistentConversationId("conv-end2");
+        storedConversation("conv-end2", ConversationState.READY, 1);
+        when(conversationService.resetConversationState(any(), any(), any())).thenReturn(true);
+        when(conversationService.mayHaveLiveTurn("conv-end2")).thenReturn(false, true);
+
+        assertFalse(executor.endPersistentConversation(schedule));
+
+        var order = inOrder(conversationService);
+        order.verify(conversationService).resetConversationState("conv-end2", ConversationState.READY, ConversationState.ENDED);
+        order.verify(conversationService).resetConversationState("conv-end2", ConversationState.ENDED, ConversationState.READY);
+    }
+
+    /**
      * A queued turn dropped because its fire had already given up (still queued at
      * the give-up time) never ran: a retryable failure like the latch timeout, not
      * a skip that moves a recurring schedule on to its next occurrence.
@@ -1287,6 +1307,34 @@ class ScheduleFireExecutorTest {
 
         assertEquals(FireStatus.FAILED.name(), result.status(), "the occurrence must be retried, not dropped");
         verify(conversationService, never()).cancelInFlightTurn(any(), any(), any());
+    }
+
+    /**
+     * The same drop, when the earlier attempt's committed turn paused on an
+     * approval: done for the schedule, but no completed run is announced while the
+     * approval is pending.
+     */
+    @Test
+    void fire_turnDroppedBecauseTheFireGaveUp_afterAnEarlierAttemptPaused_announcesNothing() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var publisher = mock(UserEventPublisher.class);
+        setField(executor, "userEventPublisher", publisher);
+        when(publisher.conversationOwner(any())).thenReturn(new UserEventPublisher.ConversationOwner("owner-1", "agent-1"));
+        var schedule = makeCronSchedule("sched-gone3", "persistent");
+        schedule.setPersistentConversationId("conv-gone3");
+        storedConversation("conv-gone3", ConversationState.READY, 1);
+        when(conversationMemoryStore.getConversationState("conv-gone3")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false, true);
+        doAnswer(inv -> {
+            var ready = new SimpleConversationMemorySnapshot();
+            ready.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onCallerGone(ready);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+        verify(publisher, never()).publish(any(), any());
     }
 
     /**

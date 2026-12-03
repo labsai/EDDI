@@ -507,8 +507,11 @@ public class ScheduleFireExecutor {
             } else if ((skipped.get() || callerGone.get()) && turnAlreadyRecorded(conversationId, idempotencyKey)) {
                 // The "skip" is a duplicate: an earlier attempt's turn committed after its
                 // fire had timed out, so the message WAS delivered. The occurrence is done,
-                // exactly as if this attempt had run it.
+                // exactly as if this attempt had run it. If that turn paused on an approval,
+                // the run has not completed: no completion is announced (approval.pending
+                // says so), as for a paused turn of this attempt.
                 status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+                awaitingHuman = isAwaitingHuman(conversationId);
                 LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s): an earlier attempt's turn had already committed in conversation %s",
                         schedule.getName(), schedule.getId(), conversationId);
             } else if (skipped.get() && ownsConversation && (state == ConversationState.IN_PROGRESS || state == ConversationState.ENDED)) {
@@ -1736,6 +1739,20 @@ public class ScheduleFireExecutor {
             if (!conversationService.resetConversationState(conversationId, existing.getConversationState(), ConversationState.ENDED)) {
                 LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s changed state meanwhile — not ended",
                         sanitize(conversationId), sanitize(schedule.getId()));
+                return false;
+            }
+            // The stored state does not move when a turn starts (a plain say keeps
+            // IN_PROGRESS in memory), so the CAS above cannot tell that a turn was admitted
+            // after the liveness check — and such a turn's write would then overwrite
+            // ENDED.
+            // A turn reserves its conversation before it reads the state
+            // (ConversationService.admitTurn), so asking again after the CAS closes that:
+            // a turn admitted in between is seen here, and the end is undone, the
+            // conversation left to it.
+            if (conversationService.mayHaveLiveTurn(conversationId)) {
+                conversationService.resetConversationState(conversationId, ConversationState.ENDED, existing.getConversationState());
+                LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s started a turn while it was being ended — "
+                        + "left as it was", sanitize(conversationId), sanitize(schedule.getId()));
                 return false;
             }
             LOGGER.infof("[SCHEDULE] Ended persistent conversation %s of schedule %s", sanitize(conversationId), sanitize(schedule.getId()));

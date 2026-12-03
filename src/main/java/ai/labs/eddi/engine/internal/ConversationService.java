@@ -543,6 +543,9 @@ public class ConversationService implements IConversationService, UserErasurePar
         private final AtomicBoolean finished = new AtomicBoolean(false);
         /** Set when an abandoned body that is still running took over the permit. */
         private final AtomicBoolean permitHeldByBody = new AtomicBoolean(false);
+        /** See {@link #reserve}. */
+        private volatile String reservedConversationId;
+        private volatile Map<String, Integer> admittedByConversation;
         /**
          * The client-visible completion of a turn that ended AWAITING_HUMAN, held back
          * until the pause is persisted — see {@link DeferredDelivery}.
@@ -661,7 +664,28 @@ public class ConversationService implements IConversationService, UserErasurePar
         void returnPermit() {
             if (finished.compareAndSet(false, true)) {
                 capacity.decrementAndGet();
+                Map<String, Integer> reservations = admittedByConversation;
+                if (reservations != null) {
+                    reservations.computeIfPresent(reservedConversationId, (id, count) -> count > 1 ? count - 1 : null);
+                }
             }
+        }
+
+        /**
+         * Reserves {@code conversationId} for this turn in {@code reservations} until
+         * the permit is returned — when the turn has run, was skipped or dropped, or
+         * never got submitted; for an abandoned body still running, when that body
+         * stops. {@link ConversationService#mayHaveLiveTurn} reads it, so a turn is
+         * visible from its admission on: queued, past the runner's guards but not
+         * registered in flight yet, and running.
+         */
+        void reserve(String conversationId, Map<String, Integer> reservations) {
+            if (conversationId == null || reservations == null) {
+                return;
+            }
+            reservedConversationId = conversationId;
+            admittedByConversation = reservations;
+            reservations.merge(conversationId, 1, Integer::sum);
         }
     }
 
@@ -1847,7 +1871,9 @@ public class ConversationService implements IConversationService, UserErasurePar
     ProcessingTurn admitTurn(String conversationId) {
         int limit = inFlightTurnLimit();
         try {
-            return ProcessingTurn.admit(processingConversationCount, inFlightTurnPermits, limit);
+            ProcessingTurn turn = ProcessingTurn.admit(processingConversationCount, inFlightTurnPermits, limit);
+            turn.reserve(conversationId, admittedTurnsByConversation);
+            return turn;
         } catch (TurnCapacityExceededException e) {
             countRefusal(conversationId, limit);
             throw e;
@@ -3553,12 +3579,22 @@ public class ConversationService implements IConversationService, UserErasurePar
         return conversationHitlService.cancelConversation(conversationId, mode, cancelledBy);
     }
 
+    /**
+     * The turns admitted on this node and not yet finished, per conversation — see
+     * {@link ProcessingTurn#reserve}.
+     */
+    private final ConcurrentHashMap<String, Integer> admittedTurnsByConversation = new ConcurrentHashMap<>();
+
     @Override
     public boolean mayHaveLiveTurn(String conversationId) {
         if (conversationId == null) {
             return false;
         }
-        if (inFlightConversations.containsKey(conversationId)) {
+        // Admitted, not yet finished: queued, or past the runner's guards but not yet
+        // registered in flight. The registration alone left a window in which a turn
+        // already committed to running was invisible here.
+        Map<String, Integer> admitted = admittedTurnsByConversation;
+        if ((admitted != null && admitted.containsKey(conversationId)) || inFlightConversations.containsKey(conversationId)) {
             return true;
         }
         if (leaseManager == null || !leaseManager.isClustered()) {
@@ -3591,8 +3627,9 @@ public class ConversationService implements IConversationService, UserErasurePar
                     // its approver.
                     return false;
                 }
-                memory.setCancelled(true);
-                return true;
+                // Ordered against the pause commit (IConversationMemory#requestScheduledStop):
+                // refused once the runner has started to commit a pause.
+                return memory.requestScheduledStop();
             }
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not match the in-flight turn of conversation %s: %s", sanitize(conversationId), e.getMessage());

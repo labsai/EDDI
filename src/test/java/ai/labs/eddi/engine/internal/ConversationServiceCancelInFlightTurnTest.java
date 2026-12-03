@@ -59,11 +59,14 @@ class ConversationServiceCancelInFlightTurnTest {
     @DisplayName("the turn with this fire's run id is signalled")
     void signalsTheMatchingTurn() {
         IConversationMemory fire = turnCarrying("scheduleFireId", "s@1");
+        when(fire.requestScheduledStop()).thenReturn(true);
         inFlight.put("conv", fire);
 
         assertTrue(service.cancelInFlightTurn("conv", "scheduleFireId", "s@1"));
 
-        verify(fire).setCancelled(true);
+        // through the gate the pause commit closes, never the ungated flag
+        verify(fire).requestScheduledStop();
+        verify(fire, never()).setCancelled(true);
     }
 
     @Test
@@ -73,11 +76,13 @@ class ConversationServiceCancelInFlightTurnTest {
         inFlight.put("conv", human);
         assertFalse(service.cancelInFlightTurn("conv", "scheduleFireId", "s@1"));
         verify(human, never()).setCancelled(true);
+        verify(human, never()).requestScheduledStop();
 
         IConversationMemory otherFire = turnCarrying("scheduleFireId", "s@2");
         inFlight.put("conv", otherFire);
         assertFalse(service.cancelInFlightTurn("conv", "scheduleFireId", "s@1"));
         verify(otherFire, never()).setCancelled(true);
+        verify(otherFire, never()).requestScheduledStop();
     }
 
     @Test
@@ -90,6 +95,7 @@ class ConversationServiceCancelInFlightTurnTest {
         assertFalse(service.cancelInFlightTurn("conv", "scheduleFireId", "s@1"));
 
         verify(paused, never()).setCancelled(true);
+        verify(paused, never()).requestScheduledStop();
     }
 
     @Test

@@ -210,6 +210,116 @@ class PausedTurnDeliveryOrderTest {
      * through the idempotency service. Told before the write, a write that then
      * failed left the occurrence COMPLETED with no stored turn and no retry.
      */
+    /**
+     * The turn as {@code mayHaveLiveTurn} sees it, at each point where a reset
+     * could read it. A turn is registered in flight only after the runner's guards;
+     * until then the stored state reads READY and nothing else told the reset that
+     * a turn of the conversation was already committed to running.
+     */
+    @Nested
+    @DisplayName("mayHaveLiveTurn")
+    class LiveTurnProbe {
+
+        @Test
+        @DisplayName("sees a turn from its admission on: queued, past the guards before it is registered, and not after it ended")
+        void seesTheTurnFromAdmissionToEnd() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            AtomicBoolean running = new AtomicBoolean();
+            AtomicBoolean sawTheGuard = new AtomicBoolean();
+            AtomicBoolean liveAtTheGuard = new AtomicBoolean(true);
+            // The guard's state read: the turn has passed the caller-gone check and is
+            // not yet registered in flight.
+            doAnswer(inv -> {
+                if (running.get() && !inFlight().containsKey(CONVERSATION_ID)) {
+                    sawTheGuard.set(true);
+                    liveAtTheGuard.compareAndSet(true, conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+                }
+                return ConversationState.READY;
+            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), new InputData("go", Map.of()), false, handler);
+            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "queued: admitted, not run yet");
+            running.set(true);
+            turn.runQueued();
+            running.set(false);
+
+            assertTrue(sawTheGuard.get(), "the window this closes: the guard reads the store before the turn is registered in flight");
+            assertTrue(liveAtTheGuard.get(), "and the turn is already visible as live there");
+            assertTrue(!conversationService.mayHaveLiveTurn(CONVERSATION_ID), "the turn ended");
+        }
+
+        @Test
+        @DisplayName("an abandoned body that keeps running keeps the conversation live until it stops")
+        void abandonedBodyKeepsItLive() {
+            ConversationService.ProcessingTurn turn = conversationService.admitTurn(CONVERSATION_ID);
+            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+            turn.handPermitToBody();
+            turn.finish();
+            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "the body still runs");
+            turn.returnPermit();
+            assertTrue(!conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, IConversationMemory> inFlight() throws Exception {
+            var field = ConversationService.class.getDeclaredField("inFlightConversations");
+            field.setAccessible(true);
+            return (Map<String, IConversationMemory>) field.get(conversationService);
+        }
+    }
+
+    /**
+     * A timed-out fire's stop against a turn ending in a pause, in both orders. The
+     * post-commit cancel check turns a committed pause into EXECUTION_INTERRUPTED;
+     * a stop that could land after the commit began would withdraw an approval
+     * stored with the occurrence's key.
+     */
+    @Nested
+    @DisplayName("scheduled stop vs pause commit")
+    class ScheduledStopVersusPause {
+
+        @Test
+        @DisplayName("a stop arriving while the pause is being stored is refused: the pause stays, nothing is converted")
+        void stopDuringTheCommit_isRefused() throws Exception {
+            var turn = new SayTurn(ConversationState.AWAITING_HUMAN);
+            AtomicBoolean stopAccepted = new AtomicBoolean(true);
+            doAnswer(inv -> {
+                // The fire gives up exactly here: the pause write is in progress.
+                stopAccepted.set(turn.memory.get().requestScheduledStop());
+                return true;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.READY));
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            turn.sayAndRun(handler);
+
+            assertTrue(!stopAccepted.get(), "the stop must not be accepted once the pause commit began");
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.AWAITING_HUMAN, delivered.getValue().getConversationState());
+        }
+
+        @Test
+        @DisplayName("a stop arriving before the pipeline finished stops the turn: no pause is stored")
+        void stopBeforeTheCommit_stopsTheTurn() throws Exception {
+            var turn = new SayTurn(ConversationState.AWAITING_HUMAN);
+            AtomicBoolean stopAccepted = new AtomicBoolean();
+            doAnswer(inv -> {
+                stopAccepted.set(turn.memory.get().requestScheduledStop());
+                turn.memory.get().setConversationState(ConversationState.AWAITING_HUMAN);
+                turn.renderer.get().renderOutput(turn.memory.get());
+                return null;
+            }).when(turn.conversation).say(anyString(), any());
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            turn.sayAndRun(handler);
+
+            assertTrue(stopAccepted.get());
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+        }
+    }
+
     @Nested
     @DisplayName("scheduled occurrence turn")
     class ScheduledOccurrenceTurn {

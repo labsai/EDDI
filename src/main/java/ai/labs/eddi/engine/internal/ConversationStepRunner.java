@@ -990,6 +990,15 @@ class ConversationStepRunner {
                             // EXECUTION_INTERRUPTED via CAS from the (non-terminal)
                             // running state so a cross-pod terminal writer (ENDED) still
                             // wins and a resurrected READY never lingers.
+                            // A pause is about to be committed: close the turn to a timed-out
+                            // fire's stop first, in one compare-and-set with that stop. A stop
+                            // that came first cancels the turn here, before anything is
+                            // stored; one that comes later is refused, so the post-commit
+                            // cancel check below can no longer withdraw the committed pause.
+                            if (conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN
+                                    && !conversationMemory.closeToScheduledStop()) {
+                                conversationMemory.setCancelled(true);
+                            }
                             if (conversationMemory.isCancelled()) {
                                 conversationService.contextLogger.setLoggingContext(loggingContext);
                                 LOGGER.infof("Turn of conversation %s completed after a cancel signal — "

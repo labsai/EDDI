@@ -457,12 +457,13 @@ public interface IConversationService {
     }
 
     /**
-     * Whether a turn of {@code conversationId} may be running right now: one runs
-     * on this node, or — in cluster mode — some node holds the conversation's
-     * lease. A plain {@code say} never persists {@code IN_PROGRESS}, so the stored
-     * state cannot answer this. A lease store that cannot be read counts as a live
-     * turn: the caller is deciding whether it is safe to act, and must not read an
-     * outage as "nothing is running".
+     * Whether a turn of {@code conversationId} may be running right now: one was
+     * admitted on this node and has not finished (queued, starting or running), or
+     * — in cluster mode — some node holds the conversation's lease. A plain
+     * {@code say} never persists {@code IN_PROGRESS}, so the stored state cannot
+     * answer this. A lease store that cannot be read counts as a live turn: the
+     * caller is deciding whether it is safe to act, and must not read an outage as
+     * "nothing is running".
      */
     boolean mayHaveLiveTurn(String conversationId);
 
