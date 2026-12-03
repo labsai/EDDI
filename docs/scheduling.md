@@ -320,8 +320,10 @@ Deleting a schedule ends its persistent conversation under the same rule. The en
 the conversation's own turn order and decided between turns: the conversation is ended only if
 it is idle when the end's turn comes, never under a running turn. On one node, a turn queued
 before the end runs first, and one queued after it finds the conversation ended when the end
-was carried out; if the turn before it paused on a human approval (or left it busy), the end
-leaves the conversation as it is and later turns run normally. In a cluster the
+was carried out; if the turn before it left the conversation in a state the end does not take (paused on a human
+approval, for one), the end leaves it in that state, and later turns meet it as that state allows
+— while an approval is pending, queued turns are skipped and new input is refused until it is
+resolved. In a cluster the
 end runs under the conversation's lease, with its write fenced like a turn's; against turns
 queued on other nodes the order is the order in which the nodes obtain that lease.
 
