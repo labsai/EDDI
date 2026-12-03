@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
@@ -35,8 +36,10 @@ import ai.labs.eddi.configs.hitl.HitlGranularity;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.groups.model.DiscussionStylePresets;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.GroupWorkspace;
 import ai.labs.eddi.configs.groups.validation.ServiceJudgeVaultGrants;
 import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
+import ai.labs.eddi.configs.groups.model.GroupConversation.DiscussionOutcome;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
@@ -56,6 +59,9 @@ import ai.labs.eddi.engine.groups.budget.TeamSpendMeter;
 import ai.labs.eddi.engine.hitl.context.GroupApprovalContextRenderer;
 import ai.labs.eddi.engine.internal.groups.StanceSummaryEngine;
 import ai.labs.eddi.engine.internal.groups.DebateVerdictParser;
+import ai.labs.eddi.engine.internal.groups.DiscussionOutcomes;
+import ai.labs.eddi.engine.internal.groups.GroupMemberPreflight;
+import ai.labs.eddi.engine.internal.groups.TurnBudget;
 import ai.labs.eddi.engine.internal.groups.FacilitatorEngine;
 import ai.labs.eddi.engine.internal.groups.GroupApprovedResultActions;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
@@ -413,6 +419,8 @@ public class GroupConversationService implements IGroupConversationService, User
 
         this.timerGroupDiscussion = meterRegistry.timer("eddi_group_discussion_duration");
         this.counterGroupDiscussion = meterRegistry.counter("eddi_group_discussion_count");
+        // Counts failed ROUNDS: a failed continuation of an answered discussion counts
+        // although the discussion itself stays COMPLETED (see docs/metrics.md).
         this.counterGroupFailure = meterRegistry.counter("eddi_group_discussion_failure_count");
         this.counterGroupHitlPause = meterRegistry.counter("eddi_hitl_pause_count", "surface", "group");
         this.counterGroupHitlResume = meterRegistry.counter("eddi_hitl_resume_count", "surface", "group");
@@ -432,6 +440,7 @@ public class GroupConversationService implements IGroupConversationService, User
                 counterGroupMemberPauseSkipped, DEFAULT_AGENT_TIMEOUT_SECONDS, DEFAULT_MAX_RETRIES);
         this.phaseExecutionEngine = new PhaseExecutionEngine(memberTurnExecutor, contextBuilder, executorService, callerIdentityContext);
         this.phaseExecutionEngine.setSigningGuard(signingGuard);
+        this.phaseExecutionEngine.setDiscussionControls(discussionControls);
         this.phaseExecutionEngine
                 .setServiceJudge(new ServiceConvergenceJudge(() -> summarizationService, meterRegistry, () -> serviceJudgeVaultGrants));
         // I12: the deployment store is field-injected (RECRUIT's deployed-and-ready
@@ -448,6 +457,7 @@ public class GroupConversationService implements IGroupConversationService, User
         this.hitlCoordinator = new GroupHitlCoordinator(groupStore, conversationStore, scheduleStore, auditLedgerService,
                 signingGuard, discussionControls, executorService, callerIdentityContext, this,
                 counterGroupHitlPause, counterGroupHitlResume, counterGroupFailure);
+        this.hitlCoordinator.setMeterRegistry(meterRegistry);
         this.hitlCoordinator.setTieBreakPauses(new GroupTieBreakPauses(groupStore, conversationStore, auditLedgerService, discussionControls,
                 executorService, callerIdentityContext, this, hitlCoordinator, phaseExecutionEngine, meterRegistry, counterGroupHitlPause,
                 counterGroupHitlResume));
@@ -545,6 +555,21 @@ public class GroupConversationService implements IGroupConversationService, User
                                      GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
                                      String attachmentSourceConversationId)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        return discussNested(groupId, question, userId, depth, listener, attachments, inheritedCostCeiling, attachmentSourceConversationId,
+                null, null);
+    }
+
+    /**
+     * A nested discussion run as a GROUP member's turn (K8): as
+     * {@link #discuss(String, String, String, int, GroupDiscussionEventListener, List, Double, String)},
+     * and the child also hears the parent's cancel ({@code parentToken}) and runs
+     * under the turns the parent has left ({@code inheritedMaxTurns}). Both may be
+     * {@code null}.
+     */
+    public GroupConversation discussNested(String groupId, String question, String userId, int depth,
+                                           GroupDiscussionEventListener listener, List<Attachment> attachments, Double inheritedCostCeiling,
+                                           String attachmentSourceConversationId, DiscussionControlToken parentToken, Integer inheritedMaxTurns)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
 
         if (depth > maxDepth) {
             throw new GroupDepthExceededException("Maximum group discussion depth (%d) exceeded".formatted(maxDepth));
@@ -556,13 +581,25 @@ public class GroupConversationService implements IGroupConversationService, User
 
         // Load group config — null-safe: getCurrentResourceId may return null on
         // PostgreSQL
-        IResourceStore.IResourceId currentGroupId = groupStore.getCurrentResourceId(groupId);
-        if (currentGroupId == null) {
-            throw new IResourceStore.ResourceNotFoundException("Group not found.");
+        // A store may also throw for a missing group (the historized store does):
+        // translated here, before the child runs, so the parent refunds its claim.
+        IResourceStore.IResourceId currentGroupId;
+        try {
+            currentGroupId = groupStore.getCurrentResourceId(groupId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NestedGroupNotFoundException("Group not found.");
         }
-        AgentGroupConfiguration config = groupStore.read(groupId, currentGroupId.getVersion());
+        if (currentGroupId == null) {
+            throw new NestedGroupNotFoundException("Group not found.");
+        }
+        AgentGroupConfiguration config;
+        try {
+            config = groupStore.read(groupId, currentGroupId.getVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NestedGroupNotFoundException("Group configuration not found.");
+        }
         if (config == null) {
-            throw new IResourceStore.ResourceNotFoundException("Group configuration not found.");
+            throw new NestedGroupNotFoundException("Group configuration not found.");
         }
 
         // Resolve phases
@@ -570,14 +607,51 @@ public class GroupConversationService implements IGroupConversationService, User
         if (phases.isEmpty()) {
             throw new GroupDiscussionException("No discussion phases are defined for this group.");
         }
+        // GR4: a group no member of which can take a turn is refused before anything
+        // runs.
+        GroupMemberPreflight.requireMembers(config);
 
         GroupConversation gc = createGroupConversation(groupId, question, userId, depth);
         materializeAttachments(gc, attachments, attachmentSourceConversationId);
         gc.setInheritedCostCeiling(inheritedCostCeiling);
-        // Artifacts live in their own collection and are attached at read time; the
-        // discuss response is a read of the finished discussion too, and without this
-        // it reported "artifacts": [] for a discussion that had created some.
-        return withArtifacts(executeDiscussion(gc, config, phases, question, listener, 0));
+        gc.setInheritedMaxTurns(inheritedMaxTurns);
+        Runnable unlinkParent = () -> {
+        };
+        DiscussionControlToken installedToken = null;
+        if (parentToken != null) {
+            // Registered before the leg starts (executeDiscussion keeps an existing
+            // token), so a parent cancel that lands now already reaches the child.
+            var childToken = new DiscussionControlToken();
+            discussionControls.put(gc.getId(), childToken);
+            installedToken = childToken;
+            unlinkParent = parentToken.onCancel(childToken::setSignal);
+        }
+        try {
+            // Artifacts live in their own collection and are attached at read time; the
+            // discuss response is a read of the finished discussion too, and without this
+            // it reported "artifacts": [] for a discussion that had created some.
+            return withArtifacts(executeDiscussion(gc, config, phases, question, listener, 0));
+        } finally {
+            unlinkParent.run();
+            if (installedToken != null) {
+                // A setup failure before executeDiscussion's own cleanup scope would leave
+                // the token behind for a child that has no running leg. By identity, so a
+                // replacement token is never removed.
+                discussionControls.remove(gc.getId(), installedToken);
+            }
+        }
+    }
+
+    /**
+     * The nested group (or its configuration) could not be found — thrown by
+     * {@link #discussNested} before any child conversation exists, so the parent
+     * can tell it from a lookup failure raised after the child ran and refund the
+     * turns it claimed for it.
+     */
+    public static final class NestedGroupNotFoundException extends IResourceStore.ResourceNotFoundException {
+        public NestedGroupNotFoundException(String message) {
+            super(message);
+        }
     }
 
     private GroupConversation withArtifacts(GroupConversation gc) {
@@ -631,6 +705,9 @@ public class GroupConversationService implements IGroupConversationService, User
         if (phases.isEmpty()) {
             throw new GroupDiscussionException("No discussion phases are defined for this group.");
         }
+        // GR4: a group no member of which can take a turn is refused before anything
+        // runs.
+        GroupMemberPreflight.requireMembers(config);
 
         // Create the conversation synchronously so we can return its ID
         GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
@@ -739,9 +816,13 @@ public class GroupConversationService implements IGroupConversationService, User
         if (phases.isEmpty()) {
             throw new GroupDiscussionException("No discussion phases are defined for this group.");
         }
+        // GR4: a group no member of which can take a turn is refused before anything
+        // runs.
+        GroupMemberPreflight.requireMembers(config);
 
         GroupConversation gc = createGroupConversation(groupId, question, userId, 0);
         gc.setInheritedCostCeiling(maxCostPerRun);
+        gc.setRequiresGroupLease(true);
         discussionControls.put(gc.getId(), new DiscussionControlToken());
         final var discussionCaller = callerIdentityContext.captureOrCurrent();
         return new CadenceDiscussion() {
@@ -879,7 +960,8 @@ public class GroupConversationService implements IGroupConversationService, User
                 : new ProtocolConfig(resolvedProtocol.agentTimeoutSeconds(), resolvedProtocol.onAgentFailure(), resolvedProtocol.maxRetries(),
                         resolvedProtocol.onMemberUnavailable(), resolvedProtocol.maxTurns(), effectiveCeiling,
                         resolvedProtocol.onCostExceeded());
-        int maxTurns = protocol.maxTurns() > 0 ? protocol.maxTurns() : 50;
+        // K8: a nested discussion runs under the turns its parent had left.
+        int maxTurns = TurnBudget.legCap(protocol.maxTurns(), gc.getInheritedMaxTurns());
 
         // I12: the loop iterates a runtime COPY of the phase list. A facilitator
         // move may diverge it mid-run (CALL_VOTE inserts a phase, EXTEND_PHASE bumps
@@ -960,6 +1042,8 @@ public class GroupConversationService implements IGroupConversationService, User
         if (startPhaseIndex == 0) {
             gc.setCostCeilingSkipAhead(false);
         }
+        // The outcome describes a round that ran to its end; a running leg has none.
+        DiscussionOutcomes.clear(gc);
         boolean costCeilingSynthesizeNow = gc.isCostCeilingSkipAhead();
 
         try {
@@ -978,7 +1062,7 @@ public class GroupConversationService implements IGroupConversationService, User
             // and tell the model it succeeded, for a mutation nothing will persist.
             if (liveDiscussionRegistry != null) {
                 liveDiscussionRegistry.register(gc, signingGuard);
-                holdGroupLease(gc.getId());
+                holdGroupLease(gc.getId(), requiresGroupLease(gc));
             }
 
             // Execute each phase
@@ -1034,17 +1118,26 @@ public class GroupConversationService implements IGroupConversationService, User
                     startRepeat = Math.min(Math.max(repeatBookmark.repeatIdx(), 0), Math.max(phase.repeats(), 1) - 1);
                 }
 
+                // K3: one turn per remaining SYNTHESIS phase is kept back from the
+                // phases before it, so the cap cannot silently drop the answer.
+                final int phaseMaxTurns = TurnBudget.phaseCap(maxTurns, phaseList, phaseIdx);
+                // K8: what a GROUP member's child discussion may still spend.
+                gc.bindLegTurnBudget(turnCounter, phaseMaxTurns);
+
                 for (int repeat = startRepeat; repeat < Math.max(phase.repeats(), 1); repeat++) {
 
+                    // K2: a cancel is honoured before every repeat, not only between phases.
+                    if (token != null && token.isCancelled()) {
+                        LOGGER.infof("Group discussion %s cancelled via control token before repeat %d of phase %d",
+                                LogSanitizer.sanitize(gc.getId()), repeat, phaseIdx);
+                        return persistCancelled(gc, listener);
+                    }
+
                     // --- maxTurns safety cap ---
-                    if (turnCounter.get() >= maxTurns) {
+                    if (turnCounter.get() >= phaseMaxTurns) {
                         LOGGER.warnf("Max turns (%d) exceeded for group %s — skipping remaining phases",
                                 maxTurns, LogSanitizer.sanitize(gc.getGroupId()));
-                        gc.getTranscript().add(new TranscriptEntry(
-                                null, "System", null, phaseIdx, phase.name(),
-                                TranscriptEntryType.SKIPPED, Instant.now(),
-                                "Max turns (%d) exceeded — remaining phases skipped".formatted(maxTurns),
-                                null));
+                        TurnBudget.noteCut(gc, phaseIdx, phase.name());
                         break;
                     }
 
@@ -1133,22 +1226,22 @@ public class GroupConversationService implements IGroupConversationService, User
                     // commitPause call sites below end theirs.
                     try {
                         if (phase.type() == PhaseType.PLAN || phase.type() == PhaseType.EXECUTE || phase.type() == PhaseType.VERIFY) {
-                            executeTaskPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener, turnCounter, maxTurns);
+                            executeTaskPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener, turnCounter, phaseMaxTurns);
                         } else if (phase.targetEachPeer()) {
                             phaseExecutionEngine.executePeerTargetedPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener,
                                     turnCounter,
-                                    maxTurns);
+                                    phaseMaxTurns);
                         } else if (phase.turnOrder() == TurnOrder.PARALLEL) {
                             // F2: PARALLEL never honors a speaker offset — with I6's
                             // one carve-out: a HUMAN_TURN_PARALLEL bookmark resumes
                             // the phase's human tail instead of re-running the
                             // fan-out; see GroupConversation.ResumePoint's Javadoc.
-                            executeParallelPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener, turnCounter, maxTurns,
+                            executeParallelPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener, turnCounter, phaseMaxTurns,
                                     parallelHumanResumeIdx);
                         } else {
                             phaseExecutionEngine.executeSequentialPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener,
                                     turnCounter,
-                                    maxTurns, startSpeakerIdx);
+                                    phaseMaxTurns, startSpeakerIdx);
                         }
                     } catch (PhaseExecutionEngine.HumanTurnRequired humanTurn) {
                         // I6 slice-base fix: the pause lands MID-repeat, after other
@@ -1162,6 +1255,12 @@ public class GroupConversationService implements IGroupConversationService, User
                                 listener, config);
                         convertPauseToCancelIfSignalled(gc, listener);
                         return gc;
+                    }
+
+                    // K2: cancelled while the last speaker of this repeat ran — stop
+                    // before the convergence judge, facilitator or dissent round spend.
+                    if (token != null && token.isCancelled()) {
+                        return persistCancelled(gc, listener);
                     }
 
                     // I1: a phase executor hit the cost ceiling and stopped scheduling
@@ -1230,7 +1329,7 @@ public class GroupConversationService implements IGroupConversationService, User
                                     : List.of();
                         }
                         outcome = phaseExecutionEngine.checkConvergence(gc, config, phase, protocol, phaseIdx, repeat, speakers,
-                                repeatEntries, previousRepeatEntries, listener, turnCounter, maxTurns);
+                                repeatEntries, previousRepeatEntries, listener, turnCounter, phaseMaxTurns);
                     }
 
                     // I11: fold this repeat's PROPOSAL/BARGAIN turns into the
@@ -1278,7 +1377,7 @@ public class GroupConversationService implements IGroupConversationService, User
                         var facilitatorCtx = new FacilitatorEngine.CheckpointContext(
                                 phaseIdx, repeat, true, moreRepeats, !outcome.isContinue(), escalationTarget);
                         var facilitatorAction = facilitatorEngine.checkpoint(gc, config, phase, facilitatorCtx,
-                                protocol, question, listener, turnCounter, maxTurns);
+                                protocol, question, listener, turnCounter, phaseMaxTurns);
                         switch (facilitatorAction.kind()) {
                             case END_PHASE -> {
                                 LOGGER.infof("Facilitator ended phase '%s' of group %s after repeat %d",
@@ -1352,7 +1451,7 @@ public class GroupConversationService implements IGroupConversationService, User
                         }
                         if (config.isRecordDissents()) {
                             phaseExecutionEngine.runDissentRound(gc, config, phase, protocol, phaseIdx, speakers, listener,
-                                    turnCounter, maxTurns);
+                                    turnCounter, phaseMaxTurns);
                         }
                         // I14 fold-in (§4 gap): decision_reached finally has a producer.
                         // Fired AFTER the dissent round so the event's record carries the
@@ -1371,7 +1470,7 @@ public class GroupConversationService implements IGroupConversationService, User
                     HumanTieBreakEngine.PendingTieBreak tieBreak = null;
                     if (phase.type() == PhaseType.VOTE && lastRepeat) {
                         tieBreak = phaseExecutionEngine.recordVoteDecision(gc, config, phase, protocol, phaseIdx, repeatEntries, speakers,
-                                listener, turnCounter, maxTurns);
+                                listener, turnCounter, phaseMaxTurns);
                     }
 
                     // I8: a completed RETRO phase harvests its lessons into
@@ -1574,6 +1673,9 @@ public class GroupConversationService implements IGroupConversationService, User
 
                 // Check again after inner repeat loop in case maxTurns was hit mid-repeat
                 if (turnCounter.get() >= maxTurns) {
+                    if (phaseIdx + 1 < phaseList.size()) {
+                        TurnBudget.noteCut(gc, phaseIdx, phase.name());
+                    }
                     break;
                 }
 
@@ -1591,7 +1693,7 @@ public class GroupConversationService implements IGroupConversationService, User
                             phaseIdx, Math.max(phase.repeats(), 1) - 1, false, false, false,
                             phaseIdx + 1 < phaseList.size());
                     var facilitatorAction = facilitatorEngine.checkpoint(gc, config, phase, facilitatorCtx,
-                            protocol, question, listener, turnCounter, maxTurns);
+                            protocol, question, listener, turnCounter, phaseMaxTurns);
                     switch (facilitatorAction.kind()) {
                         case INSERT_VOTE -> {
                             phaseList.add(phaseIdx + 1, facilitatorAction.insertPhase());
@@ -1627,7 +1729,9 @@ public class GroupConversationService implements IGroupConversationService, User
             // below stayed silent about it.
             int roundStart = Math.max(0, Math.min(gc.getRoundStartTranscriptIndex(), gc.getTranscript().size()));
             gc.getTranscript().stream().skip(roundStart)
-                    .filter(e -> e.type() == TranscriptEntryType.SYNTHESIS && e.content() != null)
+                    // Non-blank: an empty reply is not an answer, and must not replace
+                    // an earlier usable synthesis of the same round.
+                    .filter(e -> e.type() == TranscriptEntryType.SYNTHESIS && e.answered() && !e.content().isBlank())
                     .reduce((first, second) -> second) // last one
                     .ifPresent(e -> gc.setSynthesizedAnswer(
                             DebateVerdictParser.isRenderedFrom(gc.getDecision(), e.content())
@@ -1659,12 +1763,27 @@ public class GroupConversationService implements IGroupConversationService, User
                     || gc.getState() == GroupConversationState.AWAITING_HUMAN_INPUT) {
                 return gc;
             }
+            // A cancel the phase loop never saw: a resume past the last phase (its PHASE
+            // gate approved) runs no iteration, so none of the loop's checks ran.
+            var settleToken = discussionControls.get(gc.getId());
+            if (settleToken != null && settleToken.isCancelled()) {
+                return persistCancelled(gc, listener);
+            }
             // #27/#45: complete with a CAS on the persisted state still being a
             // running one (IN_PROGRESS or SYNTHESIZING — see RunningDiscussionWrites).
             // If a cross-pod cancel/ABORT already flipped the persisted state, the
             // CAS fails and we honor the terminal state instead of resurrecting a
             // completed answer for work a human tried to stop.
-            gc.setState(GroupConversationState.COMPLETED);
+            // K1/K3: COMPLETED is not "answered" — record how the round ended, and
+            // fail a round in which no member answered at all.
+            // settle counts an answered round before the completion write commits; if
+            // that write fails, the failure path must not read the count as history.
+            Integer answeredBeforeSettle = gc.getAnsweredRounds();
+            DiscussionOutcomes.settle(gc, phaseList, costCeilingSynthesizeNow);
+            // M3: FAILED ends the discussion only if no round of it ever answered; a
+            // continuation that fails stays COMPLETED (continuable, agents kept).
+            boolean noMemberAnswered = DiscussionOutcomes.failsDiscussion(gc);
+            gc.setState(noMemberAnswered ? GroupConversationState.FAILED : GroupConversationState.COMPLETED);
             gc.setPausedTurnCount(0); // Clear turn budget state on successful completion
             gc.setHitlLastPauseFingerprint(null); // #4: reset no-progress guard
             gc.setCostCeilingSkipAhead(false);
@@ -1678,18 +1797,33 @@ public class GroupConversationService implements IGroupConversationService, User
             // (superseded / deleted) is handled by the catch blocks below, which
             // align the in-memory state with what the racing writer committed so
             // the finally cleans up ephemeral agents for a CANCELLED/FAILED outcome.
-            persistWhileRunning(gc);
+            try {
+                persistWhileRunning(gc);
+            } catch (Exception e) {
+                gc.setAnsweredRounds(answeredBeforeSettle);
+                throw e;
+            }
+            // Counted only now, past the conditional write: a result a cross-pod cancel
+            // discarded is not a failed or unanswered round. The failure counter counts
+            // the failed ROUND, as failConversation and the no-progress failure do, so a
+            // failed continuation of an answered discussion counts although the
+            // discussion stays COMPLETED; a NO_ANSWER round is only in the unanswered
+            // meter.
+            if (gc.getOutcome() == DiscussionOutcome.FAILED) {
+                counterGroupFailure.increment();
+            }
+            DiscussionOutcomes.countUnanswered(gc);
 
             // Only past the CAS above: a discussion a human cancelled mid-flight must not
             // file work for another team. Idempotent (deterministic dedupe keys), never
             // throws.
-            if (decisionHandoffs != null) {
+            if (decisionHandoffs != null && !noMemberAnswered) {
                 decisionHandoffs.afterCompleted(gc, config, listener);
                 persistDecisionHandoffs(gc);
             }
 
             if (listener != null) {
-                listener.onGroupComplete(new GroupConversationEventSink.GroupCompleteEvent(gc.getState(), gc.getSynthesizedAnswer()));
+                listener.onGroupComplete(GroupConversationEventSink.GroupCompleteEvent.of(gc));
             }
 
             return gc;
@@ -1858,6 +1992,9 @@ public class GroupConversationService implements IGroupConversationService, User
     private GroupConversation persistCancelled(GroupConversation gc, GroupDiscussionEventListener listener)
             throws IResourceStore.ResourceStoreException {
         gc.setState(GroupConversationState.CANCELLED);
+        // A cancelled round has no outcome, also when settle had already classified it
+        // and the completion write then failed.
+        DiscussionOutcomes.clear(gc);
         gc.setLastModified(Instant.now());
         try {
             // H14a: conditional like every other leg write — a terminal state another
@@ -1964,7 +2101,7 @@ public class GroupConversationService implements IGroupConversationService, User
             if (state == GroupConversationState.CANCELLED) {
                 notifyCancelled(persisted, listener);
             } else if (state == GroupConversationState.COMPLETED || state == GroupConversationState.CLOSED) {
-                listener.onGroupComplete(new GroupConversationEventSink.GroupCompleteEvent(state, persisted.getSynthesizedAnswer()));
+                listener.onGroupComplete(GroupConversationEventSink.GroupCompleteEvent.of(persisted));
             } else {
                 listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(
                         "The group discussion was ended elsewhere (" + state + ")."));
@@ -2563,6 +2700,52 @@ public class GroupConversationService implements IGroupConversationService, User
                 future.completeExceptionally(new MemberTurnCancelledException());
             }
         }
+
+        private volatile boolean stopInFlight;
+
+        /**
+         * {@link #cancel()}, and the released turns also stop their member
+         * conversation's running turn ({@code CANCEL_IMMEDIATE} of the discussion). A
+         * batch deadline uses plain {@code cancel()}: there the late turn is still
+         * harvested for its cost and the agents it created.
+         */
+        public void cancelAndStopInFlight() {
+            stopInFlight = true;
+            cancel();
+        }
+
+        /** Whether a released turn should stop its member conversation's turn. */
+        public boolean stopsInFlight() {
+            return stopInFlight;
+        }
+    }
+
+    /**
+     * The control token of the discussion leg running on this node, or
+     * {@code null}. For a nested GROUP member's turn, whose child discussion must
+     * hear its parent's cancel.
+     */
+    public DiscussionControlToken controlTokenOf(String groupConversationId) {
+        return groupConversationId == null ? null : discussionControls.get(groupConversationId);
+    }
+
+    /**
+     * Whether the stored discussion is gone or no longer running (anything but
+     * {@code IN_PROGRESS} / {@code SYNTHESIZING}). A member turn whose conversation
+     * was ended under it asks before starting a fresh member conversation: a
+     * discussion deleted or ended elsewhere must not get new ones (K2). An
+     * unreadable store answers {@code false} — the turn's own failure handling
+     * decides then.
+     */
+    public boolean discussionEnded(String groupConversationId) {
+        try {
+            var state = conversationStore.read(groupConversationId).getState();
+            return state != null && state != GroupConversationState.IN_PROGRESS && state != GroupConversationState.SYNTHESIZING;
+        } catch (IResourceStore.ResourceNotFoundException | IGroupConversationStore.GroupConversationGoneException e) {
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**
@@ -2609,7 +2792,10 @@ public class GroupConversationService implements IGroupConversationService, User
         long attempts = protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.RETRY
                 ? (protocol.maxRetries() > 0 ? protocol.maxRetries() : DEFAULT_MAX_RETRIES) + 1L
                 : 1L;
-        return Math.min(timeout * attempts + parallelBatchGraceSeconds(timeout), MAX_PARALLEL_BATCH_BUDGET_SECONDS);
+        // Before each retry the timed-out attempt is drained (MemberTurnExecutor waits
+        // up to RETRY_DRAIN_SECONDS for it to stop); the batch has to cover that too.
+        long drain = (attempts - 1) * Math.max(1, Math.min(MemberTurnExecutor.RETRY_DRAIN_SECONDS, timeout));
+        return Math.min(timeout * attempts + drain + parallelBatchGraceSeconds(timeout), MAX_PARALLEL_BATCH_BUDGET_SECONDS);
     }
 
     /**
@@ -2829,6 +3015,9 @@ public class GroupConversationService implements IGroupConversationService, User
         // The field initialiser is the LEGACY sentinel so key-less stored documents
         // read as legacy — a genuinely new document must claim current explicitly.
         gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        // M3: counted from 0, so a later failed round can tell the discussion answered
+        // before.
+        gc.setAnsweredRounds(0);
         gc.setGroupId(groupId);
         gc.setUserId(userId);
         gc.setState(GroupConversationState.IN_PROGRESS);
@@ -2994,6 +3183,13 @@ public class GroupConversationService implements IGroupConversationService, User
     @Inject
     NodeIdentity nodeIdentity;
 
+    /**
+     * Field-injected (like {@link #nodeIdentity}) so the many tests that construct
+     * this service directly are unaffected; {@code null} there.
+     */
+    @Inject
+    IGroupWorkspaceStore workspaceStore;
+
     private final Map<String, LeaseHandle> groupLeases = new ConcurrentHashMap<>();
 
     private boolean clustered() {
@@ -3009,6 +3205,18 @@ public class GroupConversationService implements IGroupConversationService, User
     long[] groupLeaseRetryMillis = {100, 250, 500, 1000};
 
     void holdGroupLease(String groupConversationId) {
+        holdGroupLease(groupConversationId, false);
+    }
+
+    /**
+     * @param required
+     *            the discussion may not run without its lease
+     *            ({@link GroupConversation#isRequiresGroupLease()}): where the
+     *            lease could not be taken or read, the leg is refused instead of
+     *            running in degraded mode, so the lease stays a complete answer to
+     *            {@link #isDiscussionLegRunning}
+     */
+    void holdGroupLease(String groupConversationId, boolean required) {
         if (clustered()) {
             String key = IConversationLeaseManager.GROUP + groupConversationId;
             var lease = leaseManager.tryAcquireKey(key);
@@ -3027,6 +3235,13 @@ public class GroupConversationService implements IGroupConversationService, User
             }
             if (lease.isPresent()) {
                 groupLeases.put(groupConversationId, lease.get());
+                if (required) {
+                    // The lease is declared lost locally (ttl - 2 heartbeats after the last
+                    // confirmed renewal, NATS reachable or not) before the server expires it
+                    // and another node can see it gone. Stopping the leg then keeps
+                    // "no lease" meaning "no leg" for a discussion that requires its lease.
+                    lease.get().onLost(() -> stopLegOnLeaseLoss(groupConversationId));
+                }
                 return;
             }
             // A11: the lease is exclusive. A lease of a node that died or restarted is
@@ -3039,6 +3254,14 @@ public class GroupConversationService implements IGroupConversationService, User
                 throw new RunningDiscussionWrites.DiscussionSupersededException(groupConversationId,
                         new IllegalStateException("its group lease is held by node " + holder.get().node() + ", which runs it"));
             }
+            if (required) {
+                // A team cadence run: the next run takes over its backlog tasks once no
+                // leg of it holds the lease. A leg running without one would be invisible
+                // to that check after the lease service recovers. The leg fails instead;
+                // its tasks go back to the backlog and a later fire retries.
+                throw new IllegalStateException("Group discussion " + groupConversationId
+                        + " requires its group lease and could not take it (NATS unreachable or the lease could not be read)");
+            }
             // No holder could be read (NATS unreachable): the discussion runs, as every
             // turn does in degraded mode; a cancel then takes the database path.
             LOGGER.warnf("Group discussion %s runs without its group lease (NATS unreachable or the lease could not be read)",
@@ -3050,6 +3273,89 @@ public class GroupConversationService implements IGroupConversationService, User
         LeaseHandle lease = groupLeases.remove(groupConversationId);
         if (lease != null) {
             leaseManager.release(lease);
+        }
+    }
+
+    /**
+     * Whether this leg may run only while it holds its group lease: the discussion
+     * carries {@link GroupConversation#isRequiresGroupLease()}, or its team's
+     * workspace names it as a cadence run (the claim holder or a parked run). The
+     * workspace is the authoritative answer for a cadence run stored before the
+     * flag existed; reading it at leg start cannot race a resume the way marking
+     * the stored document could. Read only in a cluster, where the answer matters.
+     * An unreadable workspace counts as "required": that refuses a lease-free start
+     * and stops the leg on lease loss, both safe for a run that turns out not to
+     * need it.
+     */
+    boolean requiresGroupLease(GroupConversation gc) {
+        if (gc.isRequiresGroupLease()) {
+            return true;
+        }
+        if (!clustered() || workspaceStore == null || gc.getGroupId() == null) {
+            return false;
+        }
+        try {
+            GroupWorkspace workspace = workspaceStore.find(gc.getGroupId());
+            return workspace != null && workspace.isCadenceRun(gc.getId());
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read the workspace of group %s (%s) — treating discussion %s as a cadence run",
+                    LogSanitizer.sanitize(gc.getGroupId()), e.getClass().getSimpleName(), LogSanitizer.sanitize(gc.getId()));
+            return true;
+        }
+    }
+
+    /**
+     * Cancels, immediately, the leg of a discussion that requires its group lease
+     * once that lease is lost: the same thing a conversation turn does on lease
+     * loss ({@code ConversationStepRunner}). The leg stops at its next control
+     * check and its in-flight member call is cancelled.
+     */
+    void stopLegOnLeaseLoss(String groupConversationId) {
+        var token = discussionControls.get(groupConversationId);
+        if (token == null) {
+            return; // the leg has already ended
+        }
+        LOGGER.warnf("Group discussion %s lost its group lease while running — cancelling the leg",
+                LogSanitizer.sanitize(groupConversationId));
+        token.setSignal(ControlSignal.CANCEL_IMMEDIATE, "system:lease-lost");
+        token.cancelActiveFuture();
+    }
+
+    /**
+     * Whether a leg of this discussion may still be running, on this node or any
+     * other — independent of the stored state.
+     * <p>
+     * The stored state alone cannot say: a cancel that lands on a node not running
+     * the leg (forwarding failed, the holder did not answer) compare-and-sets the
+     * document to {@code CANCELLED} while the leg goes on until its next write is
+     * fenced off ({@link RunningDiscussionWrites}). Work that leg has in flight,
+     * and its side effects, are still happening. A caller that hands the
+     * discussion's work to someone else once it reads as ended (the team cadence
+     * settling its backlog claim) must wait for this to turn {@code false} as well.
+     * <p>
+     * A leg holds a local control token, and in a cluster its group lease, from
+     * start to its {@code finally} — after its last write. A lease of a node that
+     * died expires. When the lease store cannot be read the answer is {@code true}:
+     * "unknown" must not be read as "stopped".
+     * <p>
+     * An absent lease proves the leg stopped only for a discussion that
+     * {@linkplain GroupConversation#isRequiresGroupLease() requires its lease}: any
+     * other may run lease-free while NATS is unreachable. Team cadence runs require
+     * it, and they are this method's caller.
+     */
+    public boolean isDiscussionLegRunning(String groupConversationId) {
+        if (discussionControls.containsKey(groupConversationId)) {
+            return true;
+        }
+        if (!clustered()) {
+            return false;
+        }
+        try {
+            return leaseManager.peekKeyStrict(IConversationLeaseManager.GROUP + groupConversationId).isPresent();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the group lease of discussion %s (%s) — treating its leg as running",
+                    LogSanitizer.sanitize(groupConversationId), e.getClass().getSimpleName());
+            return true;
         }
     }
 

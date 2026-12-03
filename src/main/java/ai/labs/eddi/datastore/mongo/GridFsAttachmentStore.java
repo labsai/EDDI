@@ -46,6 +46,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -396,8 +397,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         ObjectId last = null;
         for (GridFSFile file : primaryReadBucket.find(filter).sort(Sorts.ascending("_id")).limit(limit)) {
             Document metadata = file.getMetadata();
-            List<String> grants = metadata != null ? metadata.getList(META_GRANTS, String.class) : null;
-            blobs.add(new LegacyGrants(canonicalRef(file), grants != null ? List.copyOf(grants) : List.of()));
+            // As stored: a null or non-string element must not stop the page, or every
+            // later start would fail on it again.
+            List<Object> grants = metadata != null ? metadata.getList(META_GRANTS, Object.class) : null;
+            List<String> grantees = grants == null ? List.of() : grants.stream().filter(Objects::nonNull).map(String::valueOf).toList();
+            blobs.add(new LegacyGrants(canonicalRef(file), grantees));
             last = file.getObjectId();
         }
         return new Page(blobs, blobs.size() < limit || last == null ? null : last.toHexString());
@@ -500,9 +504,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // unlike readable: deleting discloses nothing, and refusing it would leave
         // personal data that no erasure path could remove.
         if (owner != null && !owner.equals(requestingConversationId)) {
-            throw new AttachmentAccessDeniedException(
-                    "Delete denied: attachment belongs to '%s', requested from '%s'"
-                            .formatted(owner, requestingConversationId));
+            throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requestingConversationId));
         }
         gridFSBucket.delete(file.getObjectId());
         grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef(file)));
@@ -693,8 +695,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 Filters.and(Filters.eq(GRANT_STORAGE_REF, ref), Filters.eq(GRANT_CONVERSATION_ID, requester))) > 0) {
             return;
         }
-        throw new AttachmentAccessDeniedException(
-                "Cross-conversation access denied: attachment belongs to '%s', requested from '%s'"
-                        .formatted(owner, requester));
+        // The owner is deliberately not named: this text reaches clients, and an owning
+        // conversation id would tell a prober who holds a legacy blob. The requester is
+        // the caller's own id.
+        throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 }
