@@ -155,6 +155,13 @@ cannot.
   per mailbox [[M10]](#sources); replies sent from another node add to that, and Graph's own `429` is the backstop.
 - A reply's MIME must name exactly its one recipient (To, no Cc, no Bcc), because Graph delivers to the MIME headers;
   anything else is refused before it is sent. The base64 body is capped at 4 MB.
+- Replies are sent *as* `mailbox` with `address` as their From. When `mailbox` is set and `address` is not that
+  mailbox's own address (an alias without send-as, another mailbox), Exchange refuses the send (`403`) and the reply is
+  retried until `eddi.email.outbound.max-attempts`, then failed — keep `address` the mailbox's primary address.
+- A `sendMail` that times out is retried, like an SMTP submission that loses its connection after `DATA`: Graph may
+  have accepted the first attempt, so the recipient can get the reply twice (same Message-ID).
+- A poll stopped inside a delta page keeps that page's link and short keys of the messages already settled from it; the
+  next poll lists the page again and skips exactly those, so a page that comes back in another order loses nothing.
 - Every request carries `User-Agent: ISV|<company>|EDDI/<version>` (`eddi.microsoft.graph.user-agent-company`).
 
 **Not verified against a real tenant** (no Exchange Online test tenant was available when this was built; the behaviour

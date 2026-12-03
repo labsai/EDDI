@@ -277,7 +277,7 @@ function isMailboxRef(value: string): boolean {
 
 function graphProblems(pc: Record<string, string>): EmailProblem[] {
   const problems: EmailProblem[] = [];
-  if (!(pc.processedAction ?? "").trim().startsWith("move:")) problems.push("graphMoveRequired");
+  if (!(pc.processedAction ?? "").trim().toLowerCase().startsWith("move:")) problems.push("graphMoveRequired");
   const mailbox = (pc.mailbox ?? "").trim();
   if (mailbox && !isMailboxRef(mailbox)) problems.push("mailboxInvalid");
   const canary = (pc.canaryMailbox ?? "").trim();

@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,6 +55,7 @@ class GraphMailTransportTest {
     private static final Instant NOW = Instant.parse("2026-12-03T10:00:00Z");
     private static final String FOLDER = "AAMkAGInbox==";
     private static final String BASE = "https://graph.microsoft.com/v1.0";
+    private static final String FOLDER_ENCODED = "AAMkAGInbox%3D%3D";
 
     private GraphClient graph;
     private GraphMailTransport transport;
@@ -161,26 +163,49 @@ class GraphMailTransportTest {
             GraphCursor first = GraphCursor.parse(batch.entries().get(0).settles()).orElseThrow();
             GraphCursor second = GraphCursor.parse(batch.entries().get(1).settles()).orElseThrow();
             GraphCursor third = GraphCursor.parse(batch.entries().get(2).settles()).orElseThrow();
-            // Inside page 1: still page 1's request, after "a".
+            // Inside page 1: still page 1's request, with "a" settled.
             assertEquals(null, first.link());
-            assertEquals("a", first.afterId());
+            assertEquals(Set.of(GraphCursor.key("a")), first.settled());
             // Last of page 1: page 2, nothing of it settled.
             assertEquals(BASE + "/delta?$skiptoken=p2", second.link());
-            assertEquals(null, second.afterId());
+            assertEquals(Set.of(), second.settled());
             assertEquals(BASE + "/delta?$deltatoken=d2", third.link());
             assertEquals(third, GraphCursor.parse(batch.end()).orElseThrow());
         }
 
         @Test
-        void aStopInsideAPageResumesAfterTheLastSettledMessage() throws Exception {
+        void aStopInsideAPageResumesWithoutTheSettledMessages() throws Exception {
             MailboxSession session = open();
             String pageLink = BASE + "/delta?$skiptoken=p1";
-            MailboxCursor midPage = GraphCursor.start("support@example.com", FOLDER, NOW).at(pageLink, "b").toMailboxCursor();
+            MailboxCursor midPage = GraphCursor.start("support@example.com", FOLDER, NOW)
+                    .at(pageLink, Set.of(GraphCursor.key("a"), GraphCursor.key("b")))
+                    .toMailboxCursor();
             when(graph.getJson(any(), eq(pageLink))).thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("c", "2026-12-03T10:03:00Z"),
                     item("a", "2026-12-03T10:01:00Z"), item("b", "2026-12-03T10:02:00Z")));
             Batch batch = session.messagesAfter(midPage, 100);
             assertEquals(List.of("graph:c"), batch.entries().stream().map(e -> e.message().sourceRef()).toList());
             assertFalse(batch.cursorReset());
+        }
+
+        @Test
+        void aPageListedAgainWithAnotherMessageLosesNothing() throws Exception {
+            // Page 1 is re-requested (its link is the initial request) and now also holds
+            // "early", received before the settled "b": it must not be skipped.
+            MailboxSession session = open();
+            MailboxCursor midPage = GraphCursor.start("support@example.com", FOLDER, NOW).at(null, Set.of(GraphCursor.key("b"))).toMailboxCursor();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("b", "2026-12-03T10:02:00Z"), item("early", "2026-12-03T10:00:30Z"),
+                            item("c", "2026-12-03T10:03:00Z")));
+            Batch batch = session.messagesAfter(midPage, 100);
+            assertEquals(List.of("graph:early", "graph:c"), batch.entries().stream().map(e -> e.message().sourceRef()).toList());
+        }
+
+        @Test
+        void aCursorRoundTripsItsSettledKeys() {
+            GraphCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$skiptoken=x|y",
+                    Set.of(GraphCursor.key("a"), GraphCursor.key("b")));
+            assertEquals(cursor, GraphCursor.parse(cursor.toMailboxCursor()).orElseThrow());
+            assertFalse(cursor.toString().contains("skiptoken"));
         }
 
         @Test
@@ -192,7 +217,7 @@ class GraphMailTransportTest {
             Batch batch = session.messagesAfter(session.startCursor(), 2);
             assertEquals(2, batch.entries().size());
             GraphCursor end = GraphCursor.parse(batch.end()).orElseThrow();
-            assertEquals("b", end.afterId());
+            assertEquals(Set.of(GraphCursor.key("a"), GraphCursor.key("b")), end.settled());
             assertEquals(null, end.link());
         }
 
@@ -200,7 +225,7 @@ class GraphMailTransportTest {
         void anExpiredTokenRestartsFromTheFloorWithAReset() throws Exception {
             MailboxSession session = open();
             Instant floor = Instant.parse("2026-11-01T00:00:00Z");
-            MailboxCursor stale = GraphCursor.start("support@example.com", FOLDER, floor).at(BASE + "/delta?$deltatoken=old", null)
+            MailboxCursor stale = GraphCursor.start("support@example.com", FOLDER, floor).at(BASE + "/delta?$deltatoken=old", Set.of())
                     .toMailboxCursor();
             when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=old")))
                     .thenThrow(new GraphException(GraphException.Kind.CURSOR_INVALID, 410, null, null, "gone", null));
@@ -219,7 +244,7 @@ class GraphMailTransportTest {
             MailboxSession session = open();
             when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
                     .thenReturn(page(null, BASE + "/delta?$deltatoken=d"));
-            MailboxCursor otherMailbox = GraphCursor.start("other@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=theirs", null)
+            MailboxCursor otherMailbox = GraphCursor.start("other@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=theirs", Set.of())
                     .toMailboxCursor();
             assertTrue(session.messagesAfter(otherMailbox, 10).cursorReset());
             assertTrue(session.messagesAfter(new MailboxCursor("imap", "1:5"), 10).cursorReset());
@@ -229,7 +254,8 @@ class GraphMailTransportTest {
         @Test
         void otherFailuresAreNotResets() throws Exception {
             MailboxSession session = open();
-            MailboxCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=t", null).toMailboxCursor();
+            MailboxCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$deltatoken=t", Set.of())
+                    .toMailboxCursor();
             when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=t")))
                     .thenThrow(new GraphException(GraphException.Kind.THROTTLED, 429, null, null, "slow down", null));
             MailboxException e = assertThrows(MailboxException.class, () -> session.messagesAfter(cursor, 10));
@@ -276,6 +302,18 @@ class GraphMailTransportTest {
             ArgumentCaptor<String> paths = ArgumentCaptor.forClass(String.class);
             verify(graph).postJson(any(), paths.capture(), any());
             assertEquals(List.of("/users/support%40example.com/messages/m1/move"), paths.getAllValues());
+        }
+
+        @Test
+        void aPathMayStartAtAWellKnownFolder() throws Exception {
+            // "Inbox/Support": the Inbox by its well-known name, whatever the mailbox's
+            // language calls it.
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/inbox/childFolders?$filter=")))
+                    .thenReturn(json("{\"value\":[]}"));
+            when(graph.getJson(any(), eq("/users/support%40example.com/mailFolders/" + FOLDER_ENCODED + "/childFolders?$filter="
+                    + GraphClient.query("displayName eq 'Support'") + "&$select=id,displayName&$top=10")))
+                    .thenReturn(json("{\"value\":[{\"id\":\"support-id\",\"displayName\":\"Support\"}]}"));
+            assertEquals(Optional.of("support-id"), transport.resolveFolder(settings, "Inbox/Support", false));
         }
 
         @Test

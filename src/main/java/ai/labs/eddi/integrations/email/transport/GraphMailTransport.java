@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -188,21 +189,29 @@ public class GraphMailTransport implements MailTransport {
     /**
      * A folder id from a well-known name ({@code INBOX}, {@code archive}, …) or a
      * display-name path ({@code Support/Processed}), optionally creating the
-     * missing segments.
+     * missing segments. A path's first segment may be a well-known name
+     * ({@code Inbox/Support}), so it resolves whatever the mailbox's language calls
+     * the Inbox.
      */
     Optional<String> resolveFolder(EmailChannelSettings settings, String folder, boolean create) throws GraphException {
         String base = mailboxPath(settings) + "/mailFolders";
-        String lowered = folder.strip().toLowerCase(Locale.ROOT);
-        if (WELL_KNOWN_FOLDERS.contains(lowered)) {
-            JsonNode node = graph.getJson(call(settings, "mail.folder"), base + "/" + lowered + "?$select=id");
-            return Optional.ofNullable(text(node, "id"));
-        }
         String parentId = null;
+        boolean first = true;
         for (String segment : folder.split("/")) {
             String name = segment.strip();
             if (name.isEmpty()) {
                 continue;
             }
+            String wellKnown = name.toLowerCase(Locale.ROOT);
+            if (first && WELL_KNOWN_FOLDERS.contains(wellKnown)) {
+                first = false;
+                parentId = text(graph.getJson(call(settings, "mail.folder"), base + "/" + wellKnown + "?$select=id"), "id");
+                if (parentId == null) {
+                    return Optional.empty();
+                }
+                continue;
+            }
+            first = false;
             String collection = parentId == null ? base : base + "/" + GraphClient.segment(parentId) + "/childFolders";
             String filter = "displayName eq '" + name.replace("'", "''") + "'";
             JsonNode found = graph.getJson(call(settings, "mail.folder"),
@@ -349,18 +358,18 @@ public class GraphMailTransport implements MailTransport {
                 // A foreign cursor carries no floor, so the rescan covers the last day; the
                 // poller's "older than the integration" rule and the ledger keep it safe.
                 long floor = parsed.map(GraphCursor::floor).orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
-                current = new GraphCursor(settings.graphMailbox(), folderId, floor, null, null);
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null);
                 reset = true;
             }
             try {
                 return list(current, cursor, Math.max(1, max), reset);
             } catch (GraphException e) {
-                if (e.kind() != GraphException.Kind.CURSOR_INVALID || (current.link() == null && current.afterId() == null)) {
+                if (e.kind() != GraphException.Kind.CURSOR_INVALID || (current.link() == null && current.settled().isEmpty())) {
                     throw mailboxFailure(e, MailboxException.Category.FOLDER, "Listing the folder");
                 }
                 LOGGER.infof("Email integration %s: Graph no longer accepts the delta token (%s); restarting from the cursor's floor",
                         sanitize(integrationId), sanitize(e.graphCode() == null ? Integer.toString(e.status()) : e.graphCode()));
-                GraphCursor restart = new GraphCursor(current.mailbox(), current.folderId(), current.floor(), null, null);
+                GraphCursor restart = new GraphCursor(current.mailbox(), current.folderId(), current.floor(), Set.of(), null);
                 try {
                     return list(restart, restart.toMailboxCursor(), Math.max(1, max), true);
                 } catch (GraphException again) {
@@ -386,25 +395,23 @@ public class GraphMailTransport implements MailTransport {
                     throw new MailboxException(MailboxException.Category.CONNECTION, "Graph returned a delta page without a next or delta link.",
                             null);
                 }
-                List<Listed> listed = listed(body);
-                if (position.afterId() != null) {
-                    int at = indexOf(listed, position.afterId());
-                    if (at >= 0) {
-                        listed = listed.subList(at + 1, listed.size());
-                    }
-                }
+                // What an earlier poll settled of this very page is skipped, by key: the page
+                // may come back in another order, or with other messages, and none is lost.
+                Set<String> done = new LinkedHashSet<>(position.settled());
+                List<Listed> listed = listed(body).stream().filter(l -> !done.contains(GraphCursor.key(l.id()))).toList();
                 // This page's own link: what a stop inside the page keeps.
                 String pageLink = position.link();
                 for (int i = 0; i < listed.size(); i++) {
                     Listed message = listed.get(i);
                     boolean lastOfPage = i == listed.size() - 1;
-                    GraphCursor settles = lastOfPage ? position.at(following, null) : position.at(pageLink, message.id());
+                    done.add(GraphCursor.key(message.id()));
+                    GraphCursor settles = lastOfPage ? position.at(following, Set.of()) : position.at(pageLink, done);
                     entries.add(new Entry(new GraphMessage(settings, message), settles.toMailboxCursor()));
                     if (entries.size() >= max && !lastOfPage) {
                         return new Batch(entries, start, settles.toMailboxCursor(), reset);
                     }
                 }
-                position = position.at(following, null);
+                position = position.at(following, Set.of());
                 end = position.toMailboxCursor();
                 if (nextLink == null) {
                     // A delta link: this round is done until new mail arrives.
@@ -435,15 +442,6 @@ public class GraphMailTransport implements MailTransport {
             }
             listed.sort(Comparator.comparing((Listed l) -> l.received() == null ? Instant.MIN : l.received()).thenComparing(Listed::id));
             return listed;
-        }
-
-        private static int indexOf(List<Listed> listed, String id) {
-            for (int i = 0; i < listed.size(); i++) {
-                if (listed.get(i).id().equals(id)) {
-                    return i;
-                }
-            }
-            return -1;
         }
 
         @Override

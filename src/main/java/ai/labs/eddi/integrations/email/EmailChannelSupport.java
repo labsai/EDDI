@@ -25,8 +25,11 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -173,14 +176,34 @@ public class EmailChannelSupport {
             LOGGER.warn("Could not list email integrations to check address uniqueness", e);
             throw new ServiceUnavailableException("Could not verify that the mailbox address is unique. Please retry.");
         }
+        Set<String> mine = mailboxesOf(settings);
         for (EmailIntegration other : others) {
-            if (!other.id().equals(excludeId) && settings.address() != null && settings.address().equals(other.settings().address())) {
+            if (!other.id().equals(excludeId) && !Collections.disjoint(mine, mailboxesOf(other.settings()))) {
                 // Not naming the other integration: no enumeration oracle.
-                errors.add("Another email integration already polls the address in platformConfig.address. A mailbox address is unique "
-                        + "per deployment, or every mail would be processed twice.");
+                errors.add("Another email integration already polls this mailbox (platformConfig.address, or a Graph integration's "
+                        + "platformConfig.mailbox). A mailbox is unique per deployment, or every mail would be processed twice.");
                 break;
             }
         }
+    }
+
+    /**
+     * What an integration polls, as compared for uniqueness: its address, and for
+     * Graph also the mailbox it reads (an object id that aliases an address cannot
+     * be told apart without a lookup).
+     */
+    static Set<String> mailboxesOf(EmailChannelSettings settings) {
+        Set<String> mailboxes = new HashSet<>();
+        if (settings == null) {
+            return mailboxes;
+        }
+        if (settings.address() != null) {
+            mailboxes.add(settings.address().toLowerCase(Locale.ROOT));
+        }
+        if (settings.usesGraph() && settings.graphMailbox() != null) {
+            mailboxes.add(settings.graphMailbox().toLowerCase(Locale.ROOT));
+        }
+        return mailboxes;
     }
 
     /** Stable warning codes for a saved email integration (never a refusal). */

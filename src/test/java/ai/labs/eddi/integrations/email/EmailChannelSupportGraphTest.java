@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
+import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.transport.GraphMailTransport;
 import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import jakarta.enterprise.inject.Instance;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +51,7 @@ class EmailChannelSupportGraphTest {
     private ConnectionResolver resolver;
     private GraphMailTransport graph;
     private EmailChannelSupport support;
+    private EmailIntegrationDirectory directory;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -58,7 +61,7 @@ class EmailChannelSupportGraphTest {
         Instance<ConnectionResolver> resolvers = mock(Instance.class);
         when(resolvers.isResolvable()).thenReturn(true);
         when(resolvers.get()).thenReturn(resolver);
-        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+        directory = mock(EmailIntegrationDirectory.class);
         when(directory.scan()).thenReturn(List.of());
         EmailAgentToolsInspector tools = mock(EmailAgentToolsInspector.class);
         when(tools.targetsWithUngatedTools(any())).thenReturn(List.of());
@@ -100,6 +103,23 @@ class EmailChannelSupportGraphTest {
         BadRequestException e = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(integration(Map.of()), null));
         assertTrue(e.getMessage().contains("https://graph.microsoft.com"), e.getMessage());
         verify(graph, never()).checkReadable(any());
+    }
+
+    @Test
+    void twoIntegrationsCannotPollOneMailboxAcrossAddressAndMailbox() {
+        ChannelIntegrationConfiguration first = integration(Map.of("address", "a@example.com", "mailbox", "shared@example.com"));
+        ChannelIntegrationConfiguration second = integration(Map.of("address", "b@example.com", "mailbox", "Shared@Example.com"));
+        when(directory.scan()).thenReturn(List.of(new EmailIntegration("first", first, EmailChannelSettings.from(first.getPlatformConfig()))));
+        BadRequestException e = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(second, "second"));
+        assertTrue(e.getMessage().contains("already polls this mailbox"), e.getMessage());
+        // An IMAP integration whose address is a Graph integration's mailbox collides
+        // too.
+        ChannelIntegrationConfiguration imap = new ChannelIntegrationConfiguration();
+        imap.setPlatformConfig(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.example.com", "address",
+                "shared@example.com"));
+        assertFalse(Collections.disjoint(EmailChannelSupport.mailboxesOf(EmailChannelSettings.from(imap.getPlatformConfig())),
+                EmailChannelSupport.mailboxesOf(EmailChannelSettings.from(first.getPlatformConfig()))));
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(second, "first"));
     }
 
     @Test

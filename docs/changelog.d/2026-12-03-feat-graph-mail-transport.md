@@ -12,11 +12,13 @@ The shared `GraphClient` it builds on is its own commit, with its own entry ("a 
 - **Inbound** is message delta on the folder with `changeType=created`; `startCursor` begins at
   `receivedDateTime ge <now>` because message delta has no "latest" token. `@removed` entries are dropped; an item
   listed again is deduplicated by the ledger. **Every request** sends `Prefer: IdType="ImmutableId"`.
-- **Cursor** (`GraphCursor`, `g1|mailbox|folderId|floor|afterId|link`): bound to the mailbox and folder id, so a
+- **Cursor** (`GraphCursor`, `g1|mailbox|folderId|floor|settled|link`): bound to the mailbox and folder id, so a
   cursor of another mailbox, folder or transport is never continued (`cursorReset`). Delta gives one link per page;
-  entries inside a page settle at *that page's* link plus the last settled id, the last entry of a page at the next
-  link. A poll stopped inside a page (the 50-per-poll cap, a budget) resumes after the last settled message instead of
-  replaying the page — without this, a page of more than 50 new mails would replay forever, since ledger duplicates
+  entries inside a page settle at *that page's* link plus short keys (12-byte SHA-256 prefixes) of every message of
+  the page settled so far, the last entry of a page at the next link. A poll stopped inside a page (the 50-per-poll
+  cap, a budget) lists the page again and skips exactly the settled messages — not a position, so a page Graph returns
+  in another order or with another message loses nothing (the local review caught that an "after this id" position
+  could drop mail) — instead of replaying the page — without this, a page of more than 50 new mails would replay forever, since ledger duplicates
   count toward the cap. `410` / `resyncRequired` restarts the chain from the floor with `cursorReset`.
 - **Raw MIME** from `GET /messages/{id}/$value`, capped by `maxMessageBytes`.
 - **Processed marker:** `move:<folder>` only (save-time rule; the folder is resolved by well-known name or display-name
@@ -42,6 +44,16 @@ Graph, the new problems and warning codes, in all 11 locales. **Operator:** the 
 (RBAC for Applications setup, the canary, behaviour, the unverified list), the key table in
 [`email-integration.md`](../email-integration.md#every-key), [`configuration-reference.md`](../configuration-reference.md) and
 [`metrics.md`](../metrics.md). `docs/microsoft-365.md` is not on `main` (it comes with Teams T1), so it is not created here.
+
+### Local review
+
+A subagent review of the commits found and this branch fixed: mailbox uniqueness compared `address` only, so two Graph
+integrations with one `mailbox` (or a Graph `mailbox` equal to an IMAP integration's `address`) would both poll it —
+now every polled mailbox of both transports is compared; the "after this id" page position (above); a folder path
+starting at a well-known folder (`Inbox/Support`) now resolves on a non-English mailbox; `$value` is requested with
+`Accept: */*` instead of `application/json`. Documented rather than changed: a `mailbox` that is not the `address`
+needs send-as or every reply fails with 403; a timed-out `sendMail` can deliver twice; `THROTTLED` maps to a poll
+failure with the poller's own back-off, not Graph's `Retry-After`.
 
 ### Not verified (no Exchange Online tenant was available)
 
