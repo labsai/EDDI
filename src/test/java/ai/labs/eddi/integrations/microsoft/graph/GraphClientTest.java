@@ -147,6 +147,20 @@ class GraphClientTest {
         }
 
         @Test
+        void rawBytesAreNotRequestedAsJson() throws Exception {
+            answer(response(200, null, Map.of()));
+            client.getBytes(call(), "/users/x/messages/m/$value", 100);
+            assertEquals(List.of("*/*"), sent(1).getFirst().headers().get("Accept"));
+        }
+
+        @Test
+        void jsonCallsAcceptJson() throws Exception {
+            answer(ok("{}"));
+            client.getJson(call(), "/me");
+            assertEquals(List.of("application/json"), sent(1).getFirst().headers().get("Accept"));
+        }
+
+        @Test
         void postTextSendsTheBodyWithItsContentType() throws Exception {
             answer(response(202, "", Map.of()));
             assertEquals(202, client.postText(call(), "/users/x/sendMail", "TUlNRQ==", "text/plain"));

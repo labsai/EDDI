@@ -196,9 +196,13 @@ public class GraphClient {
                 .status();
     }
 
-    /** GET raw bytes (e.g. {@code $value}), at most {@code maxBytes}. */
+    /**
+     * GET raw bytes (e.g. {@code $value}), at most {@code maxBytes}; sent with
+     * {@code Accept: *}{@code /*} unless the call names another.
+     */
     public byte[] getBytes(GraphCall call, String pathOrLink, long maxBytes) throws GraphException {
-        return send(call, "GET", pathOrLink, RequestBody.EMPTY, null, BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL)).body();
+        GraphCall raw = hasHeader(call, "Accept") ? call : call.withHeader("Accept", "*/*");
+        return send(raw, "GET", pathOrLink, RequestBody.EMPTY, null, BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL)).body();
     }
 
     private JsonNode json(GraphCall call, OutboundResponse<String> response) throws GraphException {
@@ -313,8 +317,10 @@ public class GraphClient {
                 .timeout(REQUEST_TIMEOUT)
                 .redirects(RedirectPolicy.NEVER)
                 .header(credential.headerName(), credential.headerValue())
-                .header("User-Agent", userAgent)
-                .header("Accept", "application/json");
+                .header("User-Agent", userAgent);
+        if (!hasHeader(call, "Accept")) {
+            request.header("Accept", "application/json");
+        }
         if (contentType != null) {
             request.header("Content-Type", contentType);
         }
@@ -379,6 +385,10 @@ public class GraphClient {
         String detail = error.message() == null ? "" : ": " + error.message();
         return new GraphException(kind, status, error.code(), null,
                 "Graph refused " + call.operation() + " with " + status + (error.code() == null ? "" : " " + error.code()) + detail, null);
+    }
+
+    private static boolean hasHeader(GraphCall call, String name) {
+        return call.headers().keySet().stream().anyMatch(name::equalsIgnoreCase);
     }
 
     /** Graph's codes for a delta or sync token that cannot be continued. */

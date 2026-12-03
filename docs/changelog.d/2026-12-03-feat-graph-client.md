@@ -24,6 +24,8 @@ Teams-files (T4) work can take it alone; it imports nothing from the email code.
   app per mailbox. **Per node, not cluster-wide** as the plan asks: a mailbox is polled only on the node holding its
   poll claim, but replies from other nodes add to it, and Graph's own `429` is the backstop. An approximation, named
   as such in the docs.
+- **`Accept`**: `application/json` on JSON calls, `*/*` on `getBytes` (a MIME `$value` or a file is not JSON); a call
+  that names its own `Accept` keeps it.
 - **Decorated `User-Agent`** `ISV|<company>|EDDI/<version>` (`eddi.microsoft.graph.user-agent-company`).
 - **Typed errors:** `CREDENTIAL`, `POLICY`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CURSOR_INVALID` (410 or a
   `resyncRequired` / `syncStateNotFound` code), `THROTTLED`, `TOO_LARGE`, `BAD_REQUEST`, `SERVER`, `TRANSPORT`. Messages
