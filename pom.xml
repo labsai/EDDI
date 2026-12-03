@@ -1048,8 +1048,10 @@
                         </goals>
                     </execution>
                     <!-- Merge IT-only data: failsafe agent + quarkus-jacoco extension.
-                         @QuarkusTest ITs write to jacoco-quarkus.exec (not jacoco-it.exec),
-                         so we merge both to get a complete IT-only picture. -->
+                         Since Quarkus 4 both use the same JaCoCo version (0.8.16), so the
+                         extension's offline probes are recorded by the agent's runtime into
+                         jacoco-it.exec and jacoco-quarkus.exec is not written. It stays in the
+                         merge so that a future version split loses nothing. -->
                     <execution>
                         <id>merge-it</id>
                         <phase>post-integration-test</phase>
