@@ -40,6 +40,9 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     private static final String WORKBOOK_RELS = "xl/_rels/workbook.xml.rels";
     private static final String SHARED_STRINGS = "xl/sharedStrings.xml";
     private static final Pattern SHEET_PART = Pattern.compile("xl/worksheets/sheet\\d{1,9}\\.xml");
+    private static final Pattern SHEET_RELS_PART = Pattern.compile("xl/worksheets/_rels/sheet\\d{1,9}\\.xml\\.rels");
+    private static final Pattern TABLE_PART = Pattern.compile("xl/tables/[^/]{1,200}\\.xml");
+    private static final String TABLE_RELATIONSHIP = "/table";
     private static final Pattern CELL_REFERENCE = Pattern.compile("([A-Z]{1,3})\\d{1,9}");
 
     @Override
@@ -65,7 +68,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }
-            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits);
+            List<int[]> tableFilters = limits.visibleTextOnly() ? tableFilterRanges(archive, sheet.getValue()) : List.of();
+            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, tableFilters);
             rendered++;
             if (rows.isEmpty()) {
                 continue;
@@ -79,7 +83,88 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     private static boolean isWanted(String name) {
         return WORKBOOK.equals(name) || WORKBOOK_RELS.equals(name) || SHARED_STRINGS.equals(name)
-                || SHEET_PART.matcher(name).matches();
+                || SHEET_PART.matcher(name).matches() || SHEET_RELS_PART.matcher(name).matches() || TABLE_PART.matcher(name).matches();
+    }
+
+    /**
+     * The row ranges of the filters of the sheet's tables. An Excel table keeps its
+     * {@code autoFilter} in a table part of its own ({@code xl/tables/tableN.xml},
+     * related to the sheet), not in the sheet: a row such a filter hides is marked
+     * hidden in the sheet like any other, and only these ranges tell it apart from
+     * one hidden by hand. A table without a filter contributes nothing.
+     */
+    private static List<int[]> tableFilterRanges(OpenXmlPackage archive, String sheetPart) {
+        String fileName = sheetPart.substring(sheetPart.lastIndexOf('/') + 1);
+        String relsPart = "xl/worksheets/_rels/" + fileName + ".rels";
+        if (!archive.has(relsPart)) {
+            return List.of();
+        }
+        List<int[]> ranges = new ArrayList<>();
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(relsPart))) {
+            XMLStreamReader xml = reader.reader();
+            while (xml.hasNext()) {
+                if (xml.next() == XMLStreamConstants.START_ELEMENT && "Relationship".equals(xml.getLocalName())) {
+                    String type = OpenXmlPackage.attribute(xml, "Type");
+                    String target = OpenXmlPackage.attribute(xml, "Target");
+                    if (type == null || target == null || !type.strip().endsWith(TABLE_RELATIONSHIP)
+                            || "External".equalsIgnoreCase(OpenXmlPackage.attribute(xml, "TargetMode"))) {
+                        continue;
+                    }
+                    String tablePart = resolveFrom("xl/worksheets/", target);
+                    if (tablePart != null && archive.has(tablePart)) {
+                        int[] range = tableFilterRange(archive.part(tablePart));
+                        if (range[0] > 0) {
+                            ranges.add(range);
+                        }
+                    }
+                }
+            }
+        } catch (XMLStreamException e) {
+            throw new UnreadableDocumentException("A sheet's relationships in this workbook could not be read.", e);
+        }
+        return ranges;
+    }
+
+    /**
+     * The rows of a table part's {@code autoFilter}; {@code [-1, -1]} without one.
+     */
+    private static int[] tableFilterRange(byte[] tableXml) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(tableXml)) {
+            XMLStreamReader xml = reader.reader();
+            while (xml.hasNext()) {
+                if (xml.next() == XMLStreamConstants.START_ELEMENT && "autoFilter".equals(xml.getLocalName())) {
+                    return rowRange(OpenXmlPackage.attribute(xml, "ref"));
+                }
+            }
+        } catch (XMLStreamException e) {
+            throw new UnreadableDocumentException("A table in this workbook could not be read.", e);
+        }
+        return new int[]{-1, -1};
+    }
+
+    /**
+     * A relationship target, relative to {@code baseDirectory}
+     * ({@code ../tables/table1.xml} from {@code xl/worksheets/}) or absolute from
+     * the package root; null when it climbs out of the package.
+     */
+    private static String resolveFrom(String baseDirectory, String target) {
+        String trimmed = target.strip();
+        String path = trimmed.startsWith("/") ? trimmed.substring(1) : baseDirectory + trimmed;
+        List<String> parts = new ArrayList<>();
+        for (String part : path.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            if ("..".equals(part)) {
+                if (parts.isEmpty()) {
+                    return null;
+                }
+                parts.remove(parts.size() - 1);
+            } else {
+                parts.add(part);
+            }
+        }
+        return String.join("/", parts);
     }
 
     /**
@@ -177,7 +262,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return strings;
     }
 
-    private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits) {
+    private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits,
+                                                List<int[]> tableFilters) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         String cellType = null;
@@ -261,17 +347,28 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
             throw new UnreadableDocumentException("A sheet in this workbook could not be read.", e);
         }
         // A hidden row is kept when a filter can be the reason: it lies inside the
-        // autoFilter's range. A row hidden by hand outside any filter is dropped. (A
-        // row
-        // that is both grouped and explicitly hidden counts as grouped, and is kept.)
+        // sheet's autoFilter range or the filter range of one of its tables. A row
+        // hidden by hand outside every filter is dropped. (A row that is both grouped
+        // and explicitly hidden counts as grouped, and is kept.)
         for (int i = rows.size() - 1; i >= 0; i--) {
             int hiddenRow = handHiddenRows.get(i);
-            boolean insideFilter = filterFrom > 0 && hiddenRow >= filterFrom && hiddenRow <= filterTo;
-            if (hiddenRow >= 0 && !insideFilter) {
+            if (hiddenRow >= 0 && !insideAny(hiddenRow, filterFrom, filterTo, tableFilters)) {
                 rows.remove(i);
             }
         }
         return rows;
+    }
+
+    private static boolean insideAny(int row, int sheetFrom, int sheetTo, List<int[]> tableFilters) {
+        if (sheetFrom > 0 && row >= sheetFrom && row <= sheetTo) {
+            return true;
+        }
+        for (int[] range : tableFilters) {
+            if (row >= range[0] && row <= range[1]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int intOr(String value, int fallback) {

@@ -16,11 +16,13 @@ import org.jsoup.select.NodeVisitor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -388,27 +390,45 @@ public final class HiddenContentFilter {
     // ------------------------------------------------------------ CSS values
 
     /**
-     * Inline style declarations, lower-cased, {@code !important} dropped; last one
-     * wins. Values longer than any real one are skipped rather than parsed.
+     * Inline style declarations, lower-cased, with {@code !important} taken off the
+     * value. The cascade's order within one {@code style} attribute: an important
+     * declaration beats a normal one wherever it stands, and among equals the last
+     * one wins — so {@code visibility:visible!important;visibility:hidden} is
+     * visible, as a browser shows it. Values longer than any real one are skipped
+     * rather than parsed.
      */
     static Map<String, String> declarations(String style) {
         Map<String, String> result = new LinkedHashMap<>();
         if (style == null) {
             return result;
         }
+        Set<String> important = new HashSet<>();
         for (String declaration : style.split(";")) {
             int colon = declaration.indexOf(':');
             if (colon <= 0) {
                 continue;
             }
             String property = declaration.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-            String value = declaration.substring(colon + 1).replace("!important", "").strip().toLowerCase(Locale.ROOT);
-            if (!property.isEmpty() && !value.isEmpty() && value.length() <= MAX_VALUE_LENGTH) {
-                result.put(property, value);
+            Matcher flag = IMPORTANT.matcher(declaration.substring(colon + 1));
+            boolean isImportant = flag.find();
+            String value = (isImportant ? declaration.substring(colon + 1, colon + 1 + flag.start()) : declaration.substring(colon + 1))
+                    .strip().toLowerCase(Locale.ROOT);
+            if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
+                continue;
             }
+            if (!isImportant && important.contains(property)) {
+                continue;
+            }
+            if (isImportant) {
+                important.add(property);
+            }
+            result.put(property, value);
         }
         return result;
     }
+
+    /** {@code !important} at the end of a value, spaced and cased as CSS allows. */
+    private static final Pattern IMPORTANT = Pattern.compile("!\\s*important\\s*$", Pattern.CASE_INSENSITIVE);
 
     private static boolean isZero(String value) {
         if (value == null) {

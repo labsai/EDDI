@@ -426,4 +426,34 @@ class HiddenContentFilterTest {
             assertFalse(out.contains("LAST"));
         }
     }
+
+    @Nested
+    @DisplayName("!important in one style attribute")
+    class Importance {
+
+        @Test
+        @DisplayName("an important declaration beats a later normal one: the text is shown, so it is kept")
+        void importantVisibleBeatsLaterHidden() {
+            var doc = Jsoup.parse("<p>VISIBLE</p><p style=\"visibility:visible!important;visibility:hidden\">SHOWN</p>");
+            HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
+            assertTrue(doc.text().contains("SHOWN"), doc.text());
+            assertEquals("visible", HiddenContentFilter.declarations("visibility:visible !IMPORTANT ; visibility:hidden").get("visibility"));
+        }
+
+        @Test
+        @DisplayName("an important hidden declaration beats a later normal visible one: the text is removed")
+        void importantHiddenBeatsLaterVisible() {
+            var doc = Jsoup.parse("<p>VISIBLE</p><p style=\"visibility:hidden ! important;visibility:visible\">GONE</p>");
+            HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
+            assertFalse(doc.text().contains("GONE"), doc.text());
+        }
+
+        @Test
+        @DisplayName("among equals the last one still wins")
+        void lastAmongEqualsWins() {
+            assertEquals("hidden", HiddenContentFilter.declarations("visibility:visible;visibility:hidden").get("visibility"));
+            assertEquals("hidden",
+                    HiddenContentFilter.declarations("visibility:visible!important;visibility:hidden!important").get("visibility"));
+        }
+    }
 }

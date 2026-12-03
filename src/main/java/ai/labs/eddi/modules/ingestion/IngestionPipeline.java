@@ -324,6 +324,7 @@ public class IngestionPipeline {
         // page are each enough.
         try {
             reconcileStoreFingerprint(mode, ragConfigId, knowledgeBase, knowledgeBaseId, source, sourceKey, collector);
+            reconcileExtractionPolicy(mode, knowledgeBaseId, source, sourceKey, collector);
             if (mode == Mode.INGEST) {
                 markForSweepIfFresh(source, sourceKey, runId);
             }
@@ -446,6 +447,56 @@ public class IngestionPipeline {
                 recorded == null ? "an unrecorded" : "a different");
         stateStore.invalidateContent(sourceKey);
         stateStore.recordStoreFingerprint(sourceKey, current);
+    }
+
+    /**
+     * What every source's text was extracted under before the policy was recorded:
+     * hidden text included, the only behaviour there was.
+     */
+    static final String LEGACY_EXTRACTION_POLICY = "visibleTextOnly=false";
+
+    /** The state-store key of a source's recorded extraction policy. */
+    static String extractionPolicyKey(String sourceKey) {
+        return "extraction-policy:" + sourceKey;
+    }
+
+    /**
+     * Makes sure the content hashes this run is about to trust were made under the
+     * extraction policy it applies now.
+     *
+     * <p>
+     * A hash is taken from the bytes (an upload) or answered by a validator (a
+     * 304), before anything is extracted, so a document whose bytes did not change
+     * is skipped whatever the policy now says: text extracted with
+     * {@code visibleTextOnly} off stayed retrievable after it was turned on, and
+     * uploads indexed before it became their default kept their hidden text. So the
+     * effective policy is recorded per source, and when it differs from the
+     * recorded one every document is extracted and embedded again. A source with
+     * none recorded was extracted under {@link #LEGACY_EXTRACTION_POLICY}: an
+     * upload (on by default) is re-extracted once, a web source that leaves it off
+     * is not.
+     *
+     * <p>
+     * Invalidated first, recorded second, as for the store fingerprint. A preview
+     * writes nothing.
+     */
+    private void reconcileExtractionPolicy(Mode mode, String knowledgeBaseId, IngestionSource source, String sourceKey,
+                                           Collector collector) {
+        String current = "visibleTextOnly=" + source.settings().visibleTextOnlyOrDefault(source.isUpload());
+        String key = extractionPolicyKey(sourceKey);
+        String recorded = stateStore.storeFingerprint(key).orElse(LEGACY_EXTRACTION_POLICY);
+        if (current.equals(recorded)) {
+            return;
+        }
+        collector.reembedAll = true;
+        if (mode != Mode.INGEST) {
+            return;
+        }
+        LOGGER.infof("Source '%s' of knowledge base '%s' was extracted with %s and is now extracted with %s; every document is "
+                + "extracted and embedded again", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(knowledgeBaseId),
+                LogSanitizer.sanitize(recorded), current);
+        stateStore.invalidateContent(sourceKey);
+        stateStore.recordStoreFingerprint(key, current);
     }
 
     /**

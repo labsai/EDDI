@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -164,5 +165,43 @@ class VisibleTextOnlySettingTest {
         pipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
 
         assertTrue(storedText().contains("HIDDEN-ACCORDION-TEXT"), storedText());
+    }
+
+    @Test
+    @DisplayName("turning visibleTextOnly on re-extracts an unchanged page: its hidden text does not stay retrievable")
+    void changingThePolicyReExtractsUnchangedContent() {
+        var first = pipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);
+        assertEquals(1, first.documentsIngested());
+        // Same policy, same page: skipped.
+        assertEquals(1, pipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST).documentsUnchanged());
+
+        var source = webSource();
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setVisibleTextOnly(true);
+        source.setSettings(settings);
+        var afterChange = pipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertEquals(1, afterChange.documentsIngested(), "the page is extracted again under the new policy");
+        assertEquals(0, afterChange.documentsUnchanged());
+        // And once recorded, the next run trusts the hashes again.
+        assertEquals(1, pipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST).documentsUnchanged());
+    }
+
+    @Test
+    @DisplayName("an upload indexed before its default was on (no policy recorded) is re-extracted once; a crawl is not")
+    void sourcesWithoutARecordedPolicyCountAsTheOldBehaviour() {
+        fileStore.store(KB_ID + ":src-files", "page.html", "text/html", PAGE.getBytes(StandardCharsets.UTF_8));
+        pipeline.run(KB_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+        pipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);
+        // As if both had been indexed before the policy was recorded.
+        forgetPolicy(uploadSource());
+        forgetPolicy(webSource());
+
+        assertEquals(1, pipeline.run(KB_ID, knowledgeBase(), uploadSource(), Mode.INGEST).documentsIngested());
+        assertEquals(1, pipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST).documentsUnchanged());
+    }
+
+    private void forgetPolicy(IngestionSource source) {
+        stateStore.forgetStoreFingerprint(IngestionPipeline.extractionPolicyKey(IngestionPipeline.stateKey(KB_ID, source)));
     }
 }

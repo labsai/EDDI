@@ -284,6 +284,64 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("an Excel table keeps its filter in a table part: rows that filter hides are kept, hand-hidden rows outside it dropped")
+        void tableFilterInTheTablePartKeepsItsRows() {
+            Map<String, String> parts = new LinkedHashMap<>();
+            parts.put("xl/workbook.xml", """
+                    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                      <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+                    </workbook>
+                    """);
+            parts.put("xl/_rels/workbook.xml.rels", """
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+                    </Relationships>
+                    """);
+            parts.put("xl/sharedStrings.xml", "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                    + "<si><t>SHOWN-ROW</t></si><si><t>FILTERED-OUT-ROW</t></si><si><t>SECOND-TABLE-FILTERED</t></si>"
+                    + "<si><t>HAND-HIDDEN-ROW</t></si></sst>");
+            // No autoFilter in the sheet itself: the two tables carry theirs.
+            parts.put("xl/worksheets/sheet1.xml", """
+                    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                               xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                      <sheetData>
+                        <row r="1"><c r="A1" t="s"><v>0</v></c></row>
+                        <row r="3" hidden="1"><c r="A3" t="s"><v>1</v></c></row>
+                        <row r="6" hidden="1"><c r="A6" t="s"><v>3</v></c></row>
+                        <row r="9" hidden="1"><c r="A9" t="s"><v>2</v></c></row>
+                      </sheetData>
+                      <tableParts count="2"><tablePart r:id="rId1"/><tablePart r:id="rId2"/></tableParts>
+                    </worksheet>
+                    """);
+            parts.put("xl/worksheets/_rels/sheet1.xml.rels", """
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+                                    Target="../tables/table1.xml"/>
+                      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+                                    Target="/xl/tables/table2.xml"/>
+                    </Relationships>
+                    """);
+            parts.put("xl/tables/table1.xml", """
+                    <table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T1" ref="A1:C4">
+                      <autoFilter ref="A1:C4"/>
+                    </table>
+                    """);
+            parts.put("xl/tables/table2.xml", """
+                    <table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="2" name="T2" ref="A8:B10">
+                      <autoFilter ref="A8:B10"/>
+                    </table>
+                    """);
+
+            String text = extractor.extract(OfficeFixtures.zip(parts), VISIBLE_ONLY);
+
+            assertTrue(text.contains("SHOWN-ROW"), text);
+            assertTrue(text.contains("FILTERED-OUT-ROW"), "row 3 is inside the first table's filter: " + text);
+            assertTrue(text.contains("SECOND-TABLE-FILTERED"), "row 9 is inside the second table's filter: " + text);
+            assertFalse(text.contains("HAND-HIDDEN-ROW"), "row 6 is outside both filters: " + text);
+        }
+
+        @Test
         @DisplayName("a hand-hidden row outside the autofilter's range is dropped, one inside it is kept")
         void onlyRowsInsideTheFilterRangeAreKept() {
             String text = extractor.extract(sheetOnly("""
