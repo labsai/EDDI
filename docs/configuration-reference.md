@@ -678,6 +678,11 @@ Details:
 | `eddi.email.inbound.stranded-after` | `30m` | How long a mail's turn may stay submitted without its completion being recorded before the inbound sweep resolves it from the conversation's state (a lost completion, e.g. a node that died). A mail is never run twice |
 | `eddi.email.inbound.sweep-interval` | `5m` | How often each instance runs the inbound sweep: stranded turns (in conversation mode also rebuilding a reply a dead node did not send, and resubmitting a mail whose turn never ran), and re-creating a missing poll schedule |
 | `eddi.email.reply.sweep-interval` | `30s` | Conversation mode: how often each instance claims due reply retries (`eddi.email.outbound.max-attempts`, `eddi.email.outbound.retry-backoff`). Claims are conditional updates, so two instances never work the same reply at once; a node that dies after the relay accepted a reply but before its row was completed leaves it to be sent again (same Message-ID) when the lease runs out |
+| `eddi.microsoft.graph.base-url` | `https://graph.microsoft.com/v1.0` | The Microsoft Graph endpoint every Graph call goes to (the email channel's `transport: graph`). Change it for a national cloud, e.g. `https://graph.microsoft.us/v1.0`; it must be https. A link Graph returns is followed only on this host under this path |
+| `eddi.microsoft.graph.user-agent-company` | `LabsAI` | The company in the decorated `User-Agent: ISV|<company>|EDDI/<version>` sent on every Graph call (SharePoint deprioritises undecorated traffic) |
+| `eddi.microsoft.graph.max-retries` | `2` | How often one Graph call is retried after a `429` or `503`, each time after the `Retry-After` Graph asked for |
+| `eddi.microsoft.graph.max-retry-wait` | `30s` | The longest one Graph call waits out throttling in total; a longer `Retry-After` fails the call at once (the mail poll then backs off) |
+| `eddi.microsoft.graph.max-concurrent-per-key` | `3` | Graph calls for one mailbox that run at once on one node (Graph allows 4 per app per mailbox). A call that waits more than 30 s for a slot fails as throttled |
 | `eddi.email.dns.max-lookups-per-message` | `10` | Network lookups one message may cause (cache hits are free): one per DKIM signature, at most 5 of which are evaluated, plus up to two for DMARC. Past it, the remaining checks are temporary failures |
 
 ### OpenAI-compatible API
