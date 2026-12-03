@@ -140,7 +140,7 @@ Two rules hold at every step:
 | Header | Meaning |
 | --- | --- |
 | `X-EDDI-Turn-Deadline-Ms` | How long the caller will wait. With an agent `turnDeadlineMs` it can only **shorten** it; with none it enables a deadline by itself (capped at 10 minutes). A malformed or non-positive value is ignored |
-| `Idempotency-Key` (or `X-EDDI-Request-Id`; the former wins) | Makes a retried `say` safe: the same key while the turn runs waits for it, after it completed within `eddi.turns.idempotency.ttl-seconds` (default `600`, `0` = off) returns the stored answer. Keys are per conversation, 1 to 128 printable ASCII characters, else `400`. A failed turn is not remembered |
+| `Idempotency-Key` (or `X-EDDI-Request-Id`; the former wins) | Makes a retried `say` safe: the same key while the turn runs waits for it, after it completed within `eddi.turns.idempotency.ttl-seconds` (default `600`, `0` = off) returns the stored answer. Keys are per conversation, 1 to 128 printable ASCII characters, else `400` (as is a key starting with `schedule:`, reserved for the scheduler). A failed turn is not remembered |
 
 Both headers are read on `say`, the managed-conversation message and the streaming `say`; the deadline header
 also on the OpenAI-compatible `/v1` chat endpoint. A failed turn answers with a structured `error`
