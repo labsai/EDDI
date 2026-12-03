@@ -49,11 +49,7 @@
     "goTo": "前往{{page}}",
     "openWorkforce": "打开 Workforce"
   },
-  "auth": {
-    "logout": "退出",
-    "userMenu": "用户菜单",
-    "signedIn": "已登录"
-  },
+  "auth": {},
   "nav": {
     "health": "智能体健康",
     "dashboard": "仪表盘",

@@ -49,11 +49,7 @@
     "goTo": "{{page}}(으)로 이동",
     "openWorkforce": "Workforce 열기"
   },
-  "auth": {
-    "logout": "로그아웃",
-    "userMenu": "사용자 메뉴",
-    "signedIn": "로그인됨"
-  },
+  "auth": {},
   "nav": {
     "health": "에이전트 상태",
     "dashboard": "대시보드",

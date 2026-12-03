@@ -49,11 +49,7 @@
     "goTo": "ไปที่{{page}}",
     "openWorkforce": "เปิด Workforce"
   },
-  "auth": {
-    "logout": "ออกจากระบบ",
-    "userMenu": "เมนูผู้ใช้",
-    "signedIn": "เข้าสู่ระบบแล้ว"
-  },
+  "auth": {},
   "nav": {
     "health": "สุขภาพเอเจนต์",
     "dashboard": "แดชบอร์ด",

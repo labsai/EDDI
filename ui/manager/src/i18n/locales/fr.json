@@ -49,11 +49,7 @@
     "goTo": "Aller à {{page}}",
     "openWorkforce": "Ouvrir Workforce"
   },
-  "auth": {
-    "logout": "Déconnexion",
-    "userMenu": "Menu utilisateur",
-    "signedIn": "Session ouverte"
-  },
+  "auth": {},
   "nav": {
     "health": "Santé des agents",
     "dashboard": "Tableau de bord",

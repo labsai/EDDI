@@ -49,11 +49,7 @@
     "goTo": "Zu {{page}}",
     "openWorkforce": "Workforce öffnen"
   },
-  "auth": {
-    "logout": "Abmelden",
-    "userMenu": "Benutzermenü",
-    "signedIn": "Angemeldet"
-  },
+  "auth": {},
   "nav": {
     "health": "Agent-Gesundheit",
     "dashboard": "Dashboard",

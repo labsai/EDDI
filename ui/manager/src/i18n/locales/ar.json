@@ -49,11 +49,7 @@
     "goTo": "الانتقال إلى {{page}}",
     "openWorkforce": "فتح Workforce"
   },
-  "auth": {
-    "logout": "تسجيل الخروج",
-    "userMenu": "قائمة المستخدم",
-    "signedIn": "تم تسجيل الدخول"
-  },
+  "auth": {},
   "nav": {
     "health": "صحة الوكلاء",
     "dashboard": "لوحة التحكم",

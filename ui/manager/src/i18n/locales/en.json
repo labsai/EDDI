@@ -49,11 +49,7 @@
     "goTo": "Go to {{page}}",
     "openWorkforce": "Open Workforce"
   },
-  "auth": {
-    "logout": "Logout",
-    "userMenu": "User menu",
-    "signedIn": "Signed in"
-  },
+  "auth": {},
   "nav": {
     "health": "Agent Health",
     "dashboard": "Dashboard",
