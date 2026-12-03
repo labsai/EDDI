@@ -17308,7 +17308,7 @@
           }
         },
         {
-          "id": 469,
+          "id": 471,
           "type": "timeseries",
           "title": "Change cursor resets",
           "datasource": {
@@ -17384,7 +17384,7 @@
           }
         },
         {
-          "id": 470,
+          "id": 472,
           "type": "timeseries",
           "title": "Change cursor held",
           "datasource": {
