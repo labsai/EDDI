@@ -50,6 +50,8 @@ class ReservedPrincipalsTest {
             Map.entry("conversation:", "attachment lock key"),
             Map.entry("refused:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
             Map.entry("deferred:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
+            Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
+                    + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
             Map.entry("legacy:", "ChannelTargetRouter warn-once key for a legacy Slack connector's credentials"),
