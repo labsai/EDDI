@@ -255,3 +255,12 @@ of `9c4826effc`: two inline findings and one in the review body.
 
 - The comment on `RestGroupLessons.schedule()` from the same review (a concurrent reschedule can drop an email
   origin) and the fingerprint-test nitpick in `ApiCallExecutorEscalationGuardTest` are not part of this change.
+
+### Merging `feat/email-sender-lists` (2026-12-03)
+
+- `TeamCadenceService`: the base branch moved the done write-back into `writeBackIfDone`; that method now takes
+  the discussion and taints the VERIFIED and COMPLETED write-backs with `gc.getOrigin()`, as the inline code did.
+- `ApiCallExecutor.buildRequest` carries both the base's argument guard and this branch's `preview` flag.
+- The operator prompt keeps the base's shorter email paragraph, extended by the `EMAIL_ORIGIN` boundary and the
+  `?confirmOpen=true` rule; operator revision 86. `operator-prompt-lineage.json` was regenerated through revision 86
+  and merged with the hashes it already held, since this checkout's history rendered fewer commits.
