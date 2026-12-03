@@ -614,4 +614,23 @@ class LlmTaskTest {
         assertEquals(-1, LlmTask.resolveLogSizeLimit("-50", -1, memory));
     }
 
+    /**
+     * With no {@code conversationHistoryLimit} on the task, an absent parameter
+     * stays unlimited, as before; an invalid one must not: it gets the default
+     * limit, so a broken template never widens the history the model is sent.
+     */
+    @Test
+    void logSizeLimit_invalidWithoutTaskLimitUsesTheDefaultNotUnlimited() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        assertEquals(-1, LlmTask.resolveLogSizeLimit(null, null, memory), "absent stays unlimited");
+        assertEquals(-1, LlmTask.resolveLogSizeLimit("  ", null, memory), "blank stays unlimited");
+        int defaultLimit = LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT;
+        assertEquals(10, defaultLimit);
+        assertEquals(defaultLimit, LlmTask.resolveLogSizeLimit("ten", null, memory));
+        assertEquals(defaultLimit, LlmTask.resolveLogSizeLimit("-2", null, memory));
+
+        var records = LogCaptureSupport.captureRecordsOf(LlmTask.class, () -> LlmTask.resolveLogSizeLimit("ten", null, memory));
+        assertTrue(records.stream().anyMatch(r -> r.isWarning() && r.message().endsWith("using " + defaultLimit)), records.toString());
+    }
+
 }

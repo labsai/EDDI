@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.deployment;
 
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.datastore.IResourceStore;
 
 import java.util.List;
@@ -41,19 +42,12 @@ public interface IDeploymentStorage {
      * deployment sweep: one bad row must not stop every other agent from being
      * deployed at startup. A caller that would act on a record's absence must
      * confirm it with the strict read first, as the sweep's cluster undeploy does.
+     * A storage that leaves rows out returns a {@link ReadableDeploymentInfos}
+     * naming the {@code deployed} rows this read skipped, so the readiness check
+     * can count them.
      */
     default List<DeploymentInfo> readReadableDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
         return readDeploymentInfos(deploymentStatus);
-    }
-
-    /**
-     * The {@code deployed} records this node met and could not read, as
-     * {@code environment/agentId/version}: agents meant to be deployed that
-     * {@link #readReadableDeploymentInfos} leaves out, so the readiness check can
-     * count them. Empty for a storage that never leaves a record out.
-     */
-    default List<String> unreadableDeployedRows() {
-        return List.of();
     }
 
     /**

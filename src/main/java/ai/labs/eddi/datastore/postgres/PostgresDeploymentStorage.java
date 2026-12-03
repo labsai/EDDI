@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.deployment.IDeploymentStorage;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import io.quarkus.arc.DefaultBean;
@@ -121,7 +122,7 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
                 }
                 // An unreadable row is not "no row": a caller deciding whether this
                 // version is deployed must not be told it is not.
-                DeploymentInfo info = toDeploymentInfo(rs, null);
+                DeploymentInfo info = toDeploymentInfo(rs, null, null);
                 if (info == null) {
                     throw unreadable(1);
                 }
@@ -166,9 +167,10 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             }
             int unreadable = 0;
             Set<RowKey> seen = new HashSet<>();
+            List<String> skippedDeployed = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    DeploymentInfo info = toDeploymentInfo(rs, seen);
+                    DeploymentInfo info = toDeploymentInfo(rs, seen, skippedDeployed);
                     if (info != null) {
                         results.add(info);
                     } else {
@@ -183,7 +185,9 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             if (unreadable > 0 && !skipUnreadable) {
                 throw unreadable(unreadable);
             }
-            return results;
+            // The skipped rows come from this read's own loop, never from
+            // unreadableRows: another read may prune that before the caller looks.
+            return skipUnreadable ? new ReadableDeploymentInfos(results, skippedDeployed) : results;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to read deployment infos", e);
         }
@@ -243,7 +247,7 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
      * place first. EDDI 5 never ran on PostgreSQL, so this table holds v5 names
      * only if it was written by a pre-6.0 development build.
      */
-    private DeploymentInfo toDeploymentInfo(ResultSet rs, Set<RowKey> seen) throws SQLException {
+    private DeploymentInfo toDeploymentInfo(ResultSet rs, Set<RowKey> seen, List<String> skippedDeployed) throws SQLException {
         String environment = rs.getString("environment");
         String agentId = rs.getString("AGENT_ID");
         int agentVersion = rs.getInt("AGENT_VERSION");
@@ -253,15 +257,19 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             seen.add(key);
         }
         DeploymentInfo.DeploymentStatus deploymentStatus = parseStatus(status);
-        if (deploymentStatus == null) {
-            noteUnreadable(key, status, format("Skipping deployment row agentId=%s version=%d: unknown deployment_status '%s' (expected one of %s)",
-                    sanitize(agentId), agentVersion, sanitize(status), Arrays.toString(DeploymentInfo.DeploymentStatus.values())));
-            return null;
-        }
         Environment deploymentEnvironment = parseEnvironment(environment);
-        if (deploymentEnvironment == null) {
-            noteUnreadable(key, status, format("Skipping deployment row agentId=%s version=%d: unknown environment '%s' (expected one of %s)",
-                    sanitize(agentId), agentVersion, sanitize(environment), Arrays.toString(Environment.values())));
+        if (deploymentStatus == null || deploymentEnvironment == null) {
+            if (skippedDeployed != null && DeploymentInfo.DeploymentStatus.deployed.name().equals(status)) {
+                skippedDeployed.add(environment + "/" + agentId + "/" + agentVersion);
+            }
+            if (deploymentStatus == null) {
+                noteUnreadable(key, status,
+                        format("Skipping deployment row agentId=%s version=%d: unknown deployment_status '%s' (expected one of %s)",
+                                sanitize(agentId), agentVersion, sanitize(status), Arrays.toString(DeploymentInfo.DeploymentStatus.values())));
+            } else {
+                noteUnreadable(key, status, format("Skipping deployment row agentId=%s version=%d: unknown environment '%s' (expected one of %s)",
+                        sanitize(agentId), agentVersion, sanitize(environment), Arrays.toString(Environment.values())));
+            }
             return null;
         }
         if (unreadableRows.remove(key) != null) {
@@ -285,19 +293,6 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         } else {
             LOGGER.debug(message);
         }
-    }
-
-    /**
-     * The {@code deployed} rows this node could not read, as
-     * {@code environment/agentId/version} with the stored environment name: agents
-     * meant to be deployed that the sweep leaves out.
-     */
-    @Override
-    public List<String> unreadableDeployedRows() {
-        String deployed = DeploymentInfo.DeploymentStatus.deployed.name();
-        return unreadableRows.entrySet().stream().filter(entry -> deployed.equals(entry.getValue().status()))
-                .map(entry -> entry.getKey().environment() + "/" + entry.getKey().agentId() + "/" + entry.getKey().agentVersion()).sorted()
-                .toList();
     }
 
     /** A read that met rows it cannot read; each was logged by toDeploymentInfo. */

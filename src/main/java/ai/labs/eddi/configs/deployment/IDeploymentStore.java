@@ -47,15 +47,6 @@ public interface IDeploymentStore {
     }
 
     /**
-     * The {@code deployed} records left out of {@link #readReadableDeploymentInfos}
-     * because they could not be read (see
-     * {@link IDeploymentStorage#unreadableDeployedRows}).
-     */
-    default List<String> unreadableDeployedRows() {
-        return List.of();
-    }
-
-    /**
      * Deletes every deployment record belonging to an Agent, across all
      * environments and versions. For when the whole Agent is gone.
      *

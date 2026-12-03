@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -167,12 +168,14 @@ class AgentDeploymentManagementRetryTest {
     void anUnreadableDeployedRowCountsAsInError() throws Exception {
         deployed(info("agent-a", 1));
         when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
-        when(deploymentStore.unreadableDeployedRows()).thenReturn(List.of("unrestricted/agent-legacy/2"));
+        // The skipped row rides on the sweep's own read, not on shared storage state.
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(new ReadableDeploymentInfos(List.of(info("agent-a", 1)), List.of("unrestricted/agent-legacy/2")));
 
         sweepAt(Duration.ZERO);
         assertEquals(List.of("unrestricted/agent-legacy/2"), readiness.getAgentsInError());
 
-        when(deploymentStore.unreadableDeployedRows()).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info("agent-a", 1)));
         sweepAt(Duration.ofSeconds(10));
         assertEquals(List.of(), readiness.getAgentsInError());
     }

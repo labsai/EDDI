@@ -543,8 +543,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Parse history parameters
         String systemMessage = processedParams.getOrDefault(KEY_SYSTEM_MESSAGE, "");
 
-        int logSizeLimit = resolveLogSizeLimit(processedParams.get(KEY_LOG_SIZE_LIMIT),
-                task.getConversationHistoryLimit() != null ? task.getConversationHistoryLimit() : -1, memory);
+        int logSizeLimit = resolveLogSizeLimit(processedParams.get(KEY_LOG_SIZE_LIMIT), task.getConversationHistoryLimit(), memory);
         boolean includeFirstAgentMessage = isNullOrEmpty(processedParams.get(KEY_INCLUDE_FIRST_AGENT_MESSAGE))
                 || Boolean.parseBoolean(processedParams.get(KEY_INCLUDE_FIRST_AGENT_MESSAGE));
 
@@ -1551,20 +1550,24 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
-     * The {@code logSizeLimit} parameter (already templated) as a step count, or
-     * {@code fallback} — the task's {@code conversationHistoryLimit}, else
-     * {@code -1} — when it is absent, blank, not an integer or below {@code -1}.
-     * {@code -1} (unlimited) and {@code 0} keep their meaning. A bad value used to
-     * reach {@code Integer.parseInt} unguarded, so a typo in the config failed
-     * every turn of the agent with a {@code NumberFormatException}.
+     * The {@code logSizeLimit} parameter (already templated) as a step count.
+     * {@code -1} (unlimited) and {@code 0} keep their meaning. When it is absent or
+     * blank, the task's {@code conversationHistoryLimit} applies, and {@code -1}
+     * (unlimited) when that is not set either, as before. When it is not an integer
+     * or below {@code -1}, the task's {@code conversationHistoryLimit} applies, and
+     * {@link LlmConfiguration.Task#DEFAULT_CONVERSATION_HISTORY_LIMIT} when that is
+     * not set: a broken value must not widen the history to unlimited. A bad value
+     * used to reach {@code Integer.parseInt} unguarded, so a typo in the config
+     * failed every turn of the agent with a {@code NumberFormatException}.
      * <p>
      * The WARN names the kind of problem and the value's length, never the value:
      * it is the rendered template, so it can carry conversation or user data.
      */
-    static int resolveLogSizeLimit(String rawValue, int fallback, IConversationMemory memory) {
+    static int resolveLogSizeLimit(String rawValue, Integer configuredLimit, IConversationMemory memory) {
         if (rawValue == null || rawValue.isBlank()) {
-            return fallback;
+            return configuredLimit != null ? configuredLimit : -1;
         }
+        int fallback = configuredLimit != null ? configuredLimit : LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT;
         String value = rawValue.trim();
         String problem;
         try {

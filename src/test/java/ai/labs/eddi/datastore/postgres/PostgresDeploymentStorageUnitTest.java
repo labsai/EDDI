@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -217,49 +218,99 @@ class PostgresDeploymentStorageUnitTest {
 
     /**
      * The sweep reads every ten seconds: a bad row is logged at WARN once, not on
-     * every read, is reported while it is in the table, and is forgotten once a
-     * read that would return it no longer does.
+     * every read, is reported by every read that skips it, and is forgotten once a
+     * read that would return it no longer does — so it WARNs again if it returns.
      */
     @Test
     void readReadableDeploymentInfos_warnsOncePerUnreadableRowAndForgetsItWhenGone() throws Exception {
         stubQueryReturnsResultSet();
-        when(resultSet.next()).thenReturn(true, true, false, true, true, false, true, false);
-        when(resultSet.getString("environment")).thenReturn("production", "unrestricted", "production", "unrestricted", "production");
-        when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy", "agent-1", "agent-legacy", "agent-1");
-        when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2, 1, 2, 1);
+        when(resultSet.next()).thenReturn(true, true, false, true, true, false, true, false, true, false);
+        when(resultSet.getString("environment")).thenReturn("production", "unrestricted", "production", "unrestricted", "production",
+                "unrestricted");
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy", "agent-1", "agent-legacy", "agent-1", "agent-legacy");
+        when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2, 1, 2, 1, 2);
         when(resultSet.getString("deployment_status")).thenReturn("deployed");
 
         var records = LogCaptureSupport.captureRecordsOf(PostgresDeploymentStorage.class, () -> {
             try {
-                assertEquals(1, storage.readReadableDeploymentInfos("deployed").size());
-                assertEquals(1, storage.readReadableDeploymentInfos("deployed").size());
-                assertEquals(List.of("unrestricted/agent-legacy/2"), storage.unreadableDeployedRows());
+                var first = storage.readReadableDeploymentInfos("deployed");
+                assertEquals(1, first.size());
+                assertEquals(List.of("unrestricted/agent-legacy/2"), ReadableDeploymentInfos.unreadableDeployedRowsOf(first));
+                var second = storage.readReadableDeploymentInfos("deployed");
+                assertEquals(List.of("unrestricted/agent-legacy/2"), ReadableDeploymentInfos.unreadableDeployedRowsOf(second));
                 // The row was deleted or rewritten out of band: the next read no longer returns
                 // it.
-                assertEquals(1, storage.readReadableDeploymentInfos("deployed").size());
+                var third = storage.readReadableDeploymentInfos("deployed");
+                assertEquals(1, third.size());
+                assertEquals(List.of(), ReadableDeploymentInfos.unreadableDeployedRowsOf(third));
+                // Back again: forgotten, so it is a new WARN.
+                assertEquals(List.of("unrestricted/agent-legacy/2"),
+                        ReadableDeploymentInfos.unreadableDeployedRowsOf(storage.readReadableDeploymentInfos("deployed")));
             } catch (IResourceStore.ResourceStoreException e) {
                 throw new AssertionError(e);
             }
         });
 
         var warnings = records.stream().filter(LogCaptureSupport.CapturedRecord::isWarning).toList();
-        assertEquals(1, warnings.size(), "one WARN for the row across two reads: " + records);
-        assertEquals(List.of(), storage.unreadableDeployedRows());
+        assertEquals(2, warnings.size(), "one WARN across the first two reads, one more once it was forgotten: " + records);
+    }
+
+    /**
+     * The skipped rows belong to the read that skipped them. They used to be
+     * sampled afterwards from the cache every read updates and prunes, so a
+     * concurrent read whose result no longer held the row could erase it before the
+     * sweep reported health, and the sweep looked clean.
+     */
+    @Test
+    void readReadableDeploymentInfos_keepsItsSkippedRowsWhenALaterReadPrunesThem() throws Exception {
+        stubQueryReturnsResultSet();
+        when(resultSet.next()).thenReturn(true, true, false, true, false);
+        when(resultSet.getString("environment")).thenReturn("production", "unrestricted", "production");
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent-1", "agent-legacy", "agent-1");
+        when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2, 1);
+        when(resultSet.getString("deployment_status")).thenReturn("deployed");
+
+        List<DeploymentInfo> sweepRead = storage.readReadableDeploymentInfos("deployed");
+        List<DeploymentInfo> laterRead = storage.readReadableDeploymentInfos("deployed");
+
+        assertEquals(List.of("unrestricted/agent-legacy/2"), ReadableDeploymentInfos.unreadableDeployedRowsOf(sweepRead));
+        assertEquals(List.of(), ReadableDeploymentInfos.unreadableDeployedRowsOf(laterRead));
+    }
+
+    @Test
+    void readReadableDeploymentInfos_reportsOnlyDeployedRowsAsSkipped() throws Exception {
+        stubQueryReturnsResultSet();
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getString("environment")).thenReturn("unrestricted", "restricted");
+        when(resultSet.getString("AGENT_ID")).thenReturn("agent-deployed", "agent-undeployed");
+        when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2);
+        when(resultSet.getString("deployment_status")).thenReturn("deployed", "undeployed");
+
+        assertEquals(List.of("unrestricted/agent-deployed/1"),
+                ReadableDeploymentInfos.unreadableDeployedRowsOf(storage.readReadableDeploymentInfos(null)));
     }
 
     @Test
     void deleteDeploymentInfo_forgetsTheUnreadableRow() throws Exception {
         stubQueryReturnsResultSet();
-        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.next()).thenReturn(true, false, true, false);
         when(resultSet.getString("environment")).thenReturn("unrestricted");
         when(resultSet.getString("AGENT_ID")).thenReturn("agent-legacy");
         when(resultSet.getInt("AGENT_VERSION")).thenReturn(2);
         when(resultSet.getString("deployment_status")).thenReturn("deployed");
-        storage.readReadableDeploymentInfos("deployed");
-        assertEquals(List.of("unrestricted/agent-legacy/2"), storage.unreadableDeployedRows());
 
-        storage.deleteDeploymentInfo("unrestricted", "agent-legacy", 2);
-        assertEquals(List.of(), storage.unreadableDeployedRows());
+        var records = LogCaptureSupport.captureRecordsOf(PostgresDeploymentStorage.class, () -> {
+            try {
+                storage.readReadableDeploymentInfos("deployed");
+                storage.deleteDeploymentInfo("unrestricted", "agent-legacy", 2);
+                // Rewritten with the same key: a new row, so a new WARN.
+                storage.readReadableDeploymentInfos("deployed");
+            } catch (IResourceStore.ResourceStoreException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        assertEquals(2, records.stream().filter(LogCaptureSupport.CapturedRecord::isWarning).count(), records.toString());
     }
 
     /**

@@ -26,8 +26,10 @@ Three small robustness fixes, independent of each other.
   The value is now trimmed; blank falls back silently, and a non-integer or a number
   below `-1` falls back with one WARN naming the agent, the conversation, the kind
   of problem and the value's length — not the value itself, which is the rendered
-  template and can carry conversation data. The fallback is unchanged: the task's
-  `conversationHistoryLimit`, else `-1`. `-1` (unlimited) and `0` keep their
+  template and can carry conversation data. The fallback is the task's
+  `conversationHistoryLimit`; when that is `null`, an absent or blank value still
+  means `-1` as before, but an invalid one gets the default `10`, never unlimited
+  (see the last review follow-up). `-1` (unlimited) and `0` keep their
   meaning. [`langchain.md`](../langchain.md) now says so.
 - **One bad row no longer breaks reading every Postgres deployment.**
   `PostgresDeploymentStorage` mapped rows with `Enum.valueOf`, so a single row with
@@ -79,11 +81,26 @@ Three small robustness fixes, independent of each other.
   cleanly again. It forgets a row once it is deleted or a read that would return it no
   longer does, so the map holds at most the bad rows in the table. The cluster sweep's
   strict-read failure WARN is likewise once per streak. And a skipped `deployed` row
-  is no longer invisible to health: `IDeploymentStore.unreadableDeployedRows()`
-  (empty on MongoDB, which never skips) lists them, and the sweep adds them to the
-  agents in error, so `agentsInErrorCount` in the readiness check counts an agent
+  is no longer invisible to health: the sweep adds the `deployed` rows its own read
+  skipped to the agents in error (see the next item for how it gets them), so `agentsInErrorCount` in the readiness check counts an agent
   that is meant to be deployed but could not be read (CodeRabbit). Readiness itself
   is unchanged: the other agents stay in rotation.
+- **Review follow-up: the sweep reports the rows its own read skipped, and an invalid
+  `logSizeLimit` never means unlimited (CodeRabbit).** The sweep sampled the skipped
+  rows from `PostgresDeploymentStorage`'s per-process cache after its read, and every
+  list read updates and prunes that cache: a concurrent read whose result no longer
+  held a newly unreadable row could erase it in between, and the sweep looked clean.
+  `readReadableDeploymentInfos` now returns a `ReadableDeploymentInfos` (a `List`
+  carrying the `deployed` rows that read skipped, built from the read's own loop),
+  the sweep takes them from its result, and `unreadableDeployedRows()` is gone from
+  `IDeploymentStorage` / `IDeploymentStore`; the cache only dedupes the WARN. Test:
+  `PostgresDeploymentStorageUnitTest.readReadableDeploymentInfos_keepsItsSkippedRowsWhenALaterReadPrunesThem`.
+  Separately, a `logSizeLimit` that renders to a non-integer or a number below `-1`
+  fell back to the task's `conversationHistoryLimit`, and to unlimited when that is
+  `null` — wider than the turn failing, as it did before this PR. It now falls back to
+  `LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT` (`10`, the field's default)
+  in that case; an explicit task value, `-1` included, is still honoured. Test:
+  `LlmTaskTest.logSizeLimit_invalidWithoutTaskLimitUsesTheDefaultNotUnlimited`.
 
 ### Design decisions
 
@@ -112,6 +129,7 @@ try-with-resources skips, so `verifyResourcesClosed()` still counts only the pro
 [`AbstractQueuedConversationCoordinator.java`](../../src/main/java/ai/labs/eddi/engine/runtime/internal/AbstractQueuedConversationCoordinator.java),
 [`LlmTask.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/LlmTask.java),
 [`PostgresDeploymentStorage.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresDeploymentStorage.java),
+[`ReadableDeploymentInfos.java`](../../src/main/java/ai/labs/eddi/configs/deployment/model/ReadableDeploymentInfos.java),
 [`langchain.md`](../langchain.md); tests in
 [`InMemoryConversationCoordinatorTest.java`](../../src/test/java/ai/labs/eddi/engine/runtime/internal/InMemoryConversationCoordinatorTest.java),
 [`LlmTaskTest.java`](../../src/test/java/ai/labs/eddi/modules/llm/impl/LlmTaskTest.java),

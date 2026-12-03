@@ -114,11 +114,6 @@ public class DeploymentStore implements IDeploymentStore {
     }
 
     @Override
-    public List<String> unreadableDeployedRows() {
-        return storage.unreadableDeployedRows();
-    }
-
-    @Override
     public int deleteDeploymentInfos(String agentId) throws IResourceStore.ResourceStoreException {
         int deleted = storage.deleteDeploymentInfos(agentId);
         if (transientDeployments != null) {

@@ -19,6 +19,7 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.mongo.DeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.properties.mongo.PropertiesMigrationService;
@@ -1143,7 +1144,8 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             // every other agent from being deployed. A row left out is an agent not
             // deployed, never one removed: reconcileUndeployed confirms an absence
             // with the strict read before it undeploys anything.
-            List<DeploymentInfo> meantToBeDeployed = deploymentStore.readReadableDeploymentInfos(deployed).stream()
+            List<DeploymentInfo> readable = deploymentStore.readReadableDeploymentInfos(deployed);
+            List<DeploymentInfo> meantToBeDeployed = readable.stream()
                     .filter(deploymentInfo -> deploymentInfo.getAgentId() != null && deploymentInfo.getAgentVersion() != null).toList();
             // A deployment that is no longer meant to be deployed is no longer failing.
             failingDeployments.keySet().retainAll(meantToBeDeployed);
@@ -1239,13 +1241,12 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             }
             // A deployed record the lenient read left out is an agent meant to be
             // deployed that is not: counted with the failing ones, so a sweep that
-            // skipped a row is not reported as a clean one.
+            // skipped a row is not reported as a clean one. Taken from this sweep's own
+            // read, not from state the storage shares with other reads, which a
+            // concurrent read could have changed since.
             List<String> inError = new ArrayList<>(failingDeployments.keySet().stream()
                     .map(info -> info.getEnvironment() + "/" + info.getAgentId() + "/" + info.getAgentVersion()).toList());
-            List<String> unreadable = deploymentStore.unreadableDeployedRows();
-            if (unreadable != null) {
-                inError.addAll(unreadable);
-            }
+            inError.addAll(ReadableDeploymentInfos.unreadableDeployedRowsOf(readable));
             agentsReadiness.setAgentsInError(inError.stream().sorted().toList());
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
