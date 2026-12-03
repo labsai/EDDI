@@ -189,6 +189,8 @@ Seventh round (CodeRabbit on `13bac660`):
   or does not list `install.sh`; `EDDI_ALLOW_UNVERIFIED_INSTALLER=true` at provision time is
   the explicit opt-in for old releases. The temporary install directory is removed on every
   exit (`trap ... EXIT`).
+  `ConfigurationReferenceCoverageTest` lists `EDDI_ALLOW_UNVERIFIED_INSTALLER` among the
+  documented `EDDI_*` names that are provisioning-script variables, not Quarkus properties.
 - `docs/security.md`: the Kubernetes SSRF claim names the production overlay and the
   conditional Helm default (base and quickstart stay off); the update text names the optional
   Grafana provisioning 404 exception, says a restore can fail (the `.eddi-old` files must be
