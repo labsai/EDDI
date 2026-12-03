@@ -88,6 +88,8 @@ public class MongoScheduleStore implements IScheduleStore {
     private static final String METADATA = "metadata";
     private static final String PERSISTENT_CONVERSATION_ID = "persistentConversationId";
     private static final String DISABLED_REASON = "disabledReason";
+    private static final String OCCURRENCE_RUN_ID = "occurrenceRunId";
+    private static final String OCCURRENCE_CONVERSATION_ID = "occurrenceConversationId";
 
     private final MongoCollection<Document> scheduleCollection;
     /**
@@ -135,6 +137,13 @@ public class MongoScheduleStore implements IScheduleStore {
         scheduleCollection.createIndex(
                 Indexes.compoundIndex(Indexes.ascending(ENABLED), Indexes.ascending(NEXT_FIRE), Indexes.ascending(FIRE_STATUS)),
                 new IndexOptions().name("idx_schedules_due"));
+        // The due query asks for three fireStatus values (never DEAD_LETTERED). With
+        // fireStatus ahead of nextFire each of them is its own index range, so the
+        // dead-lettered rows — which keep their old nextFire and sort first in the
+        // index above — are never walked.
+        scheduleCollection.createIndex(
+                Indexes.compoundIndex(Indexes.ascending(ENABLED), Indexes.ascending(FIRE_STATUS), Indexes.ascending(NEXT_FIRE)),
+                new IndexOptions().name("idx_schedules_due_by_status"));
         scheduleCollection.createIndex(Indexes.ascending(AGENT_ID), new IndexOptions().name("idx_schedules_agentId"));
         scheduleCollection.createIndex(Indexes.ascending(TENANT_ID), new IndexOptions().name("idx_schedules_tenantId"));
         // HITL timeout schedules are deleted/re-armed by name on every pause,
@@ -175,6 +184,7 @@ public class MongoScheduleStore implements IScheduleStore {
             // marker does not stop Jackson (PROPAGATE_TRANSIENT_MARKER is off), so a PUT
             // that echoed a GET body used to persist a stale description here.
             doc.remove("cronDescription");
+            doc.remove("warnings");
             // Store every Instant field as an epoch-millis Long read straight from
             // the getters — never trusting whatever numeric format the shared mapper
             // produced (see writeScheduleInstants).
@@ -297,6 +307,63 @@ public class MongoScheduleStore implements IScheduleStore {
         }
     }
 
+    /**
+     * Single-field {@code $set} fenced to the attempt's claim — see
+     * {@link IScheduleStore#recordPersistentConversation}.
+     */
+    @Override
+    public boolean recordPersistentConversation(String scheduleId, String conversationId, String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            UpdateResult result = scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId),
+                    combine(set(PERSISTENT_CONVERSATION_ID, conversationId), set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getMatchedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
+     * Conditional single-field clear — see
+     * {@link IScheduleStore#clearPersistentConversation}.
+     */
+    @Override
+    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus,
+                                               String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            // eq(field, null) also matches a row without the field.
+            UpdateResult result = scheduleCollection.updateOne(
+                    and(eq(ID, scheduleId), eq(PERSISTENT_CONVERSATION_ID, expectedConversationId),
+                            eq(FIRE_STATUS, expectedFireStatus == null ? null : expectedFireStatus.name()), eq(FIRE_ID, expectedFireId)),
+                    combine(set(PERSISTENT_CONVERSATION_ID, null), set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getMatchedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to clear the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
+     * Two-field {@code $set}, conditional in the filter — see
+     * {@link IScheduleStore#recordOccurrenceConversation}. {@code ne} also matches
+     * a row that has no such field yet (written before it existed).
+     */
+    @Override
+    public boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId,
+                                                String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            UpdateResult result = scheduleCollection.updateOne(
+                    and(claimedBy(scheduleId, expectedFireId),
+                            or(ne(OCCURRENCE_RUN_ID, runId), eq(OCCURRENCE_CONVERSATION_ID, replacedConversationId))),
+                    combine(set(OCCURRENCE_RUN_ID, runId), set(OCCURRENCE_CONVERSATION_ID, conversationId),
+                            set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getMatchedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the occurrence conversation of " + scheduleId, e);
+        }
+    }
+
     // Fix #3: Atomic field-level updates instead of replaceOne() for targeted
     // changes
     @Override
@@ -317,6 +384,9 @@ public class MongoScheduleStore implements IScheduleStore {
                 updates.add(set(FIRE_STATUS, FireStatus.PENDING.name()));
                 updates.add(set(FAIL_COUNT, 0));
                 updates.add(set(NEXT_RETRY_AT, null));
+                // A fresh start: no earlier run's record may reach its retries.
+                updates.add(set(OCCURRENCE_RUN_ID, null));
+                updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
                 if (nextFire != null) {
                     updates.add(set(NEXT_FIRE, epochMillis(nextFire)));
                 }
@@ -468,6 +538,16 @@ public class MongoScheduleStore implements IScheduleStore {
                     or(eq(ENABLED, true), eq(DISABLED_REASON, ScheduleConfiguration.DISABLED_BY_UNDEPLOY))));
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to count pending schedules by name: " + name, e);
+        }
+    }
+
+    @Override
+    public int countEnabledSchedulesCreatedBy(String createdBy) throws IResourceStore.ResourceStoreException {
+        try {
+            Bson creator = createdBy != null ? eq(CREATED_BY, createdBy) : ne(CREATED_BY, null);
+            return (int) scheduleCollection.countDocuments(and(eq(ENABLED, true), creator));
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to count enabled schedules", e);
         }
     }
 
@@ -649,8 +729,10 @@ public class MongoScheduleStore implements IScheduleStore {
             // Most overdue first, _id breaking ties. With more due rows than one poll
             // batch, an unsorted limit hands back whichever rows the storage engine
             // meets first — the same subset every poll — so the rest wait for that
-            // subset to drain regardless of how long they have been due. The
-            // (enabled, nextFire, fireStatus) index serves this sort.
+            // subset to drain regardless of how long they have been due. The sort has
+            // _id as its tie-break, which no index carries, so MongoDB sorts the due rows
+            // in memory (bounded by the limit); the index only narrows which rows those
+            // are — see idx_schedules_due_by_status.
             //
             // An undecodable row is skipped but stays due, so it keeps its place at the
             // head of that order: the scan reads past such rows (up to the same allowance
@@ -685,21 +767,32 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, true);
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, true, null);
     }
 
     @Override
-    public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, false);
+        return claim(scheduleId, instanceId, now, lease, true, expectedNextFire);
+    }
+
+    @Override
+    public Optional<ScheduleConfiguration> tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, false, null);
     }
 
     /**
      * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
-     * {@link #tryClaimAnyTime}.
+     * {@link #tryClaimAnyTime}. {@code findOneAndUpdate} hands back the document as
+     * it was before the update (its default), read by the write itself on the
+     * primary — the authoritative pre-claim row (see
+     * {@link IScheduleStore#tryClaim}).
      */
-    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly)
+    private Optional<ScheduleConfiguration> claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly,
+                                                  Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(now);
@@ -719,6 +812,10 @@ public class MongoScheduleStore implements IScheduleStore {
                             // the retryAt guard prevents premature claiming
                             leaseExpired(lease)));
             Bson filter = dueOnly ? and(claimable, lte(NEXT_FIRE, nowMs)) : claimable;
+            if (expectedNextFire != null) {
+                // The due time the caller read, which the fire's run id derives from.
+                filter = and(filter, eq(NEXT_FIRE, epochMillis(expectedNextFire)));
+            }
 
             // A pipeline update, so that claimedAt comes from the database's clock.
             // $literal keeps a string value that starts with '$' from being read as
@@ -729,12 +826,12 @@ public class MongoScheduleStore implements IScheduleStore {
                             .append(FIRE_ID, new Document("$literal", IScheduleStore.fireIdOf(scheduleId, now)))
                             .append(UPDATED_AT, nowMs)));
 
-            Document result = scheduleCollection.findOneAndUpdate(filter, update);
-            if (result != null) {
-                LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
-                return true;
+            Document before = scheduleCollection.findOneAndUpdate(filter, update);
+            if (before == null) {
+                return Optional.empty();
             }
-            return false;
+            LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
+            return Optional.of(fromDocument(before));
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to claim schedule " + scheduleId, e);
         }
@@ -757,7 +854,8 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public void markCompleted(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException {
+    public void markCompleted(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason)
+            throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(Instant.now());
             var updates = new ArrayList<Bson>();
@@ -769,6 +867,10 @@ public class MongoScheduleStore implements IScheduleStore {
             updates.add(set(FIRE_ID, null));
             updates.add(set(NEXT_RETRY_AT, null));
             updates.add(set(UPDATED_AT, nowMs));
+            // The occurrence is over: its record must not reach the next one (see
+            // IScheduleStore#recordOccurrenceConversation).
+            updates.add(set(OCCURRENCE_RUN_ID, null));
+            updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
 
             // Fix #5: If nextFire is null (one-shot), disable the schedule
             if (nextFire != null) {
@@ -776,6 +878,10 @@ public class MongoScheduleStore implements IScheduleStore {
             } else {
                 updates.add(set(ENABLED, false));
                 updates.add(set(NEXT_FIRE, null));
+                if (disabledReason != null) {
+                    // In the same fenced update: see IScheduleStore#markCompleted.
+                    updates.add(set(DISABLED_REASON, disabledReason));
+                }
             }
 
             scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId), combine(updates));
@@ -807,7 +913,8 @@ public class MongoScheduleStore implements IScheduleStore {
         try {
             long nowMs = epochMillis(Instant.now());
             Bson update = combine(set(FIRE_STATUS, FireStatus.PENDING.name()), set(NEXT_FIRE, epochMillis(nextFire)), set(CLAIMED_BY, null),
-                    set(CLAIMED_AT, null), set(FIRE_ID, null), set(UPDATED_AT, nowMs));
+                    set(CLAIMED_AT, null), set(FIRE_ID, null), set(OCCURRENCE_RUN_ID, null), set(OCCURRENCE_CONVERSATION_ID, null),
+                    set(UPDATED_AT, nowMs));
             scheduleCollection.updateOne(claimedBy(scheduleId, expectedFireId), update);
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark skipped: " + scheduleId, e);
@@ -834,7 +941,7 @@ public class MongoScheduleStore implements IScheduleStore {
             Bson filter = and(eq(ID, scheduleId), eq(FIRE_STATUS, FireStatus.DEAD_LETTERED.name()));
             Bson update = combine(set(FIRE_STATUS, FireStatus.PENDING.name()), set(FAIL_COUNT, 0), set(NEXT_RETRY_AT, null), set(CLAIMED_BY, null),
                     set(CLAIMED_AT, null), set(NEXT_FIRE, nowMs), // fire immediately on next poll
-                    set(UPDATED_AT, nowMs));
+                    set(OCCURRENCE_RUN_ID, null), set(OCCURRENCE_CONVERSATION_ID, null), set(UPDATED_AT, nowMs));
             UpdateResult result = scheduleCollection.updateOne(filter, update);
             if (result.getMatchedCount() == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
@@ -860,6 +967,8 @@ public class MongoScheduleStore implements IScheduleStore {
             updates.add(set(CLAIMED_AT, null));
             updates.add(set(FIRE_ID, null));
             updates.add(set(NEXT_RETRY_AT, null));
+            updates.add(set(OCCURRENCE_RUN_ID, null));
+            updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
             updates.add(set(UPDATED_AT, nowMs));
             if (nextFire != null) {
                 updates.add(set(NEXT_FIRE, epochMillis(nextFire)));
@@ -1162,8 +1271,15 @@ public class MongoScheduleStore implements IScheduleStore {
             Instant createdAt = readEpochMillis(doc, "createdAt");
             Instant updatedAt = readEpochMillis(doc, "updatedAt");
             stripFields(doc, "nextFire", "lastFired", "claimedAt", "nextRetryAt", "createdAt", "updatedAt");
+            // Fire-path state the model keeps out of JSON (so a client can neither see
+            // nor set it): read here, not by the Jackson build.
+            String occurrenceRunId = doc.get(OCCURRENCE_RUN_ID) instanceof String s ? s : null;
+            String occurrenceConversationId = doc.get(OCCURRENCE_CONVERSATION_ID) instanceof String s ? s : null;
+            stripFields(doc, OCCURRENCE_RUN_ID, OCCURRENCE_CONVERSATION_ID);
 
             ScheduleConfiguration config = documentBuilder.build(doc, ScheduleConfiguration.class);
+            config.setOccurrenceRunId(occurrenceRunId);
+            config.setOccurrenceConversationId(occurrenceConversationId);
             config.setNextFire(nextFire);
             config.setLastFired(lastFired);
             config.setClaimedAt(claimedAt);

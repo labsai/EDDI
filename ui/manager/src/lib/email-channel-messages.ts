@@ -122,6 +122,11 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.allowlistBroad",
         "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
       );
+    case "email.mailbox-not-linked":
+      return t(
+        "emailChannel.warning.mailboxNotLinked",
+        "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      );
     default:
       return code;
   }
