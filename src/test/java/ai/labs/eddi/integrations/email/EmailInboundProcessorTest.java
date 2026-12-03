@@ -51,6 +51,7 @@ import org.mockito.ArgumentCaptor;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -592,12 +593,14 @@ class EmailInboundProcessorTest {
         @DisplayName("the per-sender daily limit defers further mail to the next UTC day and notifies the owners")
         void perSender() throws Exception {
             var ctx = context(Map.of("maxTurnsPerSenderPerDay", "1"));
-            processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now());
+            // midday UTC, so the next UTC day is hours away whenever the test runs
+            Instant now = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(12));
+            processor.process(ctx, EmailTestMail.mail().polled(1), now);
             EmailTestMail second = EmailTestMail.mail();
 
-            assertEquals(Disposition.DEFERRED, processor.process(ctx, second.polled(2), Instant.now()));
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, second.polled(2), now));
             assertEquals("throttled", row(second).lastError());
-            assertTrue(row(second).nextAttemptAt().isAfter(Instant.now().plus(Duration.ofMinutes(1))));
+            assertEquals(now.truncatedTo(ChronoUnit.DAYS).plus(Duration.ofDays(1)), row(second).nextAttemptAt());
             verify(ownerNotifier).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.THROTTLED), any());
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
         }

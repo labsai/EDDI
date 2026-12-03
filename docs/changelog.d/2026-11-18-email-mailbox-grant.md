@@ -25,6 +25,10 @@ An email integration could not read a Google Workspace mailbox: Gmail's IMAP nee
 
 Against a real Google Workspace tenant: that `users.getProfile` accepts a token carrying only `https://mail.google.com/`, that an Internal app's refresh tokens do not expire like a Testing app's, and Gmail's handling of the `$EddiProcessed` keyword (plan §13 items 1–2). `EmailImapPollingIT` was not extended with an XOAUTH2 server; the login choice is unit-tested instead.
 
+### Test fix: two email tests failed at midnight UTC (2026-12-03)
+
+`EmailInboundProcessorTest.perSender` and `EmailChannelPiecesTest.notifyOnce` read the wall clock, so a CI run at 23:59 UTC failed both: the next UTC day was under a minute away, and `now` and `now + 60s` fell on different days. Both now pin `now` to midday of the current UTC day, and `perSender` asserts the exact deferral (the start of the next UTC day). Production behaviour is unchanged.
+
 ```decision-log
 | 2026-11-18 | Dedicated Google Workspace mailboxes get their own binding, MAILBOX: admin-linked auth-code grants under the reserved principal mailbox:<address>, verified by a named account check at link time and on every refresh, spendable only by the email channel's mail login | Gmail IMAP needs an authorization-code grant, and PER_USER grants cannot be used by a poll that runs as nobody | A SERVICE-bound auth-code grant (one grant per connection, so one mailbox, and the binding rule would have to be loosened for everything); Workspace domain-wide delegation (v1 §22: one key reads every mailbox in the domain); a second OAuth flow beside the per-user one (two copies of the state, nonce and PKCE rules to keep in step) |
 ```
