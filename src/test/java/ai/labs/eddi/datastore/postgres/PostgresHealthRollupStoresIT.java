@@ -45,7 +45,7 @@ class PostgresHealthRollupStoresIT extends PostgresTestBase implements HealthRol
         daily.find("nobody", LocalDate.EPOCH, LocalDate.EPOCH);
         dirty.count();
         markers.findForAgent("nobody", Instant.EPOCH, Instant.EPOCH, 1);
-        truncateTables(DATA_SOURCE, "health_turns", "health_daily", "health_dirty", "health_markers", "health_rollup_state");
+        truncateTables(DATA_SOURCE, "health_turns", "health_daily", "health_daily_fence", "health_dirty", "health_markers", "health_rollup_state");
     }
 
     @Override

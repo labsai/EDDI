@@ -248,10 +248,18 @@ They are recomputed, never incremented:
    a node that then stops before its flush, can still be missed, for late and
    on-time rows alike. Then it drains the
    queue: for
-   each entry it streams that agent-day's turn rows, **replaces** the day's
-   daily rows with the result, and clears the entry **only if it was not marked
-   again meanwhile** (a token per mark). A turn written while its day was being
-   recomputed therefore keeps the day dirty for the next pass. A pass stops after
+   each entry it **claims** the agent-day (a generation per day, advanced
+   atomically), streams that day's turn rows, **replaces** the day's daily rows
+   with the result, and clears the entry **only if it was not marked again
+   meanwhile** (a token per mark). A turn written while its day was being
+   recomputed therefore keeps the day dirty for the next pass. The replace is
+   **fenced** by the claim: it applies only while the rollup's claim is still
+   the day's latest. A rollup that stalls past the schedule's lease (a wedged
+   store call, a paused node) while another pass claims and recomputes the same
+   day stores nothing when it finishes — it read the turn rows earlier — and
+   leaves the dirty entry to the newer rollup; if that one fails, the entry
+   stays queued. A superseded day counts as `superseded` in the pass's result,
+   not as a failure. A pass stops after
    90 seconds and leaves the rest for the next. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
@@ -298,8 +306,16 @@ phases) marks a whole range dirty through `HealthDirtyDays.markRange`.
 
 | Datastore | Daily rows | Dirty days | Change markers |
 | --- | --- | --- | --- |
-| MongoDB | `healthdaily` (`_id` `agent\|version\|origin\|day`, counters in a sub-document) | `healthdirty` | `healthmarkers` |
-| PostgreSQL | `health_daily` (primary key `(agent_id, agent_version, origin, day)`, counters as `JSONB`) | `health_dirty` | `health_markers` |
+| MongoDB | `healthdaily` (one document per agent-day, `_id` `agent\|day`: the day's claim `generation` and its `rows`, each version and origin with counters in a sub-document) | `healthdirty` | `healthmarkers` |
+| PostgreSQL | `health_daily` (primary key `(agent_id, agent_version, origin, day)`, counters as `JSONB`), and the day's claim in `health_daily_fence` (primary key `(agent_id, day)`) | `health_dirty` | `health_markers` |
+
+MongoDB keeps an agent-day in one document because it updates one document
+atomically and needs a transaction for more: the fenced replace is a single
+update filtered on the claimed generation, so a superseded rollup can neither
+overwrite the day nor leave a row of its own behind. PostgreSQL locks the
+day's claim row in the transaction that replaces the rows; a newer claim waits
+for that commit. The claim outlives a day with no rows, and the daily
+retention deletes it with the day.
 
 ## Change markers
 

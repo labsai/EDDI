@@ -8,12 +8,15 @@ import ai.labs.eddi.engine.health.HealthDailyCodec;
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthDailyStore;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
+import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
-import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -34,14 +37,22 @@ import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
-import static com.mongodb.client.model.Filters.nin;
 
 /**
  * MongoDB implementation of {@link IHealthDailyStore}: collection
- * {@code healthdaily}, {@code _id}
- * {@code <agentId>|<version or "none">|<origin>|<day>}, the key fields beside a
- * {@code counters} sub-document ({@link HealthDailyCodec}). {@code day} is an
- * ISO {@code yyyy-MM-dd} string, as in {@code healthturns}.
+ * {@code healthdaily}, <b>one document per agent-day</b> — {@code _id}
+ * {@code <agentId>|<day>}, {@code agentId}, {@code day} (an ISO
+ * {@code yyyy-MM-dd} string, as in {@code healthturns}), the day's
+ * {@code generation} ({@link #claimDay}) and its {@code rows}, each the key
+ * fields {@code agentVersion} and {@code origin} beside a {@code counters}
+ * sub-document ({@link HealthDailyCodec}).
+ * <p>
+ * One document, because MongoDB updates one document atomically and nothing
+ * more without a transaction: {@link #replaceDay} is a single {@code updateOne}
+ * filtered on the claimed generation, so a superseded rollup can neither
+ * overwrite a newer day nor leave a row of its own behind, and a reader never
+ * sees the day half replaced. An agent-day holds a row per (version, origin), a
+ * few at most.
  */
 @ApplicationScoped
 @DefaultBean
@@ -49,9 +60,11 @@ public class MongoHealthDailyStore implements IHealthDailyStore {
 
     static final String COLLECTION = "healthdaily";
     static final String FIELD_AGENT = "agentId";
+    static final String FIELD_DAY = "day";
+    static final String FIELD_GENERATION = "generation";
+    static final String FIELD_ROWS = "rows";
     static final String FIELD_VERSION = "agentVersion";
     static final String FIELD_ORIGIN = "origin";
-    static final String FIELD_DAY = "day";
     static final String FIELD_COUNTERS = "counters";
 
     private final MongoCollection<Document> daily;
@@ -68,23 +81,47 @@ public class MongoHealthDailyStore implements IHealthDailyStore {
         this.daily = daily;
     }
 
-    static String id(HealthTurnAggregate row) {
-        return row.agentId() + "|" + (row.agentVersion() == null ? "none" : row.agentVersion()) + "|" + row.origin() + "|" + row.day();
+    static String id(String agentId, LocalDate day) {
+        return agentId + "|" + day;
     }
 
     @Override
-    public void replaceDay(String agentId, LocalDate day, List<HealthTurnAggregate> rows) {
+    public long claimDay(String agentId, LocalDate day) {
+        Bson update = Updates.combine(Updates.inc(FIELD_GENERATION, 1L), Updates.setOnInsert(FIELD_AGENT, agentId),
+                Updates.setOnInsert(FIELD_DAY, day.toString()));
+        FindOneAndUpdateOptions options = new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER);
         try {
-            List<String> kept = new ArrayList<>();
-            for (HealthTurnAggregate row : rows) {
-                String id = id(row);
-                kept.add(id);
-                Document document = new Document("_id", id).append(FIELD_AGENT, row.agentId()).append(FIELD_VERSION, row.agentVersion())
-                        .append(FIELD_ORIGIN, row.origin()).append(FIELD_DAY, row.day().toString())
-                        .append(FIELD_COUNTERS, new Document(HealthDailyCodec.counters(row)));
-                daily.replaceOne(eq("_id", id), document, new ReplaceOptions().upsert(true));
+            Document claimed;
+            try {
+                claimed = daily.findOneAndUpdate(eq("_id", id(agentId, day)), update, options);
+            } catch (MongoException e) {
+                if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+                // Two rollups inserted the day at once: the retry finds it and advances it.
+                claimed = daily.findOneAndUpdate(eq("_id", id(agentId, day)), update, options);
             }
-            daily.deleteMany(and(eq(FIELD_AGENT, agentId), eq(FIELD_DAY, day.toString()), nin("_id", kept)));
+            if (claimed == null || !(claimed.get(FIELD_GENERATION) instanceof Number generation)) {
+                throw new HealthStoreException("Could not claim an agent's day for the health rollup", null);
+            }
+            return generation.longValue();
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not claim an agent's day for the health rollup", e);
+        }
+    }
+
+    @Override
+    public boolean replaceDay(String agentId, LocalDate day, long generation, List<HealthTurnAggregate> rows) {
+        try {
+            List<Document> stored = new ArrayList<>(rows.size());
+            for (HealthTurnAggregate row : rows) {
+                stored.add(new Document(FIELD_VERSION, row.agentVersion()).append(FIELD_ORIGIN, row.origin())
+                        .append(FIELD_COUNTERS, new Document(HealthDailyCodec.counters(row))));
+            }
+            // One document, one update: it applies only while this rollup's claim is the
+            // day's latest, and replaces every row of the day at once.
+            return daily.updateOne(and(eq("_id", id(agentId, day)), eq(FIELD_GENERATION, generation)), Updates.set(FIELD_ROWS, stored))
+                    .getMatchedCount() > 0;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not store the daily health rows of an agent's day", e);
         }
@@ -107,9 +144,13 @@ public class MongoHealthDailyStore implements IHealthDailyStore {
         try {
             List<HealthTurnAggregate> rows = new ArrayList<>();
             for (Document d : daily.find(filter)) {
-                Object version = d.get(FIELD_VERSION);
-                rows.add(HealthDailyCodec.fromCounters(d.getString(FIELD_AGENT), version instanceof Number n ? n.intValue() : null,
-                        d.getString(FIELD_ORIGIN), LocalDate.parse(d.getString(FIELD_DAY)), d.get(FIELD_COUNTERS, Document.class)));
+                String agentId = d.getString(FIELD_AGENT);
+                LocalDate day = LocalDate.parse(d.getString(FIELD_DAY));
+                for (Document row : d.getList(FIELD_ROWS, Document.class, List.of())) {
+                    Object version = row.get(FIELD_VERSION);
+                    rows.add(HealthDailyCodec.fromCounters(agentId, version instanceof Number n ? n.intValue() : null, row.getString(FIELD_ORIGIN),
+                            day, row.get(FIELD_COUNTERS, Document.class)));
+                }
             }
             return rows;
         } catch (MongoException e) {
@@ -124,12 +165,13 @@ public class MongoHealthDailyStore implements IHealthDailyStore {
         }
         try {
             Map<Integer, LocalDate> first = new TreeMap<>();
-            List<Document> pipeline = List.of(
-                    new Document("$match", and(eq(FIELD_AGENT, agentId), ne(FIELD_VERSION, null), in(FIELD_ORIGIN, origins))),
-                    new Document("$group", new Document("_id", "$" + FIELD_VERSION).append("first", new Document("$min", "$" + FIELD_DAY))));
+            String version = FIELD_ROWS + "." + FIELD_VERSION;
+            List<Document> pipeline = List.of(new Document("$match", eq(FIELD_AGENT, agentId)), new Document("$unwind", "$" + FIELD_ROWS),
+                    new Document("$match", and(ne(version, null), in(FIELD_ROWS + "." + FIELD_ORIGIN, origins))),
+                    new Document("$group", new Document("_id", "$" + version).append("first", new Document("$min", "$" + FIELD_DAY))));
             for (Document d : daily.aggregate(pipeline)) {
-                if (d.get("_id") instanceof Number version && d.getString("first") != null) {
-                    first.put(version.intValue(), LocalDate.parse(d.getString("first")));
+                if (d.get("_id") instanceof Number v && d.getString("first") != null) {
+                    first.put(v.intValue(), LocalDate.parse(d.getString("first")));
                 }
             }
             return first;
@@ -141,7 +183,16 @@ public class MongoHealthDailyStore implements IHealthDailyStore {
     @Override
     public long deleteOlderThan(LocalDate day) {
         try {
-            return daily.deleteMany(lt(FIELD_DAY, day.toString())).getDeletedCount();
+            Bson expired = lt(FIELD_DAY, day.toString());
+            Document rowCount = new Document("$size", new Document("$ifNull", List.of("$" + FIELD_ROWS, List.of())));
+            List<Document> pipeline = List.of(new Document("$match", expired),
+                    new Document("$group", new Document("_id", null).append("rows", new Document("$sum", rowCount))));
+            long rows = 0;
+            for (Document d : daily.aggregate(pipeline)) {
+                rows = d.get("rows") instanceof Number n ? n.longValue() : 0;
+            }
+            daily.deleteMany(expired);
+            return rows;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not delete expired daily health rows", e);
         }
