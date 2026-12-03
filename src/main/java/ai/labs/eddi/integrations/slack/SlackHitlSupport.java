@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.slack;
 
 import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.modules.output.model.OutputItem;
@@ -80,8 +81,7 @@ public final class SlackHitlSupport {
      * Only the conversation's own user reaches it by writing in the thread; a
      * message from anyone else opens their own conversation.
      */
-    public static final String UNKNOWN_PAUSE_NOTE = "The pause could not be read yet, so this card has no buttons. The conversation's user "
-            + "can send another message in its thread to get a card with buttons, or approve or reject via the API (REST or MCP).";
+    public static final String UNKNOWN_PAUSE_NOTE = ChatHitlNotices.UNKNOWN_PAUSE_NOTE;
 
     /**
      * The group counterpart of {@link #UNKNOWN_PAUSE_NOTE}: a reply in the
@@ -91,16 +91,16 @@ public final class SlackHitlSupport {
             + "via the API (REST or MCP).";
 
     /** In-thread notice posted when a conversation enters AWAITING_HUMAN. */
-    public static final String PAUSE_NOTICE = "⏸️ This conversation is awaiting human approval.";
+    public static final String PAUSE_NOTICE = ChatHitlNotices.PAUSE_NOTICE;
 
     /** Notice when the user keeps messaging a paused conversation. */
-    public static final String STILL_AWAITING_NOTICE = "⏸️ Still awaiting approval — a reviewer must decide before I can continue.";
+    public static final String STILL_AWAITING_NOTICE = ChatHitlNotices.STILL_AWAITING_NOTICE;
 
     /**
      * Notice when a message was dropped because the conversation is not currently
      * accepting input (busy processing another turn, ended, or interrupted).
      */
-    public static final String CONVERSATION_NOT_ACTIVE_NOTICE = "⚠️ I couldn't process that just now — the conversation is busy or no longer active. Please try again.";
+    public static final String CONVERSATION_NOT_ACTIVE_NOTICE = ChatHitlNotices.CONVERSATION_NOT_ACTIVE_NOTICE;
 
     private SlackHitlSupport() {
         // Utility class

@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ObserveGate;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter.ResolvedTarget;
@@ -917,13 +918,9 @@ public class SlackEventHandler {
      * bookmark when available.
      */
     static String buildPauseNotice(ConversationMemorySnapshot bookmark) {
-        String reason = bookmark != null ? bookmark.getHitlPauseReason() : null;
-        if (reason != null && !reason.isBlank()) {
-            // Escaped like the approval card's reason: it is posted under EDDI's own
-            // notice, so a <!channel> or <url|label> in it must stay literal text.
-            return SlackHitlSupport.PAUSE_NOTICE + "\n> " + SlackMrkdwn.escape(reason);
-        }
-        return SlackHitlSupport.PAUSE_NOTICE;
+        // Escaped like the approval card's reason: it is posted under EDDI's own
+        // notice, so a <!channel> or <url|label> in it must stay literal text.
+        return ChatHitlNotices.pauseNotice(bookmark, reason -> "\n> " + SlackMrkdwn.escape(reason));
     }
 
     /**
@@ -968,47 +965,45 @@ public class SlackEventHandler {
         // into this card's buttons, so only THIS card can resolve this pause — an
         // older card for the same conversation cannot approve it.
         String integrationName = integration.getName();
-        String cardId = ISlackApprovalRecordStore.newCardId();
-        String pauseEpoch = ISlackApprovalRecordStore.pauseEpochOf(
-                bookmark != null ? bookmark.getHitlPausedAt() : null);
-        boolean recorded = false;
-        String noButtonsNote = null;
-        if (!SlackHitlSupport.isBindableIntegrationName(integrationName)) {
-            // Unbindable — a decision on it would be refused. A name containing '|'
-            // (stored before the save-time rule) would split the button value.
-            if (integrationName != null && !integrationName.isBlank()) {
-                LOGGER.warnf("Slack integration '%s' has a name containing '|', which approval buttons cannot carry "
-                        + "— posting the approval card without buttons; rename the integration", sanitize(integrationName));
-            }
-            includeButtons = false;
-        } else if (ISlackApprovalRecordStore.UNKNOWN_PAUSE.equals(pauseEpoch)) {
-            LOGGER.warnf("The pause of %s could not be read yet — posting its approval card without buttons",
-                    sanitize(conversationId));
-            if (includeButtons) {
-                noButtonsNote = SlackHitlSupport.UNKNOWN_PAUSE_NOTE;
-            }
-            includeButtons = false;
-        } else {
-            try {
-                if (!approvalRecords.tryRecord(integrationName, conversationId, pauseEpoch, cardId, approvalChannel)) {
-                    return;
+        boolean bindable = SlackHitlSupport.isBindableIntegrationName(integrationName);
+        RuntimeException[] recordFailure = new RuntimeException[1];
+        ChatHitlNotices.CardPlan plan = ChatHitlNotices.planApprovalCard(approvalChannel, includeButtons, bindable, bookmark,
+                (cardId, pauseEpoch) -> {
+                    try {
+                        return approvalRecords.tryRecord(integrationName, conversationId, pauseEpoch, cardId, approvalChannel);
+                    } catch (RuntimeException e) {
+                        recordFailure[0] = e;
+                        throw e;
+                    }
+                });
+        if (!plan.post()) {
+            return;
+        }
+        switch (plan.noActionsReason()) {
+            case UNBINDABLE_INTEGRATION -> {
+                // Unbindable — a decision on it would be refused. A name containing '|'
+                // (stored before the save-time rule) would split the button value.
+                if (integrationName != null && !integrationName.isBlank()) {
+                    LOGGER.warnf("Slack integration '%s' has a name containing '|', which approval buttons cannot carry "
+                            + "— posting the approval card without buttons; rename the integration", sanitize(integrationName));
                 }
-                recorded = true;
-            } catch (RuntimeException e) {
-                // Fail closed: without a record no decision on this card could be
-                // accepted, so post it as a notification only.
-                LOGGER.errorf("Could not record the HITL approval card for %s — posting it without buttons: %s",
-                        sanitize(conversationId), e.getMessage());
-                includeButtons = false;
+            }
+            case RECORD_FAILED -> LOGGER.errorf("Could not record the HITL approval card for %s — posting it without buttons: %s",
+                    sanitize(conversationId), recordFailure[0] != null ? recordFailure[0].getMessage() : "unknown");
+            default -> {
+                if (bindable && ChatHitlNotices.UNKNOWN_PAUSE.equals(plan.pauseEpoch())) {
+                    LOGGER.warnf("The pause of %s could not be read yet — posting its approval card without buttons",
+                            sanitize(conversationId));
+                }
             }
         }
-
-        String pauseReason = bookmark != null ? bookmark.getHitlPauseReason() : null;
-        String timeoutInfo = bookmark != null
-                ? formatTimeoutInfo(
-                        bookmark.getHitlTimeoutPolicy() != null ? bookmark.getHitlTimeoutPolicy().name() : null,
-                        bookmark.getHitlApprovalTimeout())
-                : null;
+        includeButtons = plan.withActions();
+        String cardId = plan.cardId();
+        String pauseEpoch = plan.pauseEpoch();
+        boolean recorded = plan.recorded();
+        String noButtonsNote = plan.note();
+        String pauseReason = plan.pauseReason();
+        String timeoutInfo = plan.timeoutInfo();
 
         // The button value carries the owning integration name and this card's id,
         // so the decision is bound to THIS integration and THIS card.
@@ -1076,13 +1071,7 @@ public class SlackEventHandler {
      * approval notification.
      */
     static String formatTimeoutInfo(String policy, String approvalTimeout) {
-        if (policy == null || policy.isBlank()) {
-            return null;
-        }
-        if (approvalTimeout != null && !approvalTimeout.isBlank()) {
-            return policy + " (" + approvalTimeout + ")";
-        }
-        return policy;
+        return ChatHitlNotices.timeoutInfo(policy, approvalTimeout);
     }
 
     // ─── Group Discussion ───

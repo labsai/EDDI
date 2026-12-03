@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.inject.Inject;
@@ -167,28 +168,8 @@ public class SlackHitlResumeObserver {
      */
     static String decisionSummary(HitlVerdict verdict, String decidedBy,
                                   SimpleConversationMemorySnapshot snapshot) {
-        boolean automated = decidedBy != null && decidedBy.startsWith("system:");
-        String who = automated
-                ? "(" + decidedBy + ")"
-                : (decidedBy != null ? "by " + slackMention(decidedBy) : "");
-
-        // A resumed turn that failed — do NOT render the verdict as "continuing".
-        if (isError(snapshot)) {
-            return ("⚠️ Approval processed " + who).trim()
-                    + " — but the continuation failed. Please check the agent configuration or logs.";
-        }
-
-        if (verdict == HitlVerdict.REJECTED) {
-            return ("⛔ Approval rejected " + who).trim() + " — the paused action was not performed.";
-        }
-        if (verdict == HitlVerdict.APPROVED) {
-            return ("✅ Approved " + who).trim() + " — continuing.";
-        }
-
-        // Null verdict — cancellation / timeout-abort / end (terminal state, no
-        // decision). Make the dead branch live and correct (H-consume).
-        return ("⛔ The pending approval was cancelled or expired " + who).trim()
-                + " — the paused action was not performed.";
+        // A resumed turn that failed is never rendered as "continuing".
+        return ChatHitlNotices.decisionSummary(verdict, decidedBy, isError(snapshot), SlackHitlResumeObserver::slackMention);
     }
 
     /**
