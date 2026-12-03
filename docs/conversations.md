@@ -65,7 +65,7 @@ or a streaming `say`, and the retry is answered instead of refused:
   answer, without running the pipeline again. The key is recorded on the turn's step in the database, so this
   works after a restart and on any node, for as long as that step is among the conversation's latest 50.
 - **A different key, or none:** an ordinary turn (with the usual `409` while another turn is running).
-- Keys are scoped to the conversation, 1 to 128 printable ASCII characters; anything else is a `400`
+- Keys are scoped to the conversation, 1 to 128 printable ASCII characters; anything else is a `400`, and so is a key starting with `schedule:`, which is reserved for the scheduler
   (`INVALID_IDEMPOTENCY_KEY`).
 - A turn that **failed** is not remembered: retrying a failed request with the same key runs it again.
 - Waiting for a running turn works on the node that runs it; behind a multi-node (NATS) coordinator a
