@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.serialization;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.output.model.OutputConfigurationSet;
 import ai.labs.eddi.configs.properties.model.PropertyInstruction;
@@ -211,6 +212,18 @@ public class JsonMapperParityTest {
                 new String(REST.writeValueAsBytes(ChatMessage.assistant(reply, JACKSON2)), StandardCharsets.UTF_8));
         JsonNode numbers = JACKSON2.readTree("{\"i\":1,\"l\":9007199254740993,\"d\":1.5,\"b\":true,\"n\":null,\"a\":[]}");
         assertEquals(JACKSON2.writeValueAsString(numbers), REST.writeValueAsString(numbers));
+    }
+
+    @Test
+    @DisplayName("an e-mail integration's smime.sign binds on REST as Jackson 2 bound it: true, false, \"required\"")
+    void emailSignModeBindsOnRest() throws Exception {
+        for (String sign : List.of("true", "false", "\"required\"", "\"REQUIRED\"", "\"true\"")) {
+            String body = "{\"sign\":" + sign + ",\"connection\":\"c\"}";
+            EmailControl.Smime viaJackson2 = JACKSON2.readValue(body, EmailControl.Smime.class);
+            EmailControl.Smime viaRest = REST.readValue(body, EmailControl.Smime.class);
+            assertEquals(viaJackson2.getSign(), viaRest.getSign(), body);
+            assertEquals(JACKSON2.writeValueAsString(viaJackson2), REST.writeValueAsString(viaRest), body);
+        }
     }
 
     @Test
