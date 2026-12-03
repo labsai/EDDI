@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
 import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
+import ai.labs.eddi.engine.lifecycle.exceptions.AgentStartFailure;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -56,6 +57,7 @@ import io.quarkus.security.identity.SecurityIdentity;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRefusedException;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
@@ -231,6 +233,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             if (refusal != null) {
                 return configurationRefused(agentId, refusal);
             }
+            if (AgentStartFailure.find(e) != null) {
+                return startTurnFailed(agentId, e);
+            }
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException("Failed to start conversation");
         } catch (RuntimeException e) {
@@ -280,6 +285,26 @@ public class RestAgentEngine implements IRestAgentEngine {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", AGENT_MISCONFIGURED);
         body.put("message", message);
+        body.put("retryable", false);
+        return Response.status(UNPROCESSABLE_CONTENT).type(MediaType.APPLICATION_JSON).entity(body).build();
+    }
+
+    /** The {@code error} code of a conversation start whose start turn failed. */
+    static final String AGENT_START_FAILED = "agent_start_failed";
+
+    /**
+     * {@code 422} for a conversation start whose start turn failed for a reason
+     * that is that is not a configuration refusal ({@link AgentStartFailure}). Same
+     * flat envelope as {@code agent_misconfigured}, and as there no conversation
+     * was created. The message is fixed text: the cause (which may carry driver or
+     * exception text) goes to the server log only.
+     */
+    static Response startTurnFailed(String agentId, Throwable failure) {
+        LOGGER.errorf(failure, "The start turn of a conversation with agent %s failed", sanitize(agentId));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", AGENT_START_FAILED);
+        body.put("message", "A task of the agent failed while it was starting the conversation, so no conversation was created. "
+                + "The cause is in the server log; repeating the request fails the same way until the agent's configuration changes.");
         body.put("retryable", false);
         return Response.status(UNPROCESSABLE_CONTENT).type(MediaType.APPLICATION_JSON).entity(body).build();
     }
@@ -930,6 +955,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             LOGGER.infof("Resume of conversation %s rejected (invalid request): %s", sanitize(conversationId), e.getMessage());
             return Response.status(Response.Status.BAD_REQUEST).type(TEXT_PLAIN)
                     .entity(e.getMessage()).build();
+        } catch (MandatoryApprovalRefusedException e) {
+            // The decision approves a call that needs a mandatory approval (e.g. the
+            // conversation user's consent) this approver cannot give. Nothing ran; the
+            // pause is untouched and the call stays pending. Fixed text.
+            return Response.status(Response.Status.FORBIDDEN).type(TEXT_PLAIN).entity(e.getMessage()).build();
         } catch (IConversationService.PlanMismatchException e) {
             // The decision named a plan (planHash) other than the pending one, or the
             // stored plan no longer verifies. Nothing ran; the pause is untouched.
@@ -1092,6 +1122,13 @@ public class RestAgentEngine implements IRestAgentEngine {
             callView.put("arguments", SecretRedactionFilter.redact(call.getArgumentsRedacted()));
             callView.put("argsTruncated", call.isArgsTruncated());
             callView.put("gateReason", call.getGateReason());
+            // A call a mandatory, argument-aware rule gated: why it is asked and whose
+            // decision it needs. Server-built text only; absent for every other call.
+            if (call.isMandatory()) {
+                callView.put("mandatoryReasonCode", call.getMandatoryReasonCode());
+                callView.put("mandatoryApprover", call.getMandatoryApprover());
+                callView.put("mandatorySummary", call.getMandatorySummary());
+            }
             // The approver's honest replacement for guessing a method/path from a
             // tool name: what this call actually resolves to, already redacted at
             // gate time. requestPinned tells the caller whether that preview is
