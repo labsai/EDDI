@@ -221,6 +221,9 @@ through the bounded pool in `RestAgentEngineStreamingContractTest`. Adjusted whe
     behind `disconnect-concurrency`. A cancel that finds it full is dropped and counted
     (`eddi.streaming.disconnect_dropped`); its turn's cancel flag was already raised, so the turn still stops and
     settles its own state. Never run on the caller, which is a provider callback or the shared ticker.
+    The counter is charted on the Full Metrics Reference dashboard (Streaming transport row, "Disconnect
+    cancels dropped"); the configuration reference names it by its Prometheus series,
+    `eddi_streaming_disconnect_dropped_total`, since a dotted `eddi.…` name there reads as a property.
   - **The disconnect cancel is bound to its turn.** The service reports each streamed turn's memory to its stream
     (`onTurnBound`, also on a resume); the immediate signal (`signalLocalTurn`) and the queued store work
     (`cancelLocalTurn`) act on that turn only and do nothing once it no longer runs, so a cancel that waited in the
