@@ -520,7 +520,8 @@ rather than adding to them. Pages that disappear from the source lose their vect
 concludes nothing. A page cut at `maxBytesPerPage` whose links the crawl follows counts as one: its
 links past the cut were never read, so the run is not complete. A page cut at `maxDepth`, whose links
 are not followed anyway, does not; but a cut page keeps no ETag or Last-Modified, so the next run
-downloads it in full instead of keeping the fragment on a 304.
+requests it again without conditional headers rather than keeping the fragment on a 304. That
+request is still capped at `maxBytesPerPage`: a page that is still too large is cut again.
 
 **Conditional requests are made only where a 304 hides nothing.** ETag and Last-Modified from the
 previous run are sent back for a page at `maxDepth`, whose links the crawl would not follow anyway, so
