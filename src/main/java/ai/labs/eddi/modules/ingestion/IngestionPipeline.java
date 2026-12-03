@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PartitionCursor;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -21,6 +22,7 @@ import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
 import ai.labs.eddi.modules.ingestion.connector.SourceError;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
+import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.crawl.WebSourceConnector;
@@ -51,8 +53,10 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -95,6 +99,15 @@ public class IngestionPipeline {
      * it.
      */
     static final String SWEEP_MARKER = "eddi:orphan-sweep";
+
+    /**
+     * The {@code reason} tag of {@code eddi.ingestion.cursor.resets}: why a run
+     * listed a partition in full instead of resuming its cursor.
+     */
+    static final String CURSOR_RESET_INVALID = "invalid";
+    static final String CURSOR_RESET_RESYNC = "resync";
+    static final String CURSOR_RESET_PARTITION_REMOVED = "partition_removed";
+    static final String CURSOR_RESET_OPERATOR = "operator";
 
     /** Runs since a purge beyond which the sweep declines to guess. */
     private static final int SWEEP_RUN_LIMIT = 1000;
@@ -715,6 +728,31 @@ public class IngestionPipeline {
     }
 
     /**
+     * Forgets every cursor of a source under its run claim, so a run in flight
+     * cannot write a checkpoint back over the reset.
+     *
+     * @return false when a run holds the source, and nothing was reset
+     */
+    public boolean resetCursors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        Optional<String> claim = claimForMaintenance(ragConfigId, source);
+        if (claim.isEmpty()) {
+            return false;
+        }
+        try {
+            stateStore.clearCursors(stateKey(ragConfigId, source));
+        } finally {
+            releaseClaim(ragConfigId, source, claim.get());
+        }
+        meterRegistry.counter("eddi.ingestion.cursor.resets",
+                Tags.of("knowledgeBase", knowledgeBase.getName() != null ? knowledgeBase.getName() : ragConfigId, "source",
+                        String.valueOf(source.getName()), "reason", CURSOR_RESET_OPERATOR))
+                .increment();
+        LOGGER.infof("The change cursors of source '%s' were reset; its next run lists it in full",
+                LogSanitizer.sanitize(source.getName()));
+        return true;
+    }
+
+    /**
      * Releases a claim from {@link #claimForMaintenance}.
      *
      * <p>
@@ -783,35 +821,193 @@ public class IngestionPipeline {
     private SourceRun discover(SourceConnector connector, IngestionSource source, String sourceKey, String runId,
                                Mode mode, Collector collector) {
         SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW);
-        DiscoveryResult result;
+        Instant runStart = Instant.now();
+        Instant deadline = uploadDeadline(runStart, source);
+        List<Partition> partitions;
         try {
-            List<Partition> partitions = connector.listPartitions(context);
-            if (partitions.size() != 1) {
-                // Several partitions need a cursor each and a coverage per partition,
-                // which arrive with the work queue. Refused rather than half-run.
-                throw new IllegalStateException("Source type '" + connector.type() + "' lists "
-                        + partitions.size() + " partitions; this version runs exactly one per source");
-            }
-            Partition partition = partitions.get(0);
-            connector.verifyAccess(context, partition);
-            Instant deadline = uploadDeadline(Instant.now(), source);
-            result = connector.discover(new Discovery(connector, context, partition, deadline, collector));
+            partitions = connector.listPartitions(context);
         } catch (SourceException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
-        if (result.nextCursor() != null) {
-            // Nothing persists cursors yet, so the next run lists in full — the safe
-            // direction to be wrong in.
-            LOGGER.debugf("Source '%s' returned a cursor, which this version does not store",
-                    LogSanitizer.sanitize(source.getName()));
+        if (partitions.isEmpty()) {
+            // Nothing to list is not "everything is gone": an empty partition list is
+            // far likelier a credential that lost its grants than a source emptied on
+            // purpose, and believing it would tombstone the whole knowledge base.
+            throw new IllegalStateException("Source type '" + connector.type() + "' lists no partitions");
         }
-        boolean covered = switch (result.coverage()) {
-            case FULL_LISTING -> true;
-            case FULL_TRAVERSAL -> learnedSomething(collector);
-            case INCREMENTAL, PARTIAL -> false;
-        };
-        return new SourceRun(WebCrawler.StopReason.valueOf(result.stopReason().name()), result.coverage(), covered,
-                result.incompleteReason());
+
+        Map<String, PartitionCursor> stored = storedCursors(source, sourceKey, partitions, mode, collector);
+
+        DiscoveryResult first = null;
+        SourceException firstFailure = null;
+        int failedPartitions = 0;
+        boolean covered = true;
+        boolean incremental = false;
+        boolean partial = false;
+        StopReason stopReason = StopReason.COMPLETED;
+        String incompleteReason = null;
+        for (Partition partition : partitions) {
+            if (partition != partitions.get(0) && collector.isCancelled()) {
+                // The partitions not reached this run were not looked at, so nothing in
+                // them may be concluded deleted.
+                partial = true;
+                covered = false;
+                if (stopReason == StopReason.COMPLETED) {
+                    stopReason = StopReason.CANCELLED;
+                }
+                break;
+            }
+            DiscoveryResult result;
+            try {
+                result = discoverPartition(connector, context, partition, stored.get(partition.id()), runStart,
+                        deadline, mode, collector);
+            } catch (SourceException e) {
+                if (partitions.size() == 1) {
+                    throw new IllegalStateException(e.getMessage(), e);
+                }
+                // One unreadable partition does not stop the others, and says nothing
+                // about its documents: the run cannot reconcile deletions by absence.
+                failedPartitions++;
+                firstFailure = firstFailure == null ? e : firstFailure;
+                collector.onFailure(null, e.error());
+                LOGGER.warnf("Partition '%s' of source '%s' could not be read: %s",
+                        LogSanitizer.sanitize(partition.id()), LogSanitizer.sanitize(source.getName()),
+                        LogSanitizer.sanitize(e.getMessage()));
+                partial = true;
+                covered = false;
+                continue;
+            }
+            first = first == null ? result : first;
+            boolean partitionCovered = switch (result.coverage()) {
+                case FULL_LISTING -> true;
+                case FULL_TRAVERSAL -> learnedSomething(collector);
+                case INCREMENTAL, PARTIAL -> false;
+            };
+            covered &= partitionCovered;
+            incremental |= result.coverage() == Coverage.INCREMENTAL;
+            partial |= result.coverage() == Coverage.PARTIAL;
+            if (stopReason == StopReason.COMPLETED && result.stopReason() != StopReason.COMPLETED) {
+                stopReason = result.stopReason();
+            }
+            if (incompleteReason == null) {
+                incompleteReason = result.incompleteReason();
+            }
+        }
+        if (failedPartitions == partitions.size()) {
+            // Every partition failed: the source as a whole could not be read, which
+            // ends the run as it always has for a single-partition source.
+            throw new IllegalStateException(firstFailure.getMessage(), firstFailure);
+        }
+
+        Coverage coverage;
+        if (first == null || partial) {
+            coverage = Coverage.PARTIAL;
+        } else if (incremental) {
+            // Some partitions listed in full and others applied a change feed: absence
+            // in a fed partition means nothing, and document rows do not record which
+            // partition they belong to, so no absence is trusted anywhere this run.
+            coverage = Coverage.INCREMENTAL;
+        } else {
+            coverage = first.coverage();
+        }
+        return new SourceRun(WebCrawler.StopReason.valueOf(stopReason.name()), coverage, covered, incompleteReason);
+    }
+
+    /**
+     * The cursors this run resumes from, by partition — empty for a partition that
+     * lists in full this run.
+     *
+     * <p>
+     * Three reasons to ignore what is stored:
+     * <ul>
+     * <li>the store this run writes to is not the one the source's state describes
+     * ({@link Collector#reembedAll}), so every document has to be read again — on a
+     * real run {@link IIngestionStateStore#invalidateContent} has already cleared
+     * the cursors, and a preview must not resume either;</li>
+     * <li>a full resync is due: the oldest listing a cursor continues began more
+     * than {@code fullResyncEveryDays} ago. Every partition lists in full together,
+     * because absence is only trusted when every partition was listed in full in
+     * the same run;</li>
+     * <li>a partition the source no longer lists. Its cursor is dropped, or adding
+     * the partition back would resume a change feed whose earlier documents were
+     * tombstoned meanwhile, and they would never be ingested again.</li>
+     * </ul>
+     */
+    private Map<String, PartitionCursor> storedCursors(IngestionSource source, String sourceKey,
+                                                       List<Partition> partitions, Mode mode, Collector collector) {
+        if (collector.reembedAll) {
+            return Map.of();
+        }
+        Set<String> listed = new HashSet<>();
+        partitions.forEach(partition -> listed.add(partition.id()));
+        Map<String, PartitionCursor> stored = new HashMap<>();
+        for (PartitionCursor cursor : stateStore.cursors(sourceKey)) {
+            if (listed.contains(cursor.partitionId())) {
+                stored.put(cursor.partitionId(), cursor);
+            } else if (mode == Mode.INGEST) {
+                stateStore.clearCursor(sourceKey, cursor.partitionId());
+                collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
+            }
+        }
+        if (stored.isEmpty()) {
+            return stored;
+        }
+        Instant resyncBefore = Instant.now().minus(Duration.ofDays(source.settings().fullResyncEveryDaysOrDefault()));
+        boolean resyncDue = stored.values().stream()
+                .anyMatch(cursor -> cursor.listingStartedAt() == null || cursor.listingStartedAt().isBefore(resyncBefore));
+        if (!resyncDue) {
+            return stored;
+        }
+        // Not cleared in the store: the new listing's first checkpoint replaces each
+        // cursor, and a run that fails before it leaves the resync still due.
+        LOGGER.infof("Source '%s' lists in full this run: its change cursors continue a listing older than %d "
+                + "days (fullResyncEveryDays)", LogSanitizer.sanitize(source.getName()),
+                source.settings().fullResyncEveryDaysOrDefault());
+        if (mode == Mode.INGEST) {
+            collector.cursorReset(CURSOR_RESET_RESYNC);
+        }
+        return Map.of();
+    }
+
+    /**
+     * Discovers one partition from its stored cursor, storing where it got to.
+     *
+     * <p>
+     * A cursor the provider no longer accepts is expected, not an error — change
+     * tokens expire. The partition's cursor is cleared and discovery starts again
+     * from nothing in the same run, once; a connector that rejects its own fresh
+     * start fails the partition.
+     */
+    private DiscoveryResult discoverPartition(SourceConnector connector, SourceContext context, Partition partition,
+                                              PartitionCursor stored, Instant runStart, Instant deadline, Mode mode,
+                                              Collector collector)
+            throws SourceException {
+        connector.verifyAccess(context, partition);
+        String sourceKey = context.sourceKey();
+        Discovery discovery = new Discovery(connector, context, partition, deadline, collector,
+                stored == null ? null : stored.cursor(),
+                stored == null ? runStart : stored.listingStartedAt(), mode);
+        DiscoveryResult result;
+        try {
+            result = connector.discover(discovery);
+        } catch (SourceException e) {
+            if (!(e.error() instanceof SourceError.CursorInvalid) || stored == null) {
+                throw e;
+            }
+            LOGGER.infof("The cursor of partition '%s' of source '%s' is no longer valid (%s); listing it in full",
+                    LogSanitizer.sanitize(partition.id()), LogSanitizer.sanitize(context.source().getName()),
+                    LogSanitizer.sanitize(e.error().reason()));
+            if (mode == Mode.INGEST) {
+                stateStore.clearCursor(sourceKey, partition.id());
+                collector.cursorReset(CURSOR_RESET_INVALID);
+            }
+            discovery = new Discovery(connector, context, partition, deadline, collector, null, runStart, mode);
+            result = connector.discover(discovery);
+        }
+        if (result.nextCursor() != null) {
+            discovery.checkpoint(result.nextCursor());
+        }
+        return result;
     }
 
     /**
@@ -870,21 +1066,61 @@ public class IngestionPipeline {
      * The framework's side of a discovery: what the connector asks, answered from
      * the run's state, and what it finds, handed to the run's collector.
      */
-    private static final class Discovery implements DiscoveryContext {
+    private final class Discovery implements DiscoveryContext {
 
         private final SourceConnector connector;
         private final SourceContext context;
         private final Partition partition;
         private final Instant deadline;
         private final Collector collector;
+        private final String cursor;
+        /** When the listing the stored cursor continues began; see saveCursor. */
+        private final Instant listingStartedAt;
+        private final Mode mode;
+        /**
+         * {@link Collector#unsettled} when this partition's discovery began. Any
+         * movement means something this partition handed over was not durably recorded,
+         * and the cursor must not pass it.
+         */
+        private final int settledMark;
+        private boolean held;
 
         private Discovery(SourceConnector connector, SourceContext context, Partition partition, Instant deadline,
-                Collector collector) {
+                Collector collector, String cursor, Instant listingStartedAt, Mode mode) {
             this.connector = connector;
             this.context = context;
             this.partition = partition;
             this.deadline = deadline;
             this.collector = collector;
+            this.cursor = cursor;
+            this.listingStartedAt = listingStartedAt;
+            this.mode = mode;
+            this.settledMark = collector.unsettled();
+        }
+
+        @Override
+        public void checkpoint(String next) {
+            if (mode != Mode.INGEST || next == null || held) {
+                return;
+            }
+            if (collector.unsettled() != settledMark || collector.superseded || collector.storeRefused != null) {
+                // Frozen for the rest of the run, not only for this page: the document
+                // that did not land is behind every later checkpoint too.
+                held = true;
+                collector.cursorHeld();
+                LOGGER.infof("The cursor of partition '%s' of source '%s' stays at its last checkpoint: a document "
+                        + "of this run could not be recorded, and the next run replays from there",
+                        LogSanitizer.sanitize(partition.id()), LogSanitizer.sanitize(context.source().getName()));
+                return;
+            }
+            if (next.length() > IIngestionStateStore.MAX_CURSOR_LENGTH) {
+                held = true;
+                LOGGER.warnf("Source type '%s' returned a cursor of %d characters for partition '%s'; it is not "
+                        + "stored, and the next run lists the partition in full", connector.type(), next.length(),
+                        LogSanitizer.sanitize(partition.id()));
+                return;
+            }
+            stateStore.saveCursor(context.sourceKey(), partition.id(), next, listingStartedAt, context.runId());
         }
 
         @Override
@@ -899,7 +1135,7 @@ public class IngestionPipeline {
 
         @Override
         public Optional<String> cursor() {
-            return Optional.empty();
+            return Optional.ofNullable(cursor);
         }
 
         @Override
@@ -1022,6 +1258,15 @@ public class IngestionPipeline {
          */
         private int discardedSegments;
         private int tombstoned;
+        /**
+         * Documents handed over that were not durably recorded and whose change a
+         * provider's feed will not report again: a transient failure, an embedding or
+         * removal that did not land, an unverified ownership, a deferral to the next
+         * run. A cursor never moves past one — see {@link Discovery#checkpoint}. Not
+         * {@link #inconclusive}, which also counts a document that can never fit the
+         * segment budget; holding the cursor for that one would hold it for ever.
+         */
+        private int unsettled;
         private boolean replaceUnsupported;
         private boolean tombstoningSkipped;
         private boolean budgetExhausted;
@@ -1091,6 +1336,18 @@ public class IngestionPipeline {
                     // the body.
                     .filter(state -> !state.tombstoned())
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
+        }
+
+        int unsettled() {
+            return unsettled;
+        }
+
+        void cursorReset(String reason) {
+            meterRegistry.counter("eddi.ingestion.cursor.resets", metricTags.and("reason", reason)).increment();
+        }
+
+        void cursorHeld() {
+            meterRegistry.counter("eddi.ingestion.cursor.held", metricTags).increment();
         }
 
         boolean isCancelled() {
@@ -1252,6 +1509,7 @@ public class IngestionPipeline {
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             if (contentUnknown) {
                 inconclusive++;
+                unsettled++;
             } else {
                 definitive++;
             }
@@ -1284,6 +1542,7 @@ public class IngestionPipeline {
             } catch (RuntimeException e) {
                 failed++;
                 inconclusive++;
+                unsettled++;
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
                 LOGGER.warnf(e, "Could not remove the chunks of deleted document '%s' of source '%s'; they stay live",
                         LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
@@ -1431,6 +1690,7 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not remove the superseded chunks of file '%s' of source '%s'",
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
+                unsettled++;
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
                 return;
             }
@@ -1447,6 +1707,7 @@ public class IngestionPipeline {
             }
             failed++;
             inconclusive++;
+            unsettled++;
             reportProgress(false);
             meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
             LOGGER.warnf(e, "Failed to ingest a document of source '%s'",
@@ -1551,6 +1812,7 @@ public class IngestionPipeline {
          */
         private void ownershipUnverified(String documentId, boolean known) {
             inconclusive++;
+            unsettled++;
             if (known && mode == Mode.INGEST) {
                 try {
                     stateStore.recordUnreachable(sourceKey, documentId, runId);
@@ -1586,6 +1848,9 @@ public class IngestionPipeline {
                 // this
                 // run must not treat them as orphans.
                 inconclusive++;
+                // Not unsettled: it will never fit, so holding the cursor back for it
+                // would stop the source's change feed for good. Like any permanent
+                // per-document failure, the next full resync retries it.
                 meterRegistry.counter("eddi.ingestion.errors", metricTags).increment();
                 LOGGER.warnf("Document '%s' of source '%s' was not ingested: it splits into %d segments, more than the "
                         + "source's maxSegmentsPerRun (%d)", LogSanitizer.sanitize(documentId),
@@ -1593,6 +1858,9 @@ public class IngestionPipeline {
                 return;
             }
             budgetExhausted = true;
+            // Neither embedded nor recorded: the cursor must stay before it, or a change
+            // feed would never hand it over again.
+            unsettled++;
             LOGGER.warnf("Ingestion of source '%s' stopped at its segment budget (%d); the remaining documents wait "
                     + "for the next run", LogSanitizer.sanitize(source.getName()), budget);
         }

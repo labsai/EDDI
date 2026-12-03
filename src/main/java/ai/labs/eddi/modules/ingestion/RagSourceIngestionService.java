@@ -582,6 +582,21 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * Forgets where a source's change feed resumes, so its next run lists it in
+     * full and reconciles deletions. The caller is expected to have checked EDIT
+     * access.
+     *
+     * <p>
+     * Under the run claim, like {@link #purge}: a run in flight would otherwise
+     * write its next checkpoint straight back over the reset.
+     *
+     * @return false when a run holds the source, and nothing was reset
+     */
+    public boolean resetCursors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return pipeline.resetCursors(ragConfigId, knowledgeBase, source);
+    }
+
+    /**
      * Forgets what a source has ingested because its knowledge base was renamed,
      * whether or not a run is in flight.
      *

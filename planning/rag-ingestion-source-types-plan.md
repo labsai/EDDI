@@ -1,6 +1,6 @@
 # Implementation Plan — More Knowledge-Base Source Types
 
-**Status:** Partly implemented. The ingestion stack this builds on is on `main` (changelog 2026-09-17/18), and the upload source with the PDF, DOCX, XLSX, PPTX and CSV converters shipped on 2026-09-21. Not started: Phase F and the authenticated sources (SharePoint/OneDrive, Drive, mail) with cursors and ACLs. The "not on `main` yet" note and the §2 "today" table below predate that.
+**Status:** Partly implemented. The ingestion stack this builds on is on `main` (changelog 2026-09-17/18), and the upload source with the PDF, DOCX, XLSX, PPTX and CSV converters shipped on 2026-09-21. Phase F so far: the connector contract (F1, #1303), and stored cursors per source and partition with multi-partition runs, `CursorInvalid` handling, `fullResyncEveryDays`, an operator reset and cursor meters (2026-12-03, `feat/rag-phase-f-cursors`). Not started from F: the sitemap source (§4), context framing (§3.6 (1)), token-based cost and monthly caps (§3.13), the `THROTTLED` stop reason and the `sourceType` meter tag. Not started either: the authenticated sources (SharePoint/OneDrive, Drive, mail) and ACLs. The "not on `main` yet" note and the §2 "today" table below predate that.
 **Created:** 2026-09-19
 **Scope:** Backend (EDDI repo) plus the Manager (`ui/manager`)
 **Builds on:** the RAG ingestion stack in labsai/EDDI #783–#787, #789 and #790

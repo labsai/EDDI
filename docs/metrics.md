@@ -1255,7 +1255,16 @@ eddi_ingestion_errors_total                 # Pages that failed to fetch, conver
 eddi_ingestion_files_stored_total           # Files accepted onto an upload source
 eddi_ingestion_files_rejected_total         # Files an upload source refused, with a reason
 eddi_ingestion_files_deleted_total          # Files removed from an upload source
+eddi_ingestion_cursor_resets_total          # Partitions listed in full instead of resuming their change cursor, by reason
+eddi_ingestion_cursor_held_total            # Runs whose change cursor stayed at its last checkpoint
 ```
+
+The two cursor meters carry `knowledgeBase` and `source` too, and the resets a `reason`:
+`invalid` (the provider rejected the cursor, so the partition was listed again in the same
+run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
+a partition), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+held on every run has a document that fails transiently each time; see
+[rag.md](rag.md#source-connectors-for-contributors).
 
 The first two carry `knowledgeBase` (the RAG configuration's name) and `source` (the
 ingestion source's name). Unchanged pages are not counted, so a scheduled re-crawl of a

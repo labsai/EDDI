@@ -77,6 +77,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
     private static final String FIELD_UPDATED_AT = "updatedAt";
+    /**
+     * The source row's cursors: an array of {@code {partitionId, cursor,
+     * listingStartedAt, updatedAt}}, never a map keyed by partition id, because
+     * provider ids carry {@code .}, {@code !} and {@code $}, which a field name
+     * cannot.
+     */
+    private static final String FIELD_CURSORS = "cursors";
+    private static final String FIELD_PARTITION_ID = "partitionId";
+    private static final String FIELD_CURSOR = "cursor";
+    private static final String FIELD_LISTING_STARTED_AT = "listingStartedAt";
     private static final String FIELD_DOCUMENT_ID = "documentId";
     private static final String FIELD_CONTENT_HASH = "contentHash";
     private static final String FIELD_ETAG = "etag";
@@ -283,6 +293,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void invalidateContent(String sourceId) {
+        // Cursors first: a crash between the two writes then leaves documents that
+        // still look embedded and a full listing that re-checks them, never a cursor
+        // that resumes past documents whose hashes were already forgotten.
+        clearCursors(sourceId);
         translating("invalidate a source's content", () -> documents.updateMany(
                 Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(
@@ -307,6 +321,65 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public List<PartitionCursor> cursors(String sourceId) {
+        return translating("read a source's cursors", () -> {
+            Document found = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            List<PartitionCursor> cursors = new ArrayList<>();
+            if (found == null) {
+                return cursors;
+            }
+            for (Document entry : found.getList(FIELD_CURSORS, Document.class, List.of())) {
+                cursors.add(new PartitionCursor(entry.getString(FIELD_PARTITION_ID), entry.getString(FIELD_CURSOR),
+                        toInstant(entry.getDate(FIELD_LISTING_STARTED_AT)), toInstant(entry.getDate(FIELD_UPDATED_AT))));
+            }
+            return cursors;
+        });
+    }
+
+    @Override
+    public boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                              String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        Document entry = new Document(FIELD_PARTITION_ID, literal(partitionId))
+                .append(FIELD_CURSOR, literal(cursor))
+                .append(FIELD_LISTING_STARTED_AT, literal(listingStartedAt == null ? null : Date.from(listingStartedAt)))
+                .append(FIELD_UPDATED_AT, literal(Date.from(Instant.now())));
+        // One pipeline update, so the old entry is replaced rather than removed in
+        // one write and added in another, with a reader in between seeing none. The
+        // values are $literal: a cursor or partition id that starts with "$" would
+        // otherwise be read as a field path.
+        Document others = new Document("$filter", new Document("input",
+                new Document("$ifNull", List.of("$" + FIELD_CURSORS, List.of())))
+                .append("cond", new Document("$ne", List.of("$$this." + FIELD_PARTITION_ID, literal(partitionId)))));
+        List<Bson> pipeline = List.of(new Document("$set", new Document(FIELD_CURSORS,
+                new Document("$concatArrays", List.of(others, List.of(entry))))));
+        // Fenced on the run that owns the source row, and never an upsert: the row
+        // exists from the moment a run is claimed, and a run that no longer owns it
+        // must not be able to create one either.
+        return translating("store a cursor", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                pipeline).getMatchedCount() > 0);
+    }
+
+    private static Document literal(Object value) {
+        return new Document("$literal", value);
+    }
+
+    @Override
+    public void clearCursor(String sourceId, String partitionId) {
+        translating("clear a cursor", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId))));
+    }
+
+    @Override
+    public void clearCursors(String sourceId) {
+        translating("clear a source's cursors", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.unset(FIELD_CURSORS)));
     }
 
     @Override
@@ -381,6 +454,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Filters.and(Filters.eq(FIELD_RUN_ID, run.runId()),
                         Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())),
                 Updates.combine(updates)));
+        // A closed run moves no cursor: the source row's fence is released with it,
+        // as PostgreSQL's fence (which reads the run's status) is by the update above.
+        // By run id only — a later run that claimed the row has stamped its own.
+        translating("release a finished run's cursors", () -> sources.updateOne(
+                Filters.eq(FIELD_FENCING_RUN_ID, run.runId()), Updates.unset(FIELD_FENCING_RUN_ID)));
         if (result.getMatchedCount() == 0) {
             // The run was reaped while it was still working. Its own result is
             // discarded — the reaper already declared it dead, and a second run may
@@ -466,6 +544,13 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                             Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                                     Filters.in(FIELD_FENCING_RUN_ID, reaped)),
                             Updates.unset(FIELD_FENCING_RUN_ID)));
+            // The source row's fence too, the same way, so the reaped worker can no
+            // longer move a cursor.
+            translating("release a reaped source's cursors",
+                    () -> sources.updateOne(
+                            Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                    Filters.in(FIELD_FENCING_RUN_ID, reaped)),
+                            Updates.unset(FIELD_FENCING_RUN_ID)));
         }
         return reaped.size();
     }
@@ -545,6 +630,28 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.combine(
                                 Updates.set(FIELD_FENCING_RUN_ID, runId),
                                 Updates.set(FIELD_FENCING_GENERATION, generation))));
+        // The source row carries the cursors, and so the same fence. Upserted: a
+        // source's first run must be able to store a cursor, and that write is
+        // never an upsert itself (see saveCursor). The generation in the filter keeps a
+        // stamp delayed past its own run's reaping from taking the row back; when a
+        // newer run already holds it, the upsert collides with the unique source
+        // index, which is the same answer.
+        translating("take ownership of a source's cursors", () -> {
+            try {
+                sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.exists(FIELD_FENCING_GENERATION, false),
+                                        Filters.lt(FIELD_FENCING_GENERATION, generation))),
+                        Updates.combine(
+                                Updates.set(FIELD_FENCING_RUN_ID, runId),
+                                Updates.set(FIELD_FENCING_GENERATION, generation)),
+                        new UpdateOptions().upsert(true));
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+            }
+        });
     }
 
     private static void fenced(String what, String sourceId, String documentId, String runId) {

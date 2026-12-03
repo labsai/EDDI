@@ -504,6 +504,7 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
+| `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Ignored by `web` and `upload`, which list in full every run |
 
 `enabled` (default `true`) is on the source itself: a disabled source keeps its configuration and its
 history, loses its schedule, and is **refused** by a manual run with a 409 — rather than accepted and
@@ -841,6 +842,7 @@ filters on the run id.
 | ------ | ---- | ------ | ------- |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/run?version=N` | EDIT | Start a run (202 with its `runId`, or 409 if one is in flight) |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/preview?version=N` | EDIT | Crawl and report what would change, embedding nothing. Capped at 2 minutes and a small page count, and at three previews per instance — the rest get 429 with `Retry-After` |
+| `POST` | `/ragstore/rags/{id}/sources/{sourceId}/reset-cursor?version=N` | EDIT | Forget the source's change cursors, so its next run lists it in full (200, or 409 while a run is in flight). For a change feed suspected of having missed something; embeds nothing by itself |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/runs?version=N&limit=20` | VIEW | Run history with counters, cost and errors — including the run in flight, whose counters move while it works |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/schedule?version=N` | VIEW | The source's schedule: next and last fire, failure count, the scheduler's disable reason, and the recent fires with their errors |
 | `GET` | `/ragstore/rags/cron/preview?cron=...&count=3` | — | Whether a cron would be accepted on save (parseable, able to match a date, no more frequent than `eddi.schedule.min-interval-seconds`), and its next fire times in UTC |
@@ -1069,16 +1071,48 @@ refuses two beans for one type at startup.
 | --- | --- |
 | `discover(DiscoveryContext)` | Lists one partition from its cursor and hands each document to `context.accept(WorkItem)` as it is found, streamed rather than returned. Downloads nothing it does not have to. Returns a `DiscoveryResult`: the stop reason, the `Coverage`, and the next cursor |
 | `fetch(WorkItem, SourceContext)` | Reads one document as a `SourceDocument`. Not called for an item that arrived `prefetched`, which is what a crawler does, since it reads the page to find the next link |
-| `listPartitions` / `verifyAccess` | Drives, sites, mailboxes. The default is one implicit partition that is always accessible. **This version runs exactly one partition per source** |
+| `listPartitions` / `verifyAccess` | Drives, sites, mailboxes. The default is one implicit partition that is always accessible. A run discovers every partition in turn, each from its own cursor. A partition that cannot be read is logged and skipped, and the run then concludes nothing from absence; when every partition fails, the run fails. Absence is trusted only when every partition was listed in full in the same run, because document rows do not record their partition. An empty partition list fails the run |
 | `WorkItem` | `documentId`, `versionToken`, `action` (`UPSERT`, `UNCHANGED` meaning the provider confirmed the stored version, e.g. an HTTP 304, or `DELETE`), `partitionId`, connector-private `hints`, and an optional prefetched document. When a not-yet-fetched item carries a `versionToken` equal to the stored one, it is unchanged and never fetched |
 | `SourceDocument` | `content`, which is one of three kinds: `HtmlPage` (page converter; blank text means navigation and is skipped), `FileBytes` (extracted by MIME type; no text means a definitive failure that retires older chunks) or `Text`. It also carries `versionToken` (the change key when present, otherwise the text hash), HTTP `validators`, `truncated` and `metadata` under `SourceMetadataKeys` |
 | `Coverage` | `FULL_LISTING`: an authoritative listing, where absence means deletion, even when the listing is empty. `FULL_TRAVERSAL`: a crawl; absence means deletion only if the run learned something definitive. `INCREMENTAL`: a change feed; absence means nothing, and deletions arrive as `DELETE` items. `PARTIAL`: nothing is concluded |
 | `SourceError` | `TRANSIENT`, `THROTTLED` (each with an optional retry-after), `AUTH`, `NOT_FOUND`, `PERMANENT`, `REJECTED`, `CURSOR_INVALID`. Only `NOT_FOUND` and `PERMANENT` count as evidence about a document. Use `PERMANENT` only when the answer concerns the document itself, such as a format that cannot be exported. A request the provider refuses as you made it (malformed, an unknown field) is `REJECTED`: it is a fault in the connector, and counting it would delete every document it touched. The others mean "could not look", and the document is kept. A failure reported without a document id is never evidence. Per-document failures go to `context.reportFailure` or are thrown from `fetch` as `SourceException`. A whole-source failure thrown from `discover` fails the run |
-| Cursor | Opaque to the framework: one string per partition, JSON by convention, versioned and read by the connector. **It is not stored yet**: the pipeline passes no cursor, so every run lists in full |
+| Cursor | Opaque to the framework: one string per partition (at most 8 KB), JSON by convention, versioned and read by the connector. Stored per source and partition (`rag_ingestion_cursors` on PostgreSQL, the source's `rag_ingestion_sources` row on MongoDB) and handed back as `DiscoveryContext.cursor()`. Details below the table |
+| `checkpoint(String)` | Called by a connector after each listing or change-feed page, once every document of the page went through `accept`; `DiscoveryResult.nextCursor` is the final one. Makes a backfill longer than one run resumable |
 
 The connector chooses its own discovery style: (A) a listing plus a change feed, (B) a single delta
 call, or (C) a listing only, as `web` and `upload` do. The framework depends only on the coverage the
 connector reports.
+
+**How the framework treats a cursor.**
+
+- **It advances only past work that is durably recorded.** A checkpoint is stored only while every
+  document handed over for the partition so far was embedded and recorded, or failed for good
+  (`NOT_FOUND`, `PERMANENT`, or a document larger than `maxSegmentsPerRun`). After a transient
+  failure, an embedding or chunk removal that did not land, or a document deferred by the segment
+  budget, the cursor stays at its last checkpoint for the rest of the run, because a change feed never
+  reports that document again. The next run replays from there. Documents already recorded come
+  back unchanged and are not embedded again. `eddi.ingestion.cursor.held` counts these runs. A
+  document that fails transiently on every run holds its partition's cursor until it reads, or until
+  the next full resync.
+- **Writes are fenced on the run, the first one included.** A reaped or finished run cannot move
+  a cursor, and an operator reset takes the run slot first, so a run in flight cannot write over it.
+- **It is ignored and the partition listed in full** in these cases:
+  - The connector throws `CURSOR_INVALID`, for an expired token or Graph's `410 resyncRequired`.
+    The partition is listed again in the same run, once.
+  - `fullResyncEveryDays` has passed since the listing began. Every partition is listed in full
+    together.
+  - The vector store this run writes to is not the one the source's state describes (a restart of
+    an in-memory store, a changed embedding configuration). `invalidateContent` clears the cursors
+    with the hashes.
+  - The source was purged or its cursors reset.
+  - The partition dropped out of `listPartitions`. Its cursor is deleted, so adding it back lists it
+    in full instead of resuming past documents tombstoned meanwhile.
+
+  `eddi.ingestion.cursor.resets{reason}` counts each: `invalid`, `resync`, `partition_removed`,
+  `operator`.
+- **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`.** A backfill that spans runs saw only
+  part of the partition in any one of them, so it reconciles deletions through explicit `DELETE`
+  items only. Absence is reconciled only when a full listing finishes within one run.
 
 `SourceMetadataKeys` also reserves `acl.principals`, a list of namespaced principals such as
 `google:user:a@x.com`, `entra:group:<object-id>`, `link:organization` or `anyone`. It is schema only,

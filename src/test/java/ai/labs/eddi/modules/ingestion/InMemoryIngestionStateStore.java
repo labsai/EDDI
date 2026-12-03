@@ -205,6 +205,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized void invalidateContent(String sourceId) {
+        clearCursors(sourceId);
         for (Map.Entry<String, DocumentState> entry : documents.entrySet()) {
             DocumentState state = entry.getValue();
             if (state.sourceId().equals(sourceId)) {
@@ -228,6 +229,43 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         storeFingerprints.put(sourceId, fingerprint);
     }
 
+    /** Per source, per partition. */
+    private final Map<String, Map<String, PartitionCursor>> cursors = new HashMap<>();
+
+    @Override
+    public synchronized List<PartitionCursor> cursors(String sourceId) {
+        return List.copyOf(cursors.getOrDefault(sourceId, Map.of()).values());
+    }
+
+    @Override
+    public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor,
+                                           Instant listingStartedAt, String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        // The fence both backends apply: only the source's RUNNING run may write.
+        IngestionRun run = runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        cursors.computeIfAbsent(sourceId, k -> new LinkedHashMap<>())
+                .put(partitionId, new PartitionCursor(partitionId, cursor, listingStartedAt, Instant.now()));
+        return true;
+    }
+
+    @Override
+    public synchronized void clearCursor(String sourceId, String partitionId) {
+        Map<String, PartitionCursor> forSource = cursors.get(sourceId);
+        if (forSource != null) {
+            forSource.remove(partitionId);
+        }
+    }
+
+    @Override
+    public synchronized void clearCursors(String sourceId) {
+        cursors.remove(sourceId);
+    }
+
     @Override
     public synchronized List<DocumentState> listDocuments(String sourceId, int limit) {
         return documents.values().stream()
@@ -241,6 +279,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
         storeFingerprints.remove(sourceId);
+        cursors.remove(sourceId);
         String prefix = sourceId + KEY_SEPARATOR;
         fencingRunIds.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));

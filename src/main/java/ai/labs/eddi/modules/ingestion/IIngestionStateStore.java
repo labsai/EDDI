@@ -219,6 +219,12 @@ public interface IIngestionStateStore {
      * changes: not ownership, not the miss counter, not the tombstone.
      *
      * <p>
+     * Also forgets the source's {@linkplain #cursors cursors}. "Embeds each one
+     * again" only holds for a run that lists every document: a run resuming a
+     * change feed would re-embed only what changed since its cursor, and the rest
+     * would stay missing from a store that no longer has them.
+     *
+     * <p>
      * For a source whose rows may describe vectors that are not in the store the
      * knowledge base now addresses, when {@link #purgeSource} cannot be used
      * because another run holds the source. Deliberately not fenced, like
@@ -260,14 +266,65 @@ public interface IIngestionStateStore {
      */
     void recordStoreFingerprint(String sourceId, String fingerprint);
 
+    /**
+     * The longest cursor a store keeps. A provider continuation link is a few
+     * hundred characters; anything near this is a connector bug, and refusing it
+     * costs one full listing rather than an unbounded row.
+     */
+    int MAX_CURSOR_LENGTH = 8 * 1024;
+
+    /**
+     * The cursors stored for a source, one per partition, in no particular order.
+     * Empty for a source whose connector keeps none, and after
+     * {@link #clearCursors}.
+     */
+    List<PartitionCursor> cursors(String sourceId);
+
+    /**
+     * Stores the cursor a partition's discovery should resume from, replacing the
+     * previous one in a single write.
+     *
+     * <p>
+     * <b>Fenced on {@code runId}, the insert included.</b> A cursor says "every
+     * change before this point is in the knowledge base". A reaped worker whose
+     * document writes the fence already discarded would otherwise move it past work
+     * nobody recorded, and the provider's change feed never reports those changes
+     * again — they are lost until the next full listing. Unlike a document row,
+     * there is no benign direction here, so the very first write for a partition is
+     * fenced too.
+     *
+     * @param listingStartedAt
+     *            when the listing this cursor continues began — the start of the
+     *            run that first wrote a cursor for the partition after it had none.
+     *            What {@code fullResyncEveryDays} is measured from
+     * @return whether it was stored: false when the run no longer owns the source,
+     *         or the cursor is longer than {@link #MAX_CURSOR_LENGTH}
+     */
+    boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt, String runId);
+
+    /**
+     * Forgets one partition's cursor, so its next discovery lists in full. Not
+     * fenced: forgetting is the safe direction, and it is used for partitions the
+     * source no longer lists and for cursors the provider declared invalid.
+     */
+    void clearCursor(String sourceId, String partitionId);
+
+    /**
+     * Forgets every cursor of a source — an operator reset, or anything that makes
+     * the stored document state untrustworthy. Not fenced, like
+     * {@link #clearCursor}. {@link #invalidateContent} and {@link #purgeSource}
+     * clear the cursors themselves.
+     */
+    void clearCursors(String sourceId);
+
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);
 
     /**
-     * Forgets a source entirely — documents, runs and its
-     * {@linkplain #storeFingerprint store fingerprint}. Used when the source is
-     * deleted or a full re-ingest is requested; the caller purges the vectors
-     * separately.
+     * Forgets a source entirely — documents, runs, its
+     * {@linkplain #storeFingerprint store fingerprint} and its {@linkplain #cursors
+     * cursors}. Used when the source is deleted or a full re-ingest is requested;
+     * the caller purges the vectors separately.
      */
     void purgeSource(String sourceId);
 
@@ -410,6 +467,23 @@ public interface IIngestionStateStore {
                     : new DocumentState(sourceId, documentId, contentHash, etag, lastModified,
                             firstIngestedAt, lastIngestedAt, lastRunId, missedRuns, true);
         }
+    }
+
+    /**
+     * Where one partition's discovery resumes.
+     *
+     * @param partitionId
+     *            the connector's {@code Partition.id()}
+     * @param cursor
+     *            opaque to the store and the pipeline; versioned and read by the
+     *            connector
+     * @param listingStartedAt
+     *            when the listing this cursor continues began — see
+     *            {@link #saveCursor}
+     * @param updatedAt
+     *            when it was last advanced
+     */
+    record PartitionCursor(String partitionId, String cursor, Instant listingStartedAt, Instant updatedAt) {
     }
 
     /** One execution of a source's ingestion. */

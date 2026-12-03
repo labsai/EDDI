@@ -538,6 +538,17 @@ public class IngestionSource {
         /** Wall-clock ceiling for one run. */
         private Integer timeBudgetMinutes = 10;
 
+        static final int DEFAULT_FULL_RESYNC_EVERY_DAYS = 7;
+
+        /**
+         * For a source whose connector keeps a change cursor: how old the listing a
+         * cursor continues may get before the next run ignores it and lists the source
+         * in full. Change feeds do lose events, and a full listing is the only run that
+         * reconciles deletions by absence. Ignored by sources without cursors (web,
+         * upload), which list in full every run anyway.
+         */
+        private Integer fullResyncEveryDays = DEFAULT_FULL_RESYNC_EVERY_DAYS;
+
         void validate(String sourceName) {
             if (maxContentLength != null && maxContentLength <= 0) {
                 throw new IllegalArgumentException(
@@ -558,6 +569,11 @@ public class IngestionSource {
             if (costPerThousandSegments != null && costPerThousandSegments < 0) {
                 throw new IllegalArgumentException(
                         "costPerThousandSegments of ingestion source '" + sourceName + "' must not be negative");
+            }
+            if (fullResyncEveryDays != null && (fullResyncEveryDays < 1 || fullResyncEveryDays > 365)) {
+                throw new IllegalArgumentException("fullResyncEveryDays of ingestion source '" + sourceName
+                        + "' must be between 1 and 365 — a change feed with no full listing never notices the "
+                        + "events it lost");
             }
             if (maxBytesPerPage != null && maxBytesPerPage <= 0) {
                 // The fetcher reads a non-positive cap as "no cap", so letting one
@@ -633,6 +649,18 @@ public class IngestionSource {
 
         public void setTimeBudgetMinutes(Integer timeBudgetMinutes) {
             this.timeBudgetMinutes = timeBudgetMinutes;
+        }
+
+        public int fullResyncEveryDaysOrDefault() {
+            return fullResyncEveryDays == null ? DEFAULT_FULL_RESYNC_EVERY_DAYS : fullResyncEveryDays;
+        }
+
+        public Integer getFullResyncEveryDays() {
+            return fullResyncEveryDays;
+        }
+
+        public void setFullResyncEveryDays(Integer fullResyncEveryDays) {
+            this.fullResyncEveryDays = fullResyncEveryDays;
         }
     }
 }

@@ -96,6 +96,22 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             )
             """;
 
+    /**
+     * One row per (source, partition): where that partition's discovery resumes. A
+     * table of its own rather than columns on {@code rag_ingestion_sources},
+     * because a source has as many cursors as partitions.
+     */
+    private static final String CREATE_CURSORS_TABLE = """
+            CREATE TABLE IF NOT EXISTS rag_ingestion_cursors (
+                source_id TEXT NOT NULL,
+                partition_id TEXT NOT NULL,
+                cursor_value TEXT NOT NULL,
+                listing_started_at TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL,
+                PRIMARY KEY (source_id, partition_id)
+            )
+            """;
+
     private static final String CREATE_RUNS_SOURCE_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_runs_source ON rag_ingestion_runs (source_id, started_at DESC)";
 
     /** One in-flight run per source — see the class comment. */
@@ -146,6 +162,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.execute(CREATE_DOCUMENTS_TABLE);
             statement.execute(CREATE_RUNS_TABLE);
             statement.execute(CREATE_SOURCES_TABLE);
+            statement.execute(CREATE_CURSORS_TABLE);
             for (String alter : ADD_FENCING_COLUMNS) {
                 statement.execute(alter);
             }
@@ -348,6 +365,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void invalidateContent(String sourceId) {
+        // Cursors first, so a crash in between leaves a full listing that re-checks
+        // documents, never a cursor that resumes past forgotten hashes.
+        clearCursors(sourceId);
         String sql = """
                 UPDATE rag_ingestion_documents
                    SET content_hash = NULL, etag = NULL, last_modified = NULL
@@ -394,6 +414,83 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public List<PartitionCursor> cursors(String sourceId) {
+        String sql = "SELECT * FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            List<PartitionCursor> cursors = new ArrayList<>();
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    cursors.add(new PartitionCursor(resultSet.getString("partition_id"),
+                            resultSet.getString("cursor_value"),
+                            toInstant(resultSet.getTimestamp("listing_started_at")),
+                            toInstant(resultSet.getTimestamp("updated_at"))));
+                }
+            }
+            return cursors;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read a source's cursors", e);
+        }
+    }
+
+    @Override
+    public boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                              String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        // Fenced in the statement itself, the insert included: the row is written only
+        // while the run is still the source's RUNNING one. The reaper fails a run in
+        // a single update, so from that moment this matches nothing.
+        String sql = """
+                INSERT INTO rag_ingestion_cursors
+                    (source_id, partition_id, cursor_value, listing_started_at, updated_at)
+                SELECT ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
+                 WHERE EXISTS (SELECT 1 FROM rag_ingestion_runs
+                                WHERE run_id = ? AND source_id = ? AND status = 'RUNNING')
+                ON CONFLICT (source_id, partition_id) DO UPDATE SET
+                    cursor_value = EXCLUDED.cursor_value,
+                    listing_started_at = EXCLUDED.listing_started_at,
+                    updated_at = EXCLUDED.updated_at
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, partitionId);
+            statement.setString(3, cursor);
+            statement.setTimestamp(4, listingStartedAt == null ? null : Timestamp.from(listingStartedAt));
+            statement.setTimestamp(5, Timestamp.from(Instant.now()));
+            statement.setString(6, runId);
+            statement.setString(7, sourceId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to store a cursor", e);
+        }
+    }
+
+    @Override
+    public void clearCursor(String sourceId, String partitionId) {
+        String sql = "DELETE FROM rag_ingestion_cursors WHERE source_id = ? AND partition_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, partitionId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a cursor", e);
+        }
+    }
+
+    @Override
+    public void clearCursors(String sourceId) {
+        String sql = "DELETE FROM rag_ingestion_cursors WHERE source_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a source's cursors", e);
+        }
+    }
+
+    @Override
     public List<DocumentState> listDocuments(String sourceId, int limit) {
         List<DocumentState> states = new ArrayList<>();
         String sql = "SELECT * FROM rag_ingestion_documents WHERE source_id = ? LIMIT ?";
@@ -417,6 +514,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             for (String sql : new String[]{
                     "DELETE FROM rag_ingestion_documents WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_runs WHERE source_id = ?",
+                    "DELETE FROM rag_ingestion_cursors WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_sources WHERE source_id = ?"}) {
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
                     statement.setString(1, sourceId);
