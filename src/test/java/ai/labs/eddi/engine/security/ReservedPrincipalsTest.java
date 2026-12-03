@@ -55,6 +55,7 @@ class ReservedPrincipalsTest {
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
+            Map.entry("schedule:", "Idempotency-Key of a scheduled turn (ScheduleFireExecutor), not a principal"),
             Map.entry("legacy:", "ChannelTargetRouter warn-once key for a legacy Slack connector's credentials"),
             Map.entry("integration:",
                     "ChannelTargetRouter signer key of a channel integration (UserConversation.channelSigner), names an app, not a principal"),
@@ -169,6 +170,10 @@ class ReservedPrincipalsTest {
         assertTrue(ReservedPrincipals.isReserved("SLACK:T1:U2"));
         assertTrue(ReservedPrincipals.isReserved("anonymous"));
         assertTrue(ReservedPrincipals.isReserved("Unverified:alice"));
+        // A dedicated mailbox's grant principal: no signed-in user may carry it, or
+        // they could list, overwrite or resolve that mailbox's grant as their own.
+        assertTrue(ReservedPrincipals.isReserved("mailbox:support@company.example"));
+        assertTrue(ReservedPrincipals.isReserved("MAILBOX:support@company.example"));
         assertTrue(!ReservedPrincipals.isReserved("alice"));
         assertTrue(!ReservedPrincipals.isReserved("anonymous.user"));
         assertTrue(!ReservedPrincipals.isReserved(null));
