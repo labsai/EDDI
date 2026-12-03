@@ -105,6 +105,21 @@ final class PostgresLateIndexes {
     }
 
     /**
+     * Whether {@code table} (resolved through the search path) has a live column
+     * named {@code column}.
+     */
+    static boolean hasColumn(Connection conn, String table, String column) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(?) AND attname = ? AND attnum > 0 AND NOT attisdropped")) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /**
      * Whether {@code table} (resolved through the search path) has an index named
      * {@code indexName}. Not {@code to_regclass(indexName)}: that also finds a
      * same-named index of another schema's table.

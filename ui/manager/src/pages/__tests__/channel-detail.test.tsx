@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Toaster } from "sonner";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@eddi/ui";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { createTestQueryClient, renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -36,6 +36,36 @@ function renderChannelDetail(id = "ch1", version = 1, withToaster = false) {
     "/manage/channels/:id",
   );
 }
+
+describe("ChannelDetailPage — a bare link whose version lookup fails", () => {
+  it("shows the retry state instead of opening a version cached from an earlier visit", async () => {
+    // An earlier visit left version 2 in the cache; the lookup on this visit fails.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    queryClient.setQueryData(["channels", "ch1", "currentVersion"], 2);
+    let lookups = 0;
+    const versionsRead: (string | null)[] = [];
+    server.use(
+      http.get("*/channelstore/channels/:id/currentversion", () => {
+        lookups += 1;
+        return lookups === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(3);
+      }),
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        versionsRead.push(new URL(request.url).searchParams.get("version"));
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage("/manage/channels/ch1", <ChannelDetailPage />, "/manage/channels/:id", queryClient);
+
+    const error = await screen.findByTestId("channel-version-error");
+    expect(versionsRead).toEqual([]);
+
+    await user.click(within(error).getByTestId("error-state-retry"));
+    await screen.findByTestId("save-channel-btn");
+    expect(versionsRead).toContain("3");
+    expect(versionsRead).not.toContain("2");
+  });
+});
 
 describe("ChannelDetailPage", () => {
   it("renders loading skeleton initially", () => {
@@ -583,29 +613,13 @@ describe("ChannelDetailPage — a link without ?version (the owner digest's)", (
     );
     renderWithLinks("/manage/channels/ch1");
 
-    expect(await screen.findByTestId("channel-detail-error")).toBeInTheDocument();
+    expect(await screen.findByTestId("channel-version-error")).toBeInTheDocument();
     expect(requested).toEqual([]);
 
     fail = false;
-    await userEvent.click(within(screen.getByTestId("channel-detail-error")).getByTestId("error-state-retry"));
+    await userEvent.click(within(screen.getByTestId("channel-version-error")).getByTestId("error-state-retry"));
     expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack v2");
     expect(requested).toEqual(["2"]);
-  });
-
-  it("does not reuse an earlier answer when the same page asks again and the lookup fails", async () => {
-    let fail = false;
-    server.use(
-      http.get("*/channelstore/channels/ch1/currentversion", () =>
-        fail ? HttpResponse.json({ error: "unavailable" }, { status: 503 }) : HttpResponse.json(1),
-      ),
-    );
-    renderWithLinks("/manage/channels/ch1");
-    expect(await screen.findByText("Engineering Slack")).toBeInTheDocument();
-
-    fail = true;
-    await userEvent.click(screen.getByTestId("go-ch1"));
-
-    expect(await screen.findByTestId("channel-detail-error")).toBeInTheDocument();
   });
 
   it("never shows the previous channel's draft under the next channel while its version resolves", async () => {
@@ -631,32 +645,6 @@ describe("ChannelDetailPage — a link without ?version (the owner digest's)", (
 
     release();
     expect(await screen.findByTestId("channel-name-input")).toHaveValue("Invoice intake");
-  });
-
-  it("asks again on Back instead of reusing a lookup still pending from the earlier visit", async () => {
-    const answers: Array<() => void> = [];
-    let asked = 0;
-    server.use(
-      http.get("*/channelstore/channels/ch1/currentversion", async () => {
-        // Every answer is held until the end: the first visit's lookup is still
-        // pending when the user leaves and comes back.
-        asked++;
-        await new Promise<void>((resolve) => answers.push(resolve));
-        return HttpResponse.json(1);
-      }),
-    );
-    renderWithLinks("/manage/channels/ch1");
-    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const before = asked;
-
-    await userEvent.click(screen.getByTestId("go-ch4"));
-    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Billing Webhook");
-    await userEvent.click(screen.getByTestId("go-back"));
-
-    await waitFor(() => expect(asked).toBeGreaterThan(before)); // a new request for this visit
-    answers.forEach((release) => release());
-    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack");
   });
 
   it("keeps an unsaved edit of the current version when a versionless link to the same channel resolves", async () => {
@@ -690,14 +678,14 @@ describe("ChannelDetailPage — a link without ?version (the owner digest's)", (
     await userEvent.clear(input);
     await userEvent.type(input, "Unsaved edit");
 
-    // While the lookup is pending, the disabled version-1 query still returns its
-    // cached data. It must not reseed the draft, or the resolved version 2 reseeds
-    // again from the stored configuration and the edit is gone.
+    // A bare link during the same visit returns to the version already pinned
+    // (useResolvedVersion): nothing reloads, and the cached version 1 never
+    // reseeds the draft over the edit.
     await userEvent.click(screen.getByTestId("go-ch1"));
-    expect(await screen.findByTestId("channel-detail-loading")).toBeInTheDocument();
     release();
 
-    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Unsaved edit");
+    await waitFor(() => expect(screen.getByTestId("channel-name-input")).toHaveValue("Unsaved edit"));
+    expect(screen.queryByTestId("channel-detail-loading")).not.toBeInTheDocument();
   });
 
   it("shows no mail log on an older email version when the integration is no longer email", async () => {

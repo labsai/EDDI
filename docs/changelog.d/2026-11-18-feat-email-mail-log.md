@@ -63,3 +63,21 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   the plan's `?tab=mail-log`.
 - Outcome keys: the state in lower case, `refused:<category>` for a refusal, `deferred:<category>` for a
   `RECEIVED` row that carries a reason.
+
+### Merged with `main` after #1476, #1462/#1470 and #1514 (2026-12-03)
+
+- `EmailChannelSettings` carries both this branch's `dailyOwnerDigest` and #1514's `emailControl`; `COMMON_KEYS`
+  holds `ownerDigest` next to #1514's `smtpHost`/`smtpPort`/`fromName`. The owner-notice reasons keep #1514's S/MIME
+  reasons and add `DIGEST` last. The channel REST interface, its implementation, `McpAdminTools`' description, the
+  OpenAPI snapshot and `docs/email-integration.md` carry both the mail log and the S/MIME self-test.
+- `PostgresEmailMessageLedger` creates only what is missing, as this branch already did for the table and its indexes:
+  #1514's added `signed` column is added only when `pg_attribute` lacks it (`PostgresLateIndexes.hasColumn`), because
+  `ALTER TABLE … ADD COLUMN IF NOT EXISTS` takes its lock before it reads `IF NOT EXISTS` and would queue behind
+  another replica's late index build, with ledger writes queued behind it.
+- The channel page opens a link without `?version` through `main`'s shared `useResolvedVersion` hook instead of this
+  branch's own lookup (which rewrote the URL). The hook pins the version without navigating, so the owner digest's
+  `#mail-log` hash stays. The mail-log section's lookup of the integration's latest version now waits until the page's
+  own version is resolved, so a failed lookup reads no channel version. Two tests of the replaced lookup's visit rules
+  (same-id bare link, Back during a pending lookup) were removed: `useResolvedVersion` defines those rules and has its
+  own tests; the others now expect its `channel-version-error` state. The duplicate `getChannelCurrentVersion` both
+  sides added is kept once.

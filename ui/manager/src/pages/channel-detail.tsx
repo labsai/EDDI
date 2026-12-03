@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef, useId } from "react";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
-import { useParams, useSearchParams, useNavigate, useLocation } from "react-router-dom";
+import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { parseChannelResourceUri, webhookEndpointUrl } from "@/lib/api/channels";
+import { getChannelCurrentVersion } from "@/lib/api/channels";
+import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
 import { ErrorState } from "@/components/shared/error-state";
@@ -59,14 +61,24 @@ function TargetCard({
   const { t } = useTranslation();
   const uid = useId();
   const [triggerInput, setTriggerInput] = useState("");
+  /** Why the last Add did nothing — it used to refuse "help" without a word. */
+  const [triggerNote, setTriggerNote] = useState<"reserved" | "duplicate" | null>(null);
   const [expanded, setExpanded] = useState(true);
 
   const addTrigger = () => {
     const tr = triggerInput.trim().toLowerCase();
-    if (tr && !target.triggers.includes(tr) && tr !== "help") {
-      onUpdate({ ...target, triggers: [...target.triggers, tr] });
-      setTriggerInput("");
+    if (!tr) return;
+    if (tr === "help") {
+      setTriggerNote("reserved");
+      return;
     }
+    if (target.triggers.includes(tr)) {
+      setTriggerNote("duplicate");
+      return;
+    }
+    setTriggerNote(null);
+    onUpdate({ ...target, triggers: [...target.triggers, tr] });
+    setTriggerInput("");
   };
 
   return (
@@ -159,9 +171,16 @@ function TargetCard({
               ))}
             </div>
             <div className="flex gap-1">
-              <Input id={`${uid}-trigger`} data-testid={`target-trigger-input-${index}`} className="h-7 text-xs" value={triggerInput} onChange={(e) => setTriggerInput(e.target.value)} placeholder={t("channelDetail.addTrigger", "Add trigger...")} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); addTrigger(); } }} />
+              <Input id={`${uid}-trigger`} data-testid={`target-trigger-input-${index}`} className="h-7 text-xs" value={triggerInput} onChange={(e) => { setTriggerInput(e.target.value); setTriggerNote(null); }} placeholder={t("channelDetail.addTrigger", "Add trigger...")} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); addTrigger(); } }} />
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={addTrigger}>{t("common.add", "Add")}</Button>
             </div>
+            {triggerNote && (
+              <p className="text-xs text-warn-700 dark:text-warn-300" role="status" data-testid={`target-trigger-note-${index}`}>
+                {triggerNote === "reserved"
+                  ? t("channelDetail.triggerReserved", "\"help\" is reserved: the bot answers it with the list of targets, so it cannot be a trigger.")
+                  : t("channelDetail.triggerDuplicate", "This trigger is already on this target.")}
+              </p>
+            )}
           </div>
 
           {/* Observe Mode — hidden until backend implements support */}
@@ -237,46 +256,22 @@ function GroupTargetPicker({
 
 /* ─── Main Page ───────────────────────────────────────────────── */
 
-/** A fresh number for each visit of a versionless link (module-wide, so a remount never repeats one). */
-let visitCounter = 0;
-function nextVisit() {
-  visitCounter += 1;
-  return visitCounter;
-}
-
 export function ChannelDetailPage() {
   const { t } = useTranslation();
   const uid = useId();
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const location = useLocation();
-  // A link without ?version (the owner digest's) opens the current version, not
-  // version 1: resolve it, then put it in the URL (keeping the #mail-log hash).
-  const hasVersion = searchParams.has("version");
-  // One version lookup per VISIT, not per history entry: Back restores an earlier
-  // `location.key`, and a request still pending under it must not be reused.
-  const [visit, setVisit] = useState(() => ({ key: location.key, n: nextVisit() }));
-  useEffect(() => {
-    if (visit.key !== location.key) setVisit({ key: location.key, n: nextVisit() });
-  }, [visit.key, location.key]);
-  const currentVersion = useChannelCurrentVersion(id!, `visit-${visit.n}`, !hasVersion && visit.key === location.key);
-  // The query is this visit's own, so a settled success is this visit's answer
-  // and a settled failure is its error.
-  const versionAnswered = currentVersion.isSuccess && !currentVersion.isFetching;
-  const versionLookupFailed = !hasVersion && currentVersion.isError && !currentVersion.isFetching;
-  useEffect(() => {
-    if (hasVersion || !versionAnswered || currentVersion.data === undefined) return;
-    const params = new URLSearchParams(location.search);
-    params.set("version", String(currentVersion.data));
-    navigate({ search: params.toString(), hash: location.hash }, { replace: true });
-  }, [hasVersion, versionAnswered, currentVersion.data, location.search, location.hash, navigate]);
-  const parsedVersion = Number(searchParams.get("version") ?? "1");
-  const version = Number.isFinite(parsedVersion) ? parsedVersion : 1;
+  // A bare link (no ?version) opens the CURRENT version, not version 1 — saving
+  // from version 1 of a resource that has moved on is a conflict.
+  const {
+    version: resolvedVersion,
+    lookupFailed: versionLookupFailed,
+    retry: retryVersionLookup,
+  } = useResolvedVersion(["channels"], id, searchParams.get("version"), getChannelCurrentVersion);
+  const version = resolvedVersion ?? 1;
 
-  // Without a version nothing loads until it is resolved: a failed lookup is an
-  // error with Retry, never a silent fallback to version 1.
-  const { data: config, isLoading, isError, error, refetch } = useChannel(id!, version, hasVersion);
+  const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
   const updateMutation = useUpdateChannel();
   const deleteMutation = useDeleteChannel();
 
@@ -321,11 +316,10 @@ export function ChannelDetailPage() {
   const seedGeneration = useRef(0);
   useEffect(() => {
     const key = `${id}@${version}`;
-    // Not while a versionless link resolves: `version` is a placeholder 1 then,
-    // and the disabled query can still hand back that version's cached data.
+    // Not while a versionless link resolves: `version` is a placeholder 1 then.
     // Seeding from it would replace the draft, and the resolved version reseed it
     // again from the stored configuration, losing an unsaved edit.
-    if (hasVersion && config && seededFor.current !== key) {
+    if (resolvedVersion !== undefined && config && seededFor.current !== key) {
       seededFor.current = key;
       setDraftKey(key);
       seedGeneration.current += 1;
@@ -333,7 +327,7 @@ export function ChannelDetailPage() {
       setBaseline(JSON.stringify(config));
       setTargetKeys(config.targets.map(() => nextTargetKey()));
     }
-  }, [config, id, version, hasVersion]);
+  }, [config, id, version, resolvedVersion]);
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";
@@ -343,7 +337,9 @@ export function ChannelDetailPage() {
   // The log belongs to the integration as it is NOW: the server checks the
   // current version's type, so an older email version of a channel that is no
   // longer email has no log. Case-insensitive, as the server's check is.
-  const latest = useChannelCurrentVersion(id!, "latest");
+  // Asked only once the page's own version is known: while that lookup fails the
+  // page shows its retry state and reads no channel version at all.
+  const latest = useChannelCurrentVersion(id!, "latest", resolvedVersion !== undefined);
   const latestConfig = useChannel(id!, latest.data, latest.data !== undefined && latest.data !== version);
   // If the latest version cannot be resolved, fall back to the loaded version's
   // type rather than hiding the section the owner digest links to.
@@ -421,7 +417,10 @@ export function ChannelDetailPage() {
       }
       if (!editedSinceSent && toSave !== draft) setDraft(toSave);
       setBaseline(JSON.stringify(toSave));
-      toast.success(t("channelDetail.saveSuccess", "Channel saved"));
+      toast.success(t("channelDetail.saveSuccess", "Channel saved"), {
+        // The router reads the integrations on a timer, not on every save.
+        description: t("channelDetail.routerRefreshNote", "The message router picks up changes within about a minute."),
+      });
       toastChannelWarnings(result?.warnings ?? [], t);
     } catch (err) {
       // Backend rejects duplicate/reserved triggers, missing targetId, a
@@ -506,6 +505,18 @@ export function ChannelDetailPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  if (versionLookupFailed) {
+    return (
+      <div data-testid="channel-version-error">
+        <ErrorState
+          message={t("common.versionLookupFailed", "Could not find the current version.")}
+          onRetry={retryVersionLookup}
+          retryLabel={t("common.retry")}
+        />
+      </div>
+    );
+  }
+
   // A missing channel or bad version previously left the skeleton spinning
   // forever, because only `isLoading` was consulted.
   //
@@ -515,20 +526,7 @@ export function ChannelDetailPage() {
   // through editing — trading a stuck skeleton for silent data loss. Once a draft
   // exists the form stays mounted and a refetch failure is surfaced by the banner
   // below instead.
-  const draftIsCurrent = hasVersion && draftKey === `${id}@${version}`;
-
-  if (versionLookupFailed) {
-    return (
-      <div data-testid="channel-detail-error">
-        <ErrorState
-          error={currentVersion.error}
-          message={t("common.error")}
-          onRetry={() => void currentVersion.refetch()}
-          retryLabel={t("common.retry")}
-        />
-      </div>
-    );
-  }
+  const draftIsCurrent = resolvedVersion !== undefined && draftKey === `${id}@${version}`;
 
   // A background error for the channel already on screen keeps its draft.
   if (isError && !draftIsCurrent) {
@@ -634,7 +632,12 @@ export function ChannelDetailPage() {
         <div className="space-y-3">
           <div className="space-y-1">
             <label htmlFor={`${uid}-channelid`} className="text-xs font-medium">{t("channelDetail.channelId", "Slack Channel ID")}</label>
-            <Input id={`${uid}-channelid`} data-testid="channel-id-input" value={draft.platformConfig.channelId ?? ""} onChange={(e) => setDraft({ ...draft, platformConfig: { ...draft.platformConfig, channelId: e.target.value } })} placeholder="C0123ABCDEF" />
+            <Input id={`${uid}-channelid`} data-testid="channel-id-input" value={draft.platformConfig.channelId ?? ""} onChange={(e) => setDraft({ ...draft, platformConfig: { ...draft.platformConfig, channelId: e.target.value } })} placeholder="C0123ABCDEF" aria-invalid={!draft.platformConfig.channelId?.trim() || undefined} />
+            {!draft.platformConfig.channelId?.trim() && (
+              <p className="text-xs text-warn-700 dark:text-warn-300" role="status" data-testid="channel-id-empty-warning">
+                {t("channelDetail.channelIdEmpty", "Without a channel ID the router ignores this integration: no Slack message reaches it.")}
+              </p>
+            )}
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-bot`} className="text-xs font-medium">{t("channelDetail.botToken", "Bot Token")}</label>
