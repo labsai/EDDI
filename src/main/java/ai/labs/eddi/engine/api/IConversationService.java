@@ -19,6 +19,8 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +83,24 @@ public interface IConversationService {
      * @return {@code false} when the conversation had left {@code expectedState} —
      *         nothing was changed
      */
+    /**
+     * Ends the conversation if it is in one of {@code endableStates} — decided and
+     * written as a task of the conversation's own turn queue, so it runs between
+     * turns: under the conversation's lease in cluster mode, after every turn
+     * already queued, and before any turn queued later, which then finds it
+     * {@code ENDED}. A turn can therefore neither run under the end nor be cut off
+     * by it, and there is no provisional end to take back (taking one back could
+     * revert an explicit end that landed in between).
+     *
+     * @return completes with whether this call ended the conversation;
+     *         {@code false} when it was not in an endable state when its turn came,
+     *         could not be queued, or the write failed. Never completes
+     *         exceptionally.
+     */
+    default CompletableFuture<Boolean> endInTurnOrder(String conversationId, Set<ConversationState> endableStates) {
+        return CompletableFuture.completedFuture(false);
+    }
+
     boolean resetConversationState(String conversationId, ConversationState expectedState, ConversationState targetState)
             throws ResourceStoreException;
 

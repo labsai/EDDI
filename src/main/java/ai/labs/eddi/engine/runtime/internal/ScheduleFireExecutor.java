@@ -49,6 +49,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.concurrent.TimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -1710,11 +1711,19 @@ public class ScheduleFireExecutor {
     }
 
     /**
+     * How long {@link #endPersistentConversation} waits for its end to be decided.
+     * The end stays queued after that and is decided when its turn comes.
+     */
+    private static final Duration END_WAIT = Duration.ofSeconds(5);
+
+    /**
      * Ends the persistent conversation of a schedule that is being deleted or
-     * reset, when it is idle ({@link #ROLLOVER_STATES}); returns whether it did.
-     * One that is running or paused on a human is left as it is, for the same
-     * reason a rollover leaves it, and so is one the schedule does not own (another
-     * agent's, another user's, or gone). Never throws.
+     * reset, when it is idle ({@link #ROLLOVER_STATES}); returns whether it did
+     * within {@link #END_WAIT}. The end runs in the conversation's turn order
+     * ({@code IConversationService.endInTurnOrder}). One that is running or paused
+     * on a human is left as it is, for the same reason a rollover leaves it, and so
+     * is one the schedule does not own (another agent's, another user's, or gone).
+     * Never throws.
      */
     public boolean endPersistentConversation(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
@@ -1726,33 +1735,23 @@ public class ScheduleFireExecutor {
             if (existing == null || ownedByAnotherUser(existing, schedule) || !ROLLOVER_STATES.contains(existing.getConversationState())) {
                 return false;
             }
-            // Idle by the store is not idle: a plain say keeps IN_PROGRESS in memory, so a
-            // conversation running a turn reads READY there, and ending it would cut that
-            // turn off.
-            if (conversationService.mayHaveLiveTurn(conversationId)) {
-                LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s is running a turn — not ended",
+            // Decided and written between the conversation's turns, not here: a plain say
+            // keeps IN_PROGRESS in memory, so idle by the store is not idle, and a check
+            // made here could not stop a turn admitted right after it — nor could the end
+            // be taken back without risking an explicit end that landed meanwhile. A turn
+            // queued before the end runs first; one queued after it finds it ENDED.
+            boolean ended;
+            try {
+                ended = conversationService.endInTurnOrder(conversationId, ROLLOVER_STATES).get(END_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                // Still queued behind a running turn; it is decided when its turn comes.
+                LOGGER.infof("[SCHEDULE] The end of persistent conversation %s of schedule %s is queued behind its running turn",
                         sanitize(conversationId), sanitize(schedule.getId()));
                 return false;
             }
-            // Compare-and-set from the state just read: a conversation that has become
-            // busy since is not ended (an unconditional end would also cut a running turn).
-            if (!conversationService.resetConversationState(conversationId, existing.getConversationState(), ConversationState.ENDED)) {
-                LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s changed state meanwhile — not ended",
+            if (!ended) {
+                LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s was not idle when its end came — not ended",
                         sanitize(conversationId), sanitize(schedule.getId()));
-                return false;
-            }
-            // The stored state does not move when a turn starts (a plain say keeps
-            // IN_PROGRESS in memory), so the CAS above cannot tell that a turn was admitted
-            // after the liveness check — and such a turn's write would then overwrite
-            // ENDED.
-            // A turn reserves its conversation before it reads the state
-            // (ConversationService.admitTurn), so asking again after the CAS closes that:
-            // a turn admitted in between is seen here, and the end is undone, the
-            // conversation left to it.
-            if (conversationService.mayHaveLiveTurn(conversationId)) {
-                conversationService.resetConversationState(conversationId, ConversationState.ENDED, existing.getConversationState());
-                LOGGER.infof("[SCHEDULE] Persistent conversation %s of schedule %s started a turn while it was being ended — "
-                        + "left as it was", sanitize(conversationId), sanitize(schedule.getId()));
                 return false;
             }
             LOGGER.infof("[SCHEDULE] Ended persistent conversation %s of schedule %s", sanitize(conversationId), sanitize(schedule.getId()));

@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
 
+import java.util.concurrent.CompletableFuture;
 import java.time.Duration;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
@@ -1249,40 +1250,27 @@ class ScheduleFireExecutorTest {
         assertFalse(executor.occurrenceMayStillLandIn(schedule), "stopped, and left no record of the occurrence");
     }
 
+    /**
+     * The end is decided between the conversation's turns, not by a check here
+     * followed by a CAS (which a turn admitted in between could slip past, and
+     * which could only be undone at the risk of reverting an explicit end). The
+     * executor hands it to the conversation layer and reports its outcome.
+     */
     @Test
-    void endPersistentConversation_leavesAConversationRunningATurnAlone() throws Exception {
+    void endPersistentConversation_endsInTheConversationsTurnOrder() throws Exception {
         var schedule = makeCronSchedule("sched-end", "persistent");
         schedule.setPersistentConversationId("conv-end");
         storedConversation("conv-end", ConversationState.READY, 1);
-        when(conversationService.resetConversationState(any(), any(), any())).thenReturn(true);
 
-        when(conversationService.mayHaveLiveTurn("conv-end")).thenReturn(true);
-        assertFalse(executor.endPersistentConversation(schedule));
-        verify(conversationService, never()).resetConversationState(any(), any(), any());
-
-        when(conversationService.mayHaveLiveTurn("conv-end")).thenReturn(false);
+        when(conversationService.endInTurnOrder(eq("conv-end"), any())).thenReturn(CompletableFuture.completedFuture(true));
         assertTrue(executor.endPersistentConversation(schedule));
-        verify(conversationService).resetConversationState("conv-end", ConversationState.READY, ConversationState.ENDED);
-    }
+        when(conversationService.endInTurnOrder(eq("conv-end"), any())).thenReturn(CompletableFuture.completedFuture(false));
+        assertFalse(executor.endPersistentConversation(schedule), "not idle when its turn came");
 
-    /**
-     * A turn admitted between the liveness check and the CAS to ENDED: the stored
-     * state still reads READY, so the CAS succeeds; the check after it sees the
-     * turn, and the end is undone.
-     */
-    @Test
-    void endPersistentConversation_aTurnAdmittedDuringTheEnd_undoesIt() throws Exception {
-        var schedule = makeCronSchedule("sched-end2", "persistent");
-        schedule.setPersistentConversationId("conv-end2");
-        storedConversation("conv-end2", ConversationState.READY, 1);
-        when(conversationService.resetConversationState(any(), any(), any())).thenReturn(true);
-        when(conversationService.mayHaveLiveTurn("conv-end2")).thenReturn(false, true);
-
-        assertFalse(executor.endPersistentConversation(schedule));
-
-        var order = inOrder(conversationService);
-        order.verify(conversationService).resetConversationState("conv-end2", ConversationState.READY, ConversationState.ENDED);
-        order.verify(conversationService).resetConversationState("conv-end2", ConversationState.ENDED, ConversationState.READY);
+        verify(conversationService, times(2)).endInTurnOrder(eq("conv-end"),
+                argThat(states -> states.contains(ConversationState.READY) && !states.contains(ConversationState.AWAITING_HUMAN)
+                        && !states.contains(ConversationState.IN_PROGRESS)));
+        verify(conversationService, never()).resetConversationState(any(), any(), any());
     }
 
     /**

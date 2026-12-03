@@ -55,6 +55,7 @@ import org.mockito.MockitoAnnotations;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -266,6 +267,84 @@ class PausedTurnDeliveryOrderTest {
             var field = ConversationService.class.getDeclaredField("inFlightConversations");
             field.setAccessible(true);
             return (Map<String, IConversationMemory>) field.get(conversationService);
+        }
+    }
+
+    /**
+     * Ending a conversation (a schedule's reset or delete) is a task of the
+     * conversation's own turn queue, ordered against its turns, with no provisional
+     * end to take back. Each order of the three actors is driven by running the
+     * queued tasks by hand.
+     */
+    @Nested
+    @DisplayName("endInTurnOrder")
+    class EndInTurnOrder {
+
+        private final AtomicReference<ConversationState> stored = new AtomicReference<>(ConversationState.READY);
+
+        private List<Callable<Void>> queued(int count) {
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> captor = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator, times(count)).submitInOrder(eq(CONVERSATION_ID), captor.capture());
+            return captor.getAllValues();
+        }
+
+        private void storeFollowsCompareAndSet() throws Exception {
+            doAnswer(inv -> stored.get()).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doAnswer(inv -> stored.compareAndSet(inv.getArgument(1), inv.getArgument(2))).when(conversationMemoryStore)
+                    .compareAndSetState(eq(CONVERSATION_ID), any(), any());
+        }
+
+        @Test
+        @DisplayName("an explicit end that lands before the queued end runs is left alone: nothing writes READY back")
+        void explicitEndFirst_isNotReverted() throws Exception {
+            storeFollowsCompareAndSet();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            // The user ends the conversation while the schedule's end is still queued.
+            stored.set(ConversationState.ENDED);
+
+            queued(1).get(0).call();
+
+            assertEquals(false, ended.get());
+            assertEquals(ConversationState.ENDED, stored.get());
+            verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), eq(ConversationState.ENDED), any());
+        }
+
+        @Test
+        @DisplayName("a turn queued after the end finds the conversation ended and does not run")
+        void turnQueuedAfterTheEnd_isSkipped() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            storeFollowsCompareAndSet();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), new InputData("go", Map.of()), false, handler);
+
+            List<Callable<Void>> tasks = queued(2);
+            tasks.get(0).call();
+            tasks.get(1).call();
+
+            assertEquals(true, ended.get());
+            verify(turn.conversation, never()).say(anyString(), any());
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+
+        @Test
+        @DisplayName("a turn queued before the end runs first; the end then finds it idle and ends it")
+        void turnQueuedBeforeTheEnd_runsFirst() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            storeFollowsCompareAndSet();
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), new InputData("go", Map.of()), false, handler);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+
+            List<Callable<Void>> tasks = queued(2);
+            tasks.get(0).call();
+            assertTrue(!ended.isDone(), "decided only when its turn comes");
+            tasks.get(1).call();
+
+            verify(turn.conversation).say(anyString(), any());
+            assertEquals(true, ended.get());
+            assertEquals(ConversationState.ENDED, stored.get());
         }
     }
 

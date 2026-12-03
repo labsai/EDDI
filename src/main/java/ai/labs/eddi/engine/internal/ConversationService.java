@@ -104,6 +104,8 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
@@ -3586,6 +3588,34 @@ public class ConversationService implements IConversationService, UserErasurePar
     private final ConcurrentHashMap<String, Integer> admittedTurnsByConversation = new ConcurrentHashMap<>();
 
     @Override
+    public CompletableFuture<Boolean> endInTurnOrder(String conversationId, Set<ConversationState> endableStates) {
+        CompletableFuture<Boolean> ended = new CompletableFuture<>();
+        if (conversationId == null || endableStates == null || endableStates.isEmpty()) {
+            ended.complete(false);
+            return ended;
+        }
+        try {
+            conversationCoordinator.submitInOrder(conversationId, () -> {
+                try {
+                    // Between turns: nothing of this conversation runs now (an abandoned body's
+                    // late outcome is inert), so the stored state is the conversation's state.
+                    ConversationState state = conversationMemoryStore.getConversationState(conversationId);
+                    ended.complete(state != null && endableStates.contains(state)
+                            && resetConversationState(conversationId, state, ConversationState.ENDED));
+                } catch (Exception | Error e) {
+                    LOGGER.warnf("Could not end conversation %s: %s", sanitize(conversationId), e.getMessage());
+                    ended.complete(false);
+                }
+                return null;
+            });
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not queue the end of conversation %s: %s", sanitize(conversationId), e.getMessage());
+            ended.complete(false);
+        }
+        return ended;
+    }
+
+    @Override
     public boolean mayHaveLiveTurn(String conversationId) {
         if (conversationId == null) {
             return false;
@@ -3593,8 +3623,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         // Admitted, not yet finished: queued, or past the runner's guards but not yet
         // registered in flight. The registration alone left a window in which a turn
         // already committed to running was invisible here.
-        Map<String, Integer> admitted = admittedTurnsByConversation;
-        if ((admitted != null && admitted.containsKey(conversationId)) || inFlightConversations.containsKey(conversationId)) {
+        if (admittedTurnsByConversation.containsKey(conversationId) || inFlightConversations.containsKey(conversationId)) {
             return true;
         }
         if (leaseManager == null || !leaseManager.isClustered()) {

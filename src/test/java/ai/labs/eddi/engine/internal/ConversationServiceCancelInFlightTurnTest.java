@@ -40,6 +40,10 @@ class ConversationServiceCancelInFlightTurnTest {
         Field field = ConversationService.class.getDeclaredField("inFlightConversations");
         field.setAccessible(true);
         field.set(service, inFlight);
+        // A partial mock skips field initialisers.
+        Field admitted = ConversationService.class.getDeclaredField("admittedTurnsByConversation");
+        admitted.setAccessible(true);
+        admitted.set(service, new ConcurrentHashMap<String, Integer>());
     }
 
     @SuppressWarnings("unchecked")
