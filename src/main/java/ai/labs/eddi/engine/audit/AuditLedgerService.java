@@ -973,7 +973,19 @@ public class AuditLedgerService implements UserErasureParticipant {
     // can otherwise poll interleaved halves of the queue into two batches, and
     // `inFlightBatch` below would only describe one of them.
     synchronized void flush() {
-        retryPendingDeadLetters();
+        // Fresh records first: the held backlog does synchronous sink I/O, so it is
+        // offered after this flush's entries, and only the entries held before this
+        // flush began - one this flush has just failed to dead-letter waits for the
+        // next one instead of being retried at once.
+        int heldBefore = pendingDeadLetters.size();
+        try {
+            flushQueue();
+        } finally {
+            retryPendingDeadLetters(heldBefore);
+        }
+    }
+
+    private void flushQueue() {
         if (queue.isEmpty())
             return;
 
@@ -2438,19 +2450,43 @@ public class AuditLedgerService implements UserErasureParticipant {
     }
 
     /**
-     * Offers the held refused entries to the sink again. An erasure that landed
-     * while they waited applies to them as it does at drain time.
+     * Offers the first {@code count} held refused entries to the sink again. An
+     * erasure that landed while they waited applies to them as it does at drain
+     * time. Preparing an entry can fail (re-signing a redacted entry verifies it
+     * first, and that can throw when the agent's key cannot be read): such an entry
+     * stays held as it was, never offered unredacted, and the others go on. Nothing
+     * escapes to {@link #flush()}, whose scheduled task would otherwise stop
+     * running.
      */
-    private void retryPendingDeadLetters() {
-        if (pendingDeadLetters.isEmpty()) {
+    private void retryPendingDeadLetters(int count) {
+        int n = Math.min(count, pendingDeadLetters.size());
+        if (n == 0) {
             return;
         }
-        List<RejectedEntry> pending = new ArrayList<>(pendingDeadLetters.size());
-        for (RejectedEntry r : pendingDeadLetters) {
-            pending.add(new RejectedEntry(pseudonymiseIfErased(r.entry(), true), r.reason()));
+        List<RejectedEntry> held = pendingDeadLetters.subList(0, n);
+        List<RejectedEntry> pending = new ArrayList<>(n);
+        List<RejectedEntry> unprepared = new ArrayList<>();
+        for (RejectedEntry r : held) {
+            try {
+                pending.add(new RejectedEntry(pseudonymiseIfErased(r.entry(), true), r.reason()));
+            } catch (RuntimeException e) {
+                unprepared.add(r);
+                AuditEntry entry = r.entry();
+                LOGGER.errorv("Could not prepare held audit entry {0} (conversation {1}, sequence {2}) for the dead-letter sink ({3}); "
+                        + "it stays held", sanitize(entry.id()), sanitize(entry.conversationId()), entry.sequence(), e.getMessage());
+            }
         }
-        pendingDeadLetters.clear();
-        retainUndelivered(deliverRejected(pending));
+        held.clear();
+        pendingDeadLetters.addAll(0, unprepared);
+        if (pending.isEmpty()) {
+            return;
+        }
+        try {
+            retainUndelivered(deliverRejected(pending));
+        } catch (RuntimeException e) {
+            LOGGER.errorv("Offering {0} held audit entries to the dead-letter sink failed ({1}); they stay held", pending.size(), e.getMessage());
+            retainUndelivered(pending);
+        }
     }
 
     /** Refused entries still waiting for a dead-letter sink (tests). */

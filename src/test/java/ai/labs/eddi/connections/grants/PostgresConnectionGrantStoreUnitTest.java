@@ -290,7 +290,7 @@ class PostgresConnectionGrantStoreUnitTest {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
         PreparedStatement probe = mock(PreparedStatement.class);
         ResultSet found = mock(ResultSet.class);
-        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("information_schema.tables")))).thenReturn(probe);
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
         when(probe.executeQuery()).thenReturn(found);
         when(found.next()).thenReturn(true);
         when(preparedStatement.executeUpdate()).thenReturn(1);
@@ -300,17 +300,21 @@ class PostgresConnectionGrantStoreUnitTest {
 
         verify(probe).setString(1, "connection_grants");
         verify(statement, times(1)).execute(anyString());
+        verify(found).close();
+        verify(probe).close();
     }
 
     @Test
     @DisplayName("a failed schema creation still surfaces when the catalogue check itself fails")
     void schemaFailureWithAFailedTableCheckThrows() throws Exception {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
-        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("information_schema.tables"))))
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass"))))
                 .thenThrow(new SQLException("connection lost"));
 
         assertThrows(IllegalStateException.class, () -> store.delete(TENANT, CONNECTION, PRINCIPAL));
         verify(preparedStatement, never()).executeUpdate();
+        // the probe's connection is closed although preparing its statement failed
+        verify(connection, times(2)).close();
     }
 
     @ParameterizedTest

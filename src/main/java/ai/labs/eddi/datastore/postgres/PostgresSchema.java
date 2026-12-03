@@ -115,9 +115,19 @@ public final class PostgresSchema {
             + "WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?";
 
     /**
-     * One table's existence in the current schema; the name is bound as a value.
+     * One table's existence, resolved like the stores' unqualified statements
+     * resolve it: over the whole {@code search_path}, not only its first schema.
+     * The name is bound as a value; {@code to_regclass} answers NULL for a missing
+     * relation instead of failing.
      */
-    private static final String TABLE_EXISTS = "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?";
+    private static final String TABLE_EXISTS = "SELECT 1 WHERE to_regclass(?) IS NOT NULL";
+
+    /**
+     * One column of the relation {@link #TABLE_EXISTS} resolves, so the table and
+     * its columns are checked on the same relation.
+     */
+    private static final String RESOLVED_COLUMN_EXISTS = "SELECT 1 FROM pg_catalog.pg_attribute "
+            + "WHERE attrelid = to_regclass(?) AND attname = ? AND attnum > 0 AND NOT attisdropped";
 
     /** Test seam for the back-off clock. */
     static LongSupplier clock = System::nanoTime;
@@ -252,8 +262,9 @@ public final class PostgresSchema {
     }
 
     /**
-     * Whether {@code table} exists in the current schema with every one of
-     * {@code columns}; {@code false} when the catalogue cannot say.
+     * Whether {@code table}, resolved over the {@code search_path} as the stores'
+     * unqualified statements resolve it, exists with every one of {@code columns};
+     * {@code false} when the catalogue cannot say.
      */
     static boolean tableHasColumns(DataSource dataSource, String table, List<String> columns) throws SQLException {
         String tableName = identifier(table);
@@ -269,10 +280,15 @@ public final class PostgresSchema {
                     }
                 }
             }
-            if (!columns.isEmpty()) {
-                try (Statement statement = connection.createStatement()) {
-                    for (String column : columns) {
-                        if (columnMissing(statement, table, column)) {
+            for (String column : columns) {
+                try (PreparedStatement lookup = connection.prepareStatement(RESOLVED_COLUMN_EXISTS)) {
+                    if (lookup == null) {
+                        return false;
+                    }
+                    lookup.setString(1, tableName);
+                    lookup.setString(2, identifier(column));
+                    try (ResultSet rs = lookup.executeQuery()) {
+                        if (rs == null || !rs.next()) {
                             return false;
                         }
                     }

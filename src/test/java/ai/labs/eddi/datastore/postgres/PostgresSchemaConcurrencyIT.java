@@ -15,6 +15,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +28,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -128,5 +131,37 @@ class PostgresSchemaConcurrencyIT extends PostgresTestBase {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("a provisioned table in a later search_path schema counts as existing, as the stores' unqualified statements find it")
+    void existingTableIsResolvedOverTheSearchPath() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String first = "sp_first_" + suffix;
+        String later = "sp_later_" + suffix;
+        var base = (PGSimpleDataSource) createDataSource();
+        try (Connection c = base.getConnection(); Statement s = c.createStatement()) {
+            s.execute("CREATE SCHEMA " + first);
+            s.execute("CREATE SCHEMA " + later);
+            s.execute("CREATE TABLE " + later + ".provisioned_table (id INT PRIMARY KEY, added_column TEXT)");
+        }
+        var ds = new PGSimpleDataSource();
+        ds.setUrl(base.getUrl());
+        ds.setUser(base.getUser());
+        ds.setPassword(base.getPassword());
+        // the first schema is empty, so current_schema() is it; the table is in the
+        // later one
+        ds.setCurrentSchema(first + "," + later);
+
+        assertTrue(PostgresSchema.tableHasColumns(ds, "provisioned_table", List.of("added_column")));
+        assertTrue(PostgresSchema.tableHasColumns(ds, "provisioned_table", List.of()));
+        assertFalse(PostgresSchema.tableHasColumns(ds, "provisioned_table", List.of("missing_column")));
+        assertFalse(PostgresSchema.tableHasColumns(ds, "missing_table", List.of()));
+
+        // the store path: a refused DDL is not fatal while the resolved table is usable
+        assertDoesNotThrow(() -> PostgresSchema.runOnceOrUseExisting(ds, "searchPathProbe-" + suffix, "provisioned_table", List.of("added_column"),
+                stmt -> {
+                    throw new SQLException("permission denied for schema " + first, "42501");
+                }));
     }
 }

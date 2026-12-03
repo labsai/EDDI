@@ -147,6 +147,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
 
         verify(preparedStatement).setString(1, "connection_name_claims");
         verify(statement, times(1)).execute(anyString());
+        verify(resultSet).close(); // the catalogue check's result
         assertEveryConnectionAndStatementClosed();
     }
 

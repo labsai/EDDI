@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -194,7 +196,6 @@ class PostgresOAuthStateStoreUnitTest {
     @DisplayName("schema — a failed initialisation is not fatal when the table and its added columns exist (a role without DDL rights)")
     void schemaFailureWithTheTablePresentProceeds() throws Exception {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
-        when(statement.getConnection()).thenReturn(connection);
         // the catalogue answers for the table and for both columns the ALTERs add
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true);
@@ -207,22 +208,39 @@ class PostgresOAuthStateStoreUnitTest {
         verify(preparedStatement).setString(2, "nonce_hash");
         verify(preparedStatement).setString(2, "connection_id");
         verify(statement, times(1)).execute(anyString());
+        verify(resultSet, times(3)).close(); // one catalogue result per probe
+        verify(preparedStatement, times(5)).close(); // three probes and two deletes
     }
 
     @Test
     @DisplayName("schema — a failed initialisation still surfaces when a column the ALTERs add is missing")
     void schemaFailureWithAMissingColumnThrows() throws Exception {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
-        when(statement.getConnection()).thenReturn(connection);
         // the table exists, nonce_hash does not
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true, false);
 
         assertThrows(IllegalStateException.class, () -> store.deleteExpired());
         verify(preparedStatement, never()).executeUpdate();
+        verify(resultSet, times(2)).close(); // the table's and the missing column's
+        verify(preparedStatement, times(2)).close();
     }
 
     // ==================== create ====================
+
+    @ParameterizedTest
+    @ValueSource(strings = {"alice\u0000", "alice\uD800", "alice\uDC00"})
+    @DisplayName("create — a principal PostgreSQL would store changed is refused, never rewritten into another principal's name")
+    void principalThatWouldBeNormalisedIsRefused(String lossy) throws Exception {
+        OAuthState state = newState();
+        state.setPrincipal(lossy);
+
+        assertThrows(IllegalArgumentException.class, () -> store.create(state));
+        // nor can an erasure under it reach the U+FFFD principal's flows
+        assertEquals(0, store.deleteByPrincipal(lossy));
+        // the sanitising data source would have bound "alice" + U+FFFD for both
+        verify(connection, never()).prepareStatement(anyString());
+    }
 
     @Test
     @DisplayName("create — every column of the in-flight flow is bound, in order, and consumed_at is left NULL")

@@ -28,9 +28,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,10 +40,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 
@@ -152,6 +156,72 @@ class AuditLedgerPoisonEntryTest {
         assertEquals(1, lines.size(), "delivered exactly once: " + lines);
         assertTrue(lines.get(0).contains("\"id\":\"poison-1\""));
         assertTrue(lines.get(0).contains("\"reason\":\"store rejected the entry: SQLException SQLState 22P05\""), lines.get(0));
+    }
+
+    @Test
+    @DisplayName("held entries are offered to the sink after the flush's fresh entries are stored, not ahead of them")
+    void freshEntriesAreStoredBeforeTheHeldBacklogIsRetried() throws Exception {
+        storeRejectsPoisonEntries();
+        Path blocker = Files.createFile(tempDir.resolve("blocker"));
+        deadLetter = blocker.resolve("deadletter.jsonl");
+        var service = ledger();
+        service.submit(entry("poison-1", "conv-b", Map.of("text", "x")));
+        service.flush();
+        assertEquals(1, service.getPendingDeadLetterCount());
+
+        List<Boolean> sinkWrittenWhenStored = new ArrayList<>();
+        doAnswer(invocation -> {
+            sinkWrittenWhenStored.add(Files.exists(deadLetter));
+            stored.add(invocation.getArgument(0));
+            return null;
+        }).when(store).appendEntry(any());
+        Files.delete(blocker);
+        service.submit(entry("ok-2", "conv-a", Map.of("text", "x")));
+
+        service.flush();
+
+        assertEquals(List.of(false), sinkWrittenWhenStored, "the fresh entry was stored before the backlog reached the sink");
+        assertEquals(0, service.getPendingDeadLetterCount());
+        assertEquals(1, Files.readAllLines(deadLetter).size());
+    }
+
+    @Test
+    @DisplayName("a held entry that cannot be prepared stays held, unpublished, and fresh entries are still stored")
+    void aHeldEntryThatCannotBePreparedDoesNotStopTheFlush() throws Exception {
+        storeRejectsPoisonEntries();
+        Path blocker = Files.createFile(tempDir.resolve("blocker"));
+        deadLetter = blocker.resolve("deadletter.jsonl");
+        var service = ledger();
+        service.submit(entry("poison-1", "conv-b", Map.of("text", "x")));
+        service.flush();
+        assertEquals(1, service.getPendingDeadLetterCount());
+
+        // re-signing a redacted held entry verifies it first, and that can throw
+        AtomicBoolean preparationFails = new AtomicBoolean(true);
+        var spy = spy(service);
+        doAnswer(invocation -> {
+            AuditEntry e = invocation.getArgument(0);
+            if (preparationFails.get() && e.id().startsWith("poison")) {
+                throw new IllegalStateException("agent key store unreadable");
+            }
+            return invocation.callRealMethod();
+        }).when(spy).pseudonymiseIfErased(any(), eq(true));
+        Files.delete(blocker);
+        spy.submit(entry("ok-2", "conv-a", Map.of("text", "x")));
+
+        assertDoesNotThrow(spy::flush, "a failure here would cancel the scheduled flush");
+
+        assertEquals(List.of("ok-2"), stored.stream().map(AuditEntry::id).toList());
+        assertEquals(1, spy.getPendingDeadLetterCount(), "kept, not dropped");
+        assertFalse(Files.exists(deadLetter), "and not published unprepared");
+
+        preparationFails.set(false);
+        spy.flush();
+
+        assertEquals(0, spy.getPendingDeadLetterCount());
+        List<String> lines = Files.readAllLines(deadLetter);
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.get(0).contains("\"id\":\"poison-1\""));
     }
 
     @Test

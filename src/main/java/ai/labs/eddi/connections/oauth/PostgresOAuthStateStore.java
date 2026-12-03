@@ -9,6 +9,7 @@ import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
 
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.datastore.postgres.PostgresText;
 import ai.labs.eddi.datastore.postgres.PostgresTimestamps;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -111,8 +112,23 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
         }
     }
 
+    /**
+     * Whether {@code principal} is stored exactly as given. The sanitising data
+     * source replaces U+0000 and unpaired surrogates with U+FFFD, which is not
+     * injective, and the callback links the account to the principal this store
+     * hands back. A principal that would change is therefore refused, as
+     * {@code PostgresConnectionGrantStore} refuses it, never rewritten into another
+     * principal's name.
+     */
+    private static boolean storable(String principal) {
+        return principal == null || PostgresText.text(principal).equals(principal);
+    }
+
     @Override
     public void create(OAuthState state) {
+        if (!storable(state.getPrincipal())) {
+            throw new IllegalArgumentException("An OAuth state principal must not contain U+0000 or an unpaired surrogate");
+        }
         createSchema();
         String sql = """
                 INSERT INTO connection_oauth_states
@@ -189,6 +205,9 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
 
     @Override
     public int deleteByPrincipal(String principal) {
+        if (!storable(principal)) {
+            return 0; // nothing can have been stored under it
+        }
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM connection_oauth_states WHERE principal = ?")) {
