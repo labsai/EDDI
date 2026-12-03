@@ -37,6 +37,9 @@ final class DeferredDelivery {
 
     private final AtomicReference<Consumer<ConversationState>> pending = new AtomicReference<>();
 
+    /** Set by {@link #deferUntilCommitted}; see there. */
+    private volatile boolean commitRequired;
+
     /**
      * Stores the delivery to run once the turn's outcome is persisted. Called from
      * the completion callback, on the turn's own thread, at most once per turn.
@@ -45,6 +48,23 @@ final class DeferredDelivery {
      *            receives the state the store holds after the commit attempt
      */
     void defer(Consumer<ConversationState> delivery) {
+        pending.set(delivery);
+    }
+
+    /**
+     * {@link #defer} for a turn whose caller must learn whether THIS turn's write
+     * landed, not only what the store holds: a scheduled occurrence's turn
+     * ({@code InputData#isIdempotencyKeyPermanent}). The store's state cannot tell
+     * — a write that lost a revision race leaves the winner's {@code READY} behind
+     * — so the delivery receives {@code null} whenever the persistence step did not
+     * report the turn committed ({@link #deliver(ConversationState, boolean)}).
+     *
+     * @param delivery
+     *            receives the state the store holds after a committed write, or
+     *            {@code null} when the turn was not persisted
+     */
+    void deferUntilCommitted(Consumer<ConversationState> delivery) {
+        commitRequired = true;
         pending.set(delivery);
     }
 
@@ -60,12 +80,24 @@ final class DeferredDelivery {
      *            in-memory state the pipeline ended in
      */
     void deliver(ConversationState effectiveState) {
+        deliver(effectiveState, false);
+    }
+
+    /**
+     * {@link #deliver(ConversationState)} from the persistence step, which knows
+     * whether the turn's own write landed.
+     *
+     * @param committed
+     *            whether this turn's snapshot was stored; a delivery deferred with
+     *            {@link #deferUntilCommitted} receives {@code null} when it was not
+     */
+    void deliver(ConversationState effectiveState, boolean committed) {
         Consumer<ConversationState> delivery = pending.getAndSet(null);
         if (delivery == null) {
             return;
         }
         try {
-            delivery.accept(effectiveState);
+            delivery.accept(commitRequired && !committed ? null : effectiveState);
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Deferred completion handler threw while delivering a turn outcome (state=%s)", effectiveState);
         }

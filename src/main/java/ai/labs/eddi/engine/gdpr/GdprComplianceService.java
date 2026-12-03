@@ -24,6 +24,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.connections.grants.ConnectionGrant;
 import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.connections.oauth.IOAuthStateStore;
@@ -1294,9 +1295,16 @@ public class GdprComplianceService {
      * an erasure only by hash writes into the in-memory log store: erasing it would
      * rewrite every entry of every user erased that way under one new pseudonym.
      * Refused as a caller error.
+     * <p>
+     * {@code mailbox:<address>} owns a dedicated mailbox's grant on a
+     * {@code MAILBOX} connection. A dedicated mailbox is not a person, and erasing
+     * it would silently unlink the mailbox and stop its email integration; an
+     * administrator unlinks it deliberately with {@code POST
+     * /connections/{name}/mailbox-grants/unlink} instead.
      */
     public static boolean isReservedPrincipal(String userId) {
-        return ConnectionResolver.SERVICE_PRINCIPAL.equals(userId) || BoundedLogStore.REMOTE_ERASURE_MARKER.equals(userId);
+        return ConnectionResolver.SERVICE_PRINCIPAL.equals(userId) || BoundedLogStore.REMOTE_ERASURE_MARKER.equals(userId)
+                || (userId != null && userId.regionMatches(true, 0, MailboxGrants.PRINCIPAL_PREFIX, 0, MailboxGrants.PRINCIPAL_PREFIX.length()));
     }
 
     private static void rejectReservedPrincipal(String userId) {

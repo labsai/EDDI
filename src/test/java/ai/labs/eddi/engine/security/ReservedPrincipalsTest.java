@@ -48,9 +48,15 @@ class ReservedPrincipalsTest {
             Map.entry("owner:", "descriptor access token (Subjects.OWNER_TOKEN_PREFIX)"),
             Map.entry("space:", "descriptor access token (Subjects.SPACE_TOKEN_PREFIX)"),
             Map.entry("conversation:", "attachment lock key"),
+            Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
+                    + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
+            Map.entry("schedule:", "Idempotency-Key of a scheduled turn (ScheduleFireExecutor), not a principal"),
             Map.entry("legacy:", "ChannelTargetRouter warn-once key for a legacy Slack connector's credentials"),
+            Map.entry("integration:",
+                    "ChannelTargetRouter signer key of a channel integration (UserConversation.channelSigner), names an app, not a principal"),
+            Map.entry("msg:", "SlackEventHandler de-duplication key of one Slack message (msg:<workspace>:<channel>:<ts>)"),
             Map.entry("eddi-audit-entry:", "audit agent-signature domain-separation prefix (AuditAgentSigner.SIGNED_PREFIX), not a principal"),
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
@@ -163,6 +169,10 @@ class ReservedPrincipalsTest {
         assertTrue(ReservedPrincipals.isReserved("gdpr-erased"), "the remote log-erasure marker");
         assertTrue(!ReservedPrincipals.isReserved("gdpr-erased-fan"));
         assertTrue(ReservedPrincipals.isReserved("Unverified:alice"));
+        // A dedicated mailbox's grant principal: no signed-in user may carry it, or
+        // they could list, overwrite or resolve that mailbox's grant as their own.
+        assertTrue(ReservedPrincipals.isReserved("mailbox:support@company.example"));
+        assertTrue(ReservedPrincipals.isReserved("MAILBOX:support@company.example"));
         assertTrue(!ReservedPrincipals.isReserved("alice"));
         assertTrue(!ReservedPrincipals.isReserved("anonymous.user"));
         assertTrue(!ReservedPrincipals.isReserved(null));
