@@ -114,7 +114,8 @@ public class WebSourceConnector implements SourceConnector {
         // hash of the converted text decides whether the page changed.
         // A page cut at the size cap keeps no validators: sent back, they would earn a
         // 304 that preserves the fragment after the cap is raised. Replaced by none,
-        // the next run downloads the page in full.
+        // the next run requests it again without conditional headers
+        // (still capped at maxBytesPerPage, so a page still too large is cut again).
         ResponseValidators validators = page.truncated()
                 ? new ResponseValidators(null, null)
                 : new ResponseValidators(page.etag(), page.lastModified());

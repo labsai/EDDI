@@ -149,7 +149,7 @@ class WebSourceConnectorTest {
         var document = WebSourceConnector.toDocument(page);
 
         assertTrue(document.truncated());
-        assertNull(document.validators().etag(), "replaced by none: the next run downloads the page in full");
+        assertNull(document.validators().etag(), "replaced by none: the next run requests the page without conditional headers");
         assertNull(document.validators().lastModified());
 
         var whole = WebSourceConnector.toDocument(new CrawlSink.CrawledPage(SITE + "/", SITE + "/", "Docs", page("Docs", "Hello"),
