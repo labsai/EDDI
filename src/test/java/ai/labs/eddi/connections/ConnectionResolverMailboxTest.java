@@ -49,6 +49,7 @@ class ConnectionResolverMailboxTest {
     private static final URI IMAP = URI.create("imaps://imap.gmail.com");
     private static final URI GMAIL_API = URI.create("https://gmail.googleapis.com/gmail/v1/users/me/messages");
     private static final String REFERENCE = "${connection:gws-mailbox}";
+    private static final SecretAccess MAILBOX_ACCESS = SecretAccess.outsideAgentGrants("test");
 
     private ConnectionRegistry registry;
     private AccessTokenSupplier accessTokenSupplier;
@@ -159,7 +160,7 @@ class ConnectionResolverMailboxTest {
         void resolvesTheMailboxGrant() {
             register(mailboxConnection(Binding.MAILBOX));
 
-            assertEquals("ya29.mailbox", resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "Support@Company.example"));
+            assertEquals("ya29.mailbox", resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "Support@Company.example", MAILBOX_ACCESS));
             verify(accessTokenSupplier).accessToken(any(), eq("mailbox:support@company.example"));
         }
 
@@ -169,7 +170,7 @@ class ConnectionResolverMailboxTest {
             register(mailboxConnection(Binding.PER_USER));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.UNSUPPORTED_PLACEMENT, refused.getReason());
             verifyNoInteractions(accessTokenSupplier);
         }
@@ -180,7 +181,8 @@ class ConnectionResolverMailboxTest {
             register(mailboxConnection(Binding.MAILBOX));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, URI.create("imaps://imap.evil.example"), "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, URI.create("imaps://imap.evil.example"), "support@company.example",
+                            MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.TARGET_NOT_ALLOWED, refused.getReason());
             verifyNoInteractions(accessTokenSupplier);
         }
@@ -193,7 +195,7 @@ class ConnectionResolverMailboxTest {
                     .thenThrow(new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "REFRESH_FAILED"));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.NOT_CONNECTED, refused.getReason());
             assertTrue(refused.getMessage().contains("mailbox-grants/authorize"), refused.getMessage());
         }
@@ -206,7 +208,7 @@ class ConnectionResolverMailboxTest {
                     .thenThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "blip"));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason());
         }
 
@@ -216,7 +218,7 @@ class ConnectionResolverMailboxTest {
             register(mailboxConnection(Binding.MAILBOX));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "not an address"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "not an address", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, refused.getReason());
             verifyNoInteractions(accessTokenSupplier);
         }

@@ -260,4 +260,22 @@ class ConnectionResolverGrantTest {
         assertEquals("Bearer minted-with-rotated-secret",
                 repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)).headerValue());
     }
+
+    @Test
+    @DisplayName("a dedicated mailbox's token is checked against the grant of the client secret that mints it")
+    void mailboxTokenPathChecksToo() {
+        var connection = ConnectionResolverMailboxTest.mailboxConnection(Binding.MAILBOX);
+        connection.getOauth().setClientSecret("${vault:client-secret}");
+        register(connection);
+        URI imap = URI.create("imaps://imap.gmail.com");
+
+        var e = assertThrows(ConnectionException.class,
+                () -> resolver.resolveMailboxAccessToken("${connection:gws-mailbox}", imap, "support@company.example", SecretAccess.agent(AGENT_B)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason());
+        verify(tokens, never()).accessToken(any(), any());
+
+        // The email channel's own access is outside agent grants, as before.
+        assertEquals("cached-access-token", resolver.resolveMailboxAccessToken("${connection:gws-mailbox}", imap, "support@company.example",
+                SecretAccess.outsideAgentGrants("email channel integration")));
+    }
 }

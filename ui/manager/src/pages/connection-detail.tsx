@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { useCan } from "@eddi/app-kit/hooks/use-auth";
 import { toast } from "sonner";
 import {
   ChevronDown,
@@ -50,6 +51,8 @@ import {
   type OAuthConfig,
   type StaticAuth,
 } from "@eddi/app-kit/lib/api/connections";
+import { getConnectionCurrentVersion } from "@eddi/app-kit/lib/api/connections";
+import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import {
   bindingFor,
   isOAuthType,
@@ -91,11 +94,19 @@ export function ConnectionDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const parsedVersion = Number(searchParams.get("version") ?? "1");
-  const version = Number.isFinite(parsedVersion) ? parsedVersion : 1;
+  // A bare link (no ?version) opens the CURRENT version, not version 1 — saving
+  // from version 1 of a resource that has moved on is a conflict.
+  const {
+    version: resolvedVersion,
+    lookupFailed: versionLookupFailed,
+    retry: retryVersionLookup,
+  } = useResolvedVersion(["connections"], id, searchParams.get("version"), getConnectionCurrentVersion);
+  const version = resolvedVersion ?? 1;
 
-  const { data: config, isLoading, isError, error, refetch } = useConnection(id!, version);
+  const { data: config, isLoading, isError, error, refetch } = useConnection(resolvedVersion !== undefined ? id! : "", version);
   const updateMutation = useUpdateConnection();
+  // An editor may read a connection; saving or deleting it is admin-only.
+  const mayManage = useCan("connections.manage");
   const deleteMutation = useDeleteConnection();
 
   const [draft, setDraft] = useState<ConnectionConfiguration | null>(null);
@@ -506,6 +517,18 @@ export function ConnectionDetailPage() {
 
   // Only a failed INITIAL load replaces the page. A background refetch failure
   // must not throw away a form the user is part way through editing.
+  if (versionLookupFailed) {
+    return (
+      <div data-testid="connection-version-error">
+        <ErrorState
+          message={t("common.versionLookupFailed", "Could not find the current version.")}
+          onRetry={retryVersionLookup}
+          retryLabel={t("common.retry")}
+        />
+      </div>
+    );
+  }
+
   if (isError && !draft) {
     return (
       <div data-testid="connection-detail-error">
@@ -558,6 +581,12 @@ export function ConnectionDetailPage() {
             {t("common.versionShort", "v{{version}}", { version })}
           </p>
         </div>
+        {!mayManage && (
+          <p className="text-xs text-muted-foreground" data-testid="connection-read-only">
+            {t("connections.readOnlyForRole", "Read-only: changing a connection needs the administrator role.")}
+          </p>
+        )}
+        {mayManage && (<>
         <Button
           variant="outline"
           size="sm"
@@ -579,8 +608,14 @@ export function ConnectionDetailPage() {
             ? t("common.saving", "Saving…")
             : t("common.save", "Save")}
         </Button>
+        </>)}
       </div>
 
+      {/* Read-only without connections.manage: a disabled fieldset disables
+          every control inside it, so an editor cannot change a draft it has
+          no way to save (and trip the unsaved-changes guard on the way out).
+          `contents` keeps the sections' own spacing; links stay usable. */}
+      <fieldset disabled={!mayManage} className="contents" data-testid="connection-fields">
       {/* General */}
       <section className="space-y-4 rounded-xl border border-border/50 p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -693,14 +728,19 @@ export function ConnectionDetailPage() {
                   "connections.bindingPerUserWhere",
                   "People connect their own accounts from",
                 )}{" "}
-                <button
-                  type="button"
-                  onClick={() => leaveFor("/manage/linked-accounts")}
+                {/* A link, not a button: it sits inside the fieldset that is
+                    disabled for a read-only role, and navigating stays allowed. */}
+                <a
+                  href="/manage/linked-accounts"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    leaveFor("/manage/linked-accounts");
+                  }}
                   className="text-primary hover:underline"
                   data-testid="connection-linked-accounts-link"
                 >
                   {t("pages.linkedAccounts.title", "Linked accounts")}
-                </button>
+                </a>
                 .
               </p>
             )}
@@ -911,6 +951,7 @@ export function ConnectionDetailPage() {
           />
         </div>
       </section>
+      </fieldset>
 
       {/* Raw */}
       <section className="overflow-hidden rounded-xl border border-border/50">

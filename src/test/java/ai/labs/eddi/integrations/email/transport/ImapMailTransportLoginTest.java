@@ -64,7 +64,7 @@ class ImapMailTransportLoginTest {
     @DisplayName("a MAILBOX connection logs in with the integration's own mailbox grant, never the generic token path")
     void mailboxUsesMailboxToken() throws Exception {
         when(resolver.bindingOf(REFERENCE)).thenReturn(Optional.of(Binding.MAILBOX));
-        when(resolver.resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example")).thenReturn("ya29.mailbox");
+        when(resolver.resolveMailboxAccessToken(eq(REFERENCE), eq(IMAP), eq("support@company.example"), any())).thenReturn("ya29.mailbox");
 
         assertArrayEquals(new String[]{"support@company.example", "ya29.mailbox", "XOAUTH2"}, transport.login(settings));
         verify(resolver, never()).resolveAccessToken(anyString(), any(), any(), any());
@@ -78,7 +78,7 @@ class ImapMailTransportLoginTest {
         when(resolver.resolveAccessToken(eq(REFERENCE), eq(IMAP), isNull(), any())).thenReturn("eyJ.service");
 
         assertArrayEquals(new String[]{"support@company.example", "eyJ.service", "XOAUTH2"}, transport.login(settings));
-        verify(resolver, never()).resolveMailboxAccessToken(anyString(), any(), anyString());
+        verify(resolver, never()).resolveMailboxAccessToken(anyString(), any(), anyString(), any());
     }
 
     @Test
@@ -96,13 +96,13 @@ class ImapMailTransportLoginTest {
     @DisplayName("an unlinked mailbox fails NOT_CONNECTED; any other credential failure stays CREDENTIAL")
     void notConnectedCategory() {
         when(resolver.bindingOf(REFERENCE)).thenReturn(Optional.of(Binding.MAILBOX));
-        when(resolver.resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"))
+        when(resolver.resolveMailboxAccessToken(eq(REFERENCE), eq(IMAP), eq("support@company.example"), any()))
                 .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_CONNECTED, "not linked"));
 
         assertEquals(MailboxException.Category.NOT_CONNECTED, assertThrows(MailboxException.class, () -> transport.login(settings)).getCategory());
 
         doThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "blip")).when(resolver)
-                .resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example");
+                .resolveMailboxAccessToken(eq(REFERENCE), eq(IMAP), eq("support@company.example"), any());
         assertEquals(MailboxException.Category.CREDENTIAL, assertThrows(MailboxException.class, () -> transport.login(settings)).getCategory());
     }
 }
