@@ -358,7 +358,9 @@ public class CreateSubAgentTool {
             try {
                 result = agentSetupService.setupAgent(request,
                         new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId));
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
+                // An Error too: the slot was reserved for an agent that was never
+                // committed, and the live discussion may survive it.
                 releaseReservation();
                 throw e;
             } catch (AgentSetupException e) {

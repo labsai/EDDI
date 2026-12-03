@@ -407,6 +407,49 @@ class TaskForceEngineTest {
                 "the label cannot have meant this task: it is unsettled, and FAIL fails it");
         assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(second.id()).status(),
                 "nor the other one, whose subject is written exactly that way");
+        String shown = gc.getTranscript().get(gc.getTranscript().size() - 1).content();
+        assertFalse(shown.contains("Passed"), "the transcript does not report a pass that approved nothing: " + shown);
+        assertTrue(shown.contains("**Review logs**: Not applied — 2 tasks are shown with this label"), shown);
+    }
+
+    @Test
+    void verifyPass_sharedLabelPassed_passMode_transcriptSaysThePassApprovedNone() throws Exception {
+        var engine = engine();
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        when(templatingEngine.processTemplate(anyString(), any(), any())).thenReturn("rendered");
+        String verdict = "[{\"subject\":\"Review logs\",\"passed\":true,\"feedback\":\"looks fine\"}]";
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), anyString(), any(), anyInt(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(MODERATOR, MODERATOR, verdict, 2, "Verify", TranscriptEntryType.OPINION, Instant.now(), null,
+                        null));
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("subject", "Review logs", "passed", true, "feedback", "looks fine")));
+
+        engine.executeTaskVerificationPhase(gc, new AgentGroupConfiguration(), List.of(member(MODERATOR)),
+                new DiscussionPhase("Verify", PhaseType.VERIFY),
+                new ProtocolConfig(60, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP), "Q?", 2, null, new AtomicInteger(), 0);
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(first.id()).status());
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(second.id()).status());
+        String shown = gc.getTranscript().get(gc.getTranscript().size() - 1).content();
+        assertFalse(shown.contains("Passed"), "both tasks stay unverified, so the transcript must not say Passed: " + shown);
+        assertTrue(shown.contains("**Review logs**: Not applied — 2 tasks are shown with this label, so this pass approved none of them"),
+                shown);
+        assertTrue(shown.contains("looks fine"), "the verifier's feedback is still shown");
+    }
+
+    @Test
+    void formatVerificationForDisplay_uniqueLabelPass_stillRendersPassed() throws Exception {
+        var gc = taskGc();
+        var only = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("subject", "Review logs", "passed", true)));
+
+        String shown = engine.formatVerificationForDisplay("[{\"subject\":\"Review logs\",\"passed\":true}]", false, List.of(only));
+
+        assertTrue(shown.contains("✅ **Review logs**: Passed"), shown);
     }
 
     @Test

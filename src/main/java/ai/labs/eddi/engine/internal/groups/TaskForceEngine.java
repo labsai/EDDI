@@ -1138,7 +1138,7 @@ public class TaskForceEngine {
         // Rendered with the policy that was applied, so it never says "Passed" for a
         // task the list just failed.
         boolean failClosed = onUnparseable == UnparseableVerdictPolicy.FAIL;
-        String formattedContent = formatVerificationForDisplay(verifyEntry.content(), failClosed);
+        String formattedContent = formatVerificationForDisplay(verifyEntry.content(), failClosed, readable);
         if (failClosed) {
             formattedContent = withPolicyOutcomes(formattedContent, gc, readable);
         }
@@ -1579,6 +1579,18 @@ public class TaskForceEngine {
         return failed;
     }
 
+    /**
+     * How many of {@code tasks} a verdict naming {@code subject} cannot tell apart:
+     * 0 when the label settles one task (or the tasks or subject are unknown).
+     */
+    private static int sharedLabelCount(List<TaskItem> tasks, String subject) {
+        if (tasks == null || subject == null || verdictTarget(tasks, subject) != null) {
+            return 0;
+        }
+        int sharing = tasksShownAs(tasks, subject).size();
+        return sharing > 1 ? sharing : 0;
+    }
+
     private static String stringOrNull(Object value) {
         return value != null ? String.valueOf(value) : null;
     }
@@ -1597,8 +1609,18 @@ public class TaskForceEngine {
      * {@code missingPassedFails} an entry without {@code passed} renders as failed,
      * the reading {@code onUnparseableVerdict=FAIL} applied to the task.
      */
-    @SuppressWarnings("unchecked")
     public String formatVerificationForDisplay(String rawContent, boolean missingPassedFails) {
+        return formatVerificationForDisplay(rawContent, missingPassedFails, null);
+    }
+
+    /**
+     * As {@link #formatVerificationForDisplay(String, boolean)}, rendering each
+     * verdict as it was applied to {@code tasks} (the tasks the verifier was
+     * shown): a pass on a label several of them share approves none of them, so it
+     * is not shown as passed. {@code null} renders the verdicts as written.
+     */
+    @SuppressWarnings("unchecked")
+    public String formatVerificationForDisplay(String rawContent, boolean missingPassedFails, List<TaskItem> tasks) {
         if (rawContent == null || !rawContent.contains("[")) {
             return rawContent;
         }
@@ -1630,6 +1652,18 @@ public class TaskForceEngine {
                     }
                     String feedback = Objects.requireNonNullElse(stringOrNull(map.get("feedback")), "");
 
+                    int sharing = passed ? sharedLabelCount(tasks, stringOrNull(map.get("subject"))) : 0;
+                    if (sharing > 1) {
+                        // tryParseVerificationJson approved none of these tasks: say so,
+                        // rather than "Passed" over tasks that stay unverified.
+                        sb.append("⚠️ **").append(subject).append("**: Not applied — ").append(sharing)
+                                .append(" tasks are shown with this label, so this pass approved none of them\n");
+                        if (!feedback.isBlank()) {
+                            sb.append(feedback).append("\n");
+                        }
+                        sb.append("\n");
+                        continue;
+                    }
                     sb.append(passed ? "✅" : "❌").append(" **").append(subject).append("**: ");
                     sb.append(passed ? "Passed" : "Failed").append("\n");
                     if (!feedback.isBlank()) {

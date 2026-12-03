@@ -1154,9 +1154,12 @@ verifies nothing: every task of that pass is failed with the note *"Not verified
 cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
 verdict is never a pass.
 
-**An unparseable verdict** (the verifier answered, but not with the JSON array, or with two) auto-verifies every task
-of that pass by default, as before. The verdict is the first balanced JSON array in the reply that parses, so prose around it —
-including bracketed asides such as `Checked [details]: [...]` — no longer makes it unparseable. It is no longer silent: it is logged as a warning naming the group and counted by
+**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
+them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
+reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
+such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
+policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
 
 That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
@@ -1169,8 +1172,10 @@ transcript entry renders the verdict as applied, with a line for every task the 
 **Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
 told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
 `"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
-approves none of them. Such a reply is still a readable verdict, so the `PASS` default never auto-verifies those
-tasks: they stay `COMPLETED`, unchecked, like a task the verdict did not name (under `FAIL` they are failed).
+approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
+label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never
+auto-verifies those tasks: they stay `COMPLETED`, unchecked, like a task the verdict did not name (under `FAIL`
+they are failed).
 
 ```json
 { "style": "TASK_FORCE", "taskListConfig": { "onUnparseableVerdict": "FAIL" } }
@@ -1178,7 +1183,7 @@ tasks: they stay `COMPLETED`, unchecked, like a task the verdict did not name (u
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with tasks an unreadable or ambiguous verdict left unsettled. `PASS` auto-verifies them (the behaviour before 6.7); `FAIL` fails them |
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
 
 Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
 ` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted
