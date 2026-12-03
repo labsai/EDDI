@@ -66,6 +66,13 @@ class VectorSpaceTest {
         assertEquals(256, VectorSpace.of(config("openai", null), Map.of("model", "m", "dimensions", "256")).dimension());
         assertEquals(512, VectorSpace.of(config("gemini", null), Map.of("model", "m", "outputDimensionality", "512")).dimension());
         assertNull(VectorSpace.of(config("openai", null), Map.of("model", "m", "dimensions", "${vars:size}")).dimension());
+        // Each provider's own parameter only: the builder ignores the other one.
+        assertEquals(512, VectorSpace.of(config("gemini", null), Map.of("model", "m", "dimensions", "256", "outputDimensionality", "512"))
+                .dimension());
+        assertNull(VectorSpace.of(config("gemini", null), Map.of("model", "m", "dimensions", "256")).dimension());
+        assertNull(VectorSpace.of(config("openai", null), Map.of("model", "m", "outputDimensionality", "256")).dimension());
+        assertNull(VectorSpace.of(config("ollama", null), Map.of("model", "m", "dimensions", "256")).dimension());
+        assertEquals(256, VectorSpace.of(config("bedrock", null), Map.of("model", "m", "dimensions", "256")).dimension());
     }
 
     @Test

@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.store.embedding.filter.Filter;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -16,9 +17,12 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
+import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -68,6 +72,31 @@ class TableMissingTolerantStoreTest {
         assertEvictsAndRethrows(store -> () -> store.add(embedding));
         assertEvictsAndRethrows(store -> () -> store.add("i", embedding));
         assertEvictsAndRethrows(store -> () -> store.add(embedding, TextSegment.from("t")));
+    }
+
+    @Test
+    @DisplayName("a delete that fails on a missing relation is a no-op only when the table itself is gone")
+    @SuppressWarnings("unchecked")
+    void deleteFailureIsSwallowedOnlyWhenTheTableIsGone() {
+        EmbeddingStore<TextSegment> delegate = mock(EmbeddingStore.class);
+        doThrow(TABLE_GONE).when(delegate).removeAll(any(Filter.class));
+        Filter filter = metadataKey("kbId").isEqualTo("kb");
+
+        var gone = new EmbeddingStoreFactory.TableMissingTolerantStore(delegate, () -> {
+        }, () -> false);
+        assertDoesNotThrow(() -> gone.removeAll(filter));
+
+        // A trigger's missing table, say: the knowledge base's own table is there and
+        // its rows were not deleted.
+        var stillThere = new EmbeddingStoreFactory.TableMissingTolerantStore(delegate, () -> {
+        }, () -> true);
+        assertSame(TABLE_GONE, assertThrows(RuntimeException.class, () -> stillThere.removeAll(filter)));
+
+        var unknown = new EmbeddingStoreFactory.TableMissingTolerantStore(delegate, () -> {
+        }, () -> {
+            throw new IllegalStateException("catalogue down");
+        });
+        assertSame(TABLE_GONE, assertThrows(RuntimeException.class, () -> unknown.removeAll(filter)));
     }
 
     @Test

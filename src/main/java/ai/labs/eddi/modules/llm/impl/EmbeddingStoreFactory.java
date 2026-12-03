@@ -386,8 +386,12 @@ public class EmbeddingStoreFactory {
      * new key and gets a new client; the superseded one is closed when the bounded
      * client cache evicts it.
      */
-    private void invalidateStores() {
+    void invalidateStores() {
         cache.invalidateAll();
+        // Directly too: a column size can be known for a store no client was built
+        // for (a catalogue lookup), and a variable that now points elsewhere must not
+        // be answered with the old table's size.
+        columnDimensions.invalidateAll();
     }
 
     /**
@@ -755,7 +759,8 @@ public class EmbeddingStoreFactory {
         List<String> heldOnly = new ArrayList<>();
         EmbeddingStore<TextSegment> store = switch (storeType) {
             case "pgvector" -> new TableMissingTolerantStore(buildPgVector(config, ragConfigId, captured, heldOnly),
-                    () -> cache.invalidate(new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), config.getStoreParameters())));
+                    () -> cache.invalidate(new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), config.getStoreParameters())),
+                    () -> pgVectorTableExists(ragConfigId, config));
             case "mongodb-atlas" -> buildMongoDbAtlas(config, ragConfigId, captured, heldOnly);
             case "elasticsearch" -> buildElasticsearch(config, ragConfigId, captured, heldOnly);
             case "qdrant" -> buildQdrant(config, ragConfigId, captured, heldOnly);
@@ -1416,10 +1421,23 @@ public class EmbeddingStoreFactory {
 
         private final EmbeddingStore<TextSegment> delegate;
         private final Runnable evict;
+        private final BooleanSupplier tableExists;
 
         TableMissingTolerantStore(EmbeddingStore<TextSegment> delegate, Runnable evict) {
+            this(delegate, evict, () -> false);
+        }
+
+        /**
+         * @param tableExists
+         *            asked when a delete fails with "undefined table": that state names
+         *            any relation, a missing table a trigger uses among them, so the
+         *            delete counts as a no-op only once the knowledge base's own table
+         *            is confirmed gone
+         */
+        TableMissingTolerantStore(EmbeddingStore<TextSegment> delegate, Runnable evict, BooleanSupplier tableExists) {
             this.delegate = delegate;
             this.evict = evict;
+            this.tableExists = tableExists;
         }
 
         private boolean tableIsGone(RuntimeException e) {
@@ -1494,6 +1512,17 @@ public class EmbeddingStoreFactory {
                 delegate.removeAll(filter);
             } catch (RuntimeException e) {
                 if (!tableIsGone(e)) {
+                    throw e;
+                }
+                boolean stillThere;
+                try {
+                    stillThere = tableExists.getAsBoolean();
+                } catch (RuntimeException lookup) {
+                    e.addSuppressed(lookup);
+                    throw e;
+                }
+                if (stillThere) {
+                    // Another relation was missing; the rows were not deleted.
                     throw e;
                 }
             }

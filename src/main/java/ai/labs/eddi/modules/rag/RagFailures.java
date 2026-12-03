@@ -9,6 +9,7 @@ import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
 import dev.langchain4j.exception.AuthenticationException;
 import dev.langchain4j.exception.ModelNotFoundException;
 import dev.langchain4j.exception.RateLimitException;
+import dev.langchain4j.exception.UnsupportedFeatureException;
 
 import java.net.URISyntaxException;
 import java.sql.SQLException;
@@ -88,6 +89,24 @@ public final class RagFailures {
             return failure.getMessage();
         }
         return GENERIC;
+    }
+
+    /** The answer for an operation the vector store does not support. */
+    public static final String UNSUPPORTED = "This knowledge base's vector store does not support this operation. The details are in the "
+            + "server log.";
+
+    /**
+     * A client-safe sentence for an operation the vector store does not support:
+     * EDDI's own words where EDDI raised it over the store's
+     * {@link UnsupportedFeatureException}, {@link #UNSUPPORTED} for an
+     * {@link UnsupportedOperationException} a store or driver raised itself, whose
+     * text is not EDDI's.
+     */
+    public static String unsupportedMessage(UnsupportedOperationException failure) {
+        if (failure != null && failure.getCause() instanceof UnsupportedFeatureException) {
+            return scrub(failure.getMessage());
+        }
+        return UNSUPPORTED;
     }
 
     /**

@@ -514,6 +514,13 @@ final class PgVectorSchema {
      * {@code metadata}) and no other live column. Anything else is not a table to
      * delete from or drop: it is somebody else's.
      */
+    /**
+     * The OID of the {@code vector} type that belongs to the pgvector extension.
+     */
+    private static final String VECTOR_TYPE_OID = "(SELECT t.oid FROM pg_type t JOIN pg_depend d ON d.classid = 'pg_type'::regclass "
+            + "AND d.objid = t.oid AND d.deptype = 'e' JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'vector' "
+            + "WHERE t.typname = 'vector')";
+
     static boolean layoutMatches(Connection connection, String table) throws SQLException {
         String trimmed = table.trim();
         // Two counts over the table's live columns: how many are the four EDDI columns,
@@ -521,7 +528,11 @@ final class PgVectorSchema {
         // makes
         // it not an EDDI table, whatever else it has: a delete by metadata would take
         // that column's values with the rows.
-        String sql = "SELECT count(*) FILTER (WHERE (a.attname = 'embedding' AND format_type(a.atttypid, NULL) = 'vector') "
+        // The vector type by its OID, the one the pgvector extension owns: its printed
+        // name carries a schema when that schema is not on this session's search_path
+        // ("extensions.vector"), which a comparison of names would take for another
+        // type.
+        String sql = "SELECT count(*) FILTER (WHERE (a.attname = 'embedding' AND a.atttypid = " + VECTOR_TYPE_OID + ") "
                 + "OR a.attname IN ('embedding_id', 'text', 'metadata')), count(*) FROM pg_attribute a WHERE a.attrelid = "
                 + regclass(isQualified(trimmed)) + " AND a.attnum > 0 AND NOT a.attisdropped";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {

@@ -517,7 +517,7 @@ public class RestRagIngestion implements IRestRagIngestion {
             body.put("truncated", page.truncated());
             return Response.ok(body).build();
         } catch (UnsupportedOperationException e) {
-            return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
+            return notImplemented(ragConfigId, resolved.knowledgeBase(), e);
         } catch (RuntimeException e) {
             return inspectionFailed(ragConfigId, resolved.knowledgeBase(), e);
         }
@@ -558,7 +558,7 @@ public class RestRagIngestion implements IRestRagIngestion {
             body.put("results", hits.stream().map(RestRagIngestion::describeChunk).toList());
             return Response.ok(body).build();
         } catch (UnsupportedOperationException e) {
-            return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
+            return notImplemented(ragConfigId, knowledgeBase, e);
         } catch (RuntimeException e) {
             return inspectionFailed(ragConfigId, knowledgeBase, e);
         }
@@ -631,7 +631,7 @@ public class RestRagIngestion implements IRestRagIngestion {
             try {
                 hits = inspector.search(ragConfigId, knowledgeBase, resolved.source(), golden.query(), k, minScore);
             } catch (UnsupportedOperationException e) {
-                return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
+                return notImplemented(ragConfigId, knowledgeBase, e);
             } catch (RuntimeException e) {
                 logFailure("Evaluating knowledge base " + sanitize(ragConfigId) + " failed at query " + i, knowledgeBase, e);
                 if (e instanceof VectorSpaceMismatchException mismatch) {
@@ -995,7 +995,7 @@ public class RestRagIngestion implements IRestRagIngestion {
                             : "EMBEDDING_SETTINGS_UNRESOLVED"))
                     .build();
         } catch (UnsupportedOperationException e) {
-            return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.scrub(e.getMessage()))).build();
+            return notImplemented(ragConfigId, resolved.knowledgeBase(), e);
         } catch (KnowledgeBaseReembedService.ReembedIncompleteException e) {
             LOGGER.errorf("Re-embedding knowledge base %s failed while its vectors were removed: %s", sanitize(ragConfigId),
                     failureLog(resolved.knowledgeBase(), e));
@@ -1046,6 +1046,16 @@ public class RestRagIngestion implements IRestRagIngestion {
      * exceptions would carry text nothing checked. The caller's answer is a fixed
      * sentence and never draws on this text.
      */
+    /**
+     * A 501 for an operation the knowledge base's vector store does not support:
+     * EDDI's own sentence when EDDI raised it, a fixed one when the store did — a
+     * store's own text is for the server log only.
+     */
+    private Response notImplemented(String ragConfigId, RagConfiguration knowledgeBase, UnsupportedOperationException e) {
+        logFailure("Knowledge base " + sanitize(ragConfigId) + ": the vector store does not support the operation", knowledgeBase, e);
+        return Response.status(Response.Status.NOT_IMPLEMENTED).entity(Map.of("error", RagFailures.unsupportedMessage(e))).build();
+    }
+
     private void logFailure(String what, RagConfiguration knowledgeBase, RuntimeException e) {
         LOGGER.warnf("%s: %s", what, failureLog(knowledgeBase, e));
     }

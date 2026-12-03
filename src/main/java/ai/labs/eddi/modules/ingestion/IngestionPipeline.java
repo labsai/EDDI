@@ -422,8 +422,9 @@ public class IngestionPipeline {
                 // Before the store is built (which may create its table) and before
                 // anything is embedded: the run fails with the reason, instead of
                 // writing vectors of another model next to the old ones. Read from the
-                // store, not this node's cache: once per run.
-                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase);
+                // store, not this node's cache: once per run. A knowledge base with no
+                // record gets one only after its first embedding came back (below).
+                vectorSpaceGuard.requireCompatibleBeforeEmbedding(ragConfigId, knowledgeBase);
             }
             collector.store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, knowledgeBase);
             current = EmbeddingStoreFactory.fingerprintOf(collector.store);
@@ -1732,6 +1733,10 @@ public class IngestionPipeline {
                 // The size is only known now. Checked before anything is written, so a
                 // model of another size is refused with a message instead of a driver
                 // error from the first INSERT.
+                // The model is recorded here, for a knowledge base with none: an
+                // embedding came back, so a failure before this point leaves no record
+                // that would refuse a corrected model.
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase);
                 vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), true);
                 dimensionChecked = true;
             }

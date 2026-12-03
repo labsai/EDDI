@@ -143,7 +143,7 @@ class KnowledgeBaseReembedRecoveryTest {
      * model, whose space is recorded.
      */
     private void ingestedWith(RagConfiguration old) {
-        thisNode.requireCompatible(ID, old);
+        thisNode.requireCompatibleForWrite(ID, old);
         stateStore.recordIngested(sourceKey(), "doc-1", "hash-1", null, null, "run-0");
     }
 
@@ -222,6 +222,7 @@ class KnowledgeBaseReembedRecoveryTest {
         // the source is free again.
         VectorSpaceGuard cold = otherNode();
         assertDoesNotThrow(() -> cold.requireCompatible(ID, old));
+        assertThrows(VectorSpaceMismatchException.class, () -> cold.requireCompatible(ID, now));
         assertFalse(cold.status(ID, now).rebuilding());
         assertTrue(stateStore.activeRun(sourceKey()).isEmpty());
     }
@@ -260,6 +261,7 @@ class KnowledgeBaseReembedRecoveryTest {
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
         assertEquals("hash-1", stateStore.lookup(sourceKey(), "doc-1").orElseThrow().contentHash());
         assertDoesNotThrow(() -> otherNode().requireCompatible(ID, old));
+        assertThrows(VectorSpaceMismatchException.class, () -> otherNode().requireCompatible(ID, now));
     }
 
     @Test

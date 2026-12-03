@@ -306,6 +306,14 @@ public class KnowledgeBaseReembedService {
             // or resets — a re-embed that stalled (a GC pause, a slow store) and lost it
             // stops there instead of acting on a knowledge base another re-embed owns.
             requireStillHeld(ragConfigId, knowledgeBaseClaim);
+            // The sharers once more, now that the probe and the claims are done: a
+            // knowledge base repointed at this store since the first scan would lose
+            // its chunks to a removal by tag. What remains is the moment between this
+            // scan and the removal.
+            if (storageGuard != null) {
+                requireNoSharedChunks(ragConfigId, knowledgeBase,
+                        storageGuard.sharersOf(ragConfigId, knowledgeBase, vectorSpaceGuard::locationOf));
+            }
             // Durable and cluster-wide, before anything is touched: every node refuses
             // search and ingest from here, and a re-embed that dies below leaves the mark
             // behind — the knowledge base is refused until it is re-embedded again,
@@ -371,12 +379,19 @@ public class KnowledgeBaseReembedService {
                 LogSanitizer.sanitize(ragConfigId), all.size());
 
         List<SourceOutcome> outcomes = new ArrayList<>();
-        for (IngestionSource source : all) {
+        for (int i = 0; i < all.size(); i++) {
+            IngestionSource source = all.get(i);
             String sourceId = source.effectiveId();
+            // Every source was claimed above, in this order.
+            List<IngestionSource> ownSource = List.of(claimed.get(i));
+            List<String> ownClaim = List.of(claims.get(i));
             // Purging forgets a source by its key, whoever runs it: a re-embed that lost
             // its claim since must not purge, or start a run over, the state of the
             // re-embed that took over.
             if (!holdsClaim(ragConfigId, knowledgeBaseClaim)) {
+                // This re-embed's own maintenance run on the source is finished by its
+                // id; a run that has replaced it is left alone.
+                release(ragConfigId, ownSource, ownClaim);
                 outcomes.add(new SourceOutcome(sourceId, null, "This re-embed's claim expired and another re-embed took the knowledge "
                         + "base over; that one runs the source."));
                 continue;
@@ -387,6 +402,10 @@ public class KnowledgeBaseReembedService {
             } catch (RuntimeException e) {
                 LOGGER.errorf(e, "Could not forget the ingestion state of source %s of knowledge base %s; run it after "
                         + "purging it by hand", LogSanitizer.sanitize(sourceId), LogSanitizer.sanitize(ragConfigId));
+                // The purge did not take the claim's row with it: finish that run by its
+                // id, or manual runs and the next re-embed wait until it goes stale. A
+                // run that has replaced it is not touched.
+                release(ragConfigId, ownSource, ownClaim);
                 outcomes.add(new SourceOutcome(sourceId, null,
                         "Its ingestion state could not be cleared; purge the source, then run it."));
                 continue;

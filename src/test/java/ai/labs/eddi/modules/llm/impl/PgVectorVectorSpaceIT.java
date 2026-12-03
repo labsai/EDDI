@@ -241,9 +241,9 @@ class PgVectorVectorSpaceIT {
         RagConfiguration configB = kb("b", "model-y", 3, "shared_models");
         addRow(factory.getOrCreateForIngestion(a, configA), a, 1f, 2f, 3f);
 
-        guard.requireCompatible(a, configA);
+        guard.requireCompatibleForWrite(a, configA);
         guard.verifyDimension(a, configA, 3, true);
-        guard.requireCompatible(b, configB);
+        guard.requireCompatibleForWrite(b, configB);
         guard.verifyDimension(b, configB, 3, true);
 
         assertDoesNotThrow(() -> guard.requireCompatible(a, configA));

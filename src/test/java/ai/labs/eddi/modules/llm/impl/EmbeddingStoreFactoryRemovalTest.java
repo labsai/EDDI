@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory.PgVectorTableInfo;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.github.benmanes.caffeine.cache.Ticker;
 import dev.langchain4j.data.embedding.Embedding;
@@ -62,6 +63,25 @@ class EmbeddingStoreFactoryRemovalTest {
         config.setEmbeddingProvider("openai");
         config.setEmbeddingParameters(Map.of("model", "m"));
         return config;
+    }
+
+    @Test
+    @DisplayName("a changed global variable forgets a remembered column size, even of a store no client was built for")
+    void variableChangeForgetsColumnSizes() {
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        var config = new RagConfiguration();
+        config.setName("docs");
+        config.setStoreNamespace("id");
+        config.setStoreType("pgvector");
+        config.setStoreParameters(Map.of("host", "${vars:dbHost}"));
+        doReturn(new PgVectorTableInfo(true, true, 8, false)).doReturn(new PgVectorTableInfo(true, true, 16, false)).when(factory)
+                .inspectPgVectorColumn(KB_ID, config);
+
+        assertEquals(8, factory.pgVectorColumnDimension(KB_ID, config));
+        assertEquals(8, factory.pgVectorColumnDimension(KB_ID, config), "remembered");
+        factory.invalidateStores();
+
+        assertEquals(16, factory.pgVectorColumnDimension(KB_ID, config), "read again from the table the variable points at now");
     }
 
     @Test

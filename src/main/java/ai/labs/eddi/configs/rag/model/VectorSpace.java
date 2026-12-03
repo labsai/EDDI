@@ -66,9 +66,23 @@ public record VectorSpace(String provider, String model, String deployment, Stri
      */
     public static VectorSpace of(RagConfiguration config, Map<String, String> params) {
         Map<String, String> p = params == null ? Map.of() : params;
-        Integer dimension = firstInt(p.get("dimensions"), p.get("outputDimensionality"));
+        String sizeKey = sizeParameter(config.getEmbeddingProvider());
+        Integer dimension = sizeKey == null ? null : firstInt(p.get(sizeKey), null);
         return new VectorSpace(config.getEmbeddingProvider(), EmbeddingParameters.modelName(p, ""),
                 p.get("deploymentName"), p.get("taskType"), dimension);
+    }
+
+    /**
+     * The parameter the provider's model builder reads the vector size from, or
+     * {@code null} where it reads none: a size given anyway is not what the vectors
+     * get, so it is left unknown and measured on the first embedding.
+     */
+    static String sizeParameter(String provider) {
+        return switch (provider == null ? "" : provider.strip().toLowerCase(Locale.ROOT)) {
+            case "openai", "azure-openai", "bedrock" -> "dimensions";
+            case "gemini" -> "outputDimensionality";
+            default -> null;
+        };
     }
 
     /** The same space with a measured vector size. */

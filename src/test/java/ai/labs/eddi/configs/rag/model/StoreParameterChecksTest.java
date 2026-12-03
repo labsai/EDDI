@@ -144,6 +144,11 @@ class StoreParameterChecksTest {
         assertTrue(refusal(pgvector(Map.of("table", "resources"))).contains("one of EDDI's own tables"));
         assertTrue(refusal(pgvector(Map.of("table", "public.Conversation_Memories"))).contains("one of EDDI's own tables"));
         assertDoesNotThrow(() -> pgvector(Map.of("table", "team_docs")).validate());
+        // EDDI's database, named or by default, or one only a variable names: refused.
+        assertTrue(refusal(pgvector(Map.of("table", "resources", "database", "EDDI"))).contains("one of EDDI's own tables"));
+        assertTrue(refusal(pgvector(Map.of("table", "resources", "database", "${vars:db}"))).contains("one of EDDI's own tables"));
+        // Another database's table of that name is not EDDI's.
+        assertDoesNotThrow(() -> pgvector(Map.of("table", "resources", "database", "vectors")).validate());
     }
 
     @Test

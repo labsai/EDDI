@@ -134,8 +134,8 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("one knowledge base's adoption never makes another one be told to re-embed")
     void adoptionIsPerKnowledgeBase() {
-        guard.requireCompatible("kbA", qdrant("emb-8"));
-        guard.requireCompatible("kbB", qdrant("other-8"));
+        guard.requireCompatibleForWrite("kbA", qdrant("emb-8"));
+        guard.requireCompatibleForWrite("kbB", qdrant("other-8"));
 
         assertTrue(guard.status("kbA", qdrant("emb-8")).matches());
         assertTrue(guard.status("kbB", qdrant("other-8")).matches());
@@ -144,13 +144,14 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("re-embedding one knowledge base leaves the other's record alone")
     void resetIsPerKnowledgeBase() {
-        guard.requireCompatible("kbA", qdrant("emb-8"));
-        guard.requireCompatible("kbB", qdrant("other-8"));
+        guard.requireCompatibleForWrite("kbA", qdrant("emb-8"));
+        guard.requireCompatibleForWrite("kbB", qdrant("other-8"));
 
         guard.reset("kbA", qdrant("third-8"), false);
 
         assertTrue(guard.status("kbA", qdrant("third-8")).matches());
         assertTrue(guard.status("kbB", qdrant("other-8")).matches());
+        assertEquals("other-8", guard.status("kbB", qdrant("other-8")).stored().model(), "B's record is untouched");
     }
 
     @Test
@@ -218,6 +219,25 @@ class VectorSpaceGuardTest {
         // A model that fits the real column passes, even though the setting says
         // otherwise.
         assertDoesNotThrow(() -> guard.verifyDimension(ID, config, 1536, true));
+    }
+
+    @Test
+    @DisplayName("status compares the configured size with a pgvector table's real column, with or without a size record")
+    void statusReadsThePgVectorColumn() {
+        EmbeddingStoreFactory factory = mock(EmbeddingStoreFactory.class);
+        when(factory.pgVectorColumnDimension(anyString(), any())).thenReturn(8);
+        guard.storeFactory = factory;
+        RagConfiguration sixteen = pgvector("emb-16", Map.of());
+        sixteen.setEmbeddingParameters(Map.of("model", "emb-16", "dimensions", "16"));
+        RagConfiguration eight = pgvector("emb-16", Map.of());
+        eight.setEmbeddingParameters(Map.of("model", "emb-16", "dimensions", "8"));
+
+        assertFalse(guard.status(ID, sixteen).matches(), "no record at all: the 8-dimension table still refuses 16");
+        assertTrue(guard.status(ID, eight).matches());
+
+        guard.requireCompatibleForWrite(ID, sixteen);
+        assertFalse(guard.status(ID, sixteen).matches(), "a model record without a size record: the column decides");
+        assertTrue(guard.status(ID, pgvector("emb-16", Map.of())).matches(), "an unknown configured size is no conflict");
     }
 
     @Test
@@ -497,6 +517,19 @@ class VectorSpaceGuardTest {
         assertNull(guard.status("kbNew", qdrantSized("emb-16", "16")).stored());
         assertTrue(guard.status("kbNew", qdrantSized("emb-8b", "8")).matches());
         assertTrue(guard.status("kbNew", qdrant("emb-any")).matches(), "an unknown configured size is no conflict");
+    }
+
+    @Test
+    @DisplayName("the check before the first embedding records no model, so a corrected model is accepted after a failed first ingestion")
+    void aWriterRecordsTheModelOnlyOnceItHasAnEmbedding() {
+        guard.requireCompatibleBeforeEmbedding(ID, pgvector("typo-8", Map.of()));
+        // The embedding failed: nothing is recorded, and the corrected model passes.
+        assertEquals(0, modelRecords());
+        assertDoesNotThrow(() -> guard.requireCompatibleBeforeEmbedding(ID, pgvector("emb-8", Map.of())));
+
+        guard.requireCompatibleForWrite(ID, pgvector("emb-8", Map.of()));
+        assertEquals(1, modelRecords());
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleBeforeEmbedding(ID, pgvector("typo-8", Map.of())));
     }
 
     @Test

@@ -51,6 +51,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -263,6 +264,11 @@ class KnowledgeBaseReembedServiceTest {
         InOrder order = inOrder(stateStore, storeFactory);
         order.verify(stateStore).invalidateContent(key(upload));
         order.verify(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
+        // The failed purge left the source's maintenance claim in place: it is finished
+        // by its id, so runs are not refused until it goes stale. The purged one's went
+        // with the purge.
+        verify(pipeline).releaseClaim(ID, upload, "claim");
+        verify(pipeline, never()).releaseClaim(eq(ID), eq(web), anyString());
     }
 
     @Test
@@ -311,7 +317,25 @@ class KnowledgeBaseReembedServiceTest {
     void sharersAreFoundByTheGuardsResolvedLocation() {
         service.reembed(ID, knowledgeBase);
 
-        verify(storageGuard).sharersOf(eq(ID), eq(knowledgeBase), any());
+        // Before the probe, and again right before the record is marked.
+        verify(storageGuard, times(2)).sharersOf(eq(ID), eq(knowledgeBase), any());
+    }
+
+    @Test
+    @DisplayName("a knowledge base repointed at the store after the first scan is found by the second, before anything is marked or removed")
+    void aSharerThatAppearsAfterTheFirstScanRefuses() {
+        knowledgeBase.setStoreNamespace(null);
+        when(storageGuard.sharersOf(eq(ID), any(), any())).thenReturn(List.of())
+                .thenReturn(List.of(new KnowledgeBaseStorageGuard.Sharer("kb2", "docs")));
+
+        var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertEquals(KnowledgeBaseReembedService.CODE_SHARED_CHUNKS, refused.code());
+        verify(guard, never()).markRebuilding(anyString(), any());
+        verify(stateStore, never()).invalidateContent(anyString());
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        // The source claims taken meanwhile are given back.
+        verify(pipeline, times(2)).releaseClaim(eq(ID), any(), eq("claim"));
     }
 
     @Test

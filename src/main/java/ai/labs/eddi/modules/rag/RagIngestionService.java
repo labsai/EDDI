@@ -265,7 +265,9 @@ public class RagIngestionService {
             // base whose embedding model changed would otherwise add new vectors next to
             // the old ones.
             if (vectorSpaceGuard != null) {
-                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
+                // Not recorded yet for a knowledge base with no record: the embedding
+                // may still fail. The writer records it once the provider has answered.
+                vectorSpaceGuard.requireCompatibleBeforeEmbedding(ragConfigId, ragConfig);
                 vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
             }
             // 3. Embed + Store

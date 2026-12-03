@@ -125,9 +125,18 @@ public final class StoreParameterChecks {
             "tenant_quotas", "tenant_usage", "tool_quota_counters", "user_conversations", "user_directory", "usermemories",
             "workspace_notifications", "workspace_settings");
 
+    /** The pgvector store's default database, which is EDDI's own. */
+    private static final String EDDI_DATABASE = "eddi";
+
     private static String foreignTable(Map<String, String> params) {
         String table = literal(params.get("table"));
         if (table == null) {
+            return null;
+        }
+        String database = literal(params.get("database"));
+        if (database != null && !EDDI_DATABASE.equalsIgnoreCase(database)) {
+            // Another database, named outright: its tables are not EDDI's, whatever they
+            // are called. The layout check when the table is used still applies.
             return null;
         }
         String bare = table.substring(table.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);

@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -60,6 +61,13 @@ public class RestRagStore implements IRestRagStore {
     private final RagSourceIngestionService sourceIngestionService;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final KnowledgeBaseStorageGuard storageGuard;
+
+    /**
+     * Resolves {@code ${vars:…}} in the embedding parameters an update compares:
+     * {@code ${vars:embedding-model}} and the literal it holds are one model.
+     */
+    @Inject
+    GlobalVariableResolver variables;
 
     @Inject
     public RestRagStore(IRagStore ragStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -211,8 +219,8 @@ public class RestRagStore implements IRestRagStore {
         if (location == null || !location.equals(KnowledgeBaseStorage.vectorSpaceLocation(id, previous))) {
             return response;
         }
-        VectorSpace before = VectorSpace.of(previous, previous.getEmbeddingParameters());
-        VectorSpace after = VectorSpace.of(updated, updated.getEmbeddingParameters());
+        VectorSpace before = VectorSpace.of(previous, resolvedEmbeddingParameters(previous));
+        VectorSpace after = VectorSpace.of(updated, resolvedEmbeddingParameters(updated));
         if (!before.conflictsWith(after)) {
             return response;
         }
@@ -225,6 +233,24 @@ public class RestRagStore implements IRestRagStore {
         LOGGER.warnf("Knowledge base %s: %s", LogSanitizer.sanitize(id), LogSanitizer.sanitize(warning));
         return Response.fromResponse(response).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(Map.of("warnings", List.of(warning), "code", "EMBEDDING_SPACE_CHANGED")).build();
+    }
+
+    /**
+     * The embedding parameters with their global variables resolved; as written
+     * when they cannot be resolved right now (a reference then compares as the
+     * reference, which at worst warns about a change that is none).
+     */
+    private Map<String, String> resolvedEmbeddingParameters(RagConfiguration config) {
+        Map<String, String> params = config.getEmbeddingParameters();
+        if (variables == null || params == null || params.isEmpty()) {
+            return params;
+        }
+        try {
+            Map<String, String> resolved = variables.resolveAll(params);
+            return resolved == null ? params : resolved;
+        } catch (RuntimeException e) {
+            return params;
+        }
     }
 
     /**

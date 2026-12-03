@@ -91,6 +91,21 @@ class RestRagStoreEmbeddingSpaceWarningTest {
     }
 
     @Test
+    @DisplayName("a global variable that holds the stored model is the same model; one that holds another warns")
+    void variablesAreResolvedBeforeComparing() {
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        restRagStore.variables = variables;
+        when(variables.resolveAll(Map.of("model", "emb-8"))).thenReturn(Map.of("model", "emb-8"));
+        when(variables.resolveAll(Map.of("model", "${vars:embedding-model}"))).thenReturn(Map.of("model", "emb-8"));
+
+        assertNull(restRagStore.updateRag(KB_ID, 1, qdrant("${vars:embedding-model}", "docs")).getEntity());
+
+        when(variables.resolveAll(Map.of("model", "${vars:embedding-model}"))).thenReturn(Map.of("model", "other-8"));
+        Map<?, ?> body = (Map<?, ?>) restRagStore.updateRag(KB_ID, 1, qdrant("${vars:embedding-model}", "docs")).getEntity();
+        assertEquals("EMBEDDING_SPACE_CHANGED", body.get("code"));
+    }
+
+    @Test
     @DisplayName("moving the vectors somewhere else starts empty, so a new model there warns about nothing")
     void movedStoreDoesNotWarn() {
         Response response = restRagStore.updateRag(KB_ID, 1, qdrant("other-8", "elsewhere"));

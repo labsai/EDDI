@@ -22,6 +22,7 @@ import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
+import dev.langchain4j.exception.UnsupportedFeatureException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -133,15 +134,27 @@ class RestRagIngestionInspectionTest {
     }
 
     @Test
-    @DisplayName("a store that cannot filter by metadata is 501, said in words")
+    @DisplayName("a store that cannot filter by metadata is 501, said in EDDI's words")
     void unsupportedStoreIs501() {
         when(inspector.documentChunkPage(anyString(), any(), any(), anyString(), anyInt()))
-                .thenThrow(new UnsupportedOperationException("cannot filter"));
+                .thenThrow(new UnsupportedOperationException("cannot filter", new UnsupportedFeatureException("store text")));
 
         Response response = rest.readDocumentChunks(KB_ID, SOURCE_ID, 1, "https://example.com/a", 50);
 
         assertEquals(501, response.getStatus());
         assertEquals("cannot filter", ((Map<?, ?>) response.getEntity()).get("error"));
+    }
+
+    @Test
+    @DisplayName("an unsupported operation the store raised itself is 501 with a fixed sentence, never the store's text")
+    void storesOwnUnsupportedTextStaysInTheLog() {
+        when(inspector.documentChunkPage(anyString(), any(), any(), anyString(), anyInt()))
+                .thenThrow(new UnsupportedOperationException("not supported by https://user:pw@store.internal:6333/collections/x"));
+
+        Response response = rest.readDocumentChunks(KB_ID, SOURCE_ID, 1, "https://example.com/a", 50);
+
+        assertEquals(501, response.getStatus());
+        assertEquals(RagFailures.UNSUPPORTED, ((Map<?, ?>) response.getEntity()).get("error"));
     }
 
     @Test

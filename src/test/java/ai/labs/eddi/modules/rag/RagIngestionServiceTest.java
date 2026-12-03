@@ -726,6 +726,25 @@ class RagIngestionServiceTest {
     }
 
     @Test
+    void anEmbeddingThatFails_recordsNoModel() {
+        // A first ingestion whose provider call fails has written nothing: recording
+        // its model would refuse the corrected configuration of an empty knowledge
+        // base.
+        wireRealStore(embeddingStore);
+        when(embeddingModel.embedAll(anyList())).thenThrow(new IllegalStateException("model not found"));
+        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(embeddingModel);
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertTrue(awaitFinished(id).startsWith("failed"));
+        verify(guard).requireCompatibleBeforeEmbedding(eq(KB), any());
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any());
+        verify(embeddingStore, never()).addAll(anyList(), anyList());
+    }
+
+    @Test
     void theFirstEmbeddingIsCheckedAgainstTheStoreBeforeAnythingIsWritten() {
         wireRealStore(embeddingStore);
         VectorSpaceGuard guard = mock(VectorSpaceGuard.class);

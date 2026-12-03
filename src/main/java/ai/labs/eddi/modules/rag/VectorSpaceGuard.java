@@ -299,17 +299,19 @@ public class VectorSpaceGuard {
             return new Status(true, storedFrom(raw.substring(REBUILDING_PREFIX.length()), identity), configured, false, true);
         }
         VectorSpace stored = storedFrom(raw, identity);
+        // The size that ingestion holds this knowledge base to (verifyDimension): a
+        // pgvector table's real column first, the size recorded for the location
+        // otherwise. A configured size that differs is reported now, not first by a
+        // failed ingestion; an unknown size on either side is not a conflict.
+        Integer column = "pgvector".equals(config.getStoreType()) ? realColumnDimension(ragConfigId, config) : null;
+        Integer locationSize = column != null ? column : stored != null ? stored.dimension() : readSize(identity);
+        boolean sizeConflicts = configured.dimension() != null && locationSize != null && !configured.dimension().equals(locationSize);
         if (stored == null) {
-            // No model recorded for this knowledge base yet, but the location may hold
-            // other knowledge bases' vectors of a known size, which ingestion holds this
-            // one to (verifyDimension): a configured size that differs is reported now,
-            // not first by a failed ingestion. An unknown size on either side is not a
-            // conflict.
-            Integer locationSize = readSize(identity);
-            boolean sizeConflicts = configured.dimension() != null && locationSize != null && !configured.dimension().equals(locationSize);
+            // No model recorded for this knowledge base yet; the location may still hold
+            // other knowledge bases' vectors, or a table, of a known size.
             return new Status(true, null, configured, !sizeConflicts, false);
         }
-        return new Status(true, stored, configured, !configured.conflictsWith(stored), false);
+        return new Status(true, stored, configured, !configured.conflictsWith(stored) && !sizeConflicts, false);
     }
 
     private static boolean isRebuilding(String raw) {
@@ -362,7 +364,7 @@ public class VectorSpaceGuard {
      *             when the configured space cannot be resolved
      */
     public void requireCompatible(String ragConfigId, RagConfiguration config) {
-        requireCompatible(ragConfigId, config, false);
+        requireCompatible(ragConfigId, config, false, false);
     }
 
     /**
@@ -373,10 +375,23 @@ public class VectorSpaceGuard {
      * lifetime. One state-store read per call.
      */
     public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config) {
-        requireCompatible(ragConfigId, config, true);
+        requireCompatible(ragConfigId, config, true, true);
     }
 
-    private void requireCompatible(String ragConfigId, RagConfiguration config, boolean fresh) {
+    /**
+     * {@link #requireCompatibleForWrite} for a writer that has not embedded
+     * anything yet: the same fresh check, but a knowledge base with no record is
+     * not given one. Its first embedding may still fail — a provider error, a wrong
+     * model name — and a model recorded then would refuse the corrected
+     * configuration of a knowledge base that holds no vectors. The writer records
+     * the model with {@link #requireCompatibleForWrite} once an embedding has come
+     * back.
+     */
+    public void requireCompatibleBeforeEmbedding(String ragConfigId, RagConfiguration config) {
+        requireCompatible(ragConfigId, config, true, false);
+    }
+
+    private void requireCompatible(String ragConfigId, RagConfiguration config, boolean fresh, boolean adoptIfAbsent) {
         Identity identity = identityOf(variables, ragConfigId, config);
         if (identity == null) {
             return;
@@ -410,7 +425,7 @@ public class VectorSpaceGuard {
             // with, and correcting the model would then need a re-embed of an empty
             // knowledge base. A search that finds chunks records it afterwards
             // (adoptAfterRetrieval).
-            if (fresh) {
+            if (adoptIfAbsent) {
                 adopt(ragConfigId, config, identity, configured);
             }
             return;
