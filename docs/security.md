@@ -1322,7 +1322,12 @@ is not a release. It also validates
 no service account and no scopes (nothing on it calls a Google API), and with `--https` opens
 no direct EDDI port, binds EDDI to the VM's loopback so nginx on 443 is the only way in, and
 replaces the loopback redirect URIs and the `+` web origin of the `eddi-frontend` client with
-the public origin instead of adding to them.
+the public origin instead of adding to them. It does that first: the public site is
+enabled only once Keycloak has accepted the client change, and the override that
+points EDDI's token issuer and Keycloak's hostname at the public domain is written and
+applied only after the site is live. A run that stops at either step leaves the issuer,
+the hostname and the running stack as they were; when nginx rejects the site, the
+client's previous redirect URIs and web origins are put back.
 
 The checksum list is signed too. A `SHA256SUMS` on its own proves only that the files
 match whatever list the release carries; whoever could replace one release asset could

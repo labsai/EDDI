@@ -191,6 +191,13 @@ Seventh round (CodeRabbit on `13bac660`):
   exit (`trap ... EXIT`).
   `ConfigurationReferenceCoverageTest` lists `EDDI_ALLOW_UNVERIFIED_INSTALLER` among the
   documented `EDDI_*` names that are provisioning-script variables, not Quarkus properties.
+- `gcp/provision-vm.sh --https` restricts the `eddi-frontend` client first, enables the
+  public nginx site next, and only then writes and applies `docker-compose.override.yml`
+  (public token issuer, `KC_HOSTNAME`) and restarts the stack. A rejected or unacknowledged
+  client update, or a site nginx rejects, therefore no longer leaves the public issuer
+  and hostname applied; when nginx rejects the site the client's previous redirect URIs
+  and web origins are restored (`kc_restore_client`). `DeploymentHardeningTest` asserts
+  the order.
 - `docs/security.md`: the Kubernetes SSRF claim names the production overlay and the
   conditional Helm default (base and quickstart stay off); the update text names the optional
   Grafana provisioning 404 exception, says a restore can fail (the `.eddi-old` files must be

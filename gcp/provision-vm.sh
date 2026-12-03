@@ -783,57 +783,10 @@ NGINX_TMPL
   # http(s)://localhost:* redirects.
   echo "nginx HTTPS site rendered (not yet enabled)."
 
-  # ── docker-compose override: point Keycloak URLs to HTTPS domains ─────────────
   EDDI_CONFIG="\${EDDI_DIR}/.eddi-config"
-
-  cat > "\${EDDI_DIR}/docker-compose.override.yml" <<OVERRIDE_EOF
-services:
-  eddi:
-    environment:
-      EDDI_KEYCLOAK_PUBLIC_URL: "https://\${KC_DOMAIN}"
-      QUARKUS_OIDC_TOKEN_ISSUER: "https://\${KC_DOMAIN}/realms/eddi"
-      QUARKUS_HTTP_CORS_ORIGINS: "https://\${EDDI_DOMAIN},http://localhost:${p_port}"
-      # nginx terminates TLS on this VM and proxies to EDDI over plain http, so
-      # the request EDDI sees is http and so would be the OAuth resource
-      # identifier it advertises for /mcp (the scheme follows the request since
-      # 6.6.1; MCP clients bind their token to that identifier). Name the public
-      # endpoint outright, which also pins the host - what docs/mcp-server.md
-      # asks of every production deployment.
-      QUARKUS_OIDC_RESOURCE_METADATA_RESOURCE: "https://\${EDDI_DOMAIN}/mcp"
-  keycloak:
-    environment:
-      KC_HOSTNAME: "https://\${KC_DOMAIN}"
-      # docker-compose.auth.yml sets KC_HOSTNAME_BACKCHANNEL_DYNAMIC, which builds
-      # the token, jwks and userinfo URLs in Keycloak's discovery document from
-      # the request - plain http behind this nginx. Trusting the X-Forwarded-*
-      # headers nginx sets makes them https; without it MCP clients (Claude Code)
-      # refuse to send credentials to the http token endpoint. Keycloak listens
-      # on localhost only, so nothing can reach it without passing nginx.
-      KC_PROXY_HEADERS: "xforwarded"
-OVERRIDE_EOF
-
-  # Register the override in the eddi CLI config so "eddi restart" uses it too
-  if ! grep -q "docker-compose.override.yml" "\${EDDI_CONFIG}" 2>/dev/null; then
-    COMPOSE_FILES_CURRENT=\$(grep "^COMPOSE_FILES=" "\${EDDI_CONFIG}" | cut -d= -f2-)
-    sed -i "s|^COMPOSE_FILES=.*|COMPOSE_FILES=\${COMPOSE_FILES_CURRENT} \${EDDI_DIR}/docker-compose.override.yml|" "\${EDDI_CONFIG}"
-  fi
-
-  # Restart containers to apply the HTTPS override
-  echo "Restarting containers with HTTPS config..."
+  # The stack install.sh started (with the override of an earlier successful run,
+  # if there was one); the Keycloak checks below use the same files.
   mapfile -t COMPOSE_ARGS < <(grep "^COMPOSE_FILES=" "\${EDDI_CONFIG}" | cut -d= -f2- | tr ' ' '\n' | grep -v '^$' | sed 's/^/-f /' )
-  # shellcheck disable=SC2086
-  docker compose --env-file "\${EDDI_DIR}/.env" \${COMPOSE_ARGS[*]} down
-  docker compose --env-file "\${EDDI_DIR}/.env" \${COMPOSE_ARGS[*]} up -d
-
-  # Wait for EDDI to be healthy after restart
-  echo "Waiting for EDDI to restart..."
-  for i in \$(seq 1 60); do
-    if curl -sf --connect-timeout 3 --max-time 5 "http://localhost:${p_port}/q/health/ready" &>/dev/null; then
-      echo "EDDI is healthy after restart."
-      break
-    fi
-    sleep 5
-  done
 
   # ── Update Keycloak client with HTTPS redirect URIs ───────────────────────────
   # KC_CLIENT_RESTRICTED turns true only when the PUT answered 204; the public nginx
@@ -920,43 +873,112 @@ OVERRIDE_EOF
   echo "0 12 * * * root certbot renew --quiet --deploy-hook 'systemctl reload nginx'" \\
     > /etc/cron.d/certbot-renew
 
-  if [[ "\${KC_CLIENT_RESTRICTED}" == "true" ]]; then
-    rm -f /etc/nginx/sites-enabled/eddi-acme
-    ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
-    if ! { nginx -t && systemctl reload nginx; }; then
-      # Take the link back out, so a later nginx restart cannot load the site this
-      # run reports as not enabled, and return to the ACME/"being configured" site.
-      rm -f /etc/nginx/sites-enabled/eddi
-      ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
-      if ! { nginx -t && systemctl reload nginx; }; then
-        echo "ERROR: nginx rejected the HTTPS site, and reloading the ACME-only site afterwards FAILED" >&2
-        echo "       too: the running nginx may still serve the rejected configuration until it restarts." >&2
-        echo "       Fix it with: nginx -t, then systemctl restart nginx" >&2
-        exit 1
-      fi
-      echo "ERROR: nginx rejected the HTTPS site; it was NOT enabled. Fix it with: nginx -t" >&2
-      exit 1
-    fi
-    echo "nginx configured for HTTPS."
-    echo ""
-    echo "=== HTTPS Setup Complete ==="
-    echo "  EDDI:      https://\${EDDI_DOMAIN}/manage"
-    echo "  Keycloak:  https://\${KC_DOMAIN}"
-    echo "  API Docs:  https://\${EDDI_DOMAIN}/q/swagger-ui"
-    echo "  MCP:       https://\${EDDI_DOMAIN}/mcp"
-  else
+  if [[ "\${KC_CLIENT_RESTRICTED}" != "true" ]]; then
     echo "" >&2
     echo "ERROR: the eddi-frontend Keycloak client could NOT be restricted to the public origin" >&2
     echo "       (admin API unreachable, or the update was not accepted), so the public HTTPS site" >&2
     echo "       was NOT enabled. The VM is left with: EDDI and Keycloak running on the loopback," >&2
     echo "       nginx serving only the ACME/'being configured' page on :80, nothing on 443." >&2
-    echo "       Reach EDDI over an SSH tunnel. To retry: remove the http(s)://localhost:* redirect" >&2
-    echo "       URIs and the '+' web origin from the eddi-frontend client in the eddi realm, add" >&2
-    echo "       https://\${EDDI_DOMAIN}/* and https://\${EDDI_DOMAIN}, then:" >&2
-    echo "         ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi" >&2
-    echo "         rm -f /etc/nginx/sites-enabled/eddi-acme && nginx -t && systemctl reload nginx" >&2
+    echo "       The public issuer and Keycloak hostname were NOT applied either. Reach EDDI over" >&2
+    echo "       an SSH tunnel. To retry, fix the cause and re-run the startup script" >&2
+    echo "       (sudo google_metadata_script_runner startup)." >&2
     exit 1
   fi
+
+  # Puts the client back as it was before this run (localhost redirects and "+" web
+  # origin included) when the public site cannot go live after all.
+  kc_restore_client() {
+    local st
+    st=\$(kc_curl -sf -o /dev/null -w "%{http_code}" -X PUT \\
+      -H "Content-Type: application/json" \\
+      "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" \\
+      -d "\${EXISTING_CLIENT}" 2>/dev/null) || st="000"
+    if [[ "\${st}" == "204" ]]; then
+      echo "Restored the eddi-frontend client's previous redirect URIs and web origins." >&2
+    else
+      echo "ERROR: could not restore the eddi-frontend client (HTTP \${st}); put its previous" >&2
+      echo "       http(s)://localhost:* redirect URIs and '+' web origin back by hand." >&2
+    fi
+  }
+
+  rm -f /etc/nginx/sites-enabled/eddi-acme
+  ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
+  if ! { nginx -t && systemctl reload nginx; }; then
+    kc_restore_client
+    # Take the link back out, so a later nginx restart cannot load the site this
+    # run reports as not enabled, and return to the ACME/"being configured" site.
+    rm -f /etc/nginx/sites-enabled/eddi
+    ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
+    if ! { nginx -t && systemctl reload nginx; }; then
+      echo "ERROR: nginx rejected the HTTPS site, and reloading the ACME-only site afterwards FAILED" >&2
+      echo "       too: the running nginx may still serve the rejected configuration until it restarts." >&2
+      echo "       Fix it with: nginx -t, then systemctl restart nginx" >&2
+      exit 1
+    fi
+    echo "ERROR: nginx rejected the HTTPS site; it was NOT enabled. Fix it with: nginx -t" >&2
+    exit 1
+  fi
+
+  # ── docker-compose override: point Keycloak URLs to HTTPS domains ─────────────
+  # Written and applied only now, after the client was restricted and the public
+  # site went live: a run that stops earlier leaves the issuer, the Keycloak
+  # hostname and the client's localhost redirects as they were.
+  cat > "\${EDDI_DIR}/docker-compose.override.yml" <<OVERRIDE_EOF
+services:
+  eddi:
+    environment:
+      EDDI_KEYCLOAK_PUBLIC_URL: "https://\${KC_DOMAIN}"
+      QUARKUS_OIDC_TOKEN_ISSUER: "https://\${KC_DOMAIN}/realms/eddi"
+      QUARKUS_HTTP_CORS_ORIGINS: "https://\${EDDI_DOMAIN},http://localhost:${p_port}"
+      # nginx terminates TLS on this VM and proxies to EDDI over plain http, so
+      # the request EDDI sees is http and so would be the OAuth resource
+      # identifier it advertises for /mcp (the scheme follows the request since
+      # 6.6.1; MCP clients bind their token to that identifier). Name the public
+      # endpoint outright, which also pins the host - what docs/mcp-server.md
+      # asks of every production deployment.
+      QUARKUS_OIDC_RESOURCE_METADATA_RESOURCE: "https://\${EDDI_DOMAIN}/mcp"
+  keycloak:
+    environment:
+      KC_HOSTNAME: "https://\${KC_DOMAIN}"
+      # docker-compose.auth.yml sets KC_HOSTNAME_BACKCHANNEL_DYNAMIC, which builds
+      # the token, jwks and userinfo URLs in Keycloak's discovery document from
+      # the request - plain http behind this nginx. Trusting the X-Forwarded-*
+      # headers nginx sets makes them https; without it MCP clients (Claude Code)
+      # refuse to send credentials to the http token endpoint. Keycloak listens
+      # on localhost only, so nothing can reach it without passing nginx.
+      KC_PROXY_HEADERS: "xforwarded"
+OVERRIDE_EOF
+
+  # Register the override in the eddi CLI config so "eddi restart" uses it too
+  if ! grep -q "docker-compose.override.yml" "\${EDDI_CONFIG}" 2>/dev/null; then
+    COMPOSE_FILES_CURRENT=\$(grep "^COMPOSE_FILES=" "\${EDDI_CONFIG}" | cut -d= -f2-)
+    sed -i "s|^COMPOSE_FILES=.*|COMPOSE_FILES=\${COMPOSE_FILES_CURRENT} \${EDDI_DIR}/docker-compose.override.yml|" "\${EDDI_CONFIG}"
+  fi
+
+  # Restart containers to apply the HTTPS override
+  echo "Restarting containers with HTTPS config..."
+  mapfile -t COMPOSE_ARGS < <(grep "^COMPOSE_FILES=" "\${EDDI_CONFIG}" | cut -d= -f2- | tr ' ' '\n' | grep -v '^$' | sed 's/^/-f /' )
+  # shellcheck disable=SC2086
+  docker compose --env-file "\${EDDI_DIR}/.env" \${COMPOSE_ARGS[*]} down
+  docker compose --env-file "\${EDDI_DIR}/.env" \${COMPOSE_ARGS[*]} up -d
+
+  # Wait for EDDI to be healthy after restart
+  echo "Waiting for EDDI to restart..."
+  for i in \$(seq 1 60); do
+    if curl -sf --connect-timeout 3 --max-time 5 "http://localhost:${p_port}/q/health/ready" &>/dev/null; then
+      echo "EDDI is healthy after restart."
+      break
+    fi
+    sleep 5
+  done
+
+  echo "nginx configured for HTTPS."
+  echo ""
+  echo "=== HTTPS Setup Complete ==="
+  echo "  EDDI:      https://\${EDDI_DOMAIN}/manage"
+  echo "  Keycloak:  https://\${KC_DOMAIN}"
+  echo "  API Docs:  https://\${EDDI_DOMAIN}/q/swagger-ui"
+  echo "  MCP:       https://\${EDDI_DOMAIN}/mcp"
 else
   echo "[6/6] Skipping HTTPS config (not requested or cert failed)."
   # A public site an earlier boot enabled must not stay up while this run reports

@@ -625,16 +625,28 @@ class DeploymentHardeningTest {
         @DisplayName("the public nginx site goes live only after the Keycloak client was restricted")
         void publicSiteWaitsForTheClientUpdate() throws IOException {
             String sh = read("gcp/provision-vm.sh");
-            int enable = sh.indexOf("ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n    if !");
-            assertTrue(enable > 0, "the site must be enabled behind the KC_CLIENT_RESTRICTED check");
-            assertBefore(sh, "KC_CLIENT_RESTRICTED=true", "ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n    if !",
-                    "the client update must come before the site is enabled");
-            assertBefore(sh, "if [[ \"\\${KC_CLIENT_RESTRICTED}\" == \"true\" ]]; then",
-                    "ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n    if !", "the site is enabled behind the check");
+            String enableSite = "ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi\n  if !";
+            assertTrue(sh.indexOf(enableSite) > 0, "the public site must be enabled in the HTTPS step");
+            assertBefore(sh, "KC_CLIENT_RESTRICTED=true", enableSite, "the client update must come before the site is enabled");
+            String gate = "if [[ \"\\${KC_CLIENT_RESTRICTED}\" != \"true\" ]]; then";
+            assertBefore(sh, gate, enableSite, "an unrestricted client stops the run before the site is enabled");
+            assertTrue(between(sh, gate, "\n  fi\n").contains("exit 1"), "an unrestricted client must stop the run");
             assertFalse(
                     sh.substring(0, sh.indexOf("KC_CLIENT_RESTRICTED=false"))
                             .contains("ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi"),
                     "nginx must not publish 443 before the client update");
+            // The public issuer and Keycloak hostname are written and applied only after
+            // the client was restricted and the site went live, so a run that stops on
+            // either leaves them (and the running stack) as they were; a site nginx
+            // rejects puts the client's previous redirects back.
+            String override = "cat > \"\\${EDDI_DIR}/docker-compose.override.yml\"";
+            assertEquals(sh.indexOf(override), sh.lastIndexOf(override), "the override is written once");
+            assertBefore(sh, enableSite, override, "the override must not be applied before the public site is live");
+            assertBefore(sh, "KC_CLIENT_RESTRICTED=true", "docker compose --env-file \"\\${EDDI_DIR}/.env\" \\${COMPOSE_ARGS[*]} down",
+                    "the HTTPS restart must not come before the client update");
+            assertBefore(sh, "mapfile -t COMPOSE_ARGS", "KC_CLIENT_RESTRICTED=false", "the Keycloak checks need the compose files");
+            assertTrue(between(sh, enableSite, "\n  fi\n").contains("kc_restore_client\n"),
+                    "a rejected site must restore the client's previous redirects");
             // A re-run (every boot) takes an earlier run's public site down before nginx
             // restarts, a failed validation or reload takes the new link back out, and a
             // run without HTTPS removes a stale one.
