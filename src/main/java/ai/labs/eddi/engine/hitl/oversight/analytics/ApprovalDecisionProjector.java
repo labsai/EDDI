@@ -56,7 +56,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * pending, hidden from reads, and in the masked state unless it failed after
  * writing an identity back and before confirming it.
  * {@link ApprovalBackfillService#reconcilePending} settles pending rows again
- * from the ledger, and hands them over, hourly and after every rebuild.
+ * from the ledger, and hands them over, hourly (and after a rebuild, the rows
+ * of its window).
  *
  * @since 6.7.0
  */

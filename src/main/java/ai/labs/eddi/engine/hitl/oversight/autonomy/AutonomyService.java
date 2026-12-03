@@ -217,8 +217,11 @@ public class AutonomyService {
     private AutonomyEvaluator.Result evaluate(String agentId, String category, AutonomyPolicyConfig.Resolved policy, AutonomyState state) {
         Instant now = clock.instant();
         Instant from = AutonomyEvaluator.windowStart(policy, state, now);
-        List<ApprovalDecision> decisions = decisionStore.query(DecisionFilter.ofCategory(agentId, category, from, null), 0,
-                MAX_EVIDENCE_ROWS);
+        // Pending rows included: a rejection still pending its settlement (or its
+        // hand-off) must block a promotion as it would once settled. Only outcomes and
+        // reason codes are read here; no identity leaves this method.
+        List<ApprovalDecision> decisions = decisionStore.queryIncludingPending(DecisionFilter.ofCategory(agentId, category, from, null),
+                0, MAX_EVIDENCE_ROWS);
         return AutonomyEvaluator.evaluate(policy, decisions, state, now);
     }
 

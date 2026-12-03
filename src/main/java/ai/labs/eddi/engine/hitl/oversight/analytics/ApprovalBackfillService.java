@@ -72,8 +72,9 @@ public class ApprovalBackfillService {
      * masked, so its identities are read back from its ledger entry (by
      * conversation) and settled through the same two checks as a fresh projection;
      * a row whose entry is gone or redacted keeps its masked identities. Run by the
-     * hourly HITL maintenance and after every rebuild; a row that cannot be settled
-     * now stays pending.
+     * hourly HITL maintenance and, for the rebuilt window only
+     * ({@link #reconcilePending(Instant, Instant)}), after a rebuild; a row that
+     * cannot be settled now stays pending.
      * <p>
      * Each run reads the next {@value #RECONCILE_LIMIT} pending rows in id order
      * after the last row the previous run read, and starts from the first again
@@ -97,6 +98,47 @@ public class ApprovalBackfillService {
         // hold the next run on the same batch; a short batch reached the end.
         String next = pending.size() < RECONCILE_LIMIT ? null : pending.getLast().row().id();
         reconcileCursor.compareAndSet(after, next);
+        return settleAll(pending);
+    }
+
+    /**
+     * As {@link #reconcilePending()}, but only for pending rows decided (paused,
+     * when the row has no decision time) in {@code [from, to)}; a row with neither
+     * time counts as inside. A bound that is null is open, and with both null this
+     * is {@link #reconcilePending()}. A rebuild runs this for the window it
+     * rebuilt, so a date-limited rebuild looks up the ledger only for its own rows
+     * and hands nothing outside the window to earned autonomy; the hourly
+     * maintenance run settles every other pending row.
+     * <p>
+     * It reads the first {@value #RECONCILE_LIMIT} pending rows in id order and
+     * does not move the cursor of {@link #reconcilePending()}: a windowed pass is
+     * an extra, not a step of the rotation.
+     *
+     * @return how many rows were settled
+     */
+    public int reconcilePending(Instant from, Instant to) {
+        if (from == null && to == null) {
+            return reconcilePending();
+        }
+        List<IApprovalDecisionStore.Pending> pending;
+        try {
+            pending = projector.pendingRows(null, RECONCILE_LIMIT);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read approval decisions pending the erased-subject check: %s", e.getMessage());
+            return 0;
+        }
+        return settleAll(pending.stream().filter(p -> inWindow(p.row(), from, to)).toList());
+    }
+
+    private static boolean inWindow(ApprovalDecision row, Instant from, Instant to) {
+        Instant at = row.decidedAt() != null ? row.decidedAt() : row.pausedAt();
+        if (at == null) {
+            return true;
+        }
+        return (from == null || !at.isBefore(from)) && (to == null || at.isBefore(to));
+    }
+
+    private int settleAll(List<IApprovalDecisionStore.Pending> pending) {
         List<ApprovalDecision> settled = new ArrayList<>();
         for (IApprovalDecisionStore.Pending p : pending) {
             ApprovalDecision row = p.row();
@@ -204,7 +246,7 @@ public class ApprovalBackfillService {
                     break;
                 }
             }
-            reconcilePending();
+            reconcilePending(from, to);
             LOGGER.infof("Approval analytics rebuild read %d hitl.approval entries and stored %d new decision rows%s", read, stored,
                     truncated ? " (stopped at the page limit)" : "");
             return new Result(read, stored, truncated);

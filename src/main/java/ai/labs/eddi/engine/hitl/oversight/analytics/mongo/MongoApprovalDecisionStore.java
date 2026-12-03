@@ -121,8 +121,17 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Override
     public List<ApprovalDecision> query(DecisionFilter filter, int skip, int limit) {
+        return find(toBson(filter), skip, limit);
+    }
+
+    @Override
+    public List<ApprovalDecision> queryIncludingPending(DecisionFilter filter, int skip, int limit) {
+        return find(toBson(filter, false), skip, limit);
+    }
+
+    private List<ApprovalDecision> find(Bson filter, int skip, int limit) {
         List<ApprovalDecision> rows = new ArrayList<>();
-        for (Document doc : collection.find(toBson(filter)).sort(Sorts.orderBy(Sorts.descending(DECIDED_AT), Sorts.descending(ID)))
+        for (Document doc : collection.find(filter).sort(Sorts.orderBy(Sorts.descending(DECIDED_AT), Sorts.descending(ID)))
                 .skip(Math.max(0, skip)).limit(Math.max(0, limit)).batchSize(1000)) {
             rows.add(fromDocument(doc));
         }
@@ -205,8 +214,15 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     static Bson toBson(DecisionFilter f) {
+        return toBson(f, true);
+    }
+
+    /** The filter; with {@code settledOnly}, pending rows are left out. */
+    static Bson toBson(DecisionFilter f, boolean settledOnly) {
         List<Bson> parts = new ArrayList<>();
-        parts.add(SETTLED);
+        if (settledOnly) {
+            parts.add(SETTLED);
+        }
         if (f.agentId() != null) {
             parts.add(eq(AGENT_ID, f.agentId()));
         }

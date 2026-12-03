@@ -142,6 +142,24 @@ public final class OversightStoreContracts {
         }
 
         @Test
+        default void onlyTheEarnedAutonomyReadIncludesPendingRows() {
+            ApprovalDecision settled = decision("APPROVED", NOW.minusSeconds(600));
+            ApprovalDecision pending = decision("REJECTED", NOW).withPersonalFields(null, "gdpr:alice");
+            decisions().insertIfAbsent(settled);
+            decisions().insertPendingIfAbsent(pending);
+            DecisionFilter window = DecisionFilter.ofCategory(AGENT, CATEGORY, NOW.minusSeconds(3600), null);
+
+            assertEquals(List.of(settled), decisions().query(window, 0, 10));
+            assertEquals(1, decisions().count(window));
+            assertEquals(List.of(pending, settled), decisions().queryIncludingPending(window, 0, 10),
+                    "a rejection pending its settlement counts against a promotion");
+            assertEquals(List.of(pending),
+                    decisions().queryIncludingPending(DecisionFilter.ofCategory(AGENT, CATEGORY, NOW.minusSeconds(60), null), 0, 10),
+                    "the filter still applies");
+            assertEquals(List.of(settled), decisions().queryIncludingPending(window, 1, 10), "skip");
+        }
+
+        @Test
         default void pendingCheckReturnsWhetherAHandOffIsOwed_andSettlingClearsIt() {
             ApprovalDecision live = decision("APPROVED", NOW.minusSeconds(60));
             ApprovalDecision rebuilt = decision("APPROVED", NOW);

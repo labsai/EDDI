@@ -260,6 +260,30 @@ class ApprovalRebuildAfterErasureTest {
     }
 
     @Test
+    @DisplayName("a date-limited rebuild settles only the pending rows of its window; maintenance settles the rest")
+    void dateLimitedRebuildSettlesOnlyItsWindow() {
+        Instant earlier = DECIDED.minusSeconds(86_400 * 30L);
+        // Newest first, as the ledger lists them.
+        ledger.add(entry("d2", "alice", "bob", DECIDED));
+        ledger.add(entry("d1", "carol", "dave", earlier));
+        erasedStore.failReads = true;
+        projectLive(ledger.get(0));
+        projectLive(ledger.get(1));
+        assertEquals(2, decisions.pending.size(), "both rest masked and pending");
+        erasedStore.failReads = false;
+
+        backfill.rebuild(DECIDED.minusSeconds(3600), DECIDED.plusSeconds(3600));
+
+        assertEquals(Set.of(ApprovalDecision.idOf("d1", 0)), decisions.pending, "the row outside the window is left to maintenance");
+        assertEquals("bob", decisions.rows.get(ApprovalDecision.idOf("d2", 0)).decidedBy());
+        verify(auditStore, never()).getEntries(eq("conv-d1"), anyInt(), anyInt());
+
+        assertEquals(1, backfill.reconcilePending());
+        assertTrue(decisions.pending.isEmpty());
+        assertEquals("dave", decisions.rows.get(ApprovalDecision.idOf("d1", 0)).decidedBy());
+    }
+
+    @Test
     @DisplayName("system and unverified deciders are never looked up")
     void nonPersonalIdentitiesNotLookedUp() {
         ledger.add(entry("d1", "alice", "system:timeout", DECIDED));
@@ -637,6 +661,11 @@ class ApprovalRebuildAfterErasureTest {
         @Override
         public List<ApprovalDecision> query(DecisionFilter filter, int skip, int limit) {
             return settled();
+        }
+
+        @Override
+        public List<ApprovalDecision> queryIncludingPending(DecisionFilter filter, int skip, int limit) {
+            return List.copyOf(rows.values());
         }
 
         @Override

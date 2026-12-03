@@ -155,9 +155,18 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     @Override
     public List<ApprovalDecision> query(DecisionFilter filter, int skip, int limit) {
+        return select(filter, true, skip, limit);
+    }
+
+    @Override
+    public List<ApprovalDecision> queryIncludingPending(DecisionFilter filter, int skip, int limit) {
+        return select(filter, false, skip, limit);
+    }
+
+    private List<ApprovalDecision> select(DecisionFilter filter, boolean settledOnly, int skip, int limit) {
         ensureSchema();
         List<Object> params = new ArrayList<>();
-        String where = where(filter, params);
+        String where = where(filter, params, settledOnly);
         params.add(Math.max(0, limit));
         params.add(Math.max(0, skip));
         return select("SELECT " + COLUMNS + " FROM approval_decisions" + where + " ORDER BY decided_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -243,8 +252,18 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
 
     /** The WHERE clause of a filter (settled rows only); appends its parameters. */
     public static String where(DecisionFilter f, List<Object> params) {
+        return where(f, params, true);
+    }
+
+    /**
+     * The WHERE clause of a filter; with {@code settledOnly}, pending rows are left
+     * out. Appends its parameters.
+     */
+    static String where(DecisionFilter f, List<Object> params, boolean settledOnly) {
         List<String> parts = new ArrayList<>();
-        parts.add(SETTLED);
+        if (settledOnly) {
+            parts.add(SETTLED);
+        }
         addEq(parts, params, "agent_id", f.agentId());
         addEq(parts, params, "group_id", f.groupId());
         addEq(parts, params, "category", f.category());

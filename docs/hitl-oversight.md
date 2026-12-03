@@ -292,14 +292,37 @@ window even when the hand-off failed or the process stopped, because the row is 
 when it is settled. A repeated hand-off counts nothing twice — a rejection the evidence was already reset at or past
 changes nothing. A row a rebuild stored is never handed over: its pending mark records that no hand-off is owed, so
 reconciling it later does not touch earned autonomy either (a row stored pending before this was recorded is treated as
-live). A failure or a crash at any step leaves the row pending and hidden; the hourly maintenance run and
-every rebuild settle pending rows again, reading their identities back from the ledger entry of their conversation.
+live). A failure or a crash at any step leaves the row pending and hidden; the hourly maintenance run settles pending
+rows again, reading their identities back from the ledger entry of their conversation.
 Each run takes the next 1,000 pending rows in id order after the last row the previous run read, and starts over at
 the end, so rows that stay pending cannot keep later ones waiting (the cursor is kept in memory, per node; a restart
-starts from the first). A pending row whose entry is gone or redacted
+starts from the first). A rebuild also settles pending rows when it ends, but only those decided inside the window it
+rebuilt (from the first 1,000 pending rows, without moving that cursor), so a date-limited rebuild looks up no ledger
+entries and hands nothing to earned autonomy outside its window. A pending row whose entry is gone or redacted
 settles in its masked form; one whose entry is not found within the lookup bound (10,000 entries of its conversation)
 stays pending. Only a failure in the moment between writing an identity back and confirming it leaves that
 identity at rest, still pending and hidden, until the next maintenance run.
+
+Earned autonomy is the one reader that sees pending rows (`queryIncludingPending`): it reads outcomes and reason codes,
+never identities, and a rejection still waiting for its settlement must block a promotion exactly as it will once
+settled — in the recommendation evaluation and in the re-check when a human applies one.
+
+**Upgrading and rolling back.** The pending mark is new in this release; earlier releases do not know it and read every
+row. On a node of an earlier release — during a rolling upgrade, or after a rollback — a pending row is therefore
+visible to the analytics and to the GDPR export. Pending rows are masked, except one caught by a failure between the
+write-back and the confirming check (above), which can hold a raw owner or decider id. Earlier releases also neither
+record erasures in `gdpr_erased_subjects` nor increment the settlement version, so an erasure an older node runs does
+not get the guarantees of this section. Therefore:
+
+- **Upgrade every node before relying on it**, and re-run erasures made during the rollout (as for the [other erasure
+  guarantees](gdpr-compliance.md#residual-limits-of-the-erasure-guarantee)).
+- **Before rolling back**, wait until no row is pending: MongoDB `db.approval_decisions.countDocuments({pendingCheck:
+  true})`, PostgreSQL `SELECT COUNT(*) FROM approval_decisions WHERE pending_check`. The hourly maintenance run settles
+  them. A row that stays pending (its ledger entry is beyond the lookup bound) may be deleted —
+  `deleteMany({pendingCheck: true})` / `DELETE FROM approval_decisions WHERE pending_check` — since these rows are
+  derived from the ledger, not evidence; a deleted rejection then no longer counts as earned-autonomy evidence, so review
+  open promotion recommendations after the rollback. Do not run an analytics rebuild on the earlier release after an
+  erasure: it does not consult the erased-subject record.
 
 ## Metrics and properties
 

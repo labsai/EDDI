@@ -105,7 +105,7 @@ class AutonomyServiceBranchesTest {
         when(configLookup.agent(eq(AGENT), any())).thenAnswer(inv -> agent());
         when(configLookup.currentVersion(AGENT)).thenReturn(3);
         when(agentStore.read(AGENT, 3)).thenAnswer(inv -> agent());
-        when(decisionStore.query(any(), anyInt(), anyInt())).thenAnswer(inv -> List.copyOf(evidence));
+        when(decisionStore.queryIncludingPending(any(), anyInt(), anyInt())).thenAnswer(inv -> List.copyOf(evidence));
         when(restAgentStore.updateAgent(eq(AGENT), eq(3), any(), eq(false))).thenReturn(Response.ok().build());
     }
 
@@ -258,7 +258,7 @@ class AutonomyServiceBranchesTest {
             assertEquals(1, service.evaluateAgent(AGENT, 3, hitl));
             assertEquals(0, service.evaluateAgent(AGENT, 3, hitl), "already open");
 
-            when(decisionStore.query(any(), anyInt(), anyInt())).thenThrow(new IllegalStateException("db down"));
+            when(decisionStore.queryIncludingPending(any(), anyInt(), anyInt())).thenThrow(new IllegalStateException("db down"));
             seed(AutonomyState.initial(AGENT, "tool:other"));
             assertEquals(0, service.evaluateAgent(AGENT, 3, hitl), "the failure is logged, not thrown");
         }

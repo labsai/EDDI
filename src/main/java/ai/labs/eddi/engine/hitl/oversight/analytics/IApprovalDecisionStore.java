@@ -96,6 +96,15 @@ public interface IApprovalDecisionStore {
      */
     List<ApprovalDecision> query(DecisionFilter filter, int skip, int limit);
 
+    /**
+     * As {@link #query}, pending rows included. For earned autonomy only, which
+     * reads outcomes and reason codes, never identities: a rejection still pending
+     * its settlement must count against a promotion, or a promotion it should block
+     * could open (or be applied). Never for anything that shows or exports rows: a
+     * pending row may, for a moment, hold an identity not yet confirmed.
+     */
+    List<ApprovalDecision> queryIncludingPending(DecisionFilter filter, int skip, int limit);
+
     /** How many settled rows match. */
     long count(DecisionFilter filter);
 
