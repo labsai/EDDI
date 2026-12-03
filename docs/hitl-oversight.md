@@ -280,13 +280,17 @@ identities of every row against it: for a decision made no later than the erasur
 `userId`, the same keyed pseudonym as decider — so the rebuilt counts match the erased ones. A decision made after the
 erasure (a returning user) keeps its id. A "not erased" answer is never cached.
 
-The stored state is always the safe one. A row with an identity is inserted **masked** (no `userId`, decider
+What rests in the store is the erased form, with one bounded exception described at the end of this paragraph: a row
+caught between writing its identities back and confirming them. A row with an identity is inserted **masked** (no `userId`, decider
 pseudonymised) and **pending**, and a pending row is left out of every read: the analytics queries and counts, and the
 GDPR export (`readByUser`). It is then settled: a fresh check says which identities may be kept, they are written back to
 that row alone with a compare-and-set (still pending), a second fresh check confirms them or reverts the row if an
 erasure was recorded in between, and only then is the pending mark cleared. Every compare-and-set is bound to a
 settlement version that each identity write increments, erasure's included, so a stale settler cannot match a row that
-erasure masked back to the very values it expected. A live decision is handed to earned autonomy *before* its pending
+erasure masked back to the very values it expected; a stored row starts at a random version, so a stale settler of a
+row deleted by retention cannot match a row stored again under the same id either. An owner the ledger entry itself
+names by pseudonym (`erasure-mode=pseudonymize`) is stored as no owner, as erasure leaves it. A live decision is
+handed to earned autonomy *before* its pending
 mark is cleared, so the mark also records that the hand-off is owed: a demote-coded rejection resets the evidence
 window even when the hand-off failed or the process stopped, because the row is still pending and is handed over again
 when it is settled. A repeated hand-off counts nothing twice — a rejection the evidence was already reset at or past
@@ -298,10 +302,13 @@ Each run takes the next 1,000 pending rows in id order after the last row the pr
 the end, so rows that stay pending cannot keep later ones waiting (the cursor is kept in memory, per node; a restart
 starts from the first). A rebuild also settles pending rows when it ends, but only those decided inside the window it
 rebuilt (from the first 1,000 pending rows, without moving that cursor), so a date-limited rebuild looks up no ledger
-entries and hands nothing to earned autonomy outside its window. A pending row whose entry is gone or redacted
-settles in its masked form; one whose entry is not found within the lookup bound (10,000 entries of its conversation)
+entries and hands nothing to earned autonomy outside its window (the store applies the window before the 1,000-row
+cap). A pending row whose entry is gone or redacted settles in its masked form — but only once it was decided more
+than an hour ago, since the ledger writes asynchronously and a live decision's entry may not be persisted yet; until
+then it stays pending. One whose entry is not found within the lookup bound (10,000 entries of its conversation)
 stays pending. Only a failure in the moment between writing an identity back and confirming it leaves that
-identity at rest, still pending and hidden, until the next maintenance run.
+identity at rest, still pending and hidden, until a maintenance run reaches the row (with more than 1,000 rows pending,
+that can take several runs).
 
 Earned autonomy is the one reader that sees pending rows (`queryIncludingPending`): it reads outcomes and reason codes,
 never identities, and a rejection still waiting for its settlement must block a promotion exactly as it will once
@@ -316,13 +323,15 @@ not get the guarantees of this section. Therefore:
 
 - **Upgrade every node before relying on it**, and re-run erasures made during the rollout (as for the [other erasure
   guarantees](gdpr-compliance.md#residual-limits-of-the-erasure-guarantee)).
-- **Before rolling back**, wait until no row is pending: MongoDB `db.approval_decisions.countDocuments({pendingCheck:
-  true})`, PostgreSQL `SELECT COUNT(*) FROM approval_decisions WHERE pending_check`. The hourly maintenance run settles
-  them. A row that stays pending (its ledger entry is beyond the lookup bound) may be deleted —
-  `deleteMany({pendingCheck: true})` / `DELETE FROM approval_decisions WHERE pending_check` — since these rows are
-  derived from the ledger, not evidence; a deleted rejection then no longer counts as earned-autonomy evidence, so review
-  open promotion recommendations after the rollback. Do not run an analytics rebuild on the earlier release after an
-  erasure: it does not consult the erased-subject record.
+- **Before rolling back**, first stop every node of this release, and keep them stopped: a running node can store a
+  new pending row at any time, so a check made while one runs proves nothing. Then, with no node of this release
+  running, count the pending rows: MongoDB `db.approval_decisions.countDocuments({pendingCheck: true})`, PostgreSQL
+  `SELECT COUNT(*) FROM approval_decisions WHERE pending_check`. If any remain, delete them before an earlier-release
+  node starts — `deleteMany({pendingCheck: true})` / `DELETE FROM approval_decisions WHERE pending_check` — since these
+  rows are derived from the ledger, not evidence. (Letting an hourly maintenance run settle them before the stop
+  leaves fewer to delete, but only the count after the stop is a guarantee.) A deleted rejection no longer counts as
+  earned-autonomy evidence, so review open promotion recommendations after the rollback. Do not run an analytics rebuild
+  on the earlier release after an erasure: it does not consult the erased-subject record.
 
 ## Metrics and properties
 

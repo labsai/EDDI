@@ -12,6 +12,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +50,13 @@ public class ApprovalBackfillService {
     static final int RECONCILE_LIMIT = 1_000;
     /** Upper bound of ledger pages read to find one pending row's entry. */
     static final int LEDGER_LOOKUP_PAGES = 20;
+    /**
+     * How long after its decision a row's ledger entry may still be in flight: the
+     * ledger writes asynchronously (a flush every few seconds, re-queued on
+     * failure), and the live projection runs as soon as the entry is queued. Until
+     * then a row whose entry is not found stays pending instead of settling masked.
+     */
+    static final Duration LEDGER_GRACE = Duration.ofHours(1);
 
     private final IAuditStore auditStore;
     private final ApprovalDecisionProjector projector;
@@ -55,10 +64,17 @@ public class ApprovalBackfillService {
     private final AtomicReference<String> reconcileCursor = new AtomicReference<>();
     private final AtomicBoolean running = new AtomicBoolean();
 
+    private final Clock clock;
+
     @Inject
     public ApprovalBackfillService(IAuditStore auditStore, ApprovalDecisionProjector projector) {
+        this(auditStore, projector, Clock.systemUTC());
+    }
+
+    ApprovalBackfillService(IAuditStore auditStore, ApprovalDecisionProjector projector, Clock clock) {
         this.auditStore = auditStore;
         this.projector = projector;
+        this.clock = clock;
     }
 
     /** What a rebuild did. */
@@ -110,9 +126,10 @@ public class ApprovalBackfillService {
      * and hands nothing outside the window to earned autonomy; the hourly
      * maintenance run settles every other pending row.
      * <p>
-     * It reads the first {@value #RECONCILE_LIMIT} pending rows in id order and
-     * does not move the cursor of {@link #reconcilePending()}: a windowed pass is
-     * an extra, not a step of the rotation.
+     * It reads the first {@value #RECONCILE_LIMIT} pending rows of the window (the
+     * store applies the window before the limit) in id order and does not move the
+     * cursor of {@link #reconcilePending()}: a windowed pass is an extra, not a
+     * step of the rotation.
      *
      * @return how many rows were settled
      */
@@ -122,7 +139,7 @@ public class ApprovalBackfillService {
         }
         List<IApprovalDecisionStore.Pending> pending;
         try {
-            pending = projector.pendingRows(null, RECONCILE_LIMIT);
+            pending = projector.pendingRows(null, RECONCILE_LIMIT, from, to);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read approval decisions pending the erased-subject check: %s", e.getMessage());
             return 0;
@@ -149,6 +166,10 @@ public class ApprovalBackfillService {
                             + "it stays pending", sanitize(row.id()), LEDGER_LOOKUP_PAGES * PAGE_SIZE);
                     continue;
                 }
+                if (lookup.row() == null && entryMayBeInFlight(row)) {
+                    // Not found yet is not gone: the ledger may not have flushed the entry.
+                    continue;
+                }
                 // Settling hands a live row to earned autonomy before it clears the pending
                 // mark, so a rejection whose live hand-off failed reaches it here; a row a
                 // rebuild stored is not owed one (its pending mark records that).
@@ -166,6 +187,15 @@ public class ApprovalBackfillService {
             LOGGER.infof("Settled %d approval decision row(s) left pending the erased-subject check", settled.size());
         }
         return settled.size();
+    }
+
+    /**
+     * Whether a row is recent enough that its ledger entry may not have been
+     * persisted yet ({@link #LEDGER_GRACE}). A row without a time is not.
+     */
+    private boolean entryMayBeInFlight(ApprovalDecision row) {
+        Instant at = row.decidedAt() != null ? row.decidedAt() : row.pausedAt();
+        return at != null && at.isAfter(clock.instant().minus(LEDGER_GRACE));
     }
 
     /**

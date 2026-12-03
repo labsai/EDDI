@@ -106,10 +106,9 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
-    public boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff) {
+    public boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff, long version) {
         try {
-            collection.insertOne(
-                    toDocument(decision).append(PENDING_CHECK, true).append(SETTLE_VERSION, INITIAL_VERSION).append(HAND_OFF, handOff));
+            collection.insertOne(toDocument(decision).append(PENDING_CHECK, true).append(SETTLE_VERSION, version).append(HAND_OFF, handOff));
             return true;
         } catch (MongoException e) {
             if (e.getCode() == DUPLICATE_KEY) {
@@ -131,6 +130,10 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
 
     private List<ApprovalDecision> find(Bson filter, int skip, int limit) {
         List<ApprovalDecision> rows = new ArrayList<>();
+        if (limit <= 0) {
+            // limit(0) means "no limit" to MongoDB.
+            return rows;
+        }
         for (Document doc : collection.find(filter).sort(Sorts.orderBy(Sorts.descending(DECIDED_AT), Sorts.descending(ID)))
                 .skip(Math.max(0, skip)).limit(Math.max(0, limit)).batchSize(1000)) {
             rows.add(fromDocument(doc));
@@ -151,7 +154,10 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     @Override
     public List<ApprovalDecision> readByUser(String userId, int limit) {
         List<ApprovalDecision> rows = new ArrayList<>();
-        for (Document doc : collection.find(and(or(eq(USER_ID, userId), eq(DECIDED_BY, userId)), SETTLED)).limit(Math.max(0, limit))) {
+        if (limit <= 0) {
+            return rows;
+        }
+        for (Document doc : collection.find(and(or(eq(USER_ID, userId), eq(DECIDED_BY, userId)), SETTLED)).limit(limit)) {
             rows.add(fromDocument(doc));
         }
         return rows;
@@ -179,10 +185,25 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
-    public List<Pending> pendingCheck(String afterId, int limit) {
+    public List<Pending> pendingCheck(String afterId, int limit, Instant from, Instant to) {
         List<Pending> rows = new ArrayList<>();
-        Bson filter = afterId == null ? eq(PENDING_CHECK, true) : and(eq(PENDING_CHECK, true), gt(ID, afterId));
-        for (Document doc : collection.find(filter).sort(Sorts.ascending(ID)).limit(Math.max(0, limit))) {
+        if (limit <= 0) {
+            // limit(0) means "no limit" to MongoDB.
+            return rows;
+        }
+        List<Bson> parts = new ArrayList<>();
+        parts.add(eq(PENDING_CHECK, true));
+        if (afterId != null) {
+            parts.add(gt(ID, afterId));
+        }
+        // decidedAt 0 is a row without a decision time: the caller places it.
+        if (from != null) {
+            parts.add(or(gte(DECIDED_AT, from.toEpochMilli()), eq(DECIDED_AT, 0L)));
+        }
+        if (to != null) {
+            parts.add(or(lt(DECIDED_AT, to.toEpochMilli()), eq(DECIDED_AT, 0L)));
+        }
+        for (Document doc : collection.find(and(parts)).sort(Sorts.ascending(ID)).limit(limit)) {
             Object version = doc.get(SETTLE_VERSION);
             rows.add(new Pending(fromDocument(doc), version instanceof Number n ? n.longValue() : INITIAL_VERSION,
                     !Boolean.FALSE.equals(doc.get(HAND_OFF))));
@@ -250,6 +271,7 @@ public class MongoApprovalDecisionStore implements IApprovalDecisionStore {
         if (f.agentVersion() != null) {
             parts.add(eq(AGENT_VERSION, f.agentVersion()));
         }
-        return and(parts);
+        // An empty $and is rejected by MongoDB: no predicate matches every row.
+        return parts.isEmpty() ? new Document() : and(parts);
     }
 }

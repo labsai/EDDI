@@ -27,13 +27,21 @@ HITL approval analytics (`approval_decisions`) are a projection of the audit led
 
 ### Upgrade note
 
-Pending approval-decision rows are hidden only by this release. During a rolling upgrade, or after rolling back, nodes of an earlier release read them. Upgrade every node before relying on the erasure guarantee for approval analytics, and before rolling back make sure `approval_decisions` holds no pending row (`pendingCheck: true` / `pending_check`); see [`hitl-oversight.md`](../hitl-oversight.md#gdpr).
+Pending approval-decision rows are hidden only by this release. During a rolling upgrade, or after rolling back, nodes of an earlier release read them. Upgrade every node before relying on the erasure guarantee for approval analytics, and before rolling back stop every node of this release first, then make sure `approval_decisions` holds no pending row (`pendingCheck: true` / `pending_check`), deleting any that remain; see [`hitl-oversight.md`](../hitl-oversight.md#gdpr). Back up and restore the vault metadata store (which holds the pseudonym salt) together with `gdpr_erased_subjects`.
+
+- **Second review follow-up (2026-12-03).** CodeRabbit on 33d9b8f5e8:
+  - *A live row could settle masked before its ledger entry was written.* The ledger persists asynchronously, after the live projection has run, so reconciliation could find no entry, settle the row masked and leave its non-erased identities masked for good. A pending row whose entry is not found now settles masked only when it was decided (else paused) more than `ApprovalBackfillService.LEDGER_GRACE` (1 h) ago; until then it stays pending.
+  - *A stale settlement could match a row stored again under the same id.* Versions restarted at 0 after a retention delete and re-insert. The projector now stores each pending row at a random starting version (`IApprovalDecisionStore.newIncarnation()`, through the new `insertPendingIfAbsent(row, handOff, version)` on both stores), so a compare-and-set bound to the deleted row's version cannot match the replacement.
+  - *The rebuild window was applied after the 1,000-row cap.* `pendingCheck(afterId, limit, from, to)` applies it in the store query (rows without a decision time are kept and placed by their pause time).
+  - *MongoDB:* a non-positive limit returned every row (`limit(0)` is "no limit"); it now returns none in `pendingCheck`, `query`/`queryIncludingPending` and `readByUser`. An empty filter (no predicate, as `queryIncludingPending` with an empty `DecisionFilter` builds) produced an `$and: []` MongoDB rejects; it is now an empty document.
+  - *An owner the ledger itself pseudonymised (`erasure-mode=pseudonymize`) was stored as that pseudonym.* Erasure leaves a stored row's owner null, so `ApprovalDecisionProjector` now stores none, on projection and on settlement.
+  - Docs: the settlement section no longer opens with an unqualified "always safe", a raw identity waits for a maintenance run that reaches the row (not necessarily the next), and the rollback steps stop every new-release node before checking or deleting pending rows.
 
 ### Design decisions
 
 - **A new store, not the ledger's compliance record.** The `GDPR_ERASURE` compliance entry already names an erased user, but it is written last and asynchronously, only when the ledger is enabled, under a pseudonym that changes with the signing key, and finding it would need a scan by task. Nothing durable and cluster-wide keyed by person existed, so one was added — and made generic (`engine/gdpr`) so other ledger-derived projections can consult it.
 - **Erasure time, not a permanent ban.** A decision made after the erasure belongs to a returning user and keeps their id; only decisions made at or before the latest erasure are rewritten.
-- **Fail closed.** An unreadable record means the unit is skipped, not stored with an identity that may be erased; the rebuild is idempotent, so the next one repairs it.
+- **Fail closed.** An unreadable erased-subject record leaves the unit stored in its erased form, pending and hidden from every read (`unreadableRecordRestsMasked`); reconciliation settles it once the record is readable. The unit is not skipped and no rebuild is needed.
 - **The pseudonym is not stored.** It is recomputed from the raw id the ledger entry carries with the function erasure uses (`AuditLedgerService.pseudonymOf`), so the record holds nothing but the token and a time.
 
 ### Not changed

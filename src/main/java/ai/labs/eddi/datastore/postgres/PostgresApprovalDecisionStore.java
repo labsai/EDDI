@@ -111,11 +111,15 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
-    public boolean insertPendingIfAbsent(ApprovalDecision d, boolean handOff) {
-        return insert(d, true, handOff);
+    public boolean insertPendingIfAbsent(ApprovalDecision d, boolean handOff, long version) {
+        return insert(d, true, handOff, version);
     }
 
     private boolean insert(ApprovalDecision d, boolean pending, boolean handOff) {
+        return insert(d, pending, handOff, INITIAL_VERSION);
+    }
+
+    private boolean insert(ApprovalDecision d, boolean pending, boolean handOff, long version) {
         ensureSchema();
         String sql = "INSERT INTO approval_decisions (" + COLUMNS + ", pending_check, settle_version, hand_off) "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING";
@@ -141,7 +145,7 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
             } else {
                 ps.setNull(13, Types.BOOLEAN);
             }
-            ps.setLong(14, INITIAL_VERSION);
+            ps.setLong(14, version);
             if (pending) {
                 ps.setBoolean(15, handOff);
             } else {
@@ -223,15 +227,26 @@ public class PostgresApprovalDecisionStore implements IApprovalDecisionStore {
     }
 
     @Override
-    public List<Pending> pendingCheck(String afterId, int limit) {
+    public List<Pending> pendingCheck(String afterId, int limit, Instant from, Instant to) {
+        if (limit <= 0) {
+            return List.of();
+        }
         ensureSchema();
+        // decided_at 0 is a row without a decision time: the caller places it.
         String sql = "SELECT " + COLUMNS + ", COALESCE(settle_version, 0) AS settle_version, "
                 + "COALESCE(hand_off, TRUE) AS hand_off FROM approval_decisions WHERE pending_check"
-                + (afterId != null ? " AND id > ?" : "") + " ORDER BY id LIMIT ?";
+                + (afterId != null ? " AND id > ?" : "") + (from != null ? " AND (decided_at >= ? OR decided_at = 0)" : "")
+                + (to != null ? " AND (decided_at < ? OR decided_at = 0)" : "") + " ORDER BY id LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             int i = 1;
             if (afterId != null) {
                 ps.setString(i++, afterId);
+            }
+            if (from != null) {
+                ps.setLong(i++, from.toEpochMilli());
+            }
+            if (to != null) {
+                ps.setLong(i++, to.toEpochMilli());
             }
             ps.setInt(i, Math.max(0, limit));
             List<Pending> rows = new ArrayList<>();

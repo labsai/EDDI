@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.hitl.oversight.analytics;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * The approval-decision facts approval analytics and earned autonomy read: one
@@ -50,13 +51,36 @@ public interface IApprovalDecisionStore {
      *
      * @return whether it was inserted
      */
-    boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff);
+    default boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff) {
+        return insertPendingIfAbsent(decision, handOff, INITIAL_VERSION);
+    }
 
     /**
-     * The settlement version a row is inserted with. Every write of a row's
-     * identities ({@link #updateIdentities}, {@link #eraseUser}) increments it.
+     * As {@link #insertPendingIfAbsent(ApprovalDecision, boolean)}, starting the
+     * row at settlement version {@code version}. The projector passes a fresh
+     * {@link #newIncarnation()}, so a row deleted (retention) and stored again
+     * under the same id does not restart at a version a stale settlement of the
+     * deleted row could still hold.
+     *
+     * @return whether it was inserted
+     */
+    boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff, long version);
+
+    /**
+     * The settlement version a row is inserted with unless the caller gives one.
+     * Every write of a row's identities ({@link #updateIdentities},
+     * {@link #eraseUser}) increments it.
      */
     long INITIAL_VERSION = 0;
+
+    /**
+     * A random starting settlement version for a newly stored pending row: a stale
+     * compare-and-set bound to a version of an earlier row with the same id cannot
+     * match it (increments are small against the range drawn from).
+     */
+    static long newIncarnation() {
+        return ThreadLocalRandom.current().nextLong(1L << 20, 1L << 62);
+    }
 
     /**
      * Sets the two personal fields of one row and sets or clears its pending mark,
@@ -88,7 +112,17 @@ public interface IApprovalDecisionStore {
      * (null: from the first), in ascending id order — a stable cursor, so a caller
      * can move past rows that stay pending.
      */
-    List<Pending> pendingCheck(String afterId, int limit);
+    default List<Pending> pendingCheck(String afterId, int limit) {
+        return pendingCheck(afterId, limit, null, null);
+    }
+
+    /**
+     * As {@link #pendingCheck(String, int)}, only rows decided in
+     * {@code [from, to)} or without a decision time (null bounds are open); the
+     * window is applied before the limit. A row without a decision time is for the
+     * caller to place (by its pause time).
+     */
+    List<Pending> pendingCheck(String afterId, int limit, Instant from, Instant to);
 
     /**
      * Matching settled rows (pending ones are left out), newest {@code decidedAt}

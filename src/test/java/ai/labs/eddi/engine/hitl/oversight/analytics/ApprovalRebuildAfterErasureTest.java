@@ -21,7 +21,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -423,6 +425,82 @@ class ApprovalRebuildAfterErasureTest {
     }
 
     @Test
+    @DisplayName("a pending row holding raw identities whose ledger entry is gone settles masked, not raw")
+    void pendingRawWithoutLedgerEntrySettlesMasked() {
+        ApprovalDecision raw = ApprovalDecision.of(HitlApprovalAudit.parse(entry("d9", "alice", "bob", DECIDED)).getFirst(), 0);
+        // As a failure between the write-back and the confirmation leaves it.
+        decisions.insertPendingIfAbsent(raw);
+
+        assertEquals(1, backfill.reconcilePending());
+
+        assertNull(decisions.rows.get(raw.id()).userId());
+        assertEquals(pseudonym("bob"), decisions.rows.get(raw.id()).decidedBy());
+        assertTrue(decisions.pending.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a recent pending row whose ledger entry is not there yet stays pending until the ledger grace has passed")
+    void recentRowWaitsForTheLedger() {
+        ApprovalDecision raw = ApprovalDecision.of(HitlApprovalAudit.parse(entry("d9", "alice", "bob", DECIDED)).getFirst(), 0);
+        decisions.insertPendingIfAbsent(raw.withPersonalFields(null, pseudonym("bob")));
+
+        var early = new ApprovalBackfillService(auditStore, projector, Clock.fixed(DECIDED.plusSeconds(60), ZoneOffset.UTC));
+        assertEquals(0, early.reconcilePending());
+        assertEquals(Set.of(raw.id()), decisions.pending, "the entry may still be queued in the ledger");
+
+        // The entry is flushed: the identities come back from it.
+        ledger.add(entry("d9", "alice", "bob", DECIDED));
+        assertEquals(1, early.reconcilePending());
+        assertEquals("bob", decisions.rows.get(raw.id()).decidedBy());
+    }
+
+    @Test
+    @DisplayName("past the ledger grace a pending row whose entry is still missing settles masked")
+    void staleRowWithoutEntrySettlesAfterGrace() {
+        ApprovalDecision raw = ApprovalDecision.of(HitlApprovalAudit.parse(entry("d9", "alice", "bob", DECIDED)).getFirst(), 0);
+        decisions.insertPendingIfAbsent(raw.withPersonalFields(null, pseudonym("bob")));
+
+        var late = new ApprovalBackfillService(auditStore, projector,
+                Clock.fixed(DECIDED.plus(ApprovalBackfillService.LEDGER_GRACE).plusSeconds(1), ZoneOffset.UTC));
+        assertEquals(1, late.reconcilePending());
+        assertTrue(decisions.pending.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a stale settlement of a deleted row cannot settle a row stored again under the same id")
+    void staleSettlementMissesAReplacementRow() {
+        ledger.add(entry("d1", "alice", "bob", DECIDED));
+        erasedStore.failReads = true;
+        projectLive(ledger.getFirst());
+        IApprovalDecisionStore.Pending stale = decisions.pendingCheck(null, 10).getFirst();
+
+        // Retention deletes the row, and the decision is projected again.
+        decisions.clear();
+        projectLive(ledger.getFirst());
+        IApprovalDecisionStore.Pending replacement = decisions.pendingCheck(null, 10).getFirst();
+        erasedStore.failReads = false;
+
+        assertTrue(stale.version() != replacement.version(), "a stored row starts at a fresh version");
+        ApprovalDecision raw = ApprovalDecision.of(HitlApprovalAudit.parse(ledger.getFirst()).getFirst(), 0);
+        assertNull(projector.settle(raw, stale.row(), stale.version(), false));
+        assertEquals(Set.of(raw.id()), decisions.pending, "the replacement is untouched");
+        assertNull(decisions.rows.get(raw.id()).userId());
+    }
+
+    @Test
+    @DisplayName("an owner the ledger itself pseudonymised (erasure-mode=pseudonymize) is stored as no owner")
+    void ledgerPseudonymOwnerStoredNull() {
+        ledger.add(entry("d1", pseudonym("alice"), "bob", DECIDED));
+
+        backfill.rebuild(null, null);
+
+        ApprovalDecision row = decisions.rows.get(ApprovalDecision.idOf("d1", 0));
+        assertNull(row.userId(), "erasure leaves a stored row's owner null");
+        assertEquals("bob", row.decidedBy(), "the decider was not erased");
+        assertTrue(decisions.pending.isEmpty());
+    }
+
+    @Test
     @DisplayName("a pending row whose ledger lookup stops at its page bound stays pending, instead of settling masked")
     void truncatedLedgerLookupStaysPending() {
         ApprovalDecision raw = ApprovalDecision.of(HitlApprovalAudit.parse(entry("d9", "alice", "bob", DECIDED)).getFirst(), 0);
@@ -610,12 +688,12 @@ class ApprovalRebuildAfterErasureTest {
         }
 
         @Override
-        public boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff) {
+        public boolean insertPendingIfAbsent(ApprovalDecision decision, boolean handOff, long version) {
             if (rows.containsKey(decision.id())) {
                 return false;
             }
             rows.put(decision.id(), decision);
-            versions.put(decision.id(), INITIAL_VERSION);
+            versions.put(decision.id(), version);
             pending.add(decision.id());
             if (!handOff) {
                 noHandOff.add(decision.id());
@@ -648,8 +726,11 @@ class ApprovalRebuildAfterErasureTest {
         }
 
         @Override
-        public List<Pending> pendingCheck(String afterId, int limit) {
-            return pending.stream().filter(id -> afterId == null || id.compareTo(afterId) > 0).sorted()
+        public List<Pending> pendingCheck(String afterId, int limit, Instant from, Instant to) {
+            return pending.stream().filter(id -> afterId == null || id.compareTo(afterId) > 0).filter(id -> {
+                Instant at = rows.get(id).decidedAt();
+                return at == null || (from == null || !at.isBefore(from)) && (to == null || at.isBefore(to));
+            }).sorted()
                     .map(id -> new Pending(rows.get(id), versions.getOrDefault(id, INITIAL_VERSION), !noHandOff.contains(id))).limit(limit)
                     .toList();
         }

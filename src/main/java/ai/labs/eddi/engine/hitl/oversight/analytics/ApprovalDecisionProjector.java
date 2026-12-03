@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl.oversight.analytics;
 
+import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.gdpr.ErasedSubjects;
 import ai.labs.eddi.engine.hitl.audit.HitlDecisionRecorded;
 import ai.labs.eddi.engine.hitl.audit.HitlDecisionUnit;
@@ -124,7 +125,10 @@ public class ApprovalDecisionProjector {
                 ApprovalDecision safe = masked(row);
                 // The pending mark records whether the hand-off is owed, so a row a rebuild
                 // stored never reaches earned autonomy, even when it is settled later.
-                if (!store.insertPendingIfAbsent(safe, evaluate)) {
+                // A fresh starting version per stored row: a stale settlement of an earlier
+                // row with this id (deleted by retention since) cannot match this one.
+                long version = IApprovalDecisionStore.newIncarnation();
+                if (!store.insertPendingIfAbsent(safe, evaluate, version)) {
                     continue;
                 }
                 stored++;
@@ -133,7 +137,7 @@ public class ApprovalDecisionProjector {
                     // The hand-off to earned autonomy happens inside the settlement, before
                     // the pending mark is cleared, so a failure or a crash leaves it to the
                     // next reconciliation.
-                    settle(row, safe, IApprovalDecisionStore.INITIAL_VERSION, evaluate);
+                    settle(row, safe, version, evaluate);
                 } catch (RuntimeException e) {
                     metrics.projectionFailed();
                     LOGGER.warnf("Approval decision %s#%d is stored but not yet settled (erased-subject check or earned autonomy); it "
@@ -251,6 +255,14 @@ public class ApprovalDecisionProjector {
     }
 
     /**
+     * As {@link #pendingRows(String, int)}, only rows decided in {@code [from, to)}
+     * or without a decision time, the window applied before the limit.
+     */
+    List<IApprovalDecisionStore.Pending> pendingRows(String afterId, int limit, Instant from, Instant to) {
+        return store.pendingCheck(afterId, limit, from, to);
+    }
+
+    /**
      * The row with every personal identity replaced as erasure would replace it: no
      * {@code userId}, the ledger's pseudonym as decider. Identities that are not a
      * person ({@code system:*}, {@code unknown}, existing pseudonyms) stay.
@@ -259,7 +271,7 @@ public class ApprovalDecisionProjector {
         if (erasedSubjects == null) {
             return row;
         }
-        String userId = ErasedSubjects.isPersonalIdentity(row.userId()) ? null : row.userId();
+        String userId = ErasedSubjects.isPersonalIdentity(row.userId()) || isErasurePseudonym(row.userId()) ? null : row.userId();
         String decidedBy = ErasedSubjects.isPersonalIdentity(row.decidedBy()) ? erasedSubjects.pseudonymOf(row.decidedBy()) : row.decidedBy();
         return Objects.equals(userId, row.userId()) && Objects.equals(decidedBy, row.decidedBy())
                 ? row
@@ -278,6 +290,12 @@ public class ApprovalDecisionProjector {
         String userId = row.userId();
         String decidedBy = row.decidedBy();
         boolean changed = false;
+        if (isErasurePseudonym(userId)) {
+            // The ledger's own erasure (erasure-mode=pseudonymize) left the owner as a
+            // pseudonym; erasure leaves a stored row's owner null.
+            userId = null;
+            changed = true;
+        }
         if (userId != null && erasedSubjects.covers(userId, at)) {
             userId = null;
             changed = true;
@@ -287,6 +305,11 @@ public class ApprovalDecisionProjector {
             changed = true;
         }
         return changed ? row.withPersonalFields(userId, decidedBy) : row;
+    }
+
+    /** Whether an identity is an erasure pseudonym ({@code gdpr-erased:…}). */
+    static boolean isErasurePseudonym(String identity) {
+        return identity != null && identity.startsWith(AuditHmac.GDPR_PSEUDONYM_PREFIX);
     }
 
     private static boolean sameIdentities(ApprovalDecision a, ApprovalDecision b) {

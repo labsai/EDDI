@@ -160,6 +160,48 @@ public final class OversightStoreContracts {
         }
 
         @Test
+        default void pendingCheckAppliesTheWindowBeforeTheLimit() {
+            // Ids sort by decision time: the two rows outside the window come first.
+            ApprovalDecision before = decision("APPROVED", NOW.minusSeconds(86_400 * 3L));
+            ApprovalDecision before2 = decision("REJECTED", NOW.minusSeconds(86_400 * 3L));
+            ApprovalDecision inside = decision("APPROVED", NOW);
+            decisions().insertPendingIfAbsent(before);
+            decisions().insertPendingIfAbsent(before2);
+            decisions().insertPendingIfAbsent(inside);
+
+            assertEquals(List.of(inside.id()), decisions().pendingCheck(null, 1, NOW.minusSeconds(3600), NOW.plusSeconds(3600)).stream()
+                    .map(p -> p.row().id()).toList());
+            assertEquals(List.of(before.id(), before2.id()), decisions().pendingCheck(null, 10, null, NOW.minusSeconds(3600)).stream()
+                    .map(p -> p.row().id()).toList(), "an open lower bound");
+            assertEquals(3, decisions().pendingCheck(null, 10).size());
+        }
+
+        @Test
+        default void aNonPositiveLimitReadsNothing_andAnEmptyFilterMatchesEverything() {
+            decisions().insertIfAbsent(decision("APPROVED", NOW.minusSeconds(60)));
+            decisions().insertPendingIfAbsent(decision("REJECTED", NOW));
+            DecisionFilter all = new DecisionFilter(null, null, null, null, null, null, null, null, null);
+
+            assertTrue(decisions().pendingCheck(null, 0).isEmpty(), "limit 0 is not \"no limit\"");
+            assertTrue(decisions().query(all, 0, 0).isEmpty());
+            assertTrue(decisions().queryIncludingPending(all, 0, 0).isEmpty());
+            assertTrue(decisions().readByUser("alice", 0).isEmpty());
+            assertEquals(2, decisions().queryIncludingPending(all, 0, 10).size(), "no predicate at all matches every row");
+        }
+
+        @Test
+        default void aPendingRowStartsAtTheVersionItWasStoredWith() {
+            ApprovalDecision row = decision("APPROVED", NOW).withPersonalFields(null, "gdpr:alice");
+            long incarnation = IApprovalDecisionStore.newIncarnation();
+            assertTrue(decisions().insertPendingIfAbsent(row, true, incarnation));
+
+            assertEquals(incarnation, decisions().pendingCheck(null, 10).getFirst().version());
+            assertFalse(decisions().updateIdentities(row.id(), IApprovalDecisionStore.INITIAL_VERSION, "user-1", "alice", false),
+                    "a settlement bound to another incarnation's version cannot match");
+            assertTrue(decisions().updateIdentities(row.id(), incarnation, "user-1", "alice", false));
+        }
+
+        @Test
         default void pendingCheckReturnsWhetherAHandOffIsOwed_andSettlingClearsIt() {
             ApprovalDecision live = decision("APPROVED", NOW.minusSeconds(60));
             ApprovalDecision rebuilt = decision("APPROVED", NOW);
