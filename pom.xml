@@ -32,7 +32,7 @@
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <failsafe-plugin.version>3.6.1</failsafe-plugin.version>
         <failsafe.useModulePath>false</failsafe.useModulePath>
-        <quarkus-mcp-server.version>2.0.4</quarkus-mcp-server.version>
+        <quarkus-mcp-server.version>2.1.0</quarkus-mcp-server.version>
         <!-- One Bouncy Castle LTS line for every org.bouncycastle artifact: the
              bcprov-lts8on CVE override below and the S/MIME modules the email
              channel signs with (bcpkix-lts8on, bcutil-lts8on, bcjmail-lts8on).
@@ -164,7 +164,7 @@
             <dependency>
                 <groupId>org.postgresql</groupId>
                 <artifactId>postgresql</artifactId>
-                <version>42.7.14</version>
+                <version>42.7.15</version>
             </dependency>
             <!-- Override bcprov-lts8on to fix GHSA-mx76-r943-rf8g (native GCM chunking can throw
                  a bad-tag exception on decryption, 2.73.0–2.73.10). Pulled by io.nats:jnats at
@@ -650,7 +650,7 @@
         <dependency>
             <groupId>io.nats</groupId>
             <artifactId>jnats</artifactId>
-            <version>2.26.4</version>
+            <version>2.27.0</version>
         </dependency>
         <!-- PostgreSQL JDBC driver + Agroal connection pool (Phase 6.31) -->
         <dependency>
@@ -671,7 +671,7 @@
         <dependency>
             <groupId>io.swagger.parser.v3</groupId>
             <artifactId>swagger-parser</artifactId>
-            <version>2.1.48</version>
+            <version>2.1.49</version>
         </dependency>
 
     </dependencies>
@@ -1410,7 +1410,7 @@
                     <plugin>
                         <groupId>org.codehaus.mojo</groupId>
                         <artifactId>license-maven-plugin</artifactId>
-                        <version>2.9.0</version>
+                        <version>2.10.0</version>
                         <executions>
                             <!-- Generate THIRD-PARTY.txt listing all deps + their licenses -->
                             <execution>
