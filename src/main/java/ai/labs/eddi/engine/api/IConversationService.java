@@ -86,11 +86,14 @@ public interface IConversationService {
     /**
      * Ends the conversation if it is in one of {@code endableStates} — decided and
      * written as a task of the conversation's own turn queue, so it runs between
-     * turns: under the conversation's lease in cluster mode, after every turn
-     * already queued, and before any turn queued later, which then finds it
-     * {@code ENDED}. A turn can therefore neither run under the end nor be cut off
-     * by it, and there is no provisional end to take back (taking one back could
-     * revert an explicit end that landed in between).
+     * turns. On one node that is after every turn already queued and before any
+     * turn queued later, which then finds it {@code ENDED}. In cluster mode it runs
+     * under the conversation's lease with its write fenced like a turn's; the order
+     * against turns queued on other nodes is the order in which the nodes obtain
+     * the lease, but no turn runs while the end holds it. A turn can therefore
+     * neither run under the end nor be cut off by it, and there is no provisional
+     * end to take back (taking one back could revert an explicit end that landed in
+     * between).
      *
      * @return completes with whether this call ended the conversation;
      *         {@code false} when it was not in an endable state when its turn came,

@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
@@ -37,6 +38,7 @@ import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IConversationSetup;
+import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -69,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -308,6 +311,65 @@ class PausedTurnDeliveryOrderTest {
             assertEquals(false, ended.get());
             assertEquals(ConversationState.ENDED, stored.get());
             verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), eq(ConversationState.ENDED), any());
+        }
+
+        private LeaseHandle lease(long fence, boolean lost) {
+            LeaseHandle lease = mock(LeaseHandle.class);
+            doReturn(fence).when(lease).fence();
+            doReturn(lost).when(lease).isLost();
+            doReturn(true).when(lease).fenceEstablished();
+            return lease;
+        }
+
+        @Test
+        @DisplayName("cluster: the end is lease-aware; a lost lease writes nothing")
+        void lostLease_writesNothing() throws Exception {
+            storeFollowsCompareAndSet();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            assertTrue(task instanceof ILeaseAwareTask, "the coordinator binds a lease only to a lease-aware task");
+            ((ILeaseAwareTask) task).bindLease(lease(7L, true));
+
+            task.call();
+
+            assertEquals(false, ended.get());
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), anyLong());
+            assertEquals(ConversationState.READY, stored.get());
+        }
+
+        @Test
+        @DisplayName("cluster: a fence another holder raised above this lease's refuses the end before it reads")
+        void fenceRefused_writesNothing() throws Exception {
+            storeFollowsCompareAndSet();
+            doReturn(9L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            ((ILeaseAwareTask) task).bindLease(lease(7L, false));
+
+            task.call();
+
+            assertEquals(false, ended.get());
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), anyLong());
+        }
+
+        @Test
+        @DisplayName("cluster: with the lease held, ENDED is written fenced to it, never unfenced")
+        void heldLease_writesFenced() throws Exception {
+            storeFollowsCompareAndSet();
+            doReturn(0L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY,
+                    ConversationState.ENDED, 7L);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            ((ILeaseAwareTask) task).bindLease(lease(7L, false));
+
+            task.call();
+
+            assertEquals(true, ended.get());
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY, ConversationState.ENDED, 7L);
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
         }
 
         @Test

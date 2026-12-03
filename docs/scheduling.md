@@ -316,9 +316,12 @@ does not block it once that turn has stopped. The pointer is cleared only if the
 the conversation, status and claim (`fireId`) that were checked, so a retry that claimed the row
 in between and failed back to `FAILED` is not cut off either.
 
-Deleting a schedule ends its persistent conversation under the same rule. The end is a
-compare-and-set from the state that was read, and is skipped while a turn of the conversation
-is running, so a conversation that is or became busy is left as it is.
+Deleting a schedule ends its persistent conversation under the same rule. The end is queued in
+the conversation's own turn order and decided between turns: the conversation is ended only if
+it is idle when the end's turn comes, never under a running turn. On one node, a turn queued
+before the end runs first and one queued after it finds the conversation ended. In a cluster the
+end runs under the conversation's lease, with its write fenced like a turn's; against turns
+queued on other nodes the order is the order in which the nodes obtain that lease.
 
 ### Who Can See and Manage a Schedule
 

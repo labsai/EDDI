@@ -3587,6 +3587,71 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     private final ConcurrentHashMap<String, Integer> admittedTurnsByConversation = new ConcurrentHashMap<>();
 
+    /**
+     * The task {@link #endInTurnOrder} queues. Lease-aware like a turn: in cluster
+     * mode the coordinator binds the conversation's lease, and the end raises the
+     * document's fence before it reads the state and writes {@code ENDED} fenced to
+     * it, so a node whose lease was taken over cannot write after the new holder
+     * started. A lease lost before or while the fence is raised writes nothing.
+     */
+    private final class EndTask implements ILeaseAwareTask {
+        private final String conversationId;
+        private final Set<ConversationState> endableStates;
+        private final CompletableFuture<Boolean> ended;
+        private volatile LeaseHandle lease;
+
+        private EndTask(String conversationId, Set<ConversationState> endableStates, CompletableFuture<Boolean> ended) {
+            this.conversationId = conversationId;
+            this.endableStates = endableStates;
+            this.ended = ended;
+        }
+
+        @Override
+        public void bindLease(LeaseHandle lease) {
+            this.lease = lease;
+        }
+
+        @Override
+        public void onDiscarded(Throwable cause) {
+            ended.complete(false);
+        }
+
+        @Override
+        public Void call() {
+            try {
+                ended.complete(endIfIdle());
+            } catch (Exception | Error e) {
+                LOGGER.warnf("Could not end conversation %s: %s", sanitize(conversationId), e.getMessage());
+                ended.complete(false);
+            }
+            return null;
+        }
+
+        private boolean endIfIdle() throws ResourceStoreException {
+            LeaseHandle held = lease;
+            Long fence = held != null ? held.fence() : null;
+            // Fence first, as a turn does: before anything is read.
+            if (fence != null && !conversationStepRunner.fenceRaised(conversationId, held)) {
+                return false;
+            }
+            // Between turns: nothing of this conversation runs now (an abandoned body's
+            // late outcome is inert), so the stored state is the conversation's state.
+            ConversationState state = conversationMemoryStore.getConversationState(conversationId);
+            if (state == null || !endableStates.contains(state)) {
+                return false;
+            }
+            if (fence == null) {
+                return resetConversationState(conversationId, state, ConversationState.ENDED);
+            }
+            if (held.isLost() || !conversationMemoryStore.compareAndSetStateFenced(conversationId, state, ConversationState.ENDED, fence)) {
+                conversationStepRunner.refreshCachedState(conversationId);
+                return false;
+            }
+            cacheConversationState(conversationId, ConversationState.ENDED);
+            return true;
+        }
+    }
+
     @Override
     public CompletableFuture<Boolean> endInTurnOrder(String conversationId, Set<ConversationState> endableStates) {
         CompletableFuture<Boolean> ended = new CompletableFuture<>();
@@ -3595,19 +3660,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             return ended;
         }
         try {
-            conversationCoordinator.submitInOrder(conversationId, () -> {
-                try {
-                    // Between turns: nothing of this conversation runs now (an abandoned body's
-                    // late outcome is inert), so the stored state is the conversation's state.
-                    ConversationState state = conversationMemoryStore.getConversationState(conversationId);
-                    ended.complete(state != null && endableStates.contains(state)
-                            && resetConversationState(conversationId, state, ConversationState.ENDED));
-                } catch (Exception | Error e) {
-                    LOGGER.warnf("Could not end conversation %s: %s", sanitize(conversationId), e.getMessage());
-                    ended.complete(false);
-                }
-                return null;
-            });
+            conversationCoordinator.submitInOrder(conversationId, new EndTask(conversationId, endableStates, ended));
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not queue the end of conversation %s: %s", sanitize(conversationId), e.getMessage());
             ended.complete(false);
