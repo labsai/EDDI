@@ -817,9 +817,11 @@ NGINX_TMPL
   # KC_CLIENT_RESTRICTED turns true only when the PUT answered 204; the public nginx
   # site is enabled on that alone.
   KC_CLIENT_RESTRICTED=false
-  # Turns true only when Keycloak ANSWERED the update with a refusal (HTTP 4xx): a
-  # confirmed failure, unlike an unreachable admin API or a missing answer.
-  KC_RESTRICTION_REFUSED=false
+  # Turns true only when the client was READ from Keycloak and still carries a
+  # loopback redirect URI or web origin (or "+"): if the update then fails, the
+  # client is confirmed unrestricted. An unreachable admin API or an unreadable
+  # client confirms nothing.
+  KC_CLIENT_SEEN_UNRESTRICTED=false
   echo "Updating Keycloak eddi-frontend client..."
   KC_TOKEN=""
   # install.sh recorded this in .env (adopted from the file above). The
@@ -847,9 +849,10 @@ NGINX_TMPL
     KC_OWNED=""
     if [[ "\${KC_CID}" =~ ^[0-9a-f]+\$ ]]; then
       KC_OWNED=\$(docker ps -q --filter "id=\${KC_CID}" --filter "label=com.docker.compose.service=keycloak" \\
-        --filter "publish=\${KC_PORT}" --filter "status=running" 2>/dev/null) || KC_OWNED=""
-      # publish= matches the host port on any address, and the password goes to
-      # 127.0.0.1: the container's actual binding must cover it (127.0.0.1 or 0.0.0.0).
+        --filter "status=running" 2>/dev/null) || KC_OWNED=""
+      # The port is checked on the container's actual binding, which must be KC_PORT on
+      # 127.0.0.1 or 0.0.0.0, where the password goes. A publish= filter is not used:
+      # what it matches (host or container port) has differed between Docker versions.
       if [[ -n "\${KC_OWNED}" ]]; then
         KC_BINDINGS=\$(docker port "\${KC_CID}" 2>/dev/null) || KC_BINDINGS=""
         grep -Eqx "[0-9]+/tcp -> (127[.]0[.]0[.]1|0[.]0[.]0[.]0):\${KC_PORT}" <<<"\${KC_BINDINGS}" || KC_OWNED=""
@@ -880,7 +883,13 @@ NGINX_TMPL
       # internet-facing realm. The eddi-mcp client keeps its loopback redirects
       # (RFC 8252 native clients).
       EXISTING_CLIENT=\$(kc_curl -sf \\
-        "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" 2>/dev/null)
+        "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" 2>/dev/null) || EXISTING_CLIENT=""
+      if [[ -n "\${EXISTING_CLIENT}" ]] && echo "\${EXISTING_CLIENT}" | jq -e \\
+          '([.redirectUris[]? | select(test("^https?://localhost(:|/|\$)"))]
+            + [.webOrigins[]? | select(. == "+" or test("^https?://localhost(:|/|\$)"))]) | length > 0' \\
+          >/dev/null 2>&1; then
+        KC_CLIENT_SEEN_UNRESTRICTED=true
+      fi
       UPDATED_CLIENT=\$(echo "\${EXISTING_CLIENT}" | jq \\
         --arg d "https://\${EDDI_DOMAIN}" \\
         '.redirectUris = ([.redirectUris[] | select(test("^https?://localhost(:|/|\$)") | not)] + [\$d + "/*"] | unique)
@@ -899,7 +908,6 @@ NGINX_TMPL
           echo "Keycloak client updated with HTTPS origins."
         else
           echo "WARNING: Keycloak client update returned HTTP \${STATUS}"
-          if [[ "\${STATUS}" =~ ^4[0-9][0-9]\$ ]]; then KC_RESTRICTION_REFUSED=true; fi
         fi
       fi
     fi
@@ -912,18 +920,20 @@ NGINX_TMPL
     > /etc/cron.d/certbot-renew
 
   if [[ "\${KC_CLIENT_RESTRICTED}" != "true" ]]; then
-    if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && "\${KC_RESTRICTION_REFUSED}" != "true" ]]; then
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && "\${KC_CLIENT_SEEN_UNRESTRICTED}" != "true" ]]; then
       # Not confirmed: the site an earlier run enabled after restricting the client
       # stays exactly as it was, with its issuer, hostname and running stack.
       echo "" >&2
-      echo "ERROR: could not recheck the eddi-frontend Keycloak client (admin API unreachable, or no" >&2
-      echo "       answer to the update). The public HTTPS site an earlier run enabled, after that run" >&2
-      echo "       had restricted the client, was left serving as before; nothing else was changed." >&2
+      echo "ERROR: could not recheck the eddi-frontend Keycloak client (admin API unreachable, client" >&2
+      echo "       unreadable, or the update failed on a client without loopback entries). The public" >&2
+      echo "       HTTPS site an earlier run enabled, after that run had restricted the client, was left" >&2
+      echo "       serving as before; nothing else was changed." >&2
       echo "       To retry, fix the cause and re-run the startup script" >&2
       echo "       (sudo google_metadata_script_runner startup)." >&2
       exit 1
     fi
-    # First run, or Keycloak refused the update: no public site.
+    # First run, or a client read with loopback entries that could not be removed:
+    # no public site.
     if [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
       rm -f /etc/nginx/sites-enabled/eddi
       if ! nginx -t || ! systemctl reload nginx; then
@@ -1051,8 +1061,13 @@ OVERRIDE_EOF
 else
   echo "[6/6] Skipping HTTPS config (not requested or cert failed)."
   # A public site an earlier boot enabled must not stay up while this run reports
-  # HTTPS as not enabled.
-  if [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
+  # HTTPS as not enabled - except when HTTPS was requested and only the external IP
+  # lookup failed (no domain, so step 4 could not even check the site): a transient
+  # metadata failure leaves a configured VM as it was.
+  if [[ "${p_setup_https}" == "true" && -z "\${EDDI_DOMAIN}" && -L /etc/nginx/sites-enabled/eddi ]]; then
+    echo "WARNING: the external IP lookup failed; the public HTTPS site an earlier run enabled was" >&2
+    echo "         left as it was. Re-run the startup script (sudo google_metadata_script_runner startup)." >&2
+  elif [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
     rm -f /etc/nginx/sites-enabled/eddi
     { nginx -t && systemctl reload nginx; } || true
     echo "Disabled the public nginx site an earlier run had enabled."

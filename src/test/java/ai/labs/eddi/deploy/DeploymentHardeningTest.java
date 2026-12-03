@@ -549,9 +549,10 @@ class DeploymentHardeningTest {
             assertTrue(ps.contains("--filter status=running"));
             assertFalse(ps.contains("$kcBase = \"http://localhost:"), "localhost can resolve to ::1");
             assertFalse(ps.contains("$gBase = \"http://localhost:"), "localhost can resolve to ::1");
-            // publish= matches the host port on any address: the selected container's
-            // own binding must cover the 127.0.0.1 the passwords go to
-            // (InstallerReleaseRefTest runs Test-LoopbackBinding itself).
+            // The selected container's own binding must be the port on the 127.0.0.1 the
+            // passwords go to; publish= (host or container port, by Docker version) is
+            // not trusted (InstallerReleaseRefTest runs Test-LoopbackBinding itself).
+            assertFalse(between(ps, "function Test-ComposeServiceRunning", "\n}\n").contains("--filter publish="));
             assertTrue(between(ps, "function Test-ComposeServiceRunning", "\n}\n")
                     .contains("Test-LoopbackBinding -PortLines @(cmd /c \"docker port $id 2>nul\") -Port $Port"));
             String connect = between(ps, "function Connect-KeycloakAdmin", "$tokenUri =");
@@ -669,9 +670,10 @@ class DeploymentHardeningTest {
             assertEquals(step4.indexOf("rm -f /etc/nginx/sites-enabled/eddi\n"), step4.lastIndexOf("rm -f /etc/nginx/sites-enabled/eddi\n"),
                     "no unconditional unlink of the public site before the installer download");
             // The site stays only while the recheck is UNCONFIRMED (admin API unreachable,
-            // no answer); a refusal Keycloak answered, or a first run, leaves nothing
-            // public.
-            String unconfirmed = "if [[ \"\\${PUBLIC_SITE_WAS_LIVE}\" == \"true\" && \"\\${KC_RESTRICTION_REFUSED}\" != \"true\" ]]; then";
+            // client unreadable, or a failed update of a client without loopback entries);
+            // a client READ with loopback entries that could not be removed, or a first
+            // run, leaves nothing public.
+            String unconfirmed = "if [[ \"\\${PUBLIC_SITE_WAS_LIVE}\" == \"true\" && \"\\${KC_CLIENT_SEEN_UNRESTRICTED}\" != \"true\" ]]; then";
             String gateBody = between(sh, gate, "\n  fi\n");
             assertTrue(gateBody.contains(unconfirmed), "an unconfirmed recheck on a re-run must keep the earlier site");
             String kept = between(gateBody, unconfirmed, "\n    fi\n");
@@ -679,9 +681,15 @@ class DeploymentHardeningTest {
                     "an unconfirmed recheck stops the run and leaves the earlier site as it was");
             assertTrue(between(gateBody, "\n    fi\n", "exit 1").contains("rm -f /etc/nginx/sites-enabled/eddi\n"),
                     "a confirmed refusal takes the public site down");
-            assertTrue(sh.contains("if [[ \"\\${STATUS}\" =~ ^4[0-9][0-9]\\$ ]]; then KC_RESTRICTION_REFUSED=true; fi"),
-                    "only an answered refusal (4xx) is a confirmed failure");
+            String seen = between(sh, "KC_CLIENT_SEEN_UNRESTRICTED=false", "STATUS=");
+            assertTrue(seen.contains("jq -e") && seen.contains(". == \"+\" or test(") && seen.contains("KC_CLIENT_SEEN_UNRESTRICTED=true"),
+                    "the confirmation comes from the client as read: loopback redirects or web origins, or \"+\"");
             assertFalse(sh.contains("2>/dev/null) || STATUS=\"000\""), "curl -f would turn every 4xx into 000");
+            // A failed external-IP lookup (no domain, step 4 skipped) keeps a configured
+            // site.
+            String skippedBranch = between(sh, "[6/6] Skipping HTTPS config", "\nfi\n");
+            assertBefore(skippedBranch, "-z \"\\${EDDI_DOMAIN}\" && -L /etc/nginx/sites-enabled/eddi ]]; then", "rm -f /etc/nginx/sites-enabled/eddi",
+                    "a failed IP lookup must be handled before the stale-site removal");
             // A readiness timeout after the HTTPS restart is not a success: no banner.
             String ready = between(sh, "EDDI_READY=false", "=== HTTPS Setup Complete ===");
             assertTrue(between(ready, "if [[ \"\\${EDDI_READY}\" != \"true\" ]]; then", "\n  fi\n").contains("exit 1"),

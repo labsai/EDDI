@@ -1330,13 +1330,16 @@ the hostname and the running stack as they were; when nginx rejects the site, th
 client's previous redirect URIs and web origins are put back. The startup script runs
 again on every boot. On such a re-run the public site an earlier run enabled stays up
 while the installer is downloaded and verified and the client is rechecked, so a
-transient failure there (GitHub, `SHA256SUMS`, the Keycloak admin API not answering)
-leaves the VM serving HTTPS as before and ends the run with an error. The site is taken
-down only when Keycloak answers the update with a refusal (HTTP 4xx), or when no
-certificate can be obtained and the existing one expires within a day. Before any admin
-password is sent to a local port, Docker must report this installation's container
-bound to it on `127.0.0.1` or `0.0.0.0`: `docker ps --filter publish=` matches the host
-port on any address, so the container's own binding (`docker port`) is checked too.
+transient failure there (GitHub, `SHA256SUMS`, the external IP lookup, the Keycloak
+admin API not answering) leaves the VM serving HTTPS as before and ends the run with an
+error. The site is taken down only when the run reads the client from Keycloak, finds
+`localhost` redirect URIs or web origins (or `+`) on it, and cannot remove them; or when
+no certificate can be obtained and the existing one expires within a day. Before any
+admin password is sent to a local port, Docker must report this installation's running
+container with that host port bound on `127.0.0.1` or `0.0.0.0` (`docker port`). The
+installers do not rely on `docker ps --filter publish=` for this: whether it matches the
+host or the container port has differed between Docker versions, and it ignores the
+address the port is bound to.
 
 **Known limits.** Two guarantees are narrower than they may look:
 

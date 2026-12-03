@@ -1557,9 +1557,10 @@ wait_for_ready() {
 # The credential requests go to 127.0.0.1, the address those ports are published on,
 # not to "localhost": that name can resolve to ::1 first, where a listener of another
 # local user would hold the same port number.
-# `publish=` matches the host port only, whatever address it is bound to; the
-# container's actual binding (`docker port`) must also cover 127.0.0.1 - bound there
-# or on 0.0.0.0 - or 127.0.0.1:<port> is left to whoever listens there.
+# The port is checked on the container's actual binding (`docker port`), which must
+# be the host port on 127.0.0.1 or 0.0.0.0: `docker ps --filter publish=` is not
+# used, since what it matches (host or container port) has differed between Docker
+# versions, and it ignores the address the port is bound to.
 # Args: service host_port
 compose_service_running() {
   local ids id bindings
@@ -1567,7 +1568,6 @@ compose_service_running() {
   ids=$(docker ps -q \
     --filter "label=com.docker.compose.project=$(compose_project_name)" \
     --filter "label=com.docker.compose.service=$1" \
-    --filter "publish=$2" \
     --filter "status=running" 2>/dev/null) || return 1
   for id in $ids; do
     [[ "$id" =~ ^[0-9a-f]+$ ]] || continue

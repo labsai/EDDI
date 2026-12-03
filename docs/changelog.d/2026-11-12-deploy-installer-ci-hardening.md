@@ -214,14 +214,17 @@ Seventh round (CodeRabbit on `13bac660`):
 
 ### Review follow-ups (convergence round)
 
-- Admin passwords: `docker ps --filter publish=<port>` matches the host port on any address
-  (checked against a live daemon: `127.0.0.1:18180->80` matches `publish=18180`, not
-  `publish=80`), while the passwords go to `127.0.0.1`. `Test-ComposeServiceRunning`
-  (`install.ps1`), `compose_service_running` (`install.sh`) and the Keycloak loop in
-  `gcp/provision-vm.sh` now also require the selected container's `docker port` binding to
-  be on `127.0.0.1` or `0.0.0.0` for that port (CWE-522). `InstallerReleaseRefTest` runs
-  `Test-LoopbackBinding` in pwsh; the `DeploymentManifestsTest` Grafana harness withholds the
-  password from a container bound elsewhere.
+- Admin passwords: `Test-ComposeServiceRunning` (`install.ps1`), `compose_service_running`
+  (`install.sh`) and the Keycloak loop in `gcp/provision-vm.sh` no longer use
+  `docker ps --filter publish=<port>`, and instead require the selected container's
+  `docker port` binding to be that host port on `127.0.0.1` or `0.0.0.0`, where the
+  passwords go (CWE-522). Docker 29.7 matched the filter against the host port
+  (`127.0.0.1:18180->80` matched `publish=18180`, not `publish=80`), the `docker ps`
+  reference describes it with a container-port example, and either way the filter ignores
+  the bound address. `InstallerReleaseRefTest` runs `Test-LoopbackBinding` in pwsh; the
+  `DeploymentManifestsTest` Grafana harness withholds the password from a container bound
+  elsewhere. The port-reuse check (`port_owned_by_project`, `Test-PortOwnedByProject`)
+  sends nothing and keeps its `publish=` filter.
 - `install.ps1 -WhatIf` no longer empties `.env` and `.eddi-config` (or creates them):
   `Initialize-SensitiveFile` and `Protect-SensitiveFile` follow the same `-WhatIf` decision as
   the writes that would fill the file. `InstallerReleaseRefTest` runs both in pwsh.
@@ -232,9 +235,11 @@ Seventh round (CodeRabbit on `13bac660`):
   it, and every later update refused. `InstallerReleaseRefTest` covers it, and the
   interrupted-swap test asserts the missing target stays absent.
 - `gcp/provision-vm.sh` on a re-run keeps the public site an earlier run enabled through the
-  installer download and the Keycloak recheck. It goes down only when Keycloak answers the
-  update with HTTP 4xx (`KC_RESTRICTION_REFUSED`; curl's `-f` used to turn every 4xx into
-  `000`), or when no certificate can be obtained and the current one expires within a day.
+  installer download, the external IP lookup and the Keycloak recheck. It goes down only
+  when the client, as read from Keycloak, still has loopback redirect URIs or web origins
+  (or `+`) and the update removing them fails (`KC_CLIENT_SEEN_UNRESTRICTED`), or when no
+  certificate can be obtained and the current one expires within a day. The update's HTTP
+  status is now reported as Keycloak sent it (curl's `-f` used to turn every 4xx into `000`).
   Port 80 of the public site answers ACME challenges, so renewals work while it is enabled.
   A readiness timeout after the HTTPS restart ends the run with an error instead of the
   success banner.

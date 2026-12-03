@@ -409,16 +409,17 @@ function Test-PortOwnedByProject([int]$Port) {
 # same-named service of another compose project. Answers $false when the daemon
 # cannot be asked: the credentials are then withheld, not guessed at. Same contract
 # as compose_service_running in install.sh.
-# `publish=` matches the host port only, whatever address it is bound to, and the
-# passwords go to 127.0.0.1: so the container's actual binding (`docker port`) must
-# also cover 127.0.0.1 -- bound there or on 0.0.0.0. A container bound to another
-# address leaves 127.0.0.1:<port> to whoever listens there, and is refused.
+# The port is checked on the container's actual binding (`docker port`): the host
+# port on 127.0.0.1 or 0.0.0.0, where the passwords go. `docker ps --filter publish=`
+# is not used: what it matches (host or container port) has differed between Docker
+# versions, and it ignores the address -- a container bound elsewhere leaves
+# 127.0.0.1:<port> to whoever listens there.
 function Test-ComposeServiceRunning([string]$Service, [int]$Port) {
     try {
         $project = Get-ComposeProjectName
         # The name reaches cmd.exe below; Compose itself only accepts this alphabet.
         if ($project -notmatch '^[a-z0-9][a-z0-9_-]*$' -or $Service -notmatch '^[a-z0-9_-]+$' -or $Port -le 0) { return $false }
-        $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project --filter label=com.docker.compose.service=$Service --filter publish=$Port --filter status=running 2>nul"
+        $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project --filter label=com.docker.compose.service=$Service --filter status=running 2>nul"
         foreach ($id in @($ids)) {
             if ("$id" -notmatch '^[0-9a-f]+$') { continue }
             if (Test-LoopbackBinding -PortLines @(cmd /c "docker port $id 2>nul") -Port $Port) { return $true }

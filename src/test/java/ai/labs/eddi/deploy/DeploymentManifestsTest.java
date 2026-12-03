@@ -4803,9 +4803,9 @@ class DeploymentManifestsTest {
 
             // install.sh asks the Docker daemon whether this installation's grafana
             // container publishes the port before it sends a password there. The stub
-            // answers like a daemon: a container id only for exactly that project,
-            // service and port; nothing for anything else; a failure when "down".
-            // `docker port` then reports the binding: 127.0.0.1, or another address
+            // answers like a daemon: a container id only for exactly that project and
+            // service; nothing for anything else; a failure when "down". `docker port`
+            // then reports the binding: 127.0.0.1:3000, or another address
             // ("elsewhere").
             Path docker = directory.resolve("docker");
             Files.writeString(docker, """
@@ -4821,7 +4821,6 @@ class DeploymentManifestsTest {
                     args=" $* "
                     case "$args" in *" label=com.docker.compose.project=eddi-stub "*) ;; *) exit 0 ;; esac
                     case "$args" in *" label=com.docker.compose.service=grafana "*) ;; *) exit 0 ;; esac
-                    case "$args" in *" publish=3000 "*) ;; *) exit 0 ;; esac
                     echo 0123456789ab
                     """, StandardCharsets.US_ASCII);
             docker.toFile().setExecutable(true, false);
