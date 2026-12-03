@@ -25,11 +25,14 @@ import java.util.Map;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -128,5 +131,29 @@ class EmbeddingStoreFactoryRemovalTest {
         absent.removeAll(mock(Filter.class));
         assertThrows(IllegalStateException.class, () -> absent.add(Embedding.from(new float[]{1f})));
         assertThrows(IllegalStateException.class, () -> absent.addAll(List.of(Embedding.from(new float[]{1f}))));
+    }
+
+    @Test
+    @DisplayName("pgvector: a table found replaced after the chunks were deleted is a failure after removal, not \"nothing removed\"")
+    void layoutChangeAfterTheDeleteIsNotNothingRemoved() {
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        var config = new RagConfiguration();
+        config.setName("docs");
+        config.setStoreNamespace("id");
+        config.setStoreType("pgvector");
+        config.setEmbeddingProvider("openai");
+        config.setEmbeddingParameters(Map.of("model", "m"));
+        config.setStoreParameters(Map.of("password", "x"));
+        @SuppressWarnings("unchecked")
+        EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
+        doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
+        doReturn(store).when(factory).getOrCreate(KB_ID, config, false);
+        doThrow(new IllegalArgumentException("not an EDDI table")).when(factory).dropPgVectorTableIfEmpty(KB_ID, config);
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
+
+        verify(store).removeAll(any(Filter.class));
+        // IllegalArgumentException is what a re-embed reads as "nothing was removed".
+        assertInstanceOf(IllegalStateException.class, failure);
     }
 }

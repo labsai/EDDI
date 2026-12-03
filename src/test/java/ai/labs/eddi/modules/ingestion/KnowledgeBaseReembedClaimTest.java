@@ -44,6 +44,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -265,6 +267,98 @@ class KnowledgeBaseReembedClaimTest {
         assertEquals(newHolder.get(), claim().orElseThrow().runId());
         assertTrue(new VectorSpaceGuard(stateStore, variables).status(ID, knowledgeBase).rebuilding(),
                 "the new holder's rebuild mark is still there");
+    }
+
+    /** Lets the claim be taken over by another node right after {@code step}. */
+    private VectorSpaceGuard nodeLosingItsClaimAfter(String step, AtomicReference<String> newHolder) {
+        String key = VectorSpaceGuard.reembedClaimKey(ID);
+        VectorSpaceGuard otherNode = new VectorSpaceGuard(stateStore, variables);
+        Runnable takeOver = () -> {
+            String mine = claim().orElseThrow().runId();
+            stateStore.finishRun(new IngestionRun(mine, key, IngestionRun.Status.FAILED, null, Instant.now(), 0, 0, 0, 0, 0, 0, 0.0,
+                    "reaped"));
+            newHolder.set(otherNode.claimReembed(ID).orElseThrow());
+        };
+        return new VectorSpaceGuard(stateStore, variables) {
+            @Override
+            public String markRebuilding(String ragConfigId, RagConfiguration config) {
+                String before = super.markRebuilding(ragConfigId, config);
+                if ("mark".equals(step) && newHolder.get() == null) {
+                    takeOver.run();
+                }
+                return before;
+            }
+
+            @Override
+            public void reset(String ragConfigId, RagConfiguration config, boolean clearSize) {
+                super.reset(ragConfigId, config, clearSize);
+                if ("reset".equals(step)) {
+                    takeOver.run();
+                }
+            }
+        };
+    }
+
+    private static RagConfiguration withOneSource() {
+        RagConfiguration config = withoutSources();
+        IngestionSource source = new IngestionSource();
+        source.setId("src-1");
+        source.setName("docs");
+        source.setType(IngestionSource.TYPE_UPLOAD);
+        config.setSources(List.of(source));
+        return config;
+    }
+
+    @Test
+    @DisplayName("a re-embed whose claim is taken over before the removal removes nothing")
+    void claimLostBeforeTheRemovalRemovesNothing() {
+        RagConfiguration knowledgeBase = withoutSources();
+        AtomicReference<String> newHolder = new AtomicReference<>();
+        KnowledgeBaseReembedService stalled = serviceOn(nodeLosingItsClaimAfter("mark", newHolder));
+
+        assertThrows(IllegalStateException.class, () -> stalled.reembed(ID, knowledgeBase));
+
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        assertEquals(newHolder.get(), claim().orElseThrow().runId(), "the new holder's claim is still held");
+    }
+
+    @Test
+    @DisplayName("a re-embed that loses its claim while removing, after the successor rebuilt, leaves the knowledge base refused")
+    void claimLostDuringTheRemovalRemarksTheKnowledgeBase() {
+        RagConfiguration knowledgeBase = withoutSources();
+        String key = VectorSpaceGuard.reembedClaimKey(ID);
+        VectorSpaceGuard otherNode = new VectorSpaceGuard(stateStore, variables);
+        when(storeFactory.removeKnowledgeBaseVectors(ID, knowledgeBase)).thenAnswer(call -> {
+            // Stalled past the lease: the successor takes over, rebuilds and finishes,
+            // and this removal lands afterwards — over the successor's new vectors.
+            String mine = claim().orElseThrow().runId();
+            stateStore.finishRun(new IngestionRun(mine, key, IngestionRun.Status.FAILED, null, Instant.now(), 0, 0, 0, 0, 0, 0, 0.0,
+                    "reaped"));
+            String successor = otherNode.claimReembed(ID).orElseThrow();
+            otherNode.markRebuilding(ID, knowledgeBase);
+            otherNode.reset(ID, knowledgeBase, true);
+            otherNode.releaseReembed(ID, successor);
+            return RemovalOutcome.CHUNKS_DELETED;
+        });
+
+        assertThrows(ReembedIncompleteException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertTrue(new VectorSpaceGuard(stateStore, variables).status(ID, knowledgeBase).rebuilding(),
+                "refused until re-embedded again, not answered from what the late removal left");
+    }
+
+    @Test
+    @DisplayName("a re-embed that loses its claim after the reset neither purges nor runs the sources")
+    void claimLostAfterTheResetLeavesTheSourcesAlone() {
+        RagConfiguration knowledgeBase = withOneSource();
+        AtomicReference<String> newHolder = new AtomicReference<>();
+        KnowledgeBaseReembedService stalled = serviceOn(nodeLosingItsClaimAfter("reset", newHolder));
+
+        var result = stalled.reembed(ID, knowledgeBase);
+
+        verify(sources, never()).runAsync(anyString(), any(), any(), any(), any());
+        assertEquals(1, result.sources().size());
+        assertTrue(result.sources().get(0).note().contains("took the knowledge base over"), result.sources().get(0).note());
     }
 
     @Test

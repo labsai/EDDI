@@ -107,7 +107,28 @@ class VectorSpaceTest {
     @DisplayName("describe names the model and size and nothing secret")
     void describe() {
         assertEquals("openai / emb-8, 8 dimensions", space("openai", "emb-8").withDimension(8).describe());
-        assertEquals("openai / default model, dimension not yet known",
+        assertEquals("openai / text-embedding-3-small, dimension not yet known",
                 VectorSpace.of(config("openai", null), Map.of("apiKey", "secret")).describe());
+        assertEquals("unknown / default model, dimension not yet known",
+                VectorSpace.of(config("unknown", null), Map.of()).describe());
+    }
+
+    @Test
+    @DisplayName("an omitted model is the provider's default: writing the default out is not a model change")
+    void omittedModelIsTheDefault() {
+        VectorSpace omitted = VectorSpace.of(config("openai", null), Map.of());
+        VectorSpace explicit = VectorSpace.of(config("openai", null), Map.of("model", "text-embedding-3-small"));
+        assertTrue(omitted.sameModelAs(explicit));
+        assertFalse(omitted.conflictsWith(explicit));
+        // A record written before the default was filled in (empty model) reads as it.
+        VectorSpace legacy = VectorSpace.decode("v1|openai||||");
+        assertTrue(legacy.sameModelAs(explicit), "a legacy record without a model is the default model");
+        assertFalse(legacy.sameModelAs(VectorSpace.of(config("openai", null), Map.of("model", "text-embedding-3-large"))));
+        // Azure names a deployment, not a model.
+        VectorSpace azure = VectorSpace.of(config("azure-openai", null), Map.of());
+        assertTrue(azure.sameModelAs(VectorSpace.of(config("azure-openai", null), Map.of("deploymentName", "text-embedding-3-small"))));
+        // Every provider, not only OpenAI.
+        assertTrue(VectorSpace.of(config("ollama", null), Map.of())
+                .sameModelAs(VectorSpace.of(config("ollama", null), Map.of("modelName", "nomic-embed-text"))));
     }
 }

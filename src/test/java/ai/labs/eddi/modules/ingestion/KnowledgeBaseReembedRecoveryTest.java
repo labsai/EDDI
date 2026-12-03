@@ -212,7 +212,7 @@ class KnowledgeBaseReembedRecoveryTest {
         RagConfiguration now = knowledgeBase("pgvector", "new-8");
         ingestedWith(old);
         when(storeFactory.inspectPgVectorTable(eq(ID), any(), anyString())).thenReturn(new PgVectorTableInfo(true, true, 1536, false));
-        when(storeFactory.dropKnowledgeBaseTable(ID, now)).thenReturn(RemovalOutcome.TABLE_BUSY);
+        when(storeFactory.dropKnowledgeBaseTable(eq(ID), eq(now), any())).thenReturn(RemovalOutcome.TABLE_BUSY);
 
         var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, now));
 
@@ -233,7 +233,7 @@ class KnowledgeBaseReembedRecoveryTest {
         RagConfiguration now = knowledgeBase("pgvector", "new-8");
         ingestedWith(old);
         when(storeFactory.inspectPgVectorTable(eq(ID), any(), anyString())).thenReturn(new PgVectorTableInfo(true, true, 1536, false));
-        when(storeFactory.dropKnowledgeBaseTable(ID, now)).thenReturn(RemovalOutcome.TABLE_DROPPED);
+        when(storeFactory.dropKnowledgeBaseTable(eq(ID), eq(now), any())).thenReturn(RemovalOutcome.TABLE_DROPPED);
 
         var result = service.reembed(ID, now);
 

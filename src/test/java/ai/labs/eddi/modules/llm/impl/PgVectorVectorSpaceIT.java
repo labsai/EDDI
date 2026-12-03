@@ -365,6 +365,20 @@ class PgVectorVectorSpaceIT {
     }
 
     @Test
+    @DisplayName("a caller whose claim was taken over while it waited for the lock drops nothing")
+    void aCallerNoLongerEntitledDropsNothing() throws Exception {
+        String id = "65f0aa11bb22cc33dd44ee1a";
+        RagConfiguration config = kb("entitled", "m", 3, null);
+        addRow(factory.getOrCreateForIngestion(id, config), id, 1f, 2f, 3f);
+
+        assertEquals(EmbeddingStoreFactory.RemovalOutcome.NOT_ENTITLED, factory.dropKnowledgeBaseTable(id, config, () -> false));
+        assertTrue(tableExists("eddi_kbid_" + id), "the table and its rows are still there");
+
+        assertEquals(EmbeddingStoreFactory.RemovalOutcome.TABLE_DROPPED, factory.dropKnowledgeBaseTable(id, config, () -> true));
+        assertFalse(tableExists("eddi_kbid_" + id));
+    }
+
+    @Test
     @DisplayName("a table that has to change size but holds another knowledge base's rows is not touched at all")
     void sharedTableIsNotDroppedWhole() throws Exception {
         String a = "65f0aa11bb22cc33dd44ee15";

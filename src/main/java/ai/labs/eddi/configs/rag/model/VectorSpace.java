@@ -45,8 +45,14 @@ public record VectorSpace(String provider, String model, String deployment, Stri
 
     public VectorSpace {
         provider = normalize(provider).isEmpty() ? DEFAULT_PROVIDER : normalize(provider);
-        model = normalize(model);
-        deployment = normalize(deployment);
+        // The model the provider's builder really uses: an omitted model and its
+        // default written out are one model. Applied on decode too, so a record
+        // written with the model omitted (as every one before this was) reads as the
+        // default and an equivalent edit is not taken for a model change.
+        model = normalize(model).isEmpty() ? normalize(EmbeddingParameters.defaultModel(provider)) : normalize(model);
+        deployment = normalize(deployment).isEmpty() && "azure-openai".equals(provider)
+                ? normalize(EmbeddingParameters.AZURE_DEFAULT_DEPLOYMENT)
+                : normalize(deployment);
         taskType = normalize(taskType);
         if (dimension != null && dimension <= 0) {
             dimension = null;

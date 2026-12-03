@@ -386,7 +386,7 @@ class KnowledgeBaseReembedServiceTest {
     @DisplayName("pgvector: a table of its own that changes size is dropped whole and recreated, and the result says so")
     void ownTableIsRecreated() {
         pgvector(NEW_SIZE, new PgVectorTableInfo(true, true, 1536, false));
-        when(storeFactory.dropKnowledgeBaseTable(ID, knowledgeBase)).thenReturn(RemovalOutcome.TABLE_DROPPED);
+        when(storeFactory.dropKnowledgeBaseTable(eq(ID), eq(knowledgeBase), any())).thenReturn(RemovalOutcome.TABLE_DROPPED);
 
         var result = service.reembed(ID, knowledgeBase);
 
@@ -401,7 +401,7 @@ class KnowledgeBaseReembedServiceTest {
     void busyTableIsRefused() {
         pgvector(NEW_SIZE, new PgVectorTableInfo(true, true, 1536, false));
         when(guard.markRebuilding(ID, knowledgeBase)).thenReturn("v1|openai|old|||");
-        when(storeFactory.dropKnowledgeBaseTable(ID, knowledgeBase)).thenReturn(RemovalOutcome.TABLE_BUSY);
+        when(storeFactory.dropKnowledgeBaseTable(eq(ID), eq(knowledgeBase), any())).thenReturn(RemovalOutcome.TABLE_BUSY);
 
         var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
 
@@ -422,7 +422,7 @@ class KnowledgeBaseReembedServiceTest {
         var result = service.reembed(ID, knowledgeBase);
 
         assertEquals(Boolean.FALSE, result.tableRecreated());
-        verify(storeFactory, never()).dropKnowledgeBaseTable(anyString(), any());
+        verify(storeFactory, never()).dropKnowledgeBaseTable(anyString(), any(), any());
     }
 
     @Test

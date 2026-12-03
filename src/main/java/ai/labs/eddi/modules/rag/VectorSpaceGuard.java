@@ -299,7 +299,17 @@ public class VectorSpaceGuard {
             return new Status(true, storedFrom(raw.substring(REBUILDING_PREFIX.length()), identity), configured, false, true);
         }
         VectorSpace stored = storedFrom(raw, identity);
-        return new Status(true, stored, configured, stored == null || !configured.conflictsWith(stored), false);
+        if (stored == null) {
+            // No model recorded for this knowledge base yet, but the location may hold
+            // other knowledge bases' vectors of a known size, which ingestion holds this
+            // one to (verifyDimension): a configured size that differs is reported now,
+            // not first by a failed ingestion. An unknown size on either side is not a
+            // conflict.
+            Integer locationSize = readSize(identity);
+            boolean sizeConflicts = configured.dimension() != null && locationSize != null && !configured.dimension().equals(locationSize);
+            return new Status(true, null, configured, !sizeConflicts, false);
+        }
+        return new Status(true, stored, configured, !configured.conflictsWith(stored), false);
     }
 
     private static boolean isRebuilding(String raw) {
@@ -394,7 +404,15 @@ public class VectorSpaceGuard {
         }
         VectorSpace model = VectorSpace.decode(raw);
         if (model == null) {
-            adopt(ragConfigId, config, identity, configured);
+            // Only a writer records the model, as its vectors are the first ones made
+            // in it. A search of a knowledge base with nothing recorded must not: one
+            // that holds no vectors yet would be pinned to a model nothing was made
+            // with, and correcting the model would then need a re-embed of an empty
+            // knowledge base. A search that finds chunks records it afterwards
+            // (adoptAfterRetrieval).
+            if (fresh) {
+                adopt(ragConfigId, config, identity, configured);
+            }
             return;
         }
         // The model is judged before the size is even read: a known conflict is not
@@ -691,6 +709,29 @@ public class VectorSpaceGuard {
         if (recentlyLogged.asMap().putIfAbsent(ragConfigId, Boolean.TRUE) == null) {
             LOGGER.warnf("Knowledge base '%s' (%s) was refused: %s", LogSanitizer.sanitize(knowledgeBaseName),
                     LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(RagFailures.clientMessage(refusal)));
+        }
+    }
+
+    /**
+     * After a search that returned chunks: records the configured model for a
+     * knowledge base that has none recorded — one created before EDDI tracked
+     * vector spaces, whose vectors are evidently there. From then on a model change
+     * is refused for it, as for any other. A search that found nothing records
+     * nothing (see {@link #requireCompatible}). Never throws: the search has
+     * already answered, and a mismatch found here refuses the next one.
+     */
+    public void adoptAfterRetrieval(String ragConfigId, RagConfiguration config) {
+        try {
+            Identity identity = identityOf(variables, ragConfigId, config);
+            if (identity == null || VectorSpace.decode(read(identity.modelKey(), false)) != null) {
+                return;
+            }
+            adopt(ragConfigId, config, identity, configured(config));
+        } catch (VectorSpaceMismatchException | OperatorFailureException e) {
+            // Refused from the next search on; this one has answered.
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not record the vector space of knowledge base %s: %s", LogSanitizer.sanitize(ragConfigId),
+                    LogSanitizer.sanitize(String.valueOf(e.getMessage())));
         }
     }
 

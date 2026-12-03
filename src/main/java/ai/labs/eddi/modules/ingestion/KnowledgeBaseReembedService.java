@@ -301,6 +301,11 @@ public class KnowledgeBaseReembedService {
         boolean removing = false;
         vectorSpaceGuard.beginMaintenance(ragConfigId);
         try {
+            // The claim has no heartbeat: one held past its lease may have been taken
+            // over. So it is checked again right before every step that marks, removes
+            // or resets — a re-embed that stalled (a GC pause, a slow store) and lost it
+            // stops there instead of acting on a knowledge base another re-embed owns.
+            requireStillHeld(ragConfigId, knowledgeBaseClaim);
             // Durable and cluster-wide, before anything is touched: every node refuses
             // search and ingest from here, and a re-embed that dies below leaves the mark
             // behind — the knowledge base is refused until it is re-embedded again,
@@ -314,9 +319,17 @@ public class KnowledgeBaseReembedService {
             for (IngestionSource source : all) {
                 stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
             }
+            requireStillHeld(ragConfigId, knowledgeBaseClaim);
             removing = true;
             if (recreateTable) {
-                removal = embeddingStoreFactory.dropKnowledgeBaseTable(ragConfigId, knowledgeBase);
+                // Checked once more under the table's exclusive lock, right before the
+                // DROP: the drop then never removes a table a successor recreated.
+                removal = embeddingStoreFactory.dropKnowledgeBaseTable(ragConfigId, knowledgeBase,
+                        () -> holdsClaim(ragConfigId, knowledgeBaseClaim));
+                if (removal == RemovalOutcome.NOT_ENTITLED) {
+                    removing = false;
+                    throw claimLost();
+                }
                 if (removal == RemovalOutcome.TABLE_BUSY || removal == RemovalOutcome.TABLE_KEPT_SHARED) {
                     removing = false;
                     throw tableNotDropped(removal, columnBefore, newSize);
@@ -331,7 +344,13 @@ public class KnowledgeBaseReembedService {
             // mark of the re-embed that is removing vectors now. Left marked instead,
             // for that one to reset.
             if (!vectorSpaceGuard.holdsReembed(ragConfigId, knowledgeBaseClaim)) {
-                throw new IllegalStateException("the re-embed claim expired and another re-embed took the knowledge base over");
+                // Lost while removing: the removal may have landed after the successor
+                // had rebuilt, taking its new vectors. The successor's record says
+                // "complete" and its sources' state "embedded", so nothing else would
+                // notice. The knowledge base is marked as being rebuilt again — refused
+                // until the next re-embed — rather than answered from what is left.
+                remarkAfterLostClaim(ragConfigId, knowledgeBase);
+                throw claimLost();
             }
             // Replaces the mark with the configured space.
             vectorSpaceGuard.reset(ragConfigId, knowledgeBase, emptied || sharers.isEmpty());
@@ -354,6 +373,14 @@ public class KnowledgeBaseReembedService {
         List<SourceOutcome> outcomes = new ArrayList<>();
         for (IngestionSource source : all) {
             String sourceId = source.effectiveId();
+            // Purging forgets a source by its key, whoever runs it: a re-embed that lost
+            // its claim since must not purge, or start a run over, the state of the
+            // re-embed that took over.
+            if (!holdsClaim(ragConfigId, knowledgeBaseClaim)) {
+                outcomes.add(new SourceOutcome(sourceId, null, "This re-embed's claim expired and another re-embed took the knowledge "
+                        + "base over; that one runs the source."));
+                continue;
+            }
             try {
                 // Takes the claim's own row with it, which is what releases the claim.
                 stateStore.purgeSource(IngestionPipeline.stateKey(ragConfigId, source));
@@ -391,6 +418,42 @@ public class KnowledgeBaseReembedService {
             tableRecreated = removal == RemovalOutcome.TABLE_DROPPED || removal == RemovalOutcome.NO_TABLE;
         }
         return new Result(null, outcomes, List.of(DIRECT_INGEST_NOTE), tableRecreated, List.of());
+    }
+
+    private void requireStillHeld(String ragConfigId, String claim) {
+        if (!vectorSpaceGuard.holdsReembed(ragConfigId, claim)) {
+            throw claimLost();
+        }
+    }
+
+    /**
+     * Read failures count as lost: the safe answer for a step that would delete.
+     */
+    private boolean holdsClaim(String ragConfigId, String claim) {
+        try {
+            return vectorSpaceGuard.holdsReembed(ragConfigId, claim);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the re-embed claim of knowledge base %s; not touching its sources: %s",
+                    LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(String.valueOf(e.getMessage())));
+            return false;
+        }
+    }
+
+    private static IllegalStateException claimLost() {
+        return new IllegalStateException("the re-embed claim expired and another re-embed took the knowledge base over");
+    }
+
+    private void remarkAfterLostClaim(String ragConfigId, RagConfiguration knowledgeBase) {
+        try {
+            vectorSpaceGuard.markRebuilding(ragConfigId, knowledgeBase);
+            LOGGER.warnf("The re-embed claim of knowledge base %s expired while its vectors were being removed, and another re-embed "
+                    + "took it over; the knowledge base is marked as being rebuilt and is refused until it is re-embedded again",
+                    LogSanitizer.sanitize(ragConfigId));
+        } catch (RuntimeException e) {
+            LOGGER.errorf("The re-embed claim of knowledge base %s expired while its vectors were being removed, and the knowledge "
+                    + "base could not be marked as being rebuilt; re-embed it again: %s", LogSanitizer.sanitize(ragConfigId),
+                    failureLog(knowledgeBase, e));
+        }
     }
 
     /**

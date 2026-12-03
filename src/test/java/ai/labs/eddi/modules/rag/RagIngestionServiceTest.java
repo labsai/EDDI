@@ -705,6 +705,27 @@ class RagIngestionServiceTest {
     }
 
     @Test
+    void aReembedWhoseRemovalMissedTheWrite_isMetAfterTheWrite_andTheChunksAreTakenOut() {
+        // Both checks before the write pass; the re-embed claims, marks and removes
+        // while the write is in flight, so its delete does not see these rows. The
+        // check after the write meets it, and the ingestion takes its own chunks out.
+        var store = new InMemoryEmbeddingStore<TextSegment>();
+        wireRealStore(store);
+        awaitCompleted(service.ingest(KB, "Shipping takes 3 days.", "other.txt", createConfig()));
+        VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
+        doNothing().doNothing().doThrow(new VectorSpaceMismatchException("being re-embedded")).when(guard)
+                .requireNoReembedInFlight(anyString(), any());
+        service.vectorSpaceGuard = guard;
+
+        String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
+
+        assertEquals("failed: being re-embedded", awaitFinished(id));
+        verify(guard, times(3)).requireNoReembedInFlight(eq(KB), any());
+        assertEquals(List.of("Shipping takes 3 days."), storedTexts(store),
+                "only this ingestion's chunks are taken out again, nothing else");
+    }
+
+    @Test
     void theFirstEmbeddingIsCheckedAgainstTheStoreBeforeAnythingIsWritten() {
         wireRealStore(embeddingStore);
         VectorSpaceGuard guard = mock(VectorSpaceGuard.class);

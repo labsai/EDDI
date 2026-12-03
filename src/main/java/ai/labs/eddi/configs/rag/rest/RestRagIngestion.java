@@ -897,6 +897,10 @@ public class RestRagIngestion implements IRestRagIngestion {
                 body.put("action", "A re-embed is removing and rebuilding the vectors, or one did not finish: search and ingest are refused "
                         + "until one does. If none of its sources is running, re-embed again: POST /ragstore/rags/" + ragConfigId
                         + "/reembed?version=" + version);
+            } else if (!status.matches() && status.stored() == null) {
+                body.put("action", "The vector store at this location already holds vectors of another size than the one configured, "
+                        + "and a location keeps one size: ingestion is refused. Configure the size the location holds, or give this "
+                        + "knowledge base a location of its own.");
             } else if (!status.matches()) {
                 body.put("action", "Search and ingest are refused until the knowledge base is re-embedded: "
                         + "POST /ragstore/rags/" + ragConfigId + "/reembed?version=" + version);

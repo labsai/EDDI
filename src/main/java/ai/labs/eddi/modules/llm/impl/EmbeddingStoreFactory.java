@@ -69,6 +69,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import javax.sql.DataSource;
@@ -423,7 +425,7 @@ public class EmbeddingStoreFactory {
      *            a no-op on a table that is complete, and the missing-index repair
      *            otherwise.
      */
-    private EmbeddingStore<TextSegment> getOrCreate(String ragConfigId, RagConfiguration config, boolean forWrite) {
+    EmbeddingStore<TextSegment> getOrCreate(String ragConfigId, RagConfiguration config, boolean forWrite) {
         requireId(ragConfigId);
         if (isInMemory(config)) {
             return inMemoryStores.computeIfAbsent(inMemoryKey(ragConfigId, config), key -> newInMemoryStore(config, key)).store();
@@ -1064,7 +1066,12 @@ public class EmbeddingStoreFactory {
          * pgvector: the table was in use and could not be locked, so it stays as it is
          * (its column size too).
          */
-        TABLE_BUSY
+        TABLE_BUSY,
+        /**
+         * pgvector: once the table's lock was held, the caller was no longer entitled
+         * to drop it (a re-embed whose claim was taken over), so it stays as it is.
+         */
+        NOT_ENTITLED
     }
 
     /**
@@ -1107,7 +1114,19 @@ public class EmbeddingStoreFactory {
                         + KnowledgeBaseStorage.physicalNameParameter(config.getStoreType()) + " by hand, then re-embed.", e);
             }
         }
-        return "pgvector".equals(config.getStoreType()) ? dropPgVectorTableIfEmpty(ragConfigId, config) : RemovalOutcome.CHUNKS_DELETED;
+        if (!"pgvector".equals(config.getStoreType())) {
+            return RemovalOutcome.CHUNKS_DELETED;
+        }
+        try {
+            return dropPgVectorTableIfEmpty(ragConfigId, config);
+        } catch (IllegalArgumentException e) {
+            // The chunks are deleted already. "Not an EDDI table" means "nothing was
+            // removed" to a caller, which would then restore what the record said before
+            // — over vectors that are gone. Found only now (the table was replaced under
+            // this name after the check above), so it is a failure after removal.
+            throw new IllegalStateException("The knowledge base's chunks were deleted, but its table no longer had EDDI's layout "
+                    + "when it was to be dropped, so it was left as it is", e);
+        }
     }
 
     private static IllegalArgumentException notAPgVectorTable(String table) {
@@ -1237,8 +1256,8 @@ public class EmbeddingStoreFactory {
      * already gone ({@code 42P01}) counts as dropped; anything else — no privilege
      * to drop, say — is a failure.
      */
-    private RemovalOutcome dropPgVectorTableIfEmpty(String ragConfigId, RagConfiguration config) {
-        return dropPgVectorTable(ragConfigId, config, null);
+    RemovalOutcome dropPgVectorTableIfEmpty(String ragConfigId, RagConfiguration config) {
+        return dropPgVectorTable(ragConfigId, config, null, () -> true);
     }
 
     /**
@@ -1257,11 +1276,21 @@ public class EmbeddingStoreFactory {
      *             when the table is not an EDDI pgvector table
      */
     public RemovalOutcome dropKnowledgeBaseTable(String ragConfigId, RagConfiguration config) {
+        return dropKnowledgeBaseTable(ragConfigId, config, () -> true);
+    }
+
+    /**
+     * {@link #dropKnowledgeBaseTable(String, RagConfiguration)}, asking
+     * {@code stillEntitled} once more under the exclusive lock, right before the
+     * {@code DROP}: false rolls back and answers
+     * {@link RemovalOutcome#NOT_ENTITLED}, nothing removed.
+     */
+    public RemovalOutcome dropKnowledgeBaseTable(String ragConfigId, RagConfiguration config, BooleanSupplier stillEntitled) {
         requireId(ragConfigId);
         if (!"pgvector".equals(config.getStoreType())) {
             throw new IllegalArgumentException("Only a pgvector knowledge base has a table of its own to drop");
         }
-        return dropPgVectorTable(ragConfigId, config, KnowledgeBaseStorage.chunkKbId(ragConfigId, config));
+        return dropPgVectorTable(ragConfigId, config, KnowledgeBaseStorage.chunkKbId(ragConfigId, config), stillEntitled);
     }
 
     /** How long a re-embed waits for the exclusive lock that drops a table. */
@@ -1273,7 +1302,8 @@ public class EmbeddingStoreFactory {
      *            otherwise drop the table when every row in it carries this tag,
      *            waiting up to {@link #DROP_LOCK_TIMEOUT} for the lock
      */
-    private RemovalOutcome dropPgVectorTable(String ragConfigId, RagConfiguration config, String ownChunkKbId) {
+    private RemovalOutcome dropPgVectorTable(String ragConfigId, RagConfiguration config, String ownChunkKbId,
+                                             BooleanSupplier stillEntitled) {
         PgVectorTarget target = pgVectorTarget(ragConfigId, config);
         String quoted = PgVectorSchema.quotedTable(target.table());
         var key = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), config.getStoreParameters());
@@ -1318,6 +1348,11 @@ public class EmbeddingStoreFactory {
                     connection.rollback();
                     LOGGER.infof("pgvector table %s still holds rows of other knowledge bases; it is not dropped", sanitize(target.table()));
                     return RemovalOutcome.TABLE_KEPT_SHARED;
+                }
+                if (!stillEntitled.getAsBoolean()) {
+                    connection.rollback();
+                    LOGGER.infof("pgvector table %s is not dropped: the caller's claim on it was taken over", sanitize(target.table()));
+                    return RemovalOutcome.NOT_ENTITLED;
                 }
                 try (Statement statement = connection.createStatement()) {
                     statement.executeUpdate("DROP TABLE " + quoted);
@@ -1375,14 +1410,14 @@ public class EmbeddingStoreFactory {
      * surfacing "relation does not exist"; the cached store is evicted so the next
      * write rebuilds it (and recreates the table).
      */
-    private static final class TableMissingTolerantStore implements EmbeddingStore<TextSegment> {
+    static final class TableMissingTolerantStore implements EmbeddingStore<TextSegment> {
 
         private static final String UNDEFINED_TABLE = "42P01";
 
         private final EmbeddingStore<TextSegment> delegate;
         private final Runnable evict;
 
-        private TableMissingTolerantStore(EmbeddingStore<TextSegment> delegate, Runnable evict) {
+        TableMissingTolerantStore(EmbeddingStore<TextSegment> delegate, Runnable evict) {
             this.delegate = delegate;
             this.evict = evict;
         }
@@ -1397,35 +1432,51 @@ public class EmbeddingStoreFactory {
             return false;
         }
 
+        // Every write overload, not only the three-list one: the delegate's own
+        // defaults call its own three-list addAll, past this wrapper, so a write
+        // through any other overload would leave the store of a dropped table cached.
+        // The failure is rethrown, never retried: an insert may have partly committed.
+
         @Override
         public String add(Embedding embedding) {
-            return delegate.add(embedding);
+            return write(() -> delegate.add(embedding));
         }
 
         @Override
         public void add(String id, Embedding embedding) {
-            delegate.add(id, embedding);
+            write(() -> {
+                delegate.add(id, embedding);
+                return null;
+            });
         }
 
         @Override
         public String add(Embedding embedding, TextSegment embedded) {
-            return delegate.add(embedding, embedded);
+            return write(() -> delegate.add(embedding, embedded));
         }
 
         @Override
         public List<String> addAll(List<Embedding> embeddings) {
-            return delegate.addAll(embeddings);
+            return write(() -> delegate.addAll(embeddings));
         }
 
         @Override
         public List<String> addAll(List<Embedding> embeddings, List<TextSegment> embedded) {
-            return delegate.addAll(embeddings, embedded);
+            return write(() -> delegate.addAll(embeddings, embedded));
         }
 
         @Override
         public void addAll(List<String> ids, List<Embedding> embeddings, List<TextSegment> embedded) {
-            try {
+            write(() -> {
                 delegate.addAll(ids, embeddings, embedded);
+                return null;
+            });
+        }
+
+        /** Evicts the cached store when the table is gone, and rethrows. */
+        private <T> T write(Supplier<T> call) {
+            try {
+                return call.get();
             } catch (RuntimeException e) {
                 tableIsGone(e);
                 throw e;

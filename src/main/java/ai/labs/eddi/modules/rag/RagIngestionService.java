@@ -346,9 +346,7 @@ public class RagIngestionService {
                 vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
                 // And the re-embed claim, which a re-embed takes before it probes the
                 // model, scans the other knowledge bases and marks the record: a re-embed
-                // that has started but not marked yet is seen here too. What is left is a
-                // re-embed that takes its claim after this read and has removed vectors
-                // before the write below lands (see docs/rag.md, "In a cluster").
+                // that has started but not marked yet is seen here too.
                 vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
             }
             if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
@@ -356,6 +354,40 @@ public class RagIngestionService {
             }
             requireHeld(lease, documentName, "storing the new version");
             store.addAll(embeddings, segments);
+            if (vectorSpaceGuard != null) {
+                verifyAfterWrite(store, segments);
+            }
+        }
+
+        /**
+         * The checks above cannot stop a re-embed that claims the knowledge base after
+         * them and removes its vectors before this write lands: the delete does not see
+         * rows not yet committed, so they would stay — vectors of the model this
+         * ingestion was configured with, in a knowledge base rebuilt for another. So
+         * the same checks run again once the write is in. A re-embed marks the record
+         * (and holds its claim) before it removes anything, so a write its removal
+         * missed is committed after the mark and meets it here; then this ingestion's
+         * own chunks — tagged with its ingestion id — are taken out again and the
+         * ingestion fails. A re-embed that has already finished is met as its record:
+         * the same model, and the vectors are right; another one, and they are removed.
+         */
+        private void verifyAfterWrite(EmbeddingStore<TextSegment> store, List<TextSegment> segments) {
+            try {
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
+                vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
+            } catch (RuntimeException refused) {
+                Metadata tags = segments.get(0).metadata();
+                try {
+                    store.removeAll(metadataKey(METADATA_KB_ID).isEqualTo(tags.getString(METADATA_KB_ID))
+                            .and(metadataKey(METADATA_INGESTION_ID).isEqualTo(tags.getString(METADATA_INGESTION_ID))));
+                } catch (RuntimeException withdrawal) {
+                    refused.addSuppressed(withdrawal);
+                    LOGGER.errorf("Ingestion into knowledge base %s was refused after its chunks were written (a re-embed or a model "
+                            + "change met it), and they could not be removed again; re-embed the knowledge base: %s",
+                            sanitize(ragConfigId), KnowledgeBaseFailureRedactor.logText(failureRedactor, ragConfig, withdrawal));
+                }
+                throw refused;
+            }
         }
     }
 

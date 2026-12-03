@@ -90,11 +90,11 @@ class VectorSpaceGuardTest {
     }
 
     @Test
-    @DisplayName("a knowledge base with no record adopts the configured space on first use, and keeps working")
+    @DisplayName("a knowledge base with no record adopts the configured space on its first write, and keeps working")
     void adoptsOnFirstUse() {
         RagConfiguration config = pgvector("emb-8", Map.of());
 
-        guard.requireCompatible(ID, config);
+        guard.requireCompatibleForWrite(ID, config);
 
         assertEquals(1, records.size());
         assertTrue(records.keySet().iterator().next().startsWith(VectorSpaceGuard.MODEL_PREFIX));
@@ -105,7 +105,7 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("a changed model is refused, naming the stored and the configured space and the way out")
     void refusesAChangedModel() {
-        guard.requireCompatible(ID, pgvector("emb-8", Map.of()));
+        guard.requireCompatibleForWrite(ID, pgvector("emb-8", Map.of()));
 
         VectorSpaceMismatchException refused = assertThrows(VectorSpaceMismatchException.class,
                 () -> guard.requireCompatible(ID, pgvector("other-8", Map.of())));
@@ -122,8 +122,8 @@ class VectorSpaceGuardTest {
         RagConfiguration a = pgvector("emb-8", Map.of("table", "shared"));
         RagConfiguration b = pgvector("other-8", Map.of("table", "shared"));
 
-        guard.requireCompatible("kbA", a);
-        guard.requireCompatible("kbB", b);
+        guard.requireCompatibleForWrite("kbA", a);
+        guard.requireCompatibleForWrite("kbB", b);
 
         // Each has its own record, and each is still accepted.
         assertEquals(2, modelRecords());
@@ -183,7 +183,7 @@ class VectorSpaceGuardTest {
     @DisplayName("the first embedding's size is recorded; a query is checked but never writes it")
     void dimensionIsRecordedByIngestionOnly() {
         RagConfiguration config = qdrant("emb-8");
-        guard.requireCompatible(ID, config);
+        guard.requireCompatibleForWrite(ID, config);
 
         guard.verifyDimension(ID, config, 8, false);
         assertNull(guard.status(ID, config).stored().dimension());
@@ -232,7 +232,7 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("reset records the configured space with its size unknown, so a new model can be written")
     void resetAcceptsTheNewSpace() {
-        guard.requireCompatible(ID, pgvector("emb-8", Map.of()));
+        guard.requireCompatibleForWrite(ID, pgvector("emb-8", Map.of()));
         RagConfiguration after = pgvector("other-16", Map.of());
         assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatible(ID, after));
 
@@ -262,7 +262,7 @@ class VectorSpaceGuardTest {
 
         // Resolved, it works.
         doAnswer(call -> Map.of("model", "emb-8")).when(variables).resolveAll(any());
-        assertDoesNotThrow(() -> guard.requireCompatible(ID, config));
+        assertDoesNotThrow(() -> guard.requireCompatibleForWrite(ID, config));
         assertEquals(1, records.size());
     }
 
@@ -283,7 +283,7 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("every refusal is counted by reason, with no knowledge base in the tags")
     void refusalsAreCounted() {
-        guard.requireCompatible(ID, qdrant("emb-8"));
+        guard.requireCompatibleForWrite(ID, qdrant("emb-8"));
         assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatible(ID, qdrant("other-8")));
         guard.verifyDimension(ID, qdrant("emb-8"), 8, true);
         assertThrows(VectorSpaceMismatchException.class, () -> guard.verifyDimension(ID, qdrant("emb-8"), 9, true));
@@ -376,7 +376,7 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("a writer is refused when the model record reads but the size record does not; a known model conflict is refused either way")
     void aSizeThatCannotBeReadDoesNotHideAModelConflict() {
-        guard.requireCompatible(ID, qdrant("emb-8"));
+        guard.requireCompatibleForWrite(ID, qdrant("emb-8"));
         when(stateStore.storeFingerprint(startsWith(VectorSpaceGuard.SIZE_PREFIX))).thenThrow(new IllegalStateException("size down"));
 
         assertThrows(OperatorFailureException.class, () -> guard.requireCompatibleForWrite(ID, qdrant("emb-8")));
@@ -397,7 +397,7 @@ class VectorSpaceGuardTest {
                         + KnowledgeBaseStorage.chunkKbId(ID, config));
         records.put(modelKey, "rebuilding|v1|openai|emb-8|||");
 
-        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatible(ID, config));
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleForWrite(ID, config));
         assertEquals("rebuilding|v1|openai|emb-8|||", records.get(modelKey), "the mark is still there");
     }
 
@@ -448,7 +448,7 @@ class VectorSpaceGuardTest {
     @Test
     @DisplayName("the status reports both spaces and whether they match")
     void status() {
-        guard.requireCompatible(ID, pgvector("emb-8", Map.of()));
+        guard.requireCompatibleForWrite(ID, pgvector("emb-8", Map.of()));
 
         VectorSpaceGuard.Status same = guard.status(ID, pgvector("emb-8", Map.of()));
         assertTrue(same.applicable() && same.matches());
@@ -463,7 +463,7 @@ class VectorSpaceGuardTest {
     @DisplayName("the records' keys are digests: no connection detail appears in them")
     void keysAreDigests() {
         RagConfiguration config = pgvector("emb-8", Map.of("password", "hunter2"));
-        guard.requireCompatible(ID, config);
+        guard.requireCompatibleForWrite(ID, config);
         guard.verifyDimension(ID, config, 1536, true);
 
         for (String key : records.keySet()) {
@@ -479,5 +479,41 @@ class VectorSpaceGuardTest {
         for (int i = 0; i < 3; i++) {
             assertDoesNotThrow(() -> guard.logRefusal(ID, "docs", new VectorSpaceMismatchException("refused")));
         }
+    }
+
+    private static RagConfiguration qdrantSized(String model, String dimensions) {
+        RagConfiguration config = qdrant(model);
+        config.setEmbeddingParameters(Map.of("model", model, "dimensions", dimensions));
+        return config;
+    }
+
+    @Test
+    @DisplayName("status: a configured size that differs from the shared location's is reported before the knowledge base has a record")
+    void statusReportsALocationSizeConflictWithoutAModelRecord() {
+        guard.requireCompatibleForWrite("kbA", qdrant("emb-8"));
+        guard.verifyDimension("kbA", qdrant("emb-8"), 8, true);
+
+        assertFalse(guard.status("kbNew", qdrantSized("emb-16", "16")).matches(), "16 configured where the collection holds 8");
+        assertNull(guard.status("kbNew", qdrantSized("emb-16", "16")).stored());
+        assertTrue(guard.status("kbNew", qdrantSized("emb-8b", "8")).matches());
+        assertTrue(guard.status("kbNew", qdrant("emb-any")).matches(), "an unknown configured size is no conflict");
+    }
+
+    @Test
+    @DisplayName("a search records no model for a knowledge base without one; a writer does, and so does a search that found chunks")
+    void onlyWritersAndSuccessfulSearchesRecordTheModel() {
+        RagConfiguration config = pgvector("emb-8", Map.of());
+
+        guard.requireCompatible(ID, config);
+        assertEquals(0, modelRecords(), "a search of a possibly empty knowledge base pins no model");
+        // So correcting the model before anything was written is not refused.
+        assertDoesNotThrow(() -> guard.requireCompatible(ID, pgvector("fixed-8", Map.of())));
+
+        guard.adoptAfterRetrieval(ID, pgvector("fixed-8", Map.of()));
+        assertEquals(1, modelRecords(), "chunks came back: the store holds vectors, the model is recorded");
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatible(ID, config));
+
+        guard.requireCompatibleForWrite("kb2", config);
+        assertEquals(2, modelRecords(), "a writer records it");
     }
 }

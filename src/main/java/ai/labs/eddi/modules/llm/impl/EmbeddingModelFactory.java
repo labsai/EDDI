@@ -380,7 +380,7 @@ public class EmbeddingModelFactory {
         if (configured == null || configured.isBlank()) {
             return false;
         }
-        String modelName = EmbeddingParameters.modelName(params, "gemini-embedding-2");
+        String modelName = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("gemini"));
         if (modelName.contains("embedding-2")) {
             return false;
         }
@@ -412,7 +412,7 @@ public class EmbeddingModelFactory {
         // The bounded client re-checks the destination on every request: the model is
         // cached, and a baseUrl validated once at build would otherwise be re-resolved
         // unchecked on each new connection (DNS rebinding).
-        var builder = OpenAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "text-embedding-3-small"))
+        var builder = OpenAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("openai")))
                 .apiKey(params.get("apiKey")).httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
         String baseUrl = params.get("baseUrl");
         if (!isBlank(baseUrl)) {
@@ -447,7 +447,7 @@ public class EmbeddingModelFactory {
      */
     private EmbeddingModel buildAzureOpenAi(Map<String, String> params) {
         var builder = AzureOpenAiEmbeddingModel.builder()
-                .deploymentName(params.getOrDefault("deploymentName", "text-embedding-3-small")).apiKey(params.get("apiKey"));
+                .deploymentName(params.getOrDefault("deploymentName", EmbeddingParameters.AZURE_DEFAULT_DEPLOYMENT)).apiKey(params.get("apiKey"));
 
         String endpoint = params.get("endpoint");
         if (!isBlank(endpoint)) {
@@ -477,11 +477,13 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildOllama(Map<String, String> params) {
-        String baseUrl = params.getOrDefault("baseUrl", DEFAULT_BASE_URLS.get("ollama"));
+        // Blank is omitted, as for every other provider and as egressTarget reads it:
+        // a blank kept as the URL failed only when the model was first used.
+        String baseUrl = isBlank(params.get("baseUrl")) ? DEFAULT_BASE_URLS.get("ollama") : params.get("baseUrl");
         // Never the cloud instance-metadata service; with
         // eddi.security.ssrf-protection.enabled no private address either.
         targetPolicy.validateUrl(baseUrl);
-        var builder = OllamaEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "nomic-embed-text"))
+        var builder = OllamaEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("ollama")))
                 .baseUrl(baseUrl).httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
         applyTimeout(params, builder::timeout);
         applyInt(params, "maxRetries", builder::maxRetries);
@@ -512,7 +514,7 @@ public class EmbeddingModelFactory {
         Integer outputDimensionality = parseIntParam(params, "outputDimensionality", 3072);
 
         var builder = GoogleAiEmbeddingModel.builder()
-                .modelName(EmbeddingParameters.modelName(params, "gemini-embedding-2"))
+                .modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("gemini")))
                 .apiKey(params.get("apiKey"))
                 .outputDimensionality(outputDimensionality)
                 .taskType(taskType);
@@ -542,7 +544,7 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildMistral(Map<String, String> params) {
-        var builder = MistralAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "mistral-embed"))
+        var builder = MistralAiEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("mistral")))
                 .apiKey(params.get("apiKey"));
         // Re-checks the destination per request, as for OpenAI (DNS rebinding).
         builder.httpClientBuilder(BoundedJdkHttpClient.builder(targetPolicy));
@@ -569,7 +571,7 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildBedrock(Map<String, String> params) {
-        String model = EmbeddingParameters.modelName(params, "amazon.titan-embed-text-v2:0");
+        String model = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("bedrock"));
         String region = params.getOrDefault("region", DEFAULT_BEDROCK_REGION);
         var builder = BedrockTitanEmbeddingModel.builder().model(model).region(Region.of(region));
         applyInt(params, "dimensions", builder::dimensions);
@@ -593,7 +595,7 @@ public class EmbeddingModelFactory {
      * </ul>
      */
     private EmbeddingModel buildCohere(Map<String, String> params) {
-        var builder = CohereEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, "embed-english-v3.0"))
+        var builder = CohereEmbeddingModel.builder().modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("cohere")))
                 .apiKey(params.get("apiKey"));
         applyBaseUrl(params, builder::baseUrl);
         applyTimeout(params, builder::timeout);
@@ -620,7 +622,7 @@ public class EmbeddingModelFactory {
     private EmbeddingModel buildVertex(Map<String, String> params) {
         String project = params.get("project");
         String location = params.getOrDefault("location", DEFAULT_VERTEX_LOCATION);
-        String model = EmbeddingParameters.modelName(params, "text-embedding-005");
+        String model = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("vertex"));
         if (project == null || project.isBlank()) {
             throw new IllegalArgumentException("Vertex AI embedding requires 'project' parameter");
         }

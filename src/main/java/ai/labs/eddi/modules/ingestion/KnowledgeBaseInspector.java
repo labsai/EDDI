@@ -277,7 +277,12 @@ public class KnowledgeBaseInspector {
         EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase);
         clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
         try {
-            return store.search(request).matches();
+            List<EmbeddingMatch<TextSegment>> matches = store.search(request).matches();
+            if (vectorSpaceGuard != null && !matches.isEmpty()) {
+                // The store holds vectors: an unrecorded model is recorded now.
+                vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, knowledgeBase);
+            }
+            return matches;
         } catch (UnsupportedFeatureException e) {
             LOGGER.infof("The vector store of knowledge base %s cannot filter by metadata: %s",
                     LogSanitizer.sanitize(ragConfigId), e.getMessage());
