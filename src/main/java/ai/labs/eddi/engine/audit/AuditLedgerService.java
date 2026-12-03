@@ -1685,16 +1685,24 @@ public class AuditLedgerService implements UserErasureParticipant {
      * is rare. Cluster mode: a {@code gdpr-stop} from another node names the erased
      * user by the hash of the id as that node was asked to erase it, and an entry
      * this node queued carries the stored form; this is what connects the two, on
-     * the node that queued the entry. Bounded: past the bound, an entry queued
-     * before the erasure is still caught once the erasing node's
-     * {@code gdpr.user-erased} event for the stored form arrives
-     * ({@link #markUserErased}).
+     * the node that queued the entry. Bounded twice: at most 10,000 stored ids, and
+     * at most {@value #MAX_CALLER_IDS_PER_STORED_ID} submitted ids per stored id
+     * (any number of ids collapse onto one, a lone surrogate at any position does).
+     * Past either bound, an entry queued before the erasure under an id that is not
+     * remembered is still caught once the erasing node's {@code gdpr.user-erased}
+     * event for the stored form arrives ({@link #markUserErased}), but not by the
+     * {@code gdpr-stop} handshake alone.
      */
     private final Cache<String, Set<String>> callerUserIdHashes = Caffeine.newBuilder().maximumSize(10_000).build();
 
+    static final int MAX_CALLER_IDS_PER_STORED_ID = 16;
+
     private void rememberCallerUserId(String callerUserId, String storedUserId) {
         if (callerUserId != null && storedUserId != null && !callerUserId.equals(storedUserId)) {
-            callerUserIdHashes.get(storedUserId, k -> ConcurrentHashMap.newKeySet()).add(KvKeys.sha256(callerUserId));
+            Set<String> hashes = callerUserIdHashes.get(storedUserId, k -> ConcurrentHashMap.newKeySet());
+            if (hashes.size() < MAX_CALLER_IDS_PER_STORED_ID) {
+                hashes.add(KvKeys.sha256(callerUserId));
+            }
         }
     }
 
@@ -1961,7 +1969,9 @@ public class AuditLedgerService implements UserErasureParticipant {
         markUserErased(userId);
         // From here on the stored form: it is what the rows, the marks and the
         // counters carry (see erasureKey), and the store's own lookups apply the same
-        // replacement to a raw id.
+        // replacement to a raw id. The pseudonyms other code derived from the id as
+        // given are still swept for (identitiesOf).
+        String callerUserId = userId;
         userId = erasureKey(userId);
         DrainCounts drained = redactedOnDrain.computeIfAbsent(userId, k -> new DrainCounts());
         if (enabled) {
@@ -1983,7 +1993,7 @@ public class AuditLedgerService implements UserErasureParticipant {
         long failed = 0;
         String target = pseudonymForErasure(userId);
         var budget = newRecoveryBudget();
-        for (String identity : identitiesOf(userId)) {
+        for (String identity : identitiesOf(callerUserId, userId)) {
             int skip = 0;
             while (true) {
                 List<AuditEntry> page = auditStore.getEntriesByUserId(identity, skip, REDACTION_PAGE_SIZE);
@@ -2088,14 +2098,20 @@ public class AuditLedgerService implements UserErasureParticipant {
      * raw id — in that order, so the raw rows, which move into the current
      * pseudonym when redacted, are read last and not twice.
      */
-    private List<String> identitiesOf(String userId) {
+    private List<String> identitiesOf(String callerUserId, String userId) {
         var identities = new LinkedHashSet<String>();
-        if (keyring != null) {
-            identities.addAll(keyring.keyedPseudonymsFor(userId).values());
+        // The pseudonyms of the id as the caller gave it too, when the store changes
+        // it:
+        // the GDPR cascade's pseudonymize step derives its pseudonym from that form.
+        for (String form : new LinkedHashSet<>(List.of(callerUserId, userId))) {
+            if (keyring != null) {
+                identities.addAll(keyring.keyedPseudonymsFor(form).values());
+            }
+            identities.add(AuditHmac.pseudonymFor(form));
         }
-        identities.add(AuditHmac.pseudonymFor(userId));
         identities.add(pseudonymForErasure(userId));
         identities.remove(userId);
+        identities.remove(callerUserId);
         var ordered = new ArrayList<>(identities);
         ordered.add(userId);
         return ordered;

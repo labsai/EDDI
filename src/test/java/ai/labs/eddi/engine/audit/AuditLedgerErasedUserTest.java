@@ -211,6 +211,24 @@ class AuditLedgerErasedUserTest {
         assertTrue(result.complete());
     }
 
+    /**
+     * The GDPR cascade's pseudonymize step derives its pseudonym from the id as
+     * given; a re-run of the erasure must still find rows moved under it.
+     */
+    @Test
+    void theSweepStillVisitsThePseudonymOfTheIdAsGiven() {
+        storeReplacesNul();
+        var moved = entryFor(AuditHmac.pseudonymFor(NUL_USER), "moved");
+        when(auditStore.getEntriesByUserId(AuditHmac.pseudonymFor(NUL_USER), 0, AuditLedgerService.REDACTION_PAGE_SIZE))
+                .thenReturn(List.of(moved));
+        when(auditStore.redactEntry(any(), any())).thenReturn(true);
+
+        var result = ledger.eraseUser(NUL_USER);
+
+        verify(auditStore).redactEntry(argThat(e -> e.id().equals("moved") && AuditLedgerService.isRedacted(e)), any());
+        assertEquals(1, result.redacted());
+    }
+
     @Test
     void theErasingNodeAnnouncesTheStoredFormToo() {
         storeReplacesNul();
