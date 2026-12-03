@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -288,10 +289,12 @@ class PostgresConnectionGrantStoreUnitTest {
     @DisplayName("a role without DDL rights still uses the provisioned table: the failed CREATE is not fatal when the table exists")
     void schemaFailureWithTheTablePresentProceeds() throws Exception {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
-        PreparedStatement probe = mock(PreparedStatement.class);
         ResultSet found = mock(ResultSet.class);
+        // an answer set at creation: stubbing with when(probe.executeQuery()) is itself
+        // an unclosed ResultSet to static analysis
+        PreparedStatement probe = mock(PreparedStatement.class,
+                invocation -> "executeQuery".equals(invocation.getMethod().getName()) ? found : RETURNS_DEFAULTS.answer(invocation));
         when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
-        when(probe.executeQuery()).thenReturn(found);
         when(found.next()).thenReturn(true);
         when(preparedStatement.executeUpdate()).thenReturn(1);
 

@@ -8,6 +8,7 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import org.postgresql.util.PGobject;
 
 import javax.sql.DataSource;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -52,6 +54,18 @@ class PostgresSanitizingDataSourceTest {
 
     private PreparedStatement prepare(String sql) throws SQLException {
         return wrapped.getConnection().prepareStatement(sql);
+    }
+
+    /**
+     * A mock whose {@code method} runs {@code answer} and whose other methods
+     * return defaults. Stubbing a JDBC factory method with
+     * {@code when(mock.createStatement())} is itself an unclosed JDBC call to
+     * static analysis; an answer set at creation makes no such call.
+     */
+    private static <T> T answering(Class<T> type, String method, Answer<?> answer) {
+        return mock(type, invocation -> method.equals(invocation.getMethod().getName())
+                ? answer.answer(invocation)
+                : RETURNS_DEFAULTS.answer(invocation));
     }
 
     @Test
@@ -110,18 +124,26 @@ class PostgresSanitizingDataSourceTest {
     @Test
     void exceptionsOfTheTargetAreRethrownUnchanged() throws SQLException {
         SQLException failure = new SQLException("boom", "08006");
-        when(connection.prepareStatement("bad")).thenThrow(failure);
+        Connection failing = answering(Connection.class, "prepareStatement", invocation -> {
+            throw failure;
+        });
+        DataSource failingWrapped = PostgresSanitizingDataSource.wrap(answering(DataSource.class, "getConnection", invocation -> failing));
 
-        SQLException thrown = assertThrows(SQLException.class, () -> wrapped.getConnection().prepareStatement("bad"));
+        SQLException thrown = assertThrows(SQLException.class, () -> {
+            try (Connection c = failingWrapped.getConnection(); PreparedStatement ignored = c.prepareStatement("bad")) {
+                // never reached: preparing throws
+            }
+        });
         assertSame(failure, thrown);
     }
 
     @Test
     void statementsWithoutParametersAreNotTouched() throws SQLException {
         Statement plain = mock(Statement.class);
-        when(connection.createStatement()).thenReturn(plain);
+        Connection plainConnection = answering(Connection.class, "createStatement", invocation -> plain);
+        DataSource plainWrapped = PostgresSanitizingDataSource.wrap(answering(DataSource.class, "getConnection", invocation -> plainConnection));
 
-        try (Connection c = wrapped.getConnection(); Statement created = c.createStatement()) {
+        try (Connection c = plainWrapped.getConnection(); Statement created = c.createStatement()) {
             assertSame(plain, created);
         }
     }
