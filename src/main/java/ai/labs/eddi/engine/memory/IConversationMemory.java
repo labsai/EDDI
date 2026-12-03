@@ -282,6 +282,33 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * A stop that may only take effect while the turn has not started to commit a
+     * pause — a timed-out scheduled fire's ({@code cancelInFlightTurn}). Ordered
+     * against {@link #closeToScheduledStop()} by one compare-and-set on this turn:
+     * whichever comes first wins. Won here, the turn is cancelled exactly like
+     * {@link #setCancelled}; lost, nothing is signalled and the pause the turn is
+     * committing stays for its approver. An explicit cancel ({@link #setCancelled})
+     * is not gated: withdrawing a pause is what it is for.
+     *
+     * @return whether the stop was signalled
+     */
+    default boolean requestScheduledStop() {
+        setCancelled(true);
+        return true;
+    }
+
+    /**
+     * Called by the runner before it commits a pause: from now on
+     * {@link #requestScheduledStop()} is refused.
+     *
+     * @return {@code false} when a scheduled stop came first — the runner then
+     *         treats the turn as cancelled and commits no pause
+     */
+    default boolean closeToScheduledStop() {
+        return true;
+    }
+
+    /**
      * Cluster mode: binds the check that tells whether the lease this turn runs
      * under can still be trusted (see {@code LeaseHandle#isLost}). Once it answers
      * {@code true} the memory reads as cancelled, so every cooperative-cancel check
