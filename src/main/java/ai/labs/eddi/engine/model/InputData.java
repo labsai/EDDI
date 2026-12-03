@@ -67,6 +67,17 @@ public class InputData {
     @JsonIgnore
     private Boolean continuationBookedByAdmin;
 
+    /**
+     * Set only by the engine, for a key that names one unit of work for good and is
+     * never reused — a scheduled occurrence's ({@code ScheduleFireExecutor}). Such
+     * a turn is not run when any stored step of its conversation already recorded
+     * the key, however long ago and with {@code eddi.turns.idempotency.ttl-seconds}
+     * at {@code 0} too. Never read from or written to a request body: a request key
+     * may be reused once the TTL has passed.
+     */
+    @JsonIgnore
+    private boolean idempotencyKeyPermanent;
+
     public InputData() {
     }
 
@@ -78,6 +89,16 @@ public class InputData {
     @JsonIgnore
     public void setContinuationBookedByAdmin(Boolean continuationBookedByAdmin) {
         this.continuationBookedByAdmin = continuationBookedByAdmin;
+    }
+
+    @JsonIgnore
+    public boolean isIdempotencyKeyPermanent() {
+        return idempotencyKeyPermanent;
+    }
+
+    @JsonIgnore
+    public void setIdempotencyKeyPermanent(boolean idempotencyKeyPermanent) {
+        this.idempotencyKeyPermanent = idempotencyKeyPermanent;
     }
 
     @JsonIgnore
