@@ -3,7 +3,13 @@ import { useQuery, useQueries, useInfiniteQuery, useMutation, useQueryClient, ke
 import { ENVIRONMENTS, type Environment } from "../lib/constants";
 import { withAnyDeployedVersion } from "../lib/deployment-environments";
 import { updateDescriptor } from "../lib/api/descriptors";
-import { agentKeys, agentDeploymentQueries, chatKeys } from "../lib/query-keys";
+import {
+  agentKeys,
+  agentDeploymentQueries,
+  chatKeys,
+  invalidateAll,
+  AGENT_MUTATION_INVALIDATIONS,
+} from "../lib/query-keys";
 import { parseVersionFromLocation } from "../lib/api/location-version";
 import {
   getAgentDescriptors,
@@ -350,7 +356,7 @@ export function useUpdateAgentDescriptor() {
       description: string;
     }) => updateDescriptor(id, version, { name, description }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+      invalidateAll(queryClient, AGENT_MUTATION_INVALIDATIONS);
       queryClient.invalidateQueries({ queryKey: ["studio", "descriptors"] });
     },
   });
@@ -377,10 +383,8 @@ export function useDeleteAgent() {
       // The deleted agent's own entries go, rather than being refetched into a 404.
       queryClient.removeQueries({ queryKey: agentKeys.detail(id) });
       queryClient.removeQueries({ queryKey: agentKeys.descriptor(id) });
-      queryClient.invalidateQueries({ queryKey: agentKeys.all });
-      for (const queryKey of AGENT_DELETE_EXTRA_INVALIDATIONS) {
-        queryClient.invalidateQueries({ queryKey: [...queryKey] });
-      }
+      invalidateAll(queryClient, AGENT_MUTATION_INVALIDATIONS);
+      invalidateAll(queryClient, AGENT_DELETE_EXTRA_INVALIDATIONS);
     },
   });
 }
@@ -398,7 +402,7 @@ export function useDuplicateAgent() {
       deepCopy?: boolean;
     }) => duplicateAgent(id, version, deepCopy),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+      invalidateAll(queryClient, AGENT_MUTATION_INVALIDATIONS);
     },
   });
 }
