@@ -149,6 +149,14 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     static final int MAX_TRACKED_UNDELIVERED = 10_000;
 
+    /**
+     * Cap on entries the store refused on their own content whose dead-letter
+     * record neither sink accepted yet. They are held, not dropped, and offered to
+     * the sink again on every flush; bounded for the same reason as
+     * {@link #MAX_TRACKED_UNDELIVERED}.
+     */
+    static final int MAX_PENDING_DEAD_LETTERS = 1_000;
+
     private final IAuditStore auditStore;
 
     /**
@@ -213,6 +221,12 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     private final AtomicInteger queueSize = new AtomicInteger(0);
     private final AtomicInteger consecutiveFailures = new AtomicInteger(0);
+
+    /**
+     * Refused entries whose dead-letter record no sink has accepted yet. Only
+     * touched under the {@link #flush()} monitor.
+     */
+    private final List<RejectedEntry> pendingDeadLetters = new ArrayList<>();
     private final ConcurrentHashMap<String, AtomicLong> conversationSequences = new ConcurrentHashMap<>();
     /**
      * Chain positions that were handed out but never reached the store, keyed by
@@ -540,6 +554,15 @@ public class AuditLedgerService implements UserErasureParticipant {
             LOGGER.errorv("Audit ledger shut down with {0} unflushed entries — writing them to the dead-letter sink", remaining.size());
             droppedCounter.increment(remaining.size());
             writeToDeadLetter(remaining);
+        }
+        // No flush follows: refused entries no sink accepted are lost now. Name them.
+        synchronized (this) {
+            for (RejectedEntry r : pendingDeadLetters) {
+                AuditEntry e = r.entry();
+                LOGGER.errorv("Audit ledger shut down before a dead-letter sink accepted refused entry {0} (conversation {1}, sequence {2}); "
+                        + "it is lost", sanitize(e.id()), sanitize(e.conversationId()), e.sequence());
+            }
+            pendingDeadLetters.clear();
         }
     }
 
@@ -950,6 +973,7 @@ public class AuditLedgerService implements UserErasureParticipant {
     // can otherwise poll interleaved halves of the queue into two batches, and
     // `inFlightBatch` below would only describe one of them.
     synchronized void flush() {
+        retryPendingDeadLetters();
         if (queue.isEmpty())
             return;
 
@@ -2362,16 +2386,83 @@ public class AuditLedgerService implements UserErasureParticipant {
         }
         LOGGER.errorv("Dead-lettering {0} audit entries the store refused on their own; the rest of their batch was stored", rejected.size());
         droppedCounter.increment(rejected.size());
+        retainUndelivered(deliverRejected(rejected));
+    }
+
+    /**
+     * Writes the records of refused entries and answers those neither sink
+     * accepted.
+     */
+    private List<RejectedEntry> deliverRejected(List<RejectedEntry> rejected) {
         Map<AuditEntry, String> reasons = new IdentityHashMap<>();
         List<AuditEntry> entries = new ArrayList<>(rejected.size());
         for (RejectedEntry r : rejected) {
             reasons.put(r.entry(), r.reason());
             entries.add(r.entry());
         }
-        writeToDeadLetter(entries, reasons::get);
+        Set<AuditEntry> notWritten = Collections.newSetFromMap(new IdentityHashMap<>());
+        notWritten.addAll(writeToDeadLetter(entries, reasons::get));
+        if (notWritten.isEmpty()) {
+            return List.of();
+        }
+        List<RejectedEntry> undelivered = new ArrayList<>(notWritten.size());
+        for (RejectedEntry r : rejected) {
+            if (notWritten.contains(r.entry())) {
+                undelivered.add(r);
+            }
+        }
+        return undelivered;
     }
 
-    private void writeToDeadLetter(List<AuditEntry> entries, Function<AuditEntry, String> reasonOf) {
+    /**
+     * Holds refused entries whose dead-letter record was not accepted, so the next
+     * flush offers them to the sink again. The store will refuse them again (their
+     * content is the problem), so they are not put back on the queue; they wait
+     * here until a sink takes them. Beyond {@link #MAX_PENDING_DEAD_LETTERS} an
+     * entry is lost, and its identity is logged at ERROR.
+     */
+    private void retainUndelivered(List<RejectedEntry> undelivered) {
+        for (RejectedEntry r : undelivered) {
+            if (pendingDeadLetters.size() < MAX_PENDING_DEAD_LETTERS) {
+                pendingDeadLetters.add(r);
+            } else {
+                AuditEntry e = r.entry();
+                LOGGER.errorv("Audit entry {0} (conversation {1}, sequence {2}) was refused by the store and no dead-letter sink accepted it; "
+                        + "{3} entries are already waiting for the sink, so it is lost", sanitize(e.id()), sanitize(e.conversationId()),
+                        e.sequence(), MAX_PENDING_DEAD_LETTERS);
+            }
+        }
+        if (!pendingDeadLetters.isEmpty()) {
+            LOGGER.errorv("{0} refused audit entries are held until a dead-letter sink accepts them", pendingDeadLetters.size());
+        }
+    }
+
+    /**
+     * Offers the held refused entries to the sink again. An erasure that landed
+     * while they waited applies to them as it does at drain time.
+     */
+    private void retryPendingDeadLetters() {
+        if (pendingDeadLetters.isEmpty()) {
+            return;
+        }
+        List<RejectedEntry> pending = new ArrayList<>(pendingDeadLetters.size());
+        for (RejectedEntry r : pendingDeadLetters) {
+            pending.add(new RejectedEntry(pseudonymiseIfErased(r.entry(), true), r.reason()));
+        }
+        pendingDeadLetters.clear();
+        retainUndelivered(deliverRejected(pending));
+    }
+
+    /** Refused entries still waiting for a dead-letter sink (tests). */
+    int getPendingDeadLetterCount() {
+        return pendingDeadLetters.size();
+    }
+
+    /**
+     * @return the entries neither the cluster stream nor the file accepted (empty
+     *         when every record was written)
+     */
+    private List<AuditEntry> writeToDeadLetter(List<AuditEntry> entries, Function<AuditEntry, String> reasonOf) {
         // These entries already own a chain position, so their absence from the
         // store is a real gap. Remember it, so the verification endpoint can say
         // "this ledger never persisted these" instead of "someone deleted them".
@@ -2388,7 +2479,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             }
             if (published == entries.size()) {
                 LOGGER.infov("Published {0} audit dead-letter entries to the cluster dead-letter stream", entries.size());
-                return;
+                return List.of();
             }
             LOGGER.warn("Cluster dead-letter stream unavailable — writing the audit dead letters to the file instead");
             entries = entries.subList(published, entries.size());
@@ -2406,22 +2497,25 @@ public class AuditLedgerService implements UserErasureParticipant {
             // One line at a time, each encoded leniently: a malformed character (an
             // unpaired surrogate in a payload) becomes U+FFFD in that line instead of
             // throwing, so it can neither lose the lines after it nor itself.
-            int written = 0;
+            List<AuditEntry> notWritten = new ArrayList<>();
             try (OutputStream out = Files.newOutputStream(dlPath, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
                 for (AuditEntry entry : entries) {
                     try {
                         out.write(lenientUtf8(serializeDeadLetterEntry(entry, null, reasonOf.apply(entry)) + "\n"));
                         out.flush();
-                        written++;
                     } catch (IOException | RuntimeException e) {
+                        notWritten.add(entry);
                         LOGGER.errorv("Could not write audit entry {0} (conversation {1}, sequence {2}) to the dead-letter log: {3}",
                                 sanitize(entry.id()), sanitize(entry.conversationId()), entry.sequence(), e.getMessage());
                     }
                 }
             }
-            LOGGER.infov("Wrote {0} of {1} entries to dead-letter log: {2}", written, entries.size(), dlPath.toAbsolutePath());
+            LOGGER.infov("Wrote {0} of {1} entries to dead-letter log: {2}", entries.size() - notWritten.size(), entries.size(),
+                    dlPath.toAbsolutePath());
+            return notWritten;
         } catch (Exception e) {
             LOGGER.errorv("Failed to write to dead-letter log: {0}", e.getMessage());
+            return entries;
         }
     }
 

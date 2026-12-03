@@ -190,6 +190,38 @@ class PostgresOAuthStateStoreUnitTest {
         verify(preparedStatement, never()).executeUpdate();
     }
 
+    @Test
+    @DisplayName("schema — a failed initialisation is not fatal when the table and its added columns exist (a role without DDL rights)")
+    void schemaFailureWithTheTablePresentProceeds() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        when(statement.getConnection()).thenReturn(connection);
+        // the catalogue answers for the table and for both columns the ALTERs add
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(preparedStatement.executeUpdate()).thenReturn(2);
+
+        assertEquals(2, store.deleteExpired());
+        assertEquals(2, store.deleteExpired());
+
+        verify(preparedStatement, times(3)).setString(1, "connection_oauth_states"); // the table, then once per column
+        verify(preparedStatement).setString(2, "nonce_hash");
+        verify(preparedStatement).setString(2, "connection_id");
+        verify(statement, times(1)).execute(anyString());
+    }
+
+    @Test
+    @DisplayName("schema — a failed initialisation still surfaces when a column the ALTERs add is missing")
+    void schemaFailureWithAMissingColumnThrows() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        when(statement.getConnection()).thenReturn(connection);
+        // the table exists, nonce_hash does not
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+
+        assertThrows(IllegalStateException.class, () -> store.deleteExpired());
+        verify(preparedStatement, never()).executeUpdate();
+    }
+
     // ==================== create ====================
 
     @Test

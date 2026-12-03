@@ -131,11 +131,12 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConnectionGrantStore", statement -> {
-                statement.execute(CREATE_TABLE);
-                statement.execute(CREATE_INDEX);
-                statement.execute(CREATE_PRINCIPAL_INDEX);
-            });
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionGrantStore", "connection_grants", List.of(),
+                    statement -> {
+                        statement.execute(CREATE_TABLE);
+                        statement.execute(CREATE_INDEX);
+                        statement.execute(CREATE_PRINCIPAL_INDEX);
+                    });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the connection_grants schema", e);

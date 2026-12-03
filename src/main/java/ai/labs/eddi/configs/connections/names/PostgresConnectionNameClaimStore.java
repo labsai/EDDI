@@ -18,6 +18,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -102,9 +103,10 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConnectionNameClaimStore", statement -> {
-                statement.execute(CREATE_TABLE);
-            });
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionNameClaimStore", "connection_name_claims", List.of(),
+                    statement -> {
+                        statement.execute(CREATE_TABLE);
+                    });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the connection_name_claims schema", e);

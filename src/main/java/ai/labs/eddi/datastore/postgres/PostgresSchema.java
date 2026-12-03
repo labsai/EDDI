@@ -13,6 +13,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -113,6 +114,11 @@ public final class PostgresSchema {
     private static final String COLUMN_INFO = "SELECT is_nullable, data_type FROM information_schema.columns "
             + "WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?";
 
+    /**
+     * One table's existence in the current schema; the name is bound as a value.
+     */
+    private static final String TABLE_EXISTS = "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?";
+
     /** Test seam for the back-off clock. */
     static LongSupplier clock = System::nanoTime;
 
@@ -204,6 +210,75 @@ public final class PostgresSchema {
             step.failures = 0;
             step.lastMessage = null;
             step.lastSqlState = null;
+        }
+    }
+
+    /**
+     * {@link #runOnce}, except that a failure is not fatal when the store's table
+     * (and the listed columns) already exist: for a runtime role that may read and
+     * write the provisioned tables but not run DDL. Such a role used to be served
+     * by stores that logged the failure and carried on; failing every call because
+     * a {@code CREATE TABLE IF NOT EXISTS} with nothing left to do was refused
+     * would be a self-inflicted outage. When the table or a column is missing, or
+     * the catalogue cannot be asked, the failure is thrown as by {@link #runOnce}:
+     * the store would only fail later on a missing relation. The back-off refusal
+     * of {@code runOnce} takes the same path.
+     *
+     * @param table
+     *            the table the store's statements need
+     * @param columns
+     *            columns the DDL adds to an existing table and the statements need
+     * @throws SQLException
+     *             when the step failed and the table or a column is missing, or the
+     *             check failed (added to the original as suppressed)
+     */
+    public static void runOnceOrUseExisting(DataSource dataSource, String name, String table, List<String> columns, Work work) throws SQLException {
+        try {
+            runOnce(dataSource, name, work);
+        } catch (SQLException failure) {
+            boolean usable;
+            try {
+                usable = tableHasColumns(dataSource, table, columns);
+            } catch (SQLException | RuntimeException probe) {
+                failure.addSuppressed(probe);
+                throw failure;
+            }
+            if (!usable) {
+                throw failure;
+            }
+            LOGGER.warnf("Creating the PostgreSQL schema for %s failed (%s), but table %s and its columns exist; using them as they are", name,
+                    failure.getMessage(), table);
+        }
+    }
+
+    /**
+     * Whether {@code table} exists in the current schema with every one of
+     * {@code columns}; {@code false} when the catalogue cannot say.
+     */
+    static boolean tableHasColumns(DataSource dataSource, String table, List<String> columns) throws SQLException {
+        String tableName = identifier(table);
+        try (Connection connection = dataSource.getConnection()) {
+            try (PreparedStatement lookup = connection.prepareStatement(TABLE_EXISTS)) {
+                if (lookup == null) {
+                    return false;
+                }
+                lookup.setString(1, tableName);
+                try (ResultSet rs = lookup.executeQuery()) {
+                    if (rs == null || !rs.next()) {
+                        return false;
+                    }
+                }
+            }
+            if (!columns.isEmpty()) {
+                try (Statement statement = connection.createStatement()) {
+                    for (String column : columns) {
+                        if (columnMissing(statement, table, column)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
         }
     }
 

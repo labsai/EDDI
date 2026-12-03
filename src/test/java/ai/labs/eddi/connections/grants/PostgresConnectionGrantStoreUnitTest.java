@@ -51,6 +51,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -281,6 +282,35 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(statement, times(2)).execute(ddl.capture());
         assertTrue(ddl.getAllValues().stream().allMatch(sql -> sql.contains("CREATE TABLE")),
                 "both attempts must start at the CREATE TABLE, proving a failed create was not recorded as done");
+    }
+
+    @Test
+    @DisplayName("a role without DDL rights still uses the provisioned table: the failed CREATE is not fatal when the table exists")
+    void schemaFailureWithTheTablePresentProceeds() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        PreparedStatement probe = mock(PreparedStatement.class);
+        ResultSet found = mock(ResultSet.class);
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("information_schema.tables")))).thenReturn(probe);
+        when(probe.executeQuery()).thenReturn(found);
+        when(found.next()).thenReturn(true);
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
+        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
+
+        verify(probe).setString(1, "connection_grants");
+        verify(statement, times(1)).execute(anyString());
+    }
+
+    @Test
+    @DisplayName("a failed schema creation still surfaces when the catalogue check itself fails")
+    void schemaFailureWithAFailedTableCheckThrows() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("information_schema.tables"))))
+                .thenThrow(new SQLException("connection lost"));
+
+        assertThrows(IllegalStateException.class, () -> store.delete(TENANT, CONNECTION, PRINCIPAL));
+        verify(preparedStatement, never()).executeUpdate();
     }
 
     @ParameterizedTest

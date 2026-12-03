@@ -22,6 +22,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -97,12 +98,13 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresOAuthStateStore", statement -> {
-                statement.execute(CREATE_TABLE);
-                statement.execute(ADD_NONCE_COLUMN);
-                statement.execute(ADD_CONNECTION_ID_COLUMN);
-                statement.execute(CREATE_INDEX);
-            });
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresOAuthStateStore", "connection_oauth_states",
+                    List.of("nonce_hash", "connection_id"), statement -> {
+                        statement.execute(CREATE_TABLE);
+                        statement.execute(ADD_NONCE_COLUMN);
+                        statement.execute(ADD_CONNECTION_ID_COLUMN);
+                        statement.execute(CREATE_INDEX);
+                    });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the connection_oauth_states schema", e);

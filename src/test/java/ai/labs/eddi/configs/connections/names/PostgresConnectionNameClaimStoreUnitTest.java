@@ -134,6 +134,23 @@ class PostgresConnectionNameClaimStoreUnitTest {
     }
 
     @Test
+    @DisplayName("a failed schema step is not fatal when the table already exists (a role without DDL rights)")
+    void schemaFailureWithTheTablePresentProceeds() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        // the only query this path runs is the catalogue check: the table is there
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.claim(TENANT, NAME, "token-1"));
+        assertTrue(store.claim(TENANT, NAME, "token-2"));
+
+        verify(preparedStatement).setString(1, "connection_name_claims");
+        verify(statement, times(1)).execute(anyString());
+        assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
     @DisplayName("claim inserts with ON CONFLICT DO NOTHING and reports one row as won")
     void claimInsertsOnConflictDoNothing() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);

@@ -127,6 +127,34 @@ class AuditLedgerPoisonEntryTest {
     }
 
     @Test
+    @DisplayName("a refused entry no dead-letter sink accepts is held and delivered once a sink accepts it")
+    void aRefusedEntryIsHeldUntilTheSinkAcceptsIt() throws Exception {
+        storeRejectsPoisonEntries();
+        // the sink's directory cannot be created: its parent is a regular file
+        Path blocker = Files.createFile(tempDir.resolve("blocker"));
+        deadLetter = blocker.resolve("deadletter.jsonl");
+        var service = ledger();
+        service.submit(entry("ok-1", "conv-a", Map.of("text", "x")));
+        service.submit(entry("poison-1", "conv-b", Map.of("text", "x")));
+
+        service.flush();
+
+        assertEquals(List.of("ok-1"), stored.stream().map(AuditEntry::id).toList());
+        assertEquals(1, service.getPendingDeadLetterCount(), "no sink took the record, so the entry is not given up");
+        assertEquals(0, service.getQueueSize(), "the store refuses its content, so it is not offered to the store again");
+
+        Files.delete(blocker);
+        service.flush();
+        service.flush();
+
+        assertEquals(0, service.getPendingDeadLetterCount());
+        List<String> lines = Files.readAllLines(deadLetter);
+        assertEquals(1, lines.size(), "delivered exactly once: " + lines);
+        assertTrue(lines.get(0).contains("\"id\":\"poison-1\""));
+        assertTrue(lines.get(0).contains("\"reason\":\"store rejected the entry: SQLException SQLState 22P05\""), lines.get(0));
+    }
+
+    @Test
     @DisplayName("a connection failure still backs off: nothing is dead-lettered, everything is re-queued")
     void anOutageStillTakesTheBackOffPath() {
         doThrow(refusal("08006")).when(store).appendBatch(anyList());
