@@ -74,6 +74,7 @@ export function ConnectionCard({
               e.stopPropagation();
               onDuplicate(connection.id, connection.version);
             }}
+            data-testid={`connection-card-duplicate-${connection.id}`}
             title={t("common.duplicate", "Duplicate")}
             aria-label={t("common.duplicate", "Duplicate")}
           >
@@ -87,6 +88,7 @@ export function ConnectionCard({
               e.stopPropagation();
               onDelete(connection.id, connection.version);
             }}
+            data-testid={`connection-card-delete-${connection.id}`}
             title={t("common.delete", "Delete")}
             aria-label={t("common.delete", "Delete")}
           >

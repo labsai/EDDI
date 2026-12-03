@@ -18,17 +18,19 @@ describe("ConnectionCard — change actions are admin-only", () => {
   it("hides delete and duplicate for an editor, who may only read connections", () => {
     renderAsRole(["eddi-editor"]);
     expect(screen.getByTestId("connection-card-c1")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /duplicate/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("connection-card-delete-c1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("connection-card-duplicate-c1")).not.toBeInTheDocument();
   });
 
   it("shows them to an administrator", () => {
     renderAsRole(["eddi-admin"]);
-    expect(screen.getByRole("button", { name: /delete/i })).toBeInTheDocument();
+    expect(screen.getByTestId("connection-card-delete-c1")).toBeInTheDocument();
+    expect(screen.getByTestId("connection-card-duplicate-c1")).toBeInTheDocument();
   });
 
   it("shows them with auth off", () => {
     renderWithProviders(<ConnectionCard connection={connection} onDelete={vi.fn()} onDuplicate={vi.fn()} />);
-    expect(screen.getByRole("button", { name: /delete/i })).toBeInTheDocument();
+    expect(screen.getByTestId("connection-card-delete-c1")).toBeInTheDocument();
+    expect(screen.getByTestId("connection-card-duplicate-c1")).toBeInTheDocument();
   });
 });
