@@ -160,34 +160,47 @@ Seventh round (CodeRabbit on `13bac660`):
   `docs/monitoring/eddi-alerts.yml`.
 - `docs/security.md` names the `--local` exception (`docker-compose.local.yml` keeps the
   checkout copy when the ref lacks it) and that a signature is checked only with `cosign`.
-- One update per installation at a time, on both paths. `eddi update` (bash) takes a lock
-  directory (`.eddi-update.lock`, with the holder's pid; a lock whose holder no longer exists
-  is taken over, one without a pid is left to the operator) and `eddi-fetch.ps1` an exclusive
-  file handle the OS releases when the process ends (exit 6, `:update_busy` in `eddi.cmd`).
-  Staged downloads carry the run's pid (`<file>.<pid>.tmp`, `<file>.<pid>.download`).
-- An interrupted swap rolls back: bash traps INT/TERM/HUP around the replacement, and the
-  PowerShell rollback moved from `catch` into `finally`, which also runs on Ctrl+C. Each target
-  is listed before its original is moved aside, so the rollback never misses one. An update
-  killed outright leaves `<file>.eddi-old`: the next run puts it back where the file is
-  missing and still refuses where both copies exist.
+- Staged downloads carry the run's pid (`<file>.<pid>.tmp`, `<file>.<pid>.download`), and
+  the bash update removes its own staged files however it ends (an `EXIT` trap).
+- Scope decision: the update lock (bash lock directory, PowerShell exclusive handle, exit 6,
+  `:update_busy`), the INT/TERM/HUP rollback trap, the rollback in `finally` and the "put a
+  backup back on the next run" recovery that briefly existed on this branch were **removed**
+  again. Each round of review found a new race in them, and the underlying gap (nothing
+  serialises two updates) already existed on `main`. `docs/security.md` now says plainly that
+  two `eddi update`s at once are not supported and gives the manual recovery for an update
+  killed mid-swap (move every `*.eddi-old` back over its file, then update again). The
+  in-run rollback when a move fails is unchanged.
+- `eddi update` keeps files generated on the machine instead of downloading them:
+  `docker-compose.override.yml` (written by the GCP provisioner and listed in
+  `COMPOSE_FILES`) as well as `docker-compose.local.yml`. The update used to require the
+  override from GitHub and abort on every HTTPS VM.
+- `eddi-fetch.ps1` refuses a directory at a compose file's path before anything moves
+  (`Move-Item` would have put the new file inside it); the rollback-failed messages of both
+  paths say what to do with a new file that could not be removed (delete it; it has no
+  `.eddi-old`).
 - `eddi-fetch.ps1`'s `Write-Fail` only throws and the outer `catch` prints every failure's
   message once, so a `Move-Item`/`Remove-Item` error (a locked file, a directory with files)
   is no longer swallowed behind the generic `eddi.cmd` text.
 - `gcp/provision-vm.sh`: every boot takes an earlier run's public nginx site down before
   nginx restarts (it comes back only through the Keycloak check), a failed `nginx -t` or
-  reload removes the new link and re-enables the ACME site, and a run without HTTPS removes a
-  stale public site.
+  reload removes the new link and re-enables the ACME site (and stops loudly when that reload
+  fails too), and a run without HTTPS removes a stale public site.
+- `gcp/provision-vm.sh` fails closed when a release tag's `SHA256SUMS` cannot be downloaded
+  or does not list `install.sh`; `EDDI_ALLOW_UNVERIFIED_INSTALLER=true` at provision time is
+  the explicit opt-in for old releases. The temporary install directory is removed on every
+  exit (`trap ... EXIT`).
 - `docs/security.md`: the Kubernetes SSRF claim names the production overlay and the
   conditional Helm default (base and quickstart stay off); the update text names the optional
   Grafana provisioning 404 exception, says a restore can fail (the `.eddi-old` files must be
-  moved back first) and describes the lock and interruption handling; the GCP text says a
-  release-tag `install.sh` runs unverified, with a warning, when `SHA256SUMS` is missing or
-  does not list it.
+  moved back first), states that concurrent updates are unsupported with the recovery for an
+  interrupted one, names the locally generated files that are kept, and the GCP text
+  describes the fail-closed installer check and its opt-in.
 - `DeploymentHardeningTest`: ordering checks use `assertBefore` (a missing marker fails),
   the health-probe check reads every `curl` joined across line continuations whatever its flag
-  order and rejects any fixed `elapsed` increment; new checks cover the lock, per-run staging,
-  the interrupt rollback and the nginx rollback. `InstallerReleaseRefTest` runs the lock
-  (held, stale) and the interrupted-swap recovery.
+  order and rejects any fixed `elapsed` increment; new checks cover per-run staging, the
+  compose-path directory refusal, the fail-closed GCP installer check and the nginx rollback.
+  `InstallerReleaseRefTest` runs an update over a kept `docker-compose.override.yml` and
+  the refusal after an interrupted swap.
 
 ### Not changed
 

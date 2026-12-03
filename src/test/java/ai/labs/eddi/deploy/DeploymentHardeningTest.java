@@ -399,39 +399,37 @@ class DeploymentHardeningTest {
         }
 
         @Test
-        @DisplayName("an update holds a per-installation lock and stages under its own name, on both platforms")
-        void updatesAreSerialisedAndStagePerRun() throws IOException {
+        @DisplayName("an update stages under its own name and cleans it up; there is no update lock to go stale")
+        void updatesStagePerRun() throws IOException {
             String sh = read("install.sh");
             String update = between(sh, "  update)\n", "Pulling images...");
-            assertBefore(update, "if ! mkdir \"$UPDATE_LOCK\" 2>/dev/null; then", "_load_release_checksums",
-                    "the lock is taken before anything is downloaded");
-            assertTrue(update.contains("trap 'rm -f \"${UPDATE_LOCK}/pid\"; rmdir \"$UPDATE_LOCK\" 2>/dev/null || true' EXIT"),
-                    "the lock is released however the update ends");
             assertTrue(update.contains("stage_ext=\".$$.tmp\"") && update.contains("tmp_file=\"${f}${stage_ext}\"")
                     && update.contains("tmp_asset=\"${target}${stage_ext}\""), "staged files carry this run's pid");
             assertFalse(update.contains("\"${f}.tmp\"") || update.contains("\"${target}.tmp\""), "a shared staging name is back");
-            // An interruption during the swap rolls back; each target is listed before its
-            // original is moved aside, so the rollback sees it.
-            String swap = between(update, "    replaced=()", "    # Record the version and ref");
-            assertBefore(swap, "trap '_roll_back --interrupted' INT TERM HUP", "for s in ${staged[@]+\"${staged[@]}\"}; do _replace_or_roll_back",
-                    "the interrupt trap is armed before the first replacement");
-            String replace = between(swap, "_replace_or_roll_back() {", "\n    }");
-            assertBefore(replace, "replaced+=(\"$1\")", "mv -f \"$1\" \"${1}.eddi-old\"", "listed before it is moved aside");
-            assertTrue(update.contains("if [[ -e \"${t}.eddi-old\" && ! -e \"$t\" ]] && mv -f \"${t}.eddi-old\" \"$t\"; then"),
-                    "a backup whose file is missing is put back");
+            assertBefore(update, "trap _discard_staged EXIT", "_load_release_checksums",
+                    "this run's staged files are removed however it ends, armed before the first download");
+            // Concurrent updates are documented as unsupported (docs/security.md); a lock
+            // that is half right is worse than none.
+            assertFalse(update.contains(".eddi-update.lock"), "the update lock was removed on purpose");
+            assertFalse(update.contains("INT TERM HUP"), "the interrupt rollback was removed on purpose");
 
             String ps = read("install.ps1");
             String helper = between(ps, "$fetchMain = @'", "'@\n    $fetchFunctions");
-            assertBefore(helper, "[System.IO.FileShare]::None)", "Initialize-ReleaseChecksums",
-                    "the helper takes its exclusive lock before anything is downloaded");
-            assertTrue(helper.contains("$script:updateBusy = $true") && helper.contains("exit 6"));
             assertTrue(helper.contains("$temporary = \"$target.$PID.download\""), "staged files carry this run's pid");
-            String swapPs = between(helper, "$swapDone = $false", "\n}\ncatch {");
-            assertBefore(swapPs, "$moved += , @($s[1], $backup)", "Move-Item -LiteralPath $s[1] -Destination $backup -Force",
-                    "listed before it is moved aside");
-            assertBefore(swapPs, "finally {", "[Array]::Reverse($moved)", "the rollback runs in finally, so Ctrl+C rolls back too");
-            String cmd = between(ps, ":cmd_update", ":cmd_uninstall");
-            assertTrue(cmd.contains("if \"!errorlevel!\"==\"6\" goto update_busy") && cmd.contains(":update_busy"));
+            assertFalse(helper.contains(".eddi-update.lock") || helper.contains("exit 6"), "the update lock was removed on purpose");
+            assertTrue(read("docs/security.md").contains("Running two `eddi update`s at the same time is not supported."),
+                    "the security docs must say concurrent updates are unsupported");
+        }
+
+        @Test
+        @DisplayName("eddi-fetch.ps1 refuses a directory at a compose file's path before anything moves")
+        void composePathDirectoryIsRefused() throws IOException {
+            String ps = read("install.ps1");
+            String helper = between(ps, "$fetchMain = @'", "'@\n    $fetchFunctions");
+            assertBefore(helper, "is a directory where a compose file belongs", "Move-Item -LiteralPath $s[1] -Destination $backup -Force",
+                    "the refusal comes before the first file is set aside");
+            assertTrue(helper.contains("if (-not $s[3] -and (Test-Path -LiteralPath $s[1] -PathType Container)) {"),
+                    "only compose files (not assets) are refused outright");
         }
 
         @Test
@@ -512,16 +510,17 @@ class DeploymentHardeningTest {
         }
 
         @Test
-        @DisplayName("the --local overlay may stay as the checkout copy; no other compose file may")
-        void localOverlayIsTheOnlyOptionalComposeFile() throws IOException {
+        @DisplayName("only the locally generated overlays (--local, GCP override) are kept instead of downloaded")
+        void onlyLocallyGeneratedComposeFilesAreKept() throws IOException {
             String sh = read("install.sh");
             String update = between(sh, "    # Same checks as a fresh install:", "Pulling images...");
-            assertTrue(update.contains("\"$local_name\" == \"docker-compose.local.yml\" && -s \"$f\""));
-            assertEquals(1, update.split("kept the checkout copy", -1).length - 1);
-            assertBefore(update, "kept the checkout copy", "could not be downloaded from ${EDDI_BRANCH}",
-                    "ordering: " + "kept the checkout copy" + " must come before " + "could not be downloaded from ${EDDI_BRANCH}");
+            assertTrue(update.contains("        docker-compose.local.yml|docker-compose.override.yml)\n          if [[ -s \"$f\" ]]; then"));
+            assertEquals(1, update.split("generated locally, not a release file", -1).length - 1);
+            assertBefore(update, "generated locally, not a release file", "curl -fsSL \"${download_url}\"",
+                    "a kept file is never downloaded");
             String ps = read("install.ps1");
-            assertTrue(ps.contains("$rel -eq 'docker-compose.local.yml' -and (Test-Path -LiteralPath $target -PathType Leaf)"));
+            assertTrue(ps.contains(
+                    "if (-not $Assets -and ($rel -eq 'docker-compose.local.yml' -or $rel -eq 'docker-compose.override.yml') -and"));
         }
 
         @Test
@@ -602,10 +601,22 @@ class DeploymentHardeningTest {
         void installShIsVerifiedBeforeItRuns() throws IOException {
             String sh = read("gcp/provision-vm.sh");
             assertFalse(sh.contains("| bash -s -- ${p_flags}"), "piping the download straight into bash skips the check");
-            String block = between(sh, "INSTALL_DIR=", "rm -rf \"\\${INSTALL_DIR}\"");
+            String block = between(sh, "INSTALL_DIR=", "trap - EXIT");
             assertTrue(block.contains("SHA256SUMS"));
             assertBefore(block, "ACTUAL_SHA", "bash \"\\${INSTALL_SH}\"",
                     "ordering: " + "ACTUAL_SHA" + " must come before " + "bash \"\\${INSTALL_SH}\"");
+            // The temporary directory goes however the script ends.
+            assertBefore(block, "trap 'rm -rf \"\\${INSTALL_DIR}\"' EXIT", "curl -fsSL", "cleanup armed before the first download");
+            // Fail closed: a missing or unlisted checksum stops the script unless the
+            // operator
+            // opted in when provisioning.
+            String unverified = between(block, "_unverified_installer() {", "\n}\n");
+            assertBefore(unverified, "if [[ \"\\${ALLOW_UNVERIFIED_INSTALLER}\" == \"true\" ]]; then", "exit 1", "opt-in or stop");
+            assertTrue(block.contains("_unverified_installer \"install.sh is not listed in the SHA256SUMS"), "an unlisted install.sh");
+            assertTrue(block.contains("_unverified_installer \"release \\${EDDI_BRANCH} has no downloadable SHA256SUMS\""),
+                    "a missing SHA256SUMS");
+            assertFalse(block.contains("not verified.\" >&2\n"), "the old warn-and-run path is back");
+            assertTrue(sh.contains("if [[ \"${EDDI_ALLOW_UNVERIFIED_INSTALLER:-}\" == \"true\" ]]; then p_allow_unverified=\"true\"; fi"));
             assertTrue(read(".github/workflows/ci.yml").contains("'docs/monitoring' 'install.sh'"),
                     "the release job must list install.sh in SHA256SUMS");
         }
@@ -631,6 +642,8 @@ class DeploymentHardeningTest {
                     "the public site must be disabled before the startup restart");
             String failed = between(sh, "if ! { nginx -t && systemctl reload nginx; }; then", "exit 1");
             assertTrue(failed.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a rejected site must not stay linked");
+            assertFalse(failed.contains("{ nginx -t && systemctl reload nginx; } || true"), "a failed restore reload must not be silent");
+            assertTrue(failed.contains("reloading the ACME-only site afterwards FAILED"), "a failed restore reload is reported");
             String skipped = between(sh, "[6/6] Skipping HTTPS config", "\nfi\n");
             assertTrue(skipped.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a stale public site must be removed without HTTPS");
         }

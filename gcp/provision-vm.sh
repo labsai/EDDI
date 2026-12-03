@@ -432,6 +432,10 @@ build_startup_script() {
   local p_with_auth="${WITH_AUTH}"
   local p_i_understand_public="${I_UNDERSTAND_PUBLIC}"
   local p_kc_admin_file="${KC_ADMIN_FILE}"
+  # Opt-in for a release whose SHA256SUMS does not list install.sh (or cannot be
+  # downloaded): without it the VM refuses to run an unverified install.sh.
+  local p_allow_unverified="false"
+  if [[ "${EDDI_ALLOW_UNVERIFIED_INSTALLER:-}" == "true" ]]; then p_allow_unverified="true"; fi
 
   cat <<STARTUP_SCRIPT
 #!/usr/bin/env bash
@@ -606,17 +610,29 @@ fi
 # install.sh runs as root and installs everything else, so it is downloaded to a
 # file and, when the ref is a release tag, compared with that release's SHA256SUMS
 # before it runs (the release job lists install.sh there). A moved tag or a
-# replaced file is refused. A branch, or a release whose list does not name
-# install.sh, is verified by TLS only, with a warning.
+# replaced file is refused, and so is a release whose SHA256SUMS cannot be fetched
+# or does not list install.sh, unless EDDI_ALLOW_UNVERIFIED_INSTALLER=true was set
+# when the VM was provisioned. A branch is verified by TLS only, with a warning.
+ALLOW_UNVERIFIED_INSTALLER="${p_allow_unverified}"
 INSTALL_DIR=\$(mktemp -d /root/eddi-install.XXXXXX)
+trap 'rm -rf "\${INSTALL_DIR}"' EXIT
 INSTALL_SH="\${INSTALL_DIR}/install.sh"
 curl -fsSL "https://raw.githubusercontent.com/labsai/EDDI/\${EDDI_BRANCH}/install.sh" -o "\${INSTALL_SH}"
+_unverified_installer() {
+  if [[ "\${ALLOW_UNVERIFIED_INSTALLER}" == "true" ]]; then
+    echo "WARNING: \$1; install.sh is verified by TLS only (EDDI_ALLOW_UNVERIFIED_INSTALLER=true)." >&2
+  else
+    echo "ERROR: \$1, so install.sh cannot be verified. Not running it. Reboot the VM to retry; for an" >&2
+    echo "       old release that never listed install.sh, re-provision with EDDI_ALLOW_UNVERIFIED_INSTALLER=true." >&2
+    exit 1
+  fi
+}
 if [[ "\${EDDI_BRANCH}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\$ ]]; then
   SUMS_FILE="\${INSTALL_DIR}/SHA256SUMS"
   if curl -fsSL --max-time 30 "https://github.com/labsai/EDDI/releases/download/\${EDDI_BRANCH}/SHA256SUMS" -o "\${SUMS_FILE}" && [[ -s "\${SUMS_FILE}" ]]; then
     EXPECTED_SHA=\$(awk '\$2 == "install.sh" || \$2 == "*install.sh" { print \$1; exit }' "\${SUMS_FILE}")
     if [[ -z "\${EXPECTED_SHA}" ]]; then
-      echo "WARNING: install.sh is not listed in the SHA256SUMS of release \${EDDI_BRANCH}; not verified." >&2
+      _unverified_installer "install.sh is not listed in the SHA256SUMS of release \${EDDI_BRANCH}"
     else
       ACTUAL_SHA=\$(sha256sum "\${INSTALL_SH}" | cut -d' ' -f1)
       if [[ "\${ACTUAL_SHA}" != "\${EXPECTED_SHA}" ]]; then
@@ -626,13 +642,14 @@ if [[ "\${EDDI_BRANCH}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\$ ]]; the
       echo "install.sh matches the SHA256SUMS of release \${EDDI_BRANCH}."
     fi
   else
-    echo "WARNING: release \${EDDI_BRANCH} has no downloadable SHA256SUMS; install.sh is verified by TLS only." >&2
+    _unverified_installer "release \${EDDI_BRANCH} has no downloadable SHA256SUMS"
   fi
 else
   echo "WARNING: '\${EDDI_BRANCH}' is not a release; install.sh is verified by TLS only." >&2
 fi
 bash "\${INSTALL_SH}" ${p_flags}
 rm -rf "\${INSTALL_DIR}"
+trap - EXIT
 
 # ── [6/6] HTTPS reverse proxy + Keycloak HTTPS config ─────────────────────────
 if [[ "\${HTTPS_ENABLED}" == "true" ]]; then
@@ -911,7 +928,12 @@ OVERRIDE_EOF
       # run reports as not enabled, and return to the ACME/"being configured" site.
       rm -f /etc/nginx/sites-enabled/eddi
       ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
-      { nginx -t && systemctl reload nginx; } || true
+      if ! { nginx -t && systemctl reload nginx; }; then
+        echo "ERROR: nginx rejected the HTTPS site, and reloading the ACME-only site afterwards FAILED" >&2
+        echo "       too: the running nginx may still serve the rejected configuration until it restarts." >&2
+        echo "       Fix it with: nginx -t, then systemctl restart nginx" >&2
+        exit 1
+      fi
       echo "ERROR: nginx rejected the HTTPS site; it was NOT enabled. Fix it with: nginx -t" >&2
       exit 1
     fi

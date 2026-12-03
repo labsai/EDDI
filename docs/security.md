@@ -1267,10 +1267,11 @@ job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` ca
 with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
 functions and the Windows `eddi.cmd` hands the download to the generated `eddi-fetch.ps1`,
 which embeds the installer's functions. Every compose file and monitoring asset is fetched
-and checked before any is moved into place, with one exception: on a `--local` install, a
-ref that does not carry `docker-compose.local.yml` keeps the checkout's own copy (it is the
-checkout's overlay, not a file that must match the image), so that one file need not come
-from the selected ref. Optional Grafana provisioning files (the files inside the
+and checked before any is moved into place, with one exception: files generated on the
+machine itself are kept as they are and never downloaded — `docker-compose.local.yml` (the
+checkout's overlay on a `--local` install) and `docker-compose.override.yml` (written by the
+GCP provisioner with the HTTPS issuer and proxy settings, and listed in `COMPOSE_FILES`).
+Neither pins an image, so neither has to match the selected ref. Optional Grafana provisioning files (the files inside the
 `grafana-provisioning/*` directory mounts) are a second exception on both update paths: one
 the selected ref answers with HTTP 404 for is skipped, and an installed copy, which may come
 from an earlier ref, stays in place; any other failure to fetch one refuses the update. A
@@ -1281,11 +1282,23 @@ part-way, the update tries to restore every file already replaced before it stop
 restore can fail too: both update paths then name each file they could not restore, keep
 its original beside it as `<file>.eddi-old` and record no version or ref — move each
 `.eddi-old` back over its file before running EDDI again; until then the next `eddi update`
-refuses to start. Only one update runs per installation at a time (a lock in the install
-directory), each run stages its downloads under its own name, and an update interrupted
-mid-swap (Ctrl+C, SIGTERM) rolls back the same way. One killed outright leaves its
-`.eddi-old` files behind: the next update puts a backup back where its file is missing,
-and refuses, as above, where both exist. An install
+refuses to start. Each run stages its downloads under its own name
+(`<file>.<pid>.tmp`, `<file>.<pid>.download`).
+
+**Running two `eddi update`s at the same time is not supported.** There is no lock: run one
+update at a time per installation. **An update killed while it is replacing files** (Ctrl+C,
+SIGTERM, a lost SSH session, a power cut) is not rolled back: it can leave originals as
+`<file>.eddi-old`, some files already replaced, and the version and ref of the previous
+update still recorded. To recover, find every backup under the install directory
+(`EDDI_DIR`, by default `~/.eddi`) with `find ~/.eddi -name '*.eddi-old'` (PowerShell:
+`Get-ChildItem -Recurse -Filter *.eddi-old $HOME\.eddi`) and move each one back over its
+file: `mv -f <file>.eddi-old <file>` (PowerShell: `Move-Item -Force <file>.eddi-old <file>`).
+Then run `eddi update` again with the same arguments (the same `--eddi-version`, if one was
+given): that also records the version and ref an update killed after its last move did not
+get to write. Move the backups back first: the next update refuses to start
+while a backup of a file it would replace exists, but it does **not** look for backups of
+optional Grafana provisioning files the selected ref no longer carries (HTTP 404, skipped
+as above), so such a leftover is only found by the search. An install
 pinned to a release (a version tag, or
 `latest` resolved to one) **refuses** to fall back to `main` when the lookup of the newest
 release fails — retry, name a version, or choose `main` on purpose by setting
@@ -1298,11 +1311,13 @@ refuses the update: nothing is replaced, and the recorded version and ref stay a
 (`gcp/provision-vm.sh`) defaults `--eddi-branch` to `--eddi-version`'s tag or the
 newest stable release instead of `main`, falling back to `main` with a warning when the
 lookup fails; on the VM it downloads `install.sh` to a file and, for a release tag, compares
-it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, but a
-release-tag installer is not always verified: when that `SHA256SUMS` cannot be downloaded
-or does not list `install.sh`, the provisioner logs a warning and runs the installer
-without a hash comparison (TLS is then the only check), as it does for a ref that is not a
-release. It also validates
+it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
+release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
+(fail closed; reboot the VM to retry a failed download). For an old release that never
+listed `install.sh`, opt in explicitly when provisioning:
+`EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
+warning and runs the installer with TLS as the only check, as it always does for a ref that
+is not a release. It also validates
 `--eddi-version` and `--eddi-branch` with the installer's own patterns, creates the VM with
 no service account and no scopes (nothing on it calls a Google API), and with `--https` opens
 no direct EDDI port, binds EDDI to the VM's loopback so nginx on 443 is the only way in, and

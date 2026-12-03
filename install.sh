@@ -2939,30 +2939,19 @@ case "${1:-help}" in
     # files from it are verified and in place; see below.
     echo "Compose files from: ${EDDI_BRANCH} (${EDDI_BRANCH_SOURCE})"
 
-    # One update at a time per installation. Two runs would otherwise stage over
-    # each other's files and contend for the same <file>.eddi-old backups. The lock
-    # is a directory (mkdir is atomic everywhere, flock is not on macOS) holding the
-    # holder's pid; it is removed on exit. A lock whose holder is gone (killed with
-    # SIGKILL, a power cut) is taken over; one without a pid is left to the operator.
-    UPDATE_LOCK="${EDDI_DIR}/.eddi-update.lock"
-    if ! mkdir "$UPDATE_LOCK" 2>/dev/null; then
-      lock_pid=$(cat "${UPDATE_LOCK}/pid" 2>/dev/null || true)
-      # kill -0 also fails for a live process of another user, so only "No such
-      # process" counts as gone.
-      if [[ "$lock_pid" =~ ^[0-9]+$ ]] && [[ "$(LC_ALL=C; kill -0 "$lock_pid" 2>&1)" == *"No such process"* ]]; then
-        rm -f "${UPDATE_LOCK}/pid"
-        rmdir "$UPDATE_LOCK" 2>/dev/null || true
-      fi
-      if ! mkdir "$UPDATE_LOCK" 2>/dev/null; then
-        echo "Aborting: another eddi update${lock_pid:+ (pid ${lock_pid})} is running for ${EDDI_DIR}. Nothing was changed." >&2
-        echo "If none is running, remove ${UPDATE_LOCK} and retry." >&2
-        exit 1
-      fi
-    fi
-    echo "$$" > "${UPDATE_LOCK}/pid"
-    trap 'rm -f "${UPDATE_LOCK}/pid"; rmdir "$UPDATE_LOCK" 2>/dev/null || true' EXIT
-    # Staged downloads carry this run's pid, so they are this invocation's bytes only.
+    # Staged downloads carry this run's pid, so they are this invocation's bytes only,
+    # and are removed however this run ends (a refused update, an error, Ctrl+C).
+    # Running two `eddi update`s at once is not supported (see docs/security.md).
     stage_ext=".$$.tmp"
+    staged=()
+    asset_targets=()
+    _discard_staged() {
+      for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
+      for s in ${asset_targets[@]+"${asset_targets[@]}"}; do rm -f "${s}${stage_ext}"; done
+      if [[ -n "${tmp_file:-}" ]]; then rm -f "$tmp_file"; fi
+      if [[ -n "${tmp_asset:-}" ]]; then rm -f "$tmp_asset"; fi
+    }
+    trap _discard_staged EXIT
 
     # Same checks as a fresh install: the list is fetched (and, with cosign,
     # its signature verified) before anything is downloaded, every file is
@@ -2970,10 +2959,21 @@ case "${1:-help}" in
     _load_release_checksums
 
     echo "Refreshing compose files from GitHub..."
-    staged=()
     for f in "${COMPOSE_FILE_LIST[@]}"; do
       local_name=$(basename "$f")
       download_url="${COMPOSE_BASE_URL}/${local_name}"
+      # Files generated on this machine are not release files: the --local overlay is
+      # the checkout's own file, and the GCP provisioner writes docker-compose.override.yml
+      # (HTTPS issuer, proxy settings) and lists it in COMPOSE_FILES. They are kept as
+      # they are and never downloaded; they do not pin an image, so they cannot drift
+      # from the release.
+      case "$local_name" in
+        docker-compose.local.yml|docker-compose.override.yml)
+          if [[ -s "$f" ]]; then
+            echo "  Keeping ${local_name} (generated locally, not a release file)"
+            continue
+          fi ;;
+      esac
       tmp_file="${f}${stage_ext}"
       echo -n "  Fetching ${local_name}... "
       if curl -fsSL "${download_url}" -o "$tmp_file" 2>/dev/null && [[ -s "$tmp_file" ]]; then
@@ -2987,14 +2987,6 @@ case "${1:-help}" in
         staged+=("$f")
         echo "✅"
       else
-        # The --local overlay is the checkout's own file. A release ref that predates it
-        # does not carry it, and it is not one of the compose files that must match the
-        # image, so keep the checkout copy instead of refusing the update.
-        if [[ "$local_name" == "docker-compose.local.yml" && -s "$f" ]]; then
-          rm -f "$tmp_file"
-          echo "kept the checkout copy (not in this ref)"
-          continue
-        fi
         # Every other compose file is REQUIRED: keeping the old one and recording the new
         # version would start the new image with an old compose file. A file that
         # cannot be fetched refuses the whole update; nothing is replaced or recorded.
@@ -3008,11 +3000,7 @@ case "${1:-help}" in
     # Everything below is STAGED first: the compose files above (verified, still
     # as <file>.tmp) and the monitoring assets they bind-mount. Nothing is replaced
     # until BOTH groups passed, so a refused asset cannot leave new compose files
-    # beside old or missing assets.
-    _discard_staged() {
-      for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
-      for s in ${asset_targets[@]+"${asset_targets[@]}"}; do rm -f "${s}${stage_ext}"; done
-    }
+    # beside old or missing assets (_discard_staged, above, removes them all).
 
     # Refreshing the compose files can introduce new file-type bind mounts. When a
     # bind-mount source is missing Docker creates a *directory* at that path, which
@@ -3029,7 +3017,6 @@ case "${1:-help}" in
         monitoring_compose="$f"
       fi
     done
-    asset_targets=()
     if [[ -n "$monitoring_compose" ]]; then
       asset_source="${monitoring_compose}${stage_ext}"
       [[ -f "$asset_source" ]] || asset_source="$monitoring_compose"
@@ -3096,14 +3083,10 @@ case "${1:-help}" in
     fi
 
     # An earlier failed rollback, or an update killed in the middle of the swap,
-    # leaves an original as <file>.eddi-old. Where the file itself is missing the
-    # backup is the only copy, so it is put back. Where both exist, replacing again
-    # would overwrite that backup, so refuse before anything changes and let the
-    # user decide which copy is right.
+    # leaves an original as <file>.eddi-old. Replacing again would overwrite that
+    # backup, so refuse before anything changes and let the user decide which copy
+    # is right (docs/security.md has the recovery step).
     for t in ${staged[@]+"${staged[@]}"} ${asset_targets[@]+"${asset_targets[@]}"}; do
-      if [[ -e "${t}.eddi-old" && ! -e "$t" ]] && mv -f "${t}.eddi-old" "$t"; then
-        echo "  Restored ${t} from the backup an interrupted update left."
-      fi
       if [[ -e "${t}.eddi-old" ]]; then
         _discard_staged
         echo "Aborting: ${t}.eddi-old is the original kept by an earlier update that failed or was interrupted. Nothing was changed; restore it as ${t} (or delete it if ${t} is correct) and retry." >&2
@@ -3130,57 +3113,40 @@ case "${1:-help}" in
     # every file already replaced, so a later `eddi start` never runs a mixture of
     # releases under the old recorded version.
     replaced=()
-    created=()
     _roll_back() {
-      local r c restore_failed=""
-      trap - INT TERM HUP
+      local r restore_failed=""
       echo "" >&2
-      if [[ "$1" == "--interrupted" ]]; then
-        echo "Aborting: the update was interrupted while files were being replaced." >&2
-      else
-        echo "Aborting: ${1} could not be replaced." >&2
-      fi
+      echo "Aborting: ${1} could not be replaced." >&2
       for r in ${replaced[@]+"${replaced[@]}"}; do
         if [[ -e "${r}.eddi-old" ]]; then
           mv -f "${r}.eddi-old" "$r" || restore_failed="${restore_failed} ${r}"
         else
-          # No backup: either the file is new in this update (remove it) or its
-          # original was never moved aside (leave it).
-          for c in ${created[@]+"${created[@]}"}; do
-            if [[ "$c" == "$r" ]]; then
-              rm -f "$r" || restore_failed="${restore_failed} ${r}"
-            fi
-          done
+          rm -f "$r" || restore_failed="${restore_failed} ${r}"
         fi
       done
       _discard_staged
       if [[ -n "$restore_failed" ]]; then
-        echo "These files could NOT be restored; each original is kept beside it as <file>.eddi-old:" >&2
+        echo "These files could NOT be restored:" >&2
         for r in $restore_failed; do echo "  - ${r}" >&2; done
-        echo "Restore them by hand before running eddi again. No version or ref was recorded." >&2
+        echo "Fix each by hand before running eddi again: where <file>.eddi-old exists, move it back over <file>;" >&2
+        echo "where it does not, the file is new in this update and has no original, so delete it. No version or ref was recorded." >&2
       else
         echo "Nothing was changed: every file already replaced was restored, and no version or ref was recorded." >&2
       fi
       exit 1
     }
-    # Each target is listed BEFORE its original is moved aside, so an interruption
-    # at any point is rolled back by the trap below.
     _replace_or_roll_back() {
-      replaced+=("$1")
-      if [[ -e "$1" ]]; then
-        mv -f "$1" "${1}.eddi-old" || _roll_back "$1"
-      else
-        created+=("$1")
+      if [[ -e "$1" ]] && ! mv -f "$1" "${1}.eddi-old"; then
+        _roll_back "$1"
       fi
+      replaced+=("$1")
       mv -f "${1}${stage_ext}" "$1" || _roll_back "$1"
     }
-    trap '_roll_back --interrupted' INT TERM HUP
     for s in ${staged[@]+"${staged[@]}"}; do _replace_or_roll_back "$s"; done
     for s in ${asset_targets[@]+"${asset_targets[@]}"}; do
       _replace_or_roll_back "$s"
       echo "  Updated ${s#"${compose_dir}"/}"
     done
-    trap - INT TERM HUP
     for r in ${replaced[@]+"${replaced[@]}"}; do rm -f "${r}.eddi-old"; done
 
     # Record the version and ref the files now in place belong to. Reached only when

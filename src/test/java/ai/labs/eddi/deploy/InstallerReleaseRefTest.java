@@ -166,44 +166,28 @@ class InstallerReleaseRefTest {
     }
 
     @Test
-    @DisplayName("eddi update refuses while another update holds the lock, and takes over a lock whose holder is gone")
-    void cliUpdateIsSerialised() throws Exception {
-        String files = "COMPOSE_FILES=%1$s/docker-compose.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
-        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
-
-        // A lock without a pid: a holder that has just created it. Never taken over.
-        Run busy = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false,
-                home -> Files.createDirectories(home.resolve(".eddi-update.lock")));
-        assertNotEquals(0, busy.exit(), busy.toString());
-        assertTrue(busy.output().contains("another eddi update") && busy.output().contains("Nothing was changed"), busy.toString());
-        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
-                "nothing may be replaced while the lock is held: " + busy);
-        assertFalse(busy.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + busy);
-        assertTrue(Files.isDirectory(eddiDir.resolve(".eddi-update.lock")), "another run's lock must not be removed: " + busy);
-
-        // A lock left by a process that no longer exists (killed outright).
-        Run stale = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> {
-            Path lock = Files.createDirectories(home.resolve(".eddi-update.lock"));
-            Files.writeString(lock.resolve("pid"), "99999999\n", StandardCharsets.US_ASCII);
-        });
-        assertEquals(0, stale.exit(), stale.toString());
-        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8), stale.toString());
-        assertFalse(Files.exists(eddiDir.resolve(".eddi-update.lock")), "the lock is released when the update ends: " + stale);
-    }
-
-    @Test
-    @DisplayName("eddi update puts back a backup whose file an interrupted update left missing")
-    void cliUpdateRecoversAnInterruptedSwap() throws Exception {
+    @DisplayName("eddi update refuses after an interrupted swap and never overwrites the backup it left")
+    void cliUpdateRefusesAfterAnInterruptedSwap() throws Exception {
         String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.b.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
         Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
 
-        // Killed between moving b's original aside and moving the new file in.
-        Run recovered = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> Files
+        // Killed between moving b's original aside and moving the new file in: the
+        // backup
+        // is the only copy. Recovery is manual (docs/security.md); the update must not
+        // touch anything until the operator has moved it back.
+        Run missing = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> Files
                 .writeString(home.resolve("docker-compose.b.yml.eddi-old"), "b: original\n", StandardCharsets.UTF_8));
-        assertEquals(0, recovered.exit(), recovered.toString());
-        assertTrue(recovered.output().contains("from the backup an interrupted update left"), recovered.toString());
-        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.b.yml"), StandardCharsets.UTF_8), recovered.toString());
-        assertFalse(Files.exists(eddiDir.resolve("docker-compose.b.yml.eddi-old")), recovered.toString());
+        assertNotEquals(0, missing.exit(), missing.toString());
+        assertTrue(missing.output().contains("failed or was interrupted"), missing.toString());
+        assertEquals("b: original\n", Files.readString(eddiDir.resolve("docker-compose.b.yml.eddi-old"), StandardCharsets.UTF_8),
+                "the backup must survive: " + missing);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "nothing may be replaced: " + missing);
+        assertFalse(missing.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + missing);
+        try (var listing = Files.list(eddiDir)) {
+            assertEquals(List.of(), listing.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".tmp")).toList(),
+                    "this run's staged files are removed: " + missing);
+        }
 
         // Both copies present: which one is right is the operator's call, so refuse.
         Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false, home -> {
@@ -214,6 +198,26 @@ class InstallerReleaseRefTest {
         assertTrue(refused.output().contains("failed or was interrupted"), refused.toString());
         assertEquals("b: original\n", Files.readString(eddiDir.resolve("docker-compose.b.yml.eddi-old"), StandardCharsets.UTF_8),
                 "the backup must survive: " + refused);
+        assertEquals("b: new\n", Files.readString(eddiDir.resolve("docker-compose.b.yml"), StandardCharsets.UTF_8), refused.toString());
+    }
+
+    @Test
+    @DisplayName("eddi update keeps the GCP-generated docker-compose.override.yml instead of requiring it from GitHub")
+    void cliUpdateKeepsTheGeneratedOverride() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.override.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+        String override = "services:\n  eddi:\n    environment:\n      QUARKUS_OIDC_AUTH_SERVER_URL: https://kc.example.com/realms/eddi\n";
+
+        // GitHub has no such file (as for every real ref): the update must still go
+        // through.
+        Run run = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_FAIL_URL", "docker-compose.override.yml"), false,
+                home -> Files.writeString(home.resolve("docker-compose.override.yml"), override, StandardCharsets.UTF_8));
+        assertEquals(0, run.exit(), run.toString());
+        assertEquals(override, Files.readString(eddiDir.resolve("docker-compose.override.yml"), StandardCharsets.UTF_8),
+                "the generated override must be kept as it is: " + run);
+        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8), run.toString());
+        assertFalse(run.output().contains("docker-compose.override.yml\n"), "the override must not even be fetched: " + run);
+        assertTrue(run.config().contains("EDDI_BRANCH=" + STUB_TAG), run.toString());
     }
 
     @Test
