@@ -5,8 +5,11 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
@@ -26,6 +29,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static ai.labs.eddi.utils.LogCaptureSupport.captureRecordsOf;
@@ -167,6 +171,41 @@ class EmailChannelSupportTest {
         assertThrows(BadRequestException.class, () -> support.lookup("int-1", "<" + "a".repeat(600) + "@x.example>"));
         assertThrows(BadRequestException.class, () -> support.lookup("int-1", "missing:" + (char) 0 + "x"), "a NUL is a 400, not a 500");
         assertThrows(BadRequestException.class, () -> support.lookup("int-1", "<m1" + (char) 0 + "@x.example>"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private MailboxGrants mailboxGrants() {
+        MailboxGrants grants = mock(MailboxGrants.class);
+        Instance<MailboxGrants> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(grants);
+        support.mailboxGrants = instance;
+        return grants;
+    }
+
+    @Test
+    @DisplayName("a MAILBOX connection whose mailbox is not linked saves with email.mailbox-not-linked")
+    void mailboxNotLinkedWarning() {
+        MailboxGrants grants = mailboxGrants();
+        when(resolver.bindingOf("${connection:mailbox}")).thenReturn(Optional.of(Binding.MAILBOX));
+        when(grants.isLinked("mailbox", "invoices@contoso.com")).thenReturn(false);
+
+        assertTrue(support.warnings(EmailInboundProcessorTest.integration(Map.of())).contains(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED));
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of()), null),
+                "an unlinked mailbox is a warning, never a refused save");
+    }
+
+    @Test
+    @DisplayName("a linked mailbox, or a connection of any other binding, gets no such warning")
+    void noWarningWhenLinkedOrNotMailbox() {
+        MailboxGrants grants = mailboxGrants();
+        when(resolver.bindingOf("${connection:mailbox}")).thenReturn(Optional.of(Binding.MAILBOX));
+        when(grants.isLinked("mailbox", "invoices@contoso.com")).thenReturn(true);
+        assertFalse(support.warnings(EmailInboundProcessorTest.integration(Map.of())).contains(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED));
+
+        when(resolver.bindingOf("${connection:mailbox}")).thenReturn(Optional.of(Binding.SERVICE));
+        assertFalse(support.warnings(EmailInboundProcessorTest.integration(Map.of())).contains(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED));
+        verify(grants, never()).isLinked("other", "invoices@contoso.com");
     }
 
     @Test

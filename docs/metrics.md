@@ -391,6 +391,7 @@ eddi_schedule_fire_count_total              # Schedules fired
 eddi_schedule_fire_failed_total             # Fire failures
 eddi_schedule_fire_skipped_total            # Fires the coordinator dropped without running the turn
 eddi_schedule_fire_timedout_total           # Fires interrupted at eddi.schedule.fire-timeout (recorded FAILED, retried)
+eddi_schedule_nextfire_exhausted_total      # Fires that completed with no next fire to arm (the schedule is disabled, reason no-next-fire)
 eddi_schedule_claim_conflict_total          # Claim conflicts (multi-instance)
 eddi_schedule_fire_deadlettered_total       # Dead-lettered schedules
 eddi_schedule_fire_duration_seconds         # Fire latency (timer)
@@ -980,6 +981,26 @@ worker cannot keep up — see [Alerts](alerts.md#operating-alerts). A Grafana al
 rule on `outcome="gave_up"` is in the
 [Monitoring Guide](monitoring/monitoring-guide.md#alerting-on-alert-delivery).
 
+### Slack Metrics
+
+```text
+eddi_slack_thread_replies_ignored_total   # Unmentioned thread replies dropped because the bot takes no part in the thread
+eddi_slack_late_answers_total             # Turns that outlived the wait; tag: outcome (posted|failed|expired)
+```
+
+`eddi_slack_thread_replies_ignored_total` is not an error: it is the rule "the bot answers an unmentioned
+thread reply only in a thread it already takes part in" working. A high rate means the Slack app receives a lot
+of conversation between people (`message.channels` is subscribed); none of it reaches a model. See
+[Slack Integration](slack-integration.md#when-the-bot-answers).
+
+`eddi_slack_late_answers_total` counts the turns that did not finish within `eddi.slack.request-timeout-seconds`:
+`posted` — the answer was posted to the thread when the turn completed; `failed` — the turn ended in an error and the
+thread got a failure notice; `expired` — the turn was still running after `eddi.slack.late-answer-window-seconds`
+and the thread was told to ask again. A steady `expired` rate means turns routinely run longer than both limits.
+The series of an outcome appears with its first count, so a query over an instance that has had no late answer
+finds none. An observer's turn is never deferred and is not counted here.
+See [Slack Integration](slack-integration.md#slow-answers).
+
 ### Agent Health Metrics
 
 ```text
@@ -1279,8 +1300,8 @@ eddi_connection_resolve_count_total         # Connection resolutions; tags: auth
 eddi_connection_resolve_time_seconds        # Connection resolution duration (timer); tags: authType, binding
 eddi_connection_grant_missing_count_total   # Resolutions refused for a missing grant; tag: binding
 eddi_connection_oauth_authorize_count_total # Per-user OAuth link flows started; tags: outcome (issued), authType
-eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: outcome (success, bad_state, binding_mismatch, provider_error, exchange_failed), authType
-eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient)
+eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: outcome (success, bad_state, binding_mismatch, provider_error, exchange_failed, account_mismatch, account_unverified, own_mailbox), authType
+eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient, account_mismatch)
 eddi_connection_token_refresh_claim_count_total # Refresh lease protocol; tag: outcome (claimed, awaited, lease_released, lease_expired)
 ```
 
