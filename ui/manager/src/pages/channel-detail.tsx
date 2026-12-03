@@ -2,7 +2,14 @@ import { useState, useEffect, useCallback, useRef, useId } from "react";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { downloadTeamsAppPackage, parseChannelResourceUri, teamsMessagingEndpointUrl, webhookEndpointUrl } from "@/lib/api/channels";
+import {
+  downloadTeamsAppPackage,
+  getChannelCurrentVersion,
+  parseChannelResourceUri,
+  teamsMessagingEndpointUrl,
+  webhookEndpointUrl,
+} from "@/lib/api/channels";
+import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import { TeamsPlatformFields } from "@/components/channels/teams-settings";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
@@ -59,14 +66,24 @@ function TargetCard({
   const { t } = useTranslation();
   const uid = useId();
   const [triggerInput, setTriggerInput] = useState("");
+  /** Why the last Add did nothing — it used to refuse "help" without a word. */
+  const [triggerNote, setTriggerNote] = useState<"reserved" | "duplicate" | null>(null);
   const [expanded, setExpanded] = useState(true);
 
   const addTrigger = () => {
     const tr = triggerInput.trim().toLowerCase();
-    if (tr && !target.triggers.includes(tr) && tr !== "help") {
-      onUpdate({ ...target, triggers: [...target.triggers, tr] });
-      setTriggerInput("");
+    if (!tr) return;
+    if (tr === "help") {
+      setTriggerNote("reserved");
+      return;
     }
+    if (target.triggers.includes(tr)) {
+      setTriggerNote("duplicate");
+      return;
+    }
+    setTriggerNote(null);
+    onUpdate({ ...target, triggers: [...target.triggers, tr] });
+    setTriggerInput("");
   };
 
   return (
@@ -158,9 +175,16 @@ function TargetCard({
               ))}
             </div>
             <div className="flex gap-1">
-              <Input id={`${uid}-trigger`} data-testid={`target-trigger-input-${index}`} className="h-7 text-xs" value={triggerInput} onChange={(e) => setTriggerInput(e.target.value)} placeholder={t("channelDetail.addTrigger", "Add trigger...")} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); addTrigger(); } }} />
+              <Input id={`${uid}-trigger`} data-testid={`target-trigger-input-${index}`} className="h-7 text-xs" value={triggerInput} onChange={(e) => { setTriggerInput(e.target.value); setTriggerNote(null); }} placeholder={t("channelDetail.addTrigger", "Add trigger...")} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); addTrigger(); } }} />
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={addTrigger}>{t("common.add", "Add")}</Button>
             </div>
+            {triggerNote && (
+              <p className="text-xs text-warn-700 dark:text-warn-300" role="status" data-testid={`target-trigger-note-${index}`}>
+                {triggerNote === "reserved"
+                  ? t("channelDetail.triggerReserved", "\"help\" is reserved: the bot answers it with the list of targets, so it cannot be a trigger.")
+                  : t("channelDetail.triggerDuplicate", "This trigger is already on this target.")}
+              </p>
+            )}
           </div>
 
           {/* Observe Mode — hidden until backend implements support */}
@@ -242,10 +266,16 @@ export function ChannelDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const parsedVersion = Number(searchParams.get("version") ?? "1");
-  const version = Number.isFinite(parsedVersion) ? parsedVersion : 1;
+  // A bare link (no ?version) opens the CURRENT version, not version 1 — saving
+  // from version 1 of a resource that has moved on is a conflict.
+  const {
+    version: resolvedVersion,
+    lookupFailed: versionLookupFailed,
+    retry: retryVersionLookup,
+  } = useResolvedVersion(["channels"], id, searchParams.get("version"), getChannelCurrentVersion);
+  const version = resolvedVersion ?? 1;
 
-  const { data: config, isLoading, isError, error, refetch } = useChannel(id!, version);
+  const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
   const updateMutation = useUpdateChannel();
   const deleteMutation = useDeleteChannel();
 
@@ -274,10 +304,21 @@ export function ChannelDetailPage() {
    * reseed.
    */
   const seededFor = useRef<string | null>(null);
+  // The latest draft, readable after an await: a save compares it with what it sent.
+  const draftRef = useRef<ChannelIntegrationConfiguration | null>(null);
+  draftRef.current = draft;
+  // The route the form shows now, and how many times it has been seeded. A save
+  // records both when it is sent; if either moved before the reply (the guard
+  // lets a query-only navigation to another version through), the form now
+  // belongs to that other version and the reply must not touch it.
+  const routeRef = useRef(`${id}@${version}`);
+  routeRef.current = `${id}@${version}`;
+  const seedGeneration = useRef(0);
   useEffect(() => {
     const key = `${id}@${version}`;
     if (config && seededFor.current !== key) {
       seededFor.current = key;
+      seedGeneration.current += 1;
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
       setTargetKeys(config.targets.map(() => nextTargetKey()));
@@ -320,17 +361,40 @@ export function ChannelDetailPage() {
       }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
     }
+    const sentDraft = JSON.stringify(draft);
+    const sentRoute = routeRef.current;
+    const sentGeneration = seedGeneration.current;
     try {
       const result = await updateMutation.mutateAsync({ id, version, config: toSave });
+      // Navigated away while the PUT ran: the form and the URL show another
+      // version now. Its draft is not an edit to what was sent, so neither the
+      // version switch nor the baseline may follow this save.
+      const ownsForm =
+        routeRef.current === sentRoute && seedGeneration.current === sentGeneration;
+      if (!ownsForm) {
+        toast.success(t("channelDetail.saveSuccess", "Channel saved"));
+        toastChannelWarnings(result?.warnings ?? [], t);
+        return;
+      }
+      // The fields stay editable during the PUT. Whatever was typed meanwhile
+      // is not part of what was stored: it stays on screen, unsaved against the
+      // new baseline, instead of being reseeded away by the version switch.
+      const editedSinceSent = JSON.stringify(draftRef.current) !== sentDraft;
       // Update URL to new version so subsequent saves don't conflict
       const location = (result as { location?: string })?.location;
       if (location) {
         const { version: newVersion } = parseChannelResourceUri(location);
+        // Following this save's own version is the same document, not another
+        // one: mark it seeded so the effect above leaves the newer edit alone.
+        if (editedSinceSent) seededFor.current = `${id}@${newVersion}`;
         setSearchParams({ version: String(newVersion) }, { replace: true });
       }
-      if (toSave !== draft) setDraft(toSave);
+      if (!editedSinceSent && toSave !== draft) setDraft(toSave);
       setBaseline(JSON.stringify(toSave));
-      toast.success(t("channelDetail.saveSuccess", "Channel saved"));
+      toast.success(t("channelDetail.saveSuccess", "Channel saved"), {
+        // The router reads the integrations on a timer, not on every save.
+        description: t("channelDetail.routerRefreshNote", "The message router picks up changes within about a minute."),
+      });
       toastChannelWarnings(result?.warnings ?? [], t);
     } catch (err) {
       // Backend rejects duplicate/reserved triggers, missing targetId, a
@@ -414,6 +478,18 @@ export function ChannelDetailPage() {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+
+  if (versionLookupFailed) {
+    return (
+      <div data-testid="channel-version-error">
+        <ErrorState
+          message={t("common.versionLookupFailed", "Could not find the current version.")}
+          onRetry={retryVersionLookup}
+          retryLabel={t("common.retry")}
+        />
+      </div>
+    );
+  }
 
   // A missing channel or bad version previously left the skeleton spinning
   // forever, because only `isLoading` was consulted.
@@ -529,7 +605,12 @@ export function ChannelDetailPage() {
         <div className="space-y-3">
           <div className="space-y-1">
             <label htmlFor={`${uid}-channelid`} className="text-xs font-medium">{t("channelDetail.channelId", "Slack Channel ID")}</label>
-            <Input id={`${uid}-channelid`} data-testid="channel-id-input" value={draft.platformConfig.channelId ?? ""} onChange={(e) => setDraft({ ...draft, platformConfig: { ...draft.platformConfig, channelId: e.target.value } })} placeholder="C0123ABCDEF" />
+            <Input id={`${uid}-channelid`} data-testid="channel-id-input" value={draft.platformConfig.channelId ?? ""} onChange={(e) => setDraft({ ...draft, platformConfig: { ...draft.platformConfig, channelId: e.target.value } })} placeholder="C0123ABCDEF" aria-invalid={!draft.platformConfig.channelId?.trim() || undefined} />
+            {!draft.platformConfig.channelId?.trim() && (
+              <p className="text-xs text-warn-700 dark:text-warn-300" role="status" data-testid="channel-id-empty-warning">
+                {t("channelDetail.channelIdEmpty", "Without a channel ID the router ignores this integration: no Slack message reaches it.")}
+              </p>
+            )}
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-bot`} className="text-xs font-medium">{t("channelDetail.botToken", "Bot Token")}</label>

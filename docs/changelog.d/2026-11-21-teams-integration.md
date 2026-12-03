@@ -110,6 +110,9 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   that the integration still has the locked target, so a removed agent answered for the life of the lock (24 hours).
 - **Dashboard panel id.** `main` added "Org context fallbacks" as panel 460, the id the Teams panel had, so the Teams
   panel is now 469 (`MetricsDashboardCoverageTest` caught it).
+- **Teams activity dedup is sized by rate.** Since `main` now sizes the Slack and webhook dedup caches from their TTL, the
+  Teams cache, the only replay control within a token's lifetime, joins them: 100 activities a second, 120,000 keys
+  for the 10-minute window, instead of a fixed 10,000 that started evicting at about 17 a second.
 - Tests for each fix, mutation-checked.
 
 ### Design decisions
