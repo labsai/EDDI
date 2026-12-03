@@ -4,9 +4,7 @@
  */
 package ai.labs.eddi.datastore.serialization;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -33,18 +31,15 @@ import java.util.Map;
  * It cannot construct a {@code JsonNode} (so every {@code /v1/chat/completions}
  * request failed), and it writes one as a bean
  * ({@code {"nodeType":"OBJECT","array":false, …}}) instead of the JSON it
- * holds. These handlers cross through the JSON text: a value is read as a
- * Jackson 3 tree and parsed by Jackson 2, and a Jackson 2 tree is written node
- * by node through the Jackson 3 generator. The wire format is the one Jackson 2
- * produced.
+ * holds. These handlers copy trees node by node: a value is read as a Jackson 3
+ * tree and copied into a Jackson 2 one ({@link Jackson3ToJackson2Trees}), and a
+ * Jackson 2 tree is written node by node through the Jackson 3 generator. The
+ * wire format is the one Jackson 2 produced.
  * <p>
  * The bridge goes away with the rest of Jackson 2 when EDDI's code moves to
  * Jackson 3 ({@code planning/quarkus-4-upgrade-plan.md} §4).
  */
 final class Jackson2TreeModule {
-
-    /** Parses tree text only; Jackson 2's defaults for trees are what REST used. */
-    private static final ObjectMapper JACKSON2 = new ObjectMapper();
 
     private Jackson2TreeModule() {
     }
@@ -129,15 +124,8 @@ final class Jackson2TreeModule {
 
         @Override
         public T deserialize(JsonParser parser, DeserializationContext context) {
-            String json = context.readTree(parser).toString();
-            JsonNode tree;
-            try {
-                tree = JACKSON2.readTree(json);
-            } catch (JsonProcessingException e) {
-                // Cannot happen for text Jackson 3 has just written; reported as the
-                // value's own failure rather than a server error if it ever does.
-                throw MismatchedInputException.from(parser, type, "Cannot read the value as JSON: " + e.getOriginalMessage());
-            }
+            // Copied node by node, not through JSON text: see Jackson3ToJackson2Trees.
+            JsonNode tree = Jackson3ToJackson2Trees.copy(context.readTree(parser));
             if (!type.isInstance(tree)) {
                 throw MismatchedInputException.from(parser, type,
                         "Expected " + (type == ArrayNode.class ? "a JSON array" : "a JSON object") + " here");

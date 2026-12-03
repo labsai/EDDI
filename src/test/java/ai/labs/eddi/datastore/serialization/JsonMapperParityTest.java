@@ -195,6 +195,18 @@ public class JsonMapperParityTest {
     }
 
     @Test
+    @DisplayName("a Jackson 2 tree nested deeper than Jackson 3's write limit (500) binds, up to the read limit of 1000")
+    void deepTreeBindsWithinTheReadLimit() throws Exception {
+        String deep = "[".repeat(600) + "1" + "]".repeat(600);
+        String body = "{\"model\":\"eddi\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"metadata\":{\"deep\":" + deep + "}}";
+
+        ChatCompletionRequest viaRest = REST.readValue(body, ChatCompletionRequest.class);
+        ChatCompletionRequest viaJackson2 = JACKSON2.readValue(body, ChatCompletionRequest.class);
+
+        assertEquals(viaJackson2.metadata(), viaRest.metadata());
+    }
+
+    @Test
     @DisplayName("a Jackson 2 tree in a REST entity is written as the JSON it holds, not as a bean")
     void jackson2TreeIsWrittenAsJson() throws Exception {
         JsonNode config = JACKSON2.readTree("{\"name\":\"team\",\"members\":[{\"agentId\":\"a\"}],\"url\":\"http://x/y\"}");
