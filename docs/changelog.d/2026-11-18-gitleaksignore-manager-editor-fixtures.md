@@ -48,10 +48,22 @@ annotation, so the surefire forks serialise it with the other shared-tmp tests.
 **Repo:** EDDI (`chore/gitleaksignore-manager-editor-fixtures`)
 
 `.gitleaksignore` gains four more fingerprints, each checked by hand at its commit: two copies of the
-made-up access key `AKIALITERALACCESSKEY` in the credential-redaction tests of #1392, and in #1514 a
-false positive on the method signature `matches(PrivateKey key, X509Certificate certificate)` plus a
-PEM header followed by the placeholder `fixturefixture` in a test. Later commits of both branches
+made-up AWS-shaped access key in the credential-redaction tests of #1392, and in #1514 a false
+positive on the signature of `SmimeCertificateCheck.matches` plus a PEM header followed by a
+placeholder string in a test. Later commits of both branches
 already removed them, so their squashed diffs are clean; the entries only let the PR-level scan,
 which checks every commit of the range against `main`'s ignore file, pass.
-A fifth entry covers #1398: the made-up key `sk-abcdefghij1234567890abcdef` in
+A fifth entry covers #1398: a made-up `sk-` style key in
 `InMemoryConversationCoordinatorTest`, also removed by a later commit of that branch.
+
+## chore(ci): keep secret-shaped text out of the ignore file's own comments (2026-12-03)
+
+**Repo:** EDDI (`chore/gitleaksignore-manager-editor-fixtures`)
+
+`Secret Scanning` flagged this branch itself: commit `8df047dfd3` quoted the #1392 fixture key and
+the #1514 method signature in a `.gitleaksignore` comment and in this fragment, and those quotes
+match the `aws-access-token` and `generic-api-key` rules. The comment and the fragment now describe
+the values instead of quoting them, so the squashed change scans clean. The PR-level scan of this
+branch still reports that commit, because it reads `main`'s ignore file; it clears once the squash
+merge replaces the commit. Also merged `origin/main`, which brings react-router 7.18.7 (#1570) and
+clears the Trivy finding on this branch.

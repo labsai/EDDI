@@ -247,8 +247,8 @@ eb9c4afa65cb4d20b206f5db743659cb68962d35:ui/manager/src/lib/__tests__/mask-crede
 1dad6cfe8e74ab1ffc9a4d4b5e250417ec0506f8:src/test/java/ai/labs/eddi/configs/groups/rest/RestAgentGroupStoreCredentialRedactionTest.java:aws-access-token:83
 
 # PR #1514 (feat/email-smime-backend), both replaced by a later commit of that branch:
-# SmimeCertificateCheck.java:246 is a false positive on a method signature,
-# matches(PrivateKey key, X509Certificate certificate); no value at all.
+# SmimeCertificateCheck.java:246 is a false positive on the signature of the static matches()
+# method, whose two parameters are a private key and a certificate; no value at all.
 cb421b3803fef6a3cd52c9afa843334226d6f558:src/main/java/ai/labs/eddi/engine/mail/SmimeCertificateCheck.java:generic-api-key:246
 # ConnectionResolverSmimeSigningTest.java:71 is a PEM header followed by the placeholder text
 # "fixturefixture", which a mocked secret resolver returns; no key material.
