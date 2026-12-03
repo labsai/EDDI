@@ -82,6 +82,9 @@ public class RestJsonMapperCustomizer implements JsonMapperBuilderCustomizer {
         builder.configure(SerializationFeature.INDENT_OUTPUT, prettyPrint);
         builder.disable(SerializationFeature.FAIL_ON_EMPTY_BEANS);
         builder.enable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS);
+        // Jackson 2 trees (JsonNode) still appear in REST models; Jackson 3 cannot
+        // read or write them on its own.
+        builder.addModule(Jackson2TreeModule.create());
         builder.withConfigOverride(Instant.class, override -> override.setFormat(JsonFormat.Value.forShape(JsonFormat.Shape.STRING)));
     }
 

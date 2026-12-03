@@ -14,7 +14,10 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.engine.model.ClusterAdminModels.LeaseEpoch;
+import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
+import ai.labs.eddi.integrations.openai.model.ChatMessage;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -173,6 +176,41 @@ public class JsonMapperParityTest {
         String deep = "[".repeat(800) + "]".repeat(800);
         REST.readTree(deep);
         JACKSON2.readTree(deep);
+    }
+
+    @Test
+    @DisplayName("an OpenAI-compatible chat request, whose message content is a Jackson 2 tree, binds as it did")
+    void openAiChatRequestBinds() throws Exception {
+        for (String body : List.of(
+                "{\"model\":\"eddi\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+                "{\"model\":\"eddi\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"a/b\"}]}],"
+                        + "\"stream\":true,\"user\":{\"id\":\"u-1\"},\"metadata\":{\"chat_id\":\"c-1\",\"n\":1.50}}",
+                "{\"model\":\"eddi\",\"messages\":[{\"role\":\"user\",\"content\":null}],\"user\":\"plain\"}")) {
+            ChatCompletionRequest viaRest = REST.readValue(body, ChatCompletionRequest.class);
+            ChatCompletionRequest viaJackson2 = JACKSON2.readValue(body, ChatCompletionRequest.class);
+            assertEquals(JACKSON2.writeValueAsString(viaJackson2), JACKSON2.writeValueAsString(viaRest), body);
+            assertEquals(JACKSON2.writeValueAsString(viaJackson2), REST.writeValueAsString(viaRest), body + " (written by REST)");
+        }
+    }
+
+    @Test
+    @DisplayName("a Jackson 2 tree in a REST entity is written as the JSON it holds, not as a bean")
+    void jackson2TreeIsWrittenAsJson() throws Exception {
+        JsonNode config = JACKSON2.readTree("{\"name\":\"team\",\"members\":[{\"agentId\":\"a\"}],\"url\":\"http://x/y\"}");
+        Map<String, Object> entity = new LinkedHashMap<>();
+        entity.put("manifest", Map.of("id", "t"));
+        entity.put("config", config);
+
+        assertEquals(JACKSON2.writeValueAsString(entity), REST.writeValueAsString(entity));
+        // An emoji is a surrogate pair, which Jackson 2 escaped on the wire; a tree
+        // must not bypass that. Built from code points so the source stays ASCII.
+        String reply = "What next? " + new String(Character.toChars(0x1F4DD)) + " 1.50";
+        // Compared as bytes: REST writes to the response stream, the UTF-8 path that
+        // escapes surrogates; a String writer does not.
+        assertEquals(new String(JACKSON2.writeValueAsBytes(ChatMessage.assistant(reply, JACKSON2)), StandardCharsets.UTF_8),
+                new String(REST.writeValueAsBytes(ChatMessage.assistant(reply, JACKSON2)), StandardCharsets.UTF_8));
+        JsonNode numbers = JACKSON2.readTree("{\"i\":1,\"l\":9007199254740993,\"d\":1.5,\"b\":true,\"n\":null,\"a\":[]}");
+        assertEquals(JACKSON2.writeValueAsString(numbers), REST.writeValueAsString(numbers));
     }
 
     @Test
