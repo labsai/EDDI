@@ -526,7 +526,7 @@ owner's (`USER`); absent until the first such message.
 | --- | --- |
 | `index`, `limit` | Page number and page size (default `0`, `20`). Page until a page comes back empty. A negative `index`, a `limit` above `eddi.rest.listing.max-limit` (default 1,000) or `index × limit` above 10,000 is refused with `400` — narrow the listing with a filter instead |
 | `agentId`, `agentVersion` | Only this agent (version) |
-| `conversationState` | Only conversations in this state |
+| `conversationState` | Only conversations in this state. The ids in the state are read off the conversation store's state index and become part of the descriptor query, so a rare state costs what its matches cost, not a scan — see [Bounded listings](#bounded-listings) |
 | `conversationId` | One conversation |
 | `viewState` | `UNSEEN`, `SEEN`, … |
 | `filter` | Free-text filter |
@@ -547,6 +547,39 @@ listed.
 
 A member conversation of a group discussion carries `groupConversationId` on
 its descriptor.
+
+### Bounded listings
+
+A listing reads conversation descriptors newest first and keeps the ones that
+pass every filter. The filters that are descriptor fields — agent and version,
+view state, the owner of a non-admin, the text filter — are part of the
+descriptor query. The conversation state lives in the conversation document, not
+on the descriptor; with `conversationState`, the listing first reads the ids of
+the conversations in that state from the conversation store's state index (at
+most 10,000 of them) and adds them to the descriptor query as a primary-key
+match. Every row is still checked against its conversation, so a conversation
+that changed state since is not listed in the wrong one. A state held by more
+than 10,000 conversations is checked row by row instead; it is then common, so
+matches are dense.
+
+What no query can decide is checked row by row: a descriptor whose conversation
+is gone (an orphan) or cannot be read, and a legacy descriptor that names no
+agent or no agent version. For an admin, or any caller when authorization is
+disabled, a listing stops after rejecting **10,000** such rows without filling
+its page and answers `422`:
+
+```json
+{ "error": "listing_scan_bound_exceeded",
+  "message": "The listing examined and rejected 10000 conversations without filling the page (3 of 20 found) …" }
+```
+
+It never returns the rows it had found as if they were the whole page. Narrow the
+listing (`agentId`, `agentVersion`, `filter`) or ask for a shallower page. Rows
+counted off for earlier pages and rows returned are not charged, so one request
+reads at most `index × limit + limit` matches plus 10,000 rejected rows (plus one
+batch of up to 1,000 past the bound). A non-admin's listing keeps its owner
+budget of 500 scanned rows. The counter
+`eddi_conversations_listing_scan_bound_exceeded_total` counts the refusals.
 
 | Call | Notes |
 | --- | --- |
@@ -635,6 +668,7 @@ admin endpoints, described under
 | `410` | `Conversation has ended` | Message to an ended conversation |
 | `413` | — | Input longer than `eddi.conversations.max-input-chars`, or a `context` entry of type `expressions` longer or nested deeper than `eddi.expressions.max-length` / `eddi.expressions.max-depth` allow |
 | `422` | `{"error": "agent_misconfigured", "message": "API call 'weather': header 'X-Api-Key' references ${vault:api-key} (no tenant given, so tenant 'default'), which could not be resolved: ...", "retryable": false}` | `POST /agents/{agentId}/start` only: the agent's own `CONVERSATION_START` turn hit a configuration it cannot run — a `${vault:…}` reference that names no secret in the tenant it is looked up in (or no vault is configured), or a secret sent to a host its [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts) does not name. No conversation was created; fix the configuration rather than retrying. A server-side failure (the vault could not be read, the database failed) stays a `500` |
+| `422` | `{"error": "agent_start_failed", "message": "A task of the agent failed while it was starting the conversation, so no conversation was created. ...", "retryable": false}` | `POST /agents/{agentId}/start` only: a task of the agent's own `CONVERSATION_START` turn failed because of the agent's own logic — today a rule set whose `dependency` conditions form a cycle. The message is fixed text; the cause is in the server log. No conversation was created; fix the agent rather than retrying |
 | `408` | `caller_timed_out` | The caller's wait for the turn ran out (see [metrics.md](metrics.md)) |
 | `429` | — | A [tenant quota](tenant-quotas.md) is exhausted |
 | `503` | `capacity_exceeded` (with `Retry-After`) | The node is at its in-flight turn limit (`eddi.conversation.max-in-flight-turns`), the per-conversation queue is full or the database pool is exhausted; retry after the delay |
