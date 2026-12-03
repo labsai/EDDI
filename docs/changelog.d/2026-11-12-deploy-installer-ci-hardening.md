@@ -181,10 +181,11 @@ Seventh round (CodeRabbit on `13bac660`):
 - `eddi-fetch.ps1`'s `Write-Fail` only throws and the outer `catch` prints every failure's
   message once, so a `Move-Item`/`Remove-Item` error (a locked file, a directory with files)
   is no longer swallowed behind the generic `eddi.cmd` text.
-- `gcp/provision-vm.sh`: every boot takes an earlier run's public nginx site down before
-  nginx restarts (it comes back only through the Keycloak check), a failed `nginx -t` or
-  reload removes the new link and re-enables the ACME site (and stops loudly when that reload
-  fails too), and a run without HTTPS removes a stale public site.
+- `gcp/provision-vm.sh`: a first run enables the public nginx site only through the
+  Keycloak check, a failed `nginx -t` or reload removes the new link and re-enables the ACME
+  site (and stops loudly when that reload fails too), and a run without HTTPS removes a stale
+  public site. A re-run (every boot) keeps the site an earlier run enabled (see the last
+  review round below).
 - `gcp/provision-vm.sh` fails closed when a release tag's `SHA256SUMS` cannot be downloaded
   or does not list `install.sh`; `EDDI_ALLOW_UNVERIFIED_INSTALLER=true` at provision time is
   the explicit opt-in for old releases. The temporary install directory is removed on every
@@ -210,6 +211,36 @@ Seventh round (CodeRabbit on `13bac660`):
   compose-path directory refusal, the fail-closed GCP installer check and the nginx rollback.
   `InstallerReleaseRefTest` runs an update over a kept `docker-compose.override.yml` and
   the refusal after an interrupted swap.
+
+### Review follow-ups (convergence round)
+
+- Admin passwords: `docker ps --filter publish=<port>` matches the host port on any address
+  (checked against a live daemon: `127.0.0.1:18180->80` matches `publish=18180`, not
+  `publish=80`), while the passwords go to `127.0.0.1`. `Test-ComposeServiceRunning`
+  (`install.ps1`), `compose_service_running` (`install.sh`) and the Keycloak loop in
+  `gcp/provision-vm.sh` now also require the selected container's `docker port` binding to
+  be on `127.0.0.1` or `0.0.0.0` for that port (CWE-522). `InstallerReleaseRefTest` runs
+  `Test-LoopbackBinding` in pwsh; the `DeploymentManifestsTest` Grafana harness withholds the
+  password from a container bound elsewhere.
+- `install.ps1 -WhatIf` no longer empties `.env` and `.eddi-config` (or creates them):
+  `Initialize-SensitiveFile` and `Protect-SensitiveFile` follow the same `-WhatIf` decision as
+  the writes that would fill the file. `InstallerReleaseRefTest` runs both in pwsh.
+- `eddi-fetch.ps1` rollback: a new file the failed move never created is already rolled back,
+  not a rollback failure.
+- `eddi update` (bash) refuses a directory at a compose file's path before anything moves, as
+  `eddi-fetch.ps1` does; before, the swap renamed it to `.eddi-old`, `rm -f` could not remove
+  it, and every later update refused. `InstallerReleaseRefTest` covers it, and the
+  interrupted-swap test asserts the missing target stays absent.
+- `gcp/provision-vm.sh` on a re-run keeps the public site an earlier run enabled through the
+  installer download and the Keycloak recheck. It goes down only when Keycloak answers the
+  update with HTTP 4xx (`KC_RESTRICTION_REFUSED`; curl's `-f` used to turn every 4xx into
+  `000`), or when no certificate can be obtained and the current one expires within a day.
+  Port 80 of the public site answers ACME challenges, so renewals work while it is enabled.
+  A readiness timeout after the HTTPS restart ends the run with an error instead of the
+  success banner.
+- `docs/security.md`: the re-run behaviour, the binding check, and a **Known limits** note:
+  `eddi update` is all-or-nothing for the file swap only (release metadata and activation
+  are separate steps), and the GCP HTTPS setup is ordered, not transactional.
 
 ### Not changed
 

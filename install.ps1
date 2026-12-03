@@ -409,17 +409,34 @@ function Test-PortOwnedByProject([int]$Port) {
 # same-named service of another compose project. Answers $false when the daemon
 # cannot be asked: the credentials are then withheld, not guessed at. Same contract
 # as compose_service_running in install.sh.
+# `publish=` matches the host port only, whatever address it is bound to, and the
+# passwords go to 127.0.0.1: so the container's actual binding (`docker port`) must
+# also cover 127.0.0.1 -- bound there or on 0.0.0.0. A container bound to another
+# address leaves 127.0.0.1:<port> to whoever listens there, and is refused.
 function Test-ComposeServiceRunning([string]$Service, [int]$Port) {
     try {
         $project = Get-ComposeProjectName
         # The name reaches cmd.exe below; Compose itself only accepts this alphabet.
         if ($project -notmatch '^[a-z0-9][a-z0-9_-]*$' -or $Service -notmatch '^[a-z0-9_-]+$' -or $Port -le 0) { return $false }
         $ids = cmd /c "docker ps -q --filter label=com.docker.compose.project=$project --filter label=com.docker.compose.service=$Service --filter publish=$Port --filter status=running 2>nul"
-        return -not [string]::IsNullOrWhiteSpace(($ids | Out-String))
+        foreach ($id in @($ids)) {
+            if ("$id" -notmatch '^[0-9a-f]+$') { continue }
+            if (Test-LoopbackBinding -PortLines @(cmd /c "docker port $id 2>nul") -Port $Port) { return $true }
+        }
+        return $false
     }
     catch {
         return $false
     }
+}
+
+# $true when one line of `docker port <id>` output ("8080/tcp -> 127.0.0.1:8180")
+# binds TCP host port $Port on 127.0.0.1 or on every IPv4 address (0.0.0.0).
+function Test-LoopbackBinding([string[]]$PortLines, [int]$Port) {
+    foreach ($line in $PortLines) {
+        if ("$line".Trim() -match "^\d+/tcp -> (127\.0\.0\.1|0\.0\.0\.0):$Port$") { return $true }
+    }
+    return $false
 }
 
 # Resolve one host port that the selected compose files publish. The wizard used
@@ -1271,6 +1288,13 @@ EDDI_VERSION=$EddiVersion
 # the file is still empty. Windows: the file is created empty, then its ACL is
 # restricted exactly as Protect-SensitiveFile does.
 function Initialize-SensitiveFile([string]$SecurePath) {
+    # -WhatIf: the Set-Content / Add-Content calls that would fill the file skip their
+    # writes, so creating or emptying it here would erase the saved vault key and
+    # admin passwords and put nothing back. Same decision as those writes: none.
+    if ($WhatIfPreference) {
+        Write-Information -MessageData "What if: would create or empty $SecurePath (owner-only) before writing it"
+        return
+    }
     if (Test-Path -LiteralPath $SecurePath -PathType Leaf) {
         # A re-run: restrict the EXISTING file first and empty it only once that worked. On
         # Windows, write access and the right to change the ACL are separate; emptying first
@@ -1298,6 +1322,9 @@ function Initialize-SensitiveFile([string]$SecurePath) {
 # Users/Everyone/Authenticated Users entries, keep SYSTEM and Administrators,
 # give the current user full control. Elsewhere (pwsh on Linux/macOS): chmod 600.
 function Protect-SensitiveFile([string]$SecurePath) {
+    # -WhatIf writes no secret (see Initialize-SensitiveFile), and on a fresh install
+    # the file does not even exist yet: nothing to restrict.
+    if ($WhatIfPreference) { return }
     if (-not $IsWindows -and $null -ne $IsWindows) {
         & chmod 600 $SecurePath 2>$null
         # A mount without POSIX modes (some network and Windows-backed shares) accepts
@@ -2361,7 +2388,9 @@ try {
         foreach ($m in $moved) {
             try {
                 if ($m[1] -and (Test-Path -LiteralPath $m[1])) { Move-Item -LiteralPath $m[1] -Destination $m[0] -Force -ErrorAction Stop }
-                elseif (-not $m[1]) { Remove-Item -LiteralPath $m[0] -Force -ErrorAction Stop }
+                # No original: the file is new in this update. Already absent (the move that
+                # failed never created it) is the rolled-back state, not a failure.
+                elseif (-not $m[1] -and (Test-Path -LiteralPath $m[0])) { Remove-Item -LiteralPath $m[0] -Force -ErrorAction Stop }
             }
             catch {
                 $rollbackErrors += "$($m[0])" + $(if ($m[1]) { " (the original is kept at $($m[1]))" } else { " (a new file that could not be removed)" })

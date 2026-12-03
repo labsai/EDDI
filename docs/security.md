@@ -1327,7 +1327,42 @@ enabled only once Keycloak has accepted the client change, and the override that
 points EDDI's token issuer and Keycloak's hostname at the public domain is written and
 applied only after the site is live. A run that stops at either step leaves the issuer,
 the hostname and the running stack as they were; when nginx rejects the site, the
-client's previous redirect URIs and web origins are put back.
+client's previous redirect URIs and web origins are put back. The startup script runs
+again on every boot. On such a re-run the public site an earlier run enabled stays up
+while the installer is downloaded and verified and the client is rechecked, so a
+transient failure there (GitHub, `SHA256SUMS`, the Keycloak admin API not answering)
+leaves the VM serving HTTPS as before and ends the run with an error. The site is taken
+down only when Keycloak answers the update with a refusal (HTTP 4xx), or when no
+certificate can be obtained and the existing one expires within a day. Before any admin
+password is sent to a local port, Docker must report this installation's container
+bound to it on `127.0.0.1` or `0.0.0.0`: `docker ps --filter publish=` matches the host
+port on any address, so the container's own binding (`docker port`) is checked too.
+
+**Known limits.** Two guarantees are narrower than they may look:
+
+- **`eddi update` replaces files all-or-nothing, but not the installed release as a
+  whole.** The rollback covers moving the compose files and assets into place. Recording
+  and activating the release are later, separate steps: the bash CLI deletes the
+  `.eddi-old` backups, then writes `EDDI_VERSION` to `.env` and `EDDI_BRANCH` to
+  `.eddi-config`, then runs `docker compose pull` and `up -d`; on Windows `eddi-fetch.ps1`
+  deletes its backups before it returns, and `eddi.cmd` then records the ref and starts the
+  stack. An update interrupted between those steps leaves the new files with the previous
+  version and ref recorded, and a failed `pull` or `up` leaves the new version and ref
+  recorded ahead of the containers still running. `eddi start` and `eddi restart` do not
+  detect either. Recover by running `eddi update` again with the same arguments: it fetches
+  the same files, records the version and ref, and activates them.
+- **The GCP HTTPS setup is ordered, not transactional.** Its three changes — the
+  `eddi-frontend` client in Keycloak, the public nginx site, the Compose override with the
+  public issuer and hostname — are applied one after the other, and only the first gates
+  the others. A client update Keycloak applied but whose acknowledgement never reached the
+  VM removes the client's `localhost` redirects while the site stays unpublished (a
+  `localhost` sign-in then fails until a run succeeds). After an acknowledged update the
+  site is public before the override is applied, so a failed `docker compose` restart
+  leaves the public site and the restricted client while the stack is down or still on the
+  loopback issuer, and the run stops with an error. When EDDI does not report ready within five
+  minutes of that restart, the run also ends with an error and prints no success message;
+  the site is already public. In each case fix the cause and re-run the startup script
+  (`sudo google_metadata_script_runner startup`).
 
 The checksum list is signed too. A `SHA256SUMS` on its own proves only that the files
 match whatever list the release carries; whoever could replace one release asset could

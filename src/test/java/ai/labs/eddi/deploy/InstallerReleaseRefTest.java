@@ -183,6 +183,8 @@ class InstallerReleaseRefTest {
                 "the backup must survive: " + missing);
         assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
                 "nothing may be replaced: " + missing);
+        assertFalse(Files.exists(eddiDir.resolve("docker-compose.b.yml")),
+                "the missing target must stay absent until the operator restores the backup: " + missing);
         assertFalse(missing.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + missing);
         try (var listing = Files.list(eddiDir)) {
             assertEquals(List.of(), listing.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".tmp")).toList(),
@@ -199,6 +201,126 @@ class InstallerReleaseRefTest {
         assertEquals("b: original\n", Files.readString(eddiDir.resolve("docker-compose.b.yml.eddi-old"), StandardCharsets.UTF_8),
                 "the backup must survive: " + refused);
         assertEquals("b: new\n", Files.readString(eddiDir.resolve("docker-compose.b.yml"), StandardCharsets.UTF_8), refused.toString());
+    }
+
+    @Test
+    @DisplayName("eddi update refuses a directory at a compose file's path before anything moves")
+    void cliUpdateRefusesADirectoryAtAComposePath() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.b.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        // Renamed to docker-compose.b.yml.eddi-old by the swap, the directory could not
+        // be removed by `rm -f` afterwards and would block every later update.
+        Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of(), false,
+                home -> Files.createDirectories(home.resolve("docker-compose.b.yml")));
+        assertNotEquals(0, refused.exit(), refused.toString());
+        assertTrue(refused.output().contains("is a directory where a compose file belongs"), refused.toString());
+        assertTrue(Files.isDirectory(eddiDir.resolve("docker-compose.b.yml")), "the directory must stay as it was: " + refused);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "nothing may be replaced: " + refused);
+        try (var listing = Files.list(eddiDir)) {
+            assertEquals(List.of(), listing.map(p -> p.getFileName().toString())
+                    .filter(n -> n.endsWith(".eddi-old") || n.endsWith(".tmp")).toList(),
+                    "no backup and no staged file may be left: " + refused);
+        }
+        assertFalse(refused.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + refused);
+    }
+
+    /**
+     * Initialize-SensitiveFile empties .env and .eddi-config before they are
+     * rewritten. Under -WhatIf the rewrite is skipped, so emptying them would erase
+     * the vault master key; it must not touch them, and on a normal run it still
+     * empties (and restricts) the file before anything is written.
+     */
+    @Test
+    @DisplayName("install.ps1 -WhatIf neither empties nor creates the sensitive files")
+    void powerShellWhatIfKeepsTheSensitiveFiles() throws Exception {
+        Path pwsh = locateOnPath(WINDOWS ? "pwsh.exe" : "pwsh");
+        assumeTrue(pwsh != null, "pwsh is not on PATH; CI's ubuntu-latest runner has it");
+        String ps1 = Files.readString(INSTALL_PS1, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        Path dir = sandbox("sensitive-file-whatif");
+        Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
+                + "function Write-Fail($msg) { throw $msg }\n"
+                // Protect-SensitiveFile (ACLs / chmod) is stood in for: Set-Acl needs a
+                // privilege a developer account may lack, and this test is about whether
+                // the file is touched at all.
+                + "function Protect-SensitiveFile([string]$SecurePath) { \"PROTECT_CALLED_WHATIF=$WhatIfPreference\" }\n"
+                + psFunction(ps1, "function Initialize-SensitiveFile(")
+                + """
+                        $existing = Join-Path $PSScriptRoot 'existing.env'
+                        Set-Content -LiteralPath $existing -Value 'EDDI_VAULT_MASTER_KEY="keep-me"'
+                        $fresh = Join-Path $PSScriptRoot 'fresh.env'
+                        $WhatIfPreference = $true
+                        Initialize-SensitiveFile $existing
+                        Initialize-SensitiveFile $fresh
+                        "WHATIF_CONTENT=$((Get-Content -LiteralPath $existing -Raw).Trim())"
+                        "WHATIF_FRESH=$(Test-Path -LiteralPath $fresh)"
+                        $WhatIfPreference = $false
+                        Initialize-SensitiveFile $existing
+                        "REAL_LENGTH=$((Get-Item -LiteralPath $existing).Length)"
+                        """,
+                StandardCharsets.UTF_8);
+        ProcessBuilder builder = new ProcessBuilder(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File",
+                dir.resolve("driver.ps1").toString());
+        builder.redirectErrorStream(true);
+        Run run = finish(builder.start(), null);
+        assertEquals(0, run.exit(), run.toString());
+        assertTrue(run.output().contains("WHATIF_CONTENT=EDDI_VAULT_MASTER_KEY=\"keep-me\""),
+                "-WhatIf must leave the existing file as it is: " + run);
+        assertTrue(run.output().contains("WHATIF_FRESH=False"), "-WhatIf must not create the file: " + run);
+        assertTrue(run.output().contains("REAL_LENGTH=0"), "a normal run still empties the file before writing: " + run);
+        assertFalse(run.output().contains("PROTECT_CALLED_WHATIF=True"), "-WhatIf must not reach the ACL change: " + run);
+        assertTrue(run.output().contains("PROTECT_CALLED_WHATIF=False"), "a normal run restricts the file: " + run);
+    }
+
+    /**
+     * The admin passwords go to 127.0.0.1:<port>. Docker's publish filter matches
+     * the host port on any address, so the container's own binding must cover
+     * 127.0.0.1 — bound there or on 0.0.0.0 — for the port that was asked for.
+     */
+    @Test
+    @DisplayName("install.ps1 trusts a container's port only when it is bound on 127.0.0.1 or 0.0.0.0")
+    void powerShellRequiresALoopbackBinding() throws Exception {
+        Path pwsh = locateOnPath(WINDOWS ? "pwsh.exe" : "pwsh");
+        assumeTrue(pwsh != null, "pwsh is not on PATH; CI's ubuntu-latest runner has it");
+        String ps1 = Files.readString(INSTALL_PS1, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        Path dir = sandbox("loopback-binding");
+        Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
+                + psFunction(ps1, "function Test-LoopbackBinding(")
+                + """
+                        "LOOPBACK=$(Test-LoopbackBinding -PortLines @('8080/tcp -> 127.0.0.1:8180') -Port 8180)"
+                        "ANY=$(Test-LoopbackBinding -PortLines @('8080/tcp -> 0.0.0.0:8180', '8080/tcp -> [::]:8180') -Port 8180)"
+                        "OTHER_ADDRESS=$(Test-LoopbackBinding -PortLines @('8080/tcp -> 192.0.2.7:8180') -Port 8180)"
+                        "IPV6_ONLY=$(Test-LoopbackBinding -PortLines @('8080/tcp -> [::1]:8180') -Port 8180)"
+                        "OTHER_PORT=$(Test-LoopbackBinding -PortLines @('8080/tcp -> 127.0.0.1:18180') -Port 8180)"
+                        "CONTAINER_PORT_ONLY=$(Test-LoopbackBinding -PortLines @('8180/tcp -> 127.0.0.1:9000') -Port 8180)"
+                        "UDP=$(Test-LoopbackBinding -PortLines @('8080/udp -> 127.0.0.1:8180') -Port 8180)"
+                        "NONE=$(Test-LoopbackBinding -PortLines @() -Port 8180)"
+                        """,
+                StandardCharsets.UTF_8);
+        ProcessBuilder builder = new ProcessBuilder(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File",
+                dir.resolve("driver.ps1").toString());
+        builder.redirectErrorStream(true);
+        Run run = finish(builder.start(), null);
+        assertEquals(0, run.exit(), run.toString());
+        for (String accepted : List.of("LOOPBACK", "ANY")) {
+            assertTrue(run.output().contains(accepted + "=True"), accepted + " must be accepted: " + run);
+        }
+        for (String refused : List.of("OTHER_ADDRESS", "IPV6_ONLY", "OTHER_PORT", "CONTAINER_PORT_ONLY", "UDP", "NONE")) {
+            assertTrue(run.output().contains(refused + "=False"), refused + " must be refused: " + run);
+        }
+    }
+
+    /**
+     * The text of the PowerShell function declared by the line starting with
+     * {@code header}, through its closing brace at column 0.
+     */
+    private static String psFunction(String ps1, String header) {
+        int start = ps1.indexOf("\n" + header);
+        assertTrue(start >= 0, "install.ps1 no longer declares " + header);
+        int end = ps1.indexOf("\n}\n", start + 1);
+        assertTrue(end > start, header + " has no closing brace at column 0");
+        return ps1.substring(start + 1, end + 3);
     }
 
     @Test

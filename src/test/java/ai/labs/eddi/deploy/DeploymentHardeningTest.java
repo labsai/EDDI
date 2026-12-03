@@ -310,6 +310,10 @@ class DeploymentHardeningTest {
             String helper = between(ps, "$fetchMain = @'", "'@\n    $fetchFunctions");
             assertFalse(helper.contains("-ErrorAction SilentlyContinue }\n            elseif"), "restore errors must not be swallowed");
             assertTrue(helper.contains("Move-Item -LiteralPath $m[1] -Destination $m[0] -Force -ErrorAction Stop"));
+            // A new file the failed move never created is already rolled back; only one
+            // that exists and cannot be removed is a rollback failure.
+            assertTrue(helper.contains(
+                    "elseif (-not $m[1] -and (Test-Path -LiteralPath $m[0])) { Remove-Item -LiteralPath $m[0] -Force -ErrorAction Stop }"));
             assertTrue(helper.contains("ROLLBACK FAILED") && helper.contains("the original is kept at"));
             assertTrue(helper.contains("$script:rollbackFailed = $true") && helper.contains("exit 4"));
             String cmd = between(ps, ":cmd_update", ":cmd_uninstall");
@@ -545,6 +549,11 @@ class DeploymentHardeningTest {
             assertTrue(ps.contains("--filter status=running"));
             assertFalse(ps.contains("$kcBase = \"http://localhost:"), "localhost can resolve to ::1");
             assertFalse(ps.contains("$gBase = \"http://localhost:"), "localhost can resolve to ::1");
+            // publish= matches the host port on any address: the selected container's
+            // own binding must cover the 127.0.0.1 the passwords go to
+            // (InstallerReleaseRefTest runs Test-LoopbackBinding itself).
+            assertTrue(between(ps, "function Test-ComposeServiceRunning", "\n}\n")
+                    .contains("Test-LoopbackBinding -PortLines @(cmd /c \"docker port $id 2>nul\") -Port $Port"));
             String connect = between(ps, "function Connect-KeycloakAdmin", "$tokenUri =");
             assertTrue(connect.contains("Test-ComposeServiceRunning \"keycloak\""));
             assertTrue(between(ps, "function Update-LegacyGrafanaLogin", "$legacyAuth").contains("Test-ComposeServiceRunning \"grafana\""));
@@ -647,11 +656,38 @@ class DeploymentHardeningTest {
             assertBefore(sh, "mapfile -t COMPOSE_ARGS", "KC_CLIENT_RESTRICTED=false", "the Keycloak checks need the compose files");
             assertTrue(between(sh, enableSite, "\n  fi\n").contains("kc_restore_client\n"),
                     "a rejected site must restore the client's previous redirects");
-            // A re-run (every boot) takes an earlier run's public site down before nginx
-            // restarts, a failed validation or reload takes the new link back out, and a
-            // run without HTTPS removes a stale one.
-            assertBefore(sh, "rm -f /etc/nginx/sites-enabled/eddi\n  systemctl enable nginx", "nginx -t && systemctl restart nginx",
-                    "the public site must be disabled before the startup restart");
+            // A first run never has a public site before the client is restricted; a re-run
+            // (every boot) KEEPS the one an earlier run enabled through the installer
+            // download and the Keycloak recheck, so a transient failure there does not take
+            // a configured VM offline.
+            String keep = "if [[ -L /etc/nginx/sites-enabled/eddi && -s \"/etc/letsencrypt/live/\\${EDDI_DOMAIN}/fullchain.pem\" ]]; then\n"
+                    + "    PUBLIC_SITE_WAS_LIVE=true\n";
+            assertTrue(sh.contains(keep), "a re-run must recognise the public site an earlier run enabled");
+            assertTrue(between(sh, keep, "systemctl enable nginx").contains("  else\n    rm -f /etc/nginx/sites-enabled/eddi\n  fi\n"),
+                    "only a run without an earlier public site unlinks it before the startup restart");
+            String step4 = between(sh, "[4/6] Requesting Let's Encrypt certificate", "# ── [5/6] EDDI install");
+            assertEquals(step4.indexOf("rm -f /etc/nginx/sites-enabled/eddi\n"), step4.lastIndexOf("rm -f /etc/nginx/sites-enabled/eddi\n"),
+                    "no unconditional unlink of the public site before the installer download");
+            // The site stays only while the recheck is UNCONFIRMED (admin API unreachable,
+            // no answer); a refusal Keycloak answered, or a first run, leaves nothing
+            // public.
+            String unconfirmed = "if [[ \"\\${PUBLIC_SITE_WAS_LIVE}\" == \"true\" && \"\\${KC_RESTRICTION_REFUSED}\" != \"true\" ]]; then";
+            String gateBody = between(sh, gate, "\n  fi\n");
+            assertTrue(gateBody.contains(unconfirmed), "an unconfirmed recheck on a re-run must keep the earlier site");
+            String kept = between(gateBody, unconfirmed, "\n    fi\n");
+            assertTrue(kept.contains("exit 1") && !kept.contains("rm -f /etc/nginx/sites-enabled/eddi"),
+                    "an unconfirmed recheck stops the run and leaves the earlier site as it was");
+            assertTrue(between(gateBody, "\n    fi\n", "exit 1").contains("rm -f /etc/nginx/sites-enabled/eddi\n"),
+                    "a confirmed refusal takes the public site down");
+            assertTrue(sh.contains("if [[ \"\\${STATUS}\" =~ ^4[0-9][0-9]\\$ ]]; then KC_RESTRICTION_REFUSED=true; fi"),
+                    "only an answered refusal (4xx) is a confirmed failure");
+            assertFalse(sh.contains("2>/dev/null) || STATUS=\"000\""), "curl -f would turn every 4xx into 000");
+            // A readiness timeout after the HTTPS restart is not a success: no banner.
+            String ready = between(sh, "EDDI_READY=false", "=== HTTPS Setup Complete ===");
+            assertTrue(between(ready, "if [[ \"\\${EDDI_READY}\" != \"true\" ]]; then", "\n  fi\n").contains("exit 1"),
+                    "a readiness timeout must stop before the success banner");
+            // A failed validation or reload takes the new link back out, and a run without
+            // HTTPS removes a stale one.
             String failed = between(sh, "if ! { nginx -t && systemctl reload nginx; }; then", "exit 1");
             assertTrue(failed.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a rejected site must not stay linked");
             assertFalse(failed.contains("{ nginx -t && systemctl reload nginx; } || true"), "a failed restore reload must not be silent");

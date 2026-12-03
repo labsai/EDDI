@@ -1557,15 +1557,25 @@ wait_for_ready() {
 # The credential requests go to 127.0.0.1, the address those ports are published on,
 # not to "localhost": that name can resolve to ::1 first, where a listener of another
 # local user would hold the same port number.
+# `publish=` matches the host port only, whatever address it is bound to; the
+# container's actual binding (`docker port`) must also cover 127.0.0.1 - bound there
+# or on 0.0.0.0 - or 127.0.0.1:<port> is left to whoever listens there.
 # Args: service host_port
 compose_service_running() {
-  local ids
+  local ids id bindings
+  [[ "$2" =~ ^[0-9]+$ ]] || return 1
   ids=$(docker ps -q \
     --filter "label=com.docker.compose.project=$(compose_project_name)" \
     --filter "label=com.docker.compose.service=$1" \
     --filter "publish=$2" \
     --filter "status=running" 2>/dev/null) || return 1
-  [[ -n "$ids" ]]
+  for id in $ids; do
+    [[ "$id" =~ ^[0-9a-f]+$ ]] || continue
+    # Captured first: under pipefail, grep -q closing the pipe early could fail docker.
+    bindings=$(docker port "$id" 2>/dev/null) || continue
+    grep -Eq "^[0-9]+/tcp -> (127\.0\.0\.1|0\.0\.0\.0):$2\$" <<<"$bindings" && return 0
+  done
+  return 1
 }
 
 # Prints a password-grant access token for USER against REALM's admin-cli, or
@@ -3090,6 +3100,17 @@ case "${1:-help}" in
       if [[ -e "${t}.eddi-old" ]]; then
         _discard_staged
         echo "Aborting: ${t}.eddi-old is the original kept by an earlier update that failed or was interrupted. Nothing was changed; restore it as ${t} (or delete it if ${t} is correct) and retry." >&2
+        exit 1
+      fi
+    done
+
+    # A DIRECTORY at a compose file's path is refused outright, before anything moves
+    # (as eddi-fetch.ps1 does): the swap would rename it to <file>.eddi-old, which
+    # `rm -f` cannot remove afterwards, and every later update would then refuse.
+    for t in ${staged[@]+"${staged[@]}"}; do
+      if [[ -d "$t" ]]; then
+        _discard_staged
+        echo "Aborting: ${t} is a directory where a compose file belongs. Nothing was changed; move it away and retry." >&2
         exit 1
       fi
     done

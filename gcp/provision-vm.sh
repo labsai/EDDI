@@ -494,6 +494,8 @@ echo "External IP: \${EXTERNAL_IP}"
 HTTPS_ENABLED=false
 EDDI_DOMAIN=""
 KC_DOMAIN=""
+# True on a re-run (every boot) that finds the public site an earlier run enabled.
+PUBLIC_SITE_WAS_LIVE=false
 
 if [[ "${p_setup_https}" == "true" && -n "\${EXTERNAL_IP}" ]]; then
   IP_DASHES="\${EXTERNAL_IP//./-}"
@@ -526,10 +528,19 @@ server {
 ACME_NGINX
 
   ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
-  # This script runs again on every boot. A public site an earlier run enabled goes
-  # offline here and comes back only through the Keycloak check below, so a run that
-  # fails that check never leaves 443 serving.
-  rm -f /etc/nginx/sites-enabled/eddi
+  # This script runs again on every boot. A public site an earlier run enabled (only
+  # after it had restricted the Keycloak client) stays up through the installer
+  # download and the Keycloak recheck below, so a transient failure there (GitHub,
+  # SHA256SUMS, the admin API) leaves a configured VM serving HTTPS as before. It is
+  # taken down only when the recheck CONFIRMS the client is not restricted, or when
+  # HTTPS cannot be set up at all (step 6). A first run has no such site: nginx
+  # serves only the ACME / "being configured" site until the client was restricted.
+  if [[ -L /etc/nginx/sites-enabled/eddi && -s "/etc/letsencrypt/live/\${EDDI_DOMAIN}/fullchain.pem" ]]; then
+    PUBLIC_SITE_WAS_LIVE=true
+    echo "Keeping the public HTTPS site an earlier run enabled while this run rechecks it."
+  else
+    rm -f /etc/nginx/sites-enabled/eddi
+  fi
   systemctl enable nginx
   nginx -t && systemctl restart nginx
 
@@ -543,6 +554,13 @@ ACME_NGINX
       -d "\${KC_DOMAIN}" 2>&1; then
     HTTPS_ENABLED=true
     echo "Certificate obtained for \${EDDI_DOMAIN} and \${KC_DOMAIN}"
+  elif [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" ]] && openssl x509 -checkend 86400 -noout \\
+      -in "/etc/letsencrypt/live/\${EDDI_DOMAIN}/fullchain.pem" >/dev/null 2>&1; then
+    # A failed renewal of a certificate that is still valid is not a reason to take
+    # the site down; the daily certbot renew retries.
+    HTTPS_ENABLED=true
+    echo "WARNING: renewing the certificate failed; the current one is still valid for at least a day,"
+    echo "         so the public site stays. The daily certbot renew retries. Check: certbot certificates"
   else
     echo "WARNING: Let's Encrypt cert request failed — will continue without HTTPS."
     echo "         EDDI is bound to the VM's loopback only and no direct port is open:"
@@ -672,7 +690,14 @@ if [[ "\${HTTPS_ENABLED}" == "true" ]]; then
 server {
     listen 80;
     server_name __EDDI_DOMAIN__ __KC_DOMAIN__;
-    return 301 https://\$host\$request_uri;
+    # Renewals (certbot renew, and this script on every boot) answer the HTTP-01
+    # challenge here while the public site is enabled; everything else goes to 443.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
 }
 
 server {
@@ -792,6 +817,9 @@ NGINX_TMPL
   # KC_CLIENT_RESTRICTED turns true only when the PUT answered 204; the public nginx
   # site is enabled on that alone.
   KC_CLIENT_RESTRICTED=false
+  # Turns true only when Keycloak ANSWERED the update with a refusal (HTTP 4xx): a
+  # confirmed failure, unlike an unreachable admin API or a missing answer.
+  KC_RESTRICTION_REFUSED=false
   echo "Updating Keycloak eddi-frontend client..."
   KC_TOKEN=""
   # install.sh recorded this in .env (adopted from the file above). The
@@ -820,6 +848,12 @@ NGINX_TMPL
     if [[ "\${KC_CID}" =~ ^[0-9a-f]+\$ ]]; then
       KC_OWNED=\$(docker ps -q --filter "id=\${KC_CID}" --filter "label=com.docker.compose.service=keycloak" \\
         --filter "publish=\${KC_PORT}" --filter "status=running" 2>/dev/null) || KC_OWNED=""
+      # publish= matches the host port on any address, and the password goes to
+      # 127.0.0.1: the container's actual binding must cover it (127.0.0.1 or 0.0.0.0).
+      if [[ -n "\${KC_OWNED}" ]]; then
+        KC_BINDINGS=\$(docker port "\${KC_CID}" 2>/dev/null) || KC_BINDINGS=""
+        grep -Eqx "[0-9]+/tcp -> (127[.]0[.]0[.]1|0[.]0[.]0[.]0):\${KC_PORT}" <<<"\${KC_BINDINGS}" || KC_OWNED=""
+      fi
     fi
     if [[ -n "\${KC_OWNED}" ]]; then
       KC_TOKEN=\$(printf '%s' "\${KC_ADMIN_PW}" | curl --noproxy 127.0.0.1 -sf -X POST \\
@@ -856,12 +890,16 @@ NGINX_TMPL
         STATUS=\$(kc_curl -sf -o /dev/null -w "%{http_code}" -X PUT \\
           -H "Content-Type: application/json" \\
           "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" \\
-          -d "\${UPDATED_CLIENT}" 2>/dev/null) || STATUS="000"
+          -d "\${UPDATED_CLIENT}" 2>/dev/null) || true
+        # -f makes curl fail on a 4xx/5xx but -w still prints the status; anything that is
+        # not a status code (no answer at all) is 000.
+        [[ "\${STATUS}" =~ ^[0-9][0-9][0-9]\$ ]] || STATUS="000"
         if [[ "\${STATUS}" == "204" ]]; then
           KC_CLIENT_RESTRICTED=true
           echo "Keycloak client updated with HTTPS origins."
         else
           echo "WARNING: Keycloak client update returned HTTP \${STATUS}"
+          if [[ "\${STATUS}" =~ ^4[0-9][0-9]\$ ]]; then KC_RESTRICTION_REFUSED=true; fi
         fi
       fi
     fi
@@ -874,10 +912,29 @@ NGINX_TMPL
     > /etc/cron.d/certbot-renew
 
   if [[ "\${KC_CLIENT_RESTRICTED}" != "true" ]]; then
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && "\${KC_RESTRICTION_REFUSED}" != "true" ]]; then
+      # Not confirmed: the site an earlier run enabled after restricting the client
+      # stays exactly as it was, with its issuer, hostname and running stack.
+      echo "" >&2
+      echo "ERROR: could not recheck the eddi-frontend Keycloak client (admin API unreachable, or no" >&2
+      echo "       answer to the update). The public HTTPS site an earlier run enabled, after that run" >&2
+      echo "       had restricted the client, was left serving as before; nothing else was changed." >&2
+      echo "       To retry, fix the cause and re-run the startup script" >&2
+      echo "       (sudo google_metadata_script_runner startup)." >&2
+      exit 1
+    fi
+    # First run, or Keycloak refused the update: no public site.
+    if [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
+      rm -f /etc/nginx/sites-enabled/eddi
+      if ! nginx -t || ! systemctl reload nginx; then
+        echo "ERROR: reloading nginx without the public site FAILED; it may still serve it until it" >&2
+        echo "       restarts. Fix it with: nginx -t, then systemctl restart nginx" >&2
+      fi
+    fi
     echo "" >&2
     echo "ERROR: the eddi-frontend Keycloak client could NOT be restricted to the public origin" >&2
     echo "       (admin API unreachable, or the update was not accepted), so the public HTTPS site" >&2
-    echo "       was NOT enabled. The VM is left with: EDDI and Keycloak running on the loopback," >&2
+    echo "       is NOT enabled. The VM is left with: EDDI and Keycloak running on the loopback," >&2
     echo "       nginx serving only the ACME/'being configured' page on :80, nothing on 443." >&2
     echo "       The public issuer and Keycloak hostname were NOT applied either. Reach EDDI over" >&2
     echo "       an SSH tunnel. To retry, fix the cause and re-run the startup script" >&2
@@ -964,13 +1021,25 @@ OVERRIDE_EOF
 
   # Wait for EDDI to be healthy after restart
   echo "Waiting for EDDI to restart..."
+  EDDI_READY=false
   for i in \$(seq 1 60); do
     if curl -sf --connect-timeout 3 --max-time 5 "http://localhost:${p_port}/q/health/ready" &>/dev/null; then
       echo "EDDI is healthy after restart."
+      EDDI_READY=true
       break
     fi
     sleep 5
   done
+  if [[ "\${EDDI_READY}" != "true" ]]; then
+    # Not a success: no banner. nginx already serves the public site and the client is
+    # restricted to it; the stack restarted with the HTTPS override but never got ready.
+    echo "" >&2
+    echo "ERROR: EDDI did not report ready within 5 minutes of the restart with the HTTPS config." >&2
+    echo "       nginx serves the public site and the Keycloak client is restricted to it, but EDDI" >&2
+    echo "       may not answer yet. Check: docker compose ps, docker logs of the eddi container," >&2
+    echo "       then re-run the startup script (sudo google_metadata_script_runner startup)." >&2
+    exit 1
+  fi
 
   echo "nginx configured for HTTPS."
   echo ""

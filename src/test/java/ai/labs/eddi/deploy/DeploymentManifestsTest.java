@@ -4703,8 +4703,10 @@ class DeploymentManifestsTest {
                     INSTALL_SH + " left admin/admin in place on a host without jq or python3. " + noTool);
 
             // Docker is the trusted source for who holds the port: no matching
-            // container, or no answer from the daemon, means no password is sent.
-            for (String dockerMode : List.of("absent", "down")) {
+            // container, or no answer from the daemon, means no password is sent; nor
+            // does a container that publishes the port on another address than the
+            // 127.0.0.1 the password goes to ("elsewhere").
+            for (String dockerMode : List.of("absent", "down", "elsewhere")) {
                 GrafanaRun withheld = runGrafanaConfirm("admin", generated, true, false, true, dockerMode);
                 assertEquals(0, withheld.exitCode(), INSTALL_SH + " failed instead of skipping the Grafana check. " + withheld);
                 assertEquals("", withheld.curlArguments(),
@@ -4803,12 +4805,19 @@ class DeploymentManifestsTest {
             // container publishes the port before it sends a password there. The stub
             // answers like a daemon: a container id only for exactly that project,
             // service and port; nothing for anything else; a failure when "down".
+            // `docker port` then reports the binding: 127.0.0.1, or another address
+            // ("elsewhere").
             Path docker = directory.resolve("docker");
             Files.writeString(docker, """
                     #!/usr/bin/env bash
                     [[ "$DOCKER_STUB_MODE" == "down" ]] && exit 1
+                    if [[ "$1" == "port" ]]; then
+                      [[ "$2" == "0123456789ab" ]] || exit 1
+                      if [[ "$DOCKER_STUB_MODE" == "elsewhere" ]]; then echo "3000/tcp -> 192.0.2.7:3000"; else echo "3000/tcp -> 127.0.0.1:3000"; fi
+                      exit 0
+                    fi
                     [[ "$1" == "ps" ]] || exit 2
-                    [[ "$DOCKER_STUB_MODE" == "running" ]] || exit 0
+                    [[ "$DOCKER_STUB_MODE" == "running" || "$DOCKER_STUB_MODE" == "elsewhere" ]] || exit 0
                     args=" $* "
                     case "$args" in *" label=com.docker.compose.project=eddi-stub "*) ;; *) exit 0 ;; esac
                     case "$args" in *" label=com.docker.compose.service=grafana "*) ;; *) exit 0 ;; esac
