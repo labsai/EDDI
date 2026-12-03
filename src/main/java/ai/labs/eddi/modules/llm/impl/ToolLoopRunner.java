@@ -17,6 +17,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.model.TokenCountEstimator;
 import ai.labs.eddi.engine.hitl.tools.AllowedToolCallObserver;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRules;
 import ai.labs.eddi.engine.lifecycle.ToolTraceRedaction;
@@ -29,6 +31,7 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.apicalls.impl.ConfigReferenceRefusedException;
+import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper;
 import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
@@ -72,6 +75,7 @@ import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 
@@ -107,6 +111,16 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 class ToolLoopRunner {
 
     private static final Logger LOGGER = Logger.getLogger(ToolLoopRunner.class);
+
+    /**
+     * Flags on a {@code tool_result} trace entry: the tool ran and failed (an
+     * exception, an HTTP error, a timeout, an unknown tool — as
+     * {@link ToolOutcomeClassifier} reads the result), or it never ran (a quota,
+     * the turn deadline, a mock's refusal). Absent on a success. Read by Agent
+     * Health.
+     */
+    static final String TRACE_FAILED = "failed";
+    static final String TRACE_NOT_EXECUTED = "notExecuted";
 
     private final ToolExecutionService toolExecutionService;
     private final ToolResponseTruncator toolResponseTruncator;
@@ -568,7 +582,9 @@ class ToolLoopRunner {
                 // transcript (a pause freezes it, a cascade hands it on) never holds a
                 // call without a result.
                 AnswerTool.Extraction answerCall = AnswerTool.extract(
-                        ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals), answerToolName);
+                        ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
+                                !setup.mandatoryApprovalRules().isEmpty()),
+                        answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
                     AnswerTool.duplicate(conversationId, answerCall.replyCalls());
@@ -635,15 +651,20 @@ class ToolLoopRunner {
                     // again as a repeat. Inert when
                     // effectiveToolApprovals is
                     // null/empty — byte-identical to the pre-HITL path.
+                    // The mandatory rules of this turn (ToolSourceProvider#mandatoryApprovals)
+                    // are applied first: a call one matches is gated whatever the patterns
+                    // say, exempt and an empty requireApproval included.
                     var screened = refuseDoomedGatedCalls(
                             refuseExhaustedGatedCalls(
                                     admitted.isEmpty()
                                             ? new ToolApprovalGate.GateResult(List.of(), List.of(), Map.of())
-                                            : toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(),
-                                                    effectiveToolApprovals, clearedCalls),
+                                            : classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
-                    var gateResult = screened.gateResult();
+                    // A mandatory call this conversation cannot pause for is refused here,
+                    // never executed: a mandatory approval does not degrade to "allowed".
+                    var gateResult = refuseUnpausableMandatoryCalls(screened.gateResult(), effectiveToolApprovals, memory, currentMessages,
+                            aiMessage, trace, exchangeRecorder);
                     // The pin step below reuses what the screening already resolved.
                     var pinResolvers = screened.resolvers();
 
@@ -1113,7 +1134,7 @@ class ToolLoopRunner {
         }
         return stillGated.size() == gateResult.gated().size()
                 ? gateResult
-                : new ToolApprovalGate.GateResult(stillGated, gateResult.allowed(), gateResult.gateReasonByCallId());
+                : gateResult.withGated(stillGated);
     }
 
     /**
@@ -1134,10 +1155,11 @@ class ToolLoopRunner {
      * field, never a value — goes back to the model as the tool result so it can
      * correct the request instead of waiting on a decision.
      * <p>
-     * Only {@link ConfigReferenceRefusedException} counts. Any other failure to
-     * resolve is not known to be deterministic (and its message may quote the
-     * material being rendered), so those calls stay gated and are approved
-     * unpinned, exactly as before.
+     * Only {@link ConfigReferenceRefusedException} and a refusal of the call's
+     * arguments ({@link ToolArgumentBodyEscaper.ArgumentRefusedException}) count.
+     * Any other failure to resolve is not known to be deterministic (and its
+     * message may quote the material being rendered), so those calls stay gated and
+     * are approved unpinned, exactly as before.
      */
     private static Screened refuseDoomedGatedCalls(ToolApprovalGate.GateResult gateResult,
                                                    Map<String, ToolRequestResolver> resolvers,
@@ -1172,6 +1194,17 @@ class ToolLoopRunner {
                 withCallId(step, req);
                 step.put("error", "credential_reference_refused");
                 trace.add(step);
+            } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
+                // Equally certain: execution refuses the same arguments before sending.
+                LOGGER.warnf("Refusing gated tool '%s' before asking for approval: its arguments cannot be placed in the request.",
+                        sanitize(req.name()));
+                addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
+                Map<String, Object> step = new HashMap<>();
+                step.put("type", "tool_error");
+                step.put("tool", req.name());
+                withCallId(step, req);
+                step.put("error", "tool_argument_refused");
+                trace.add(step);
             } catch (Exception e) {
                 // Not known to be deterministic: leave it to the pause, which pins it
                 // best-effort and approves it unpinned.
@@ -1181,7 +1214,7 @@ class ToolLoopRunner {
         }
         var screenedGate = stillGated.size() == gateResult.gated().size()
                 ? gateResult
-                : new ToolApprovalGate.GateResult(stillGated, gateResult.allowed(), gateResult.gateReasonByCallId());
+                : gateResult.withGated(stillGated);
         Map<String, ToolRequestResolver> memoised = new HashMap<>();
         for (var entry : resolvers.entrySet()) {
             ToolRequestResolver original = entry.getValue();
@@ -1200,6 +1233,59 @@ class ToolLoopRunner {
             });
         }
         return new Screened(screenedGate, memoised);
+    }
+
+    /**
+     * Classifies the admitted calls. A turn whose tool sources attached no
+     * mandatory-approval rule takes the pattern-only overload, which is what the
+     * rule-aware one does for an empty rule list anyway.
+     */
+    private ToolApprovalGate.GateResult classifyAdmitted(List<ToolExecutionRequest> admitted, Map<String, String> toolSources,
+                                                         AgentOrchestrator.ToolSetup setup, ToolApprovalsConfig effectiveToolApprovals,
+                                                         ClearedToolCalls clearedCalls) {
+        List<MandatoryApprovalRule> rules = setup.mandatoryApprovalRules();
+        return rules.isEmpty()
+                ? toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(), effectiveToolApprovals, clearedCalls)
+                : toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(), effectiveToolApprovals, clearedCalls, rules);
+    }
+
+    /**
+     * Refuses every mandatorily gated call (see {@code MandatoryApprovalRule}) that
+     * this conversation cannot pause for — a group member's turn, a consent
+     * approval in a conversation without a user, an oversight approval without an
+     * active gate ({@link MandatoryApprovals#unpausableReason}). The call is
+     * answered {@code NOT_EXECUTED} with a fixed, model-safe reason and never runs;
+     * the rest of the batch is unaffected.
+     */
+    static ToolApprovalGate.GateResult refuseUnpausableMandatoryCalls(ToolApprovalGate.GateResult gateResult,
+                                                                      ToolApprovalsConfig effectiveToolApprovals,
+                                                                      IConversationMemory memory, List<ChatMessage> currentMessages,
+                                                                      AiMessage aiMessage, List<Map<String, Object>> trace,
+                                                                      ToolExchangeRecorder exchangeRecorder) {
+        if (gateResult.mandatoryByCallId().isEmpty()) {
+            return gateResult;
+        }
+        String userId = memory != null ? memory.getUserId() : null;
+        String groupConversationId = memory != null ? AgentOrchestrator.groupConversationIdOf(memory) : null;
+        List<ToolExecutionRequest> stillGated = new ArrayList<>();
+        for (ToolExecutionRequest req : gateResult.gated()) {
+            String refusal = MandatoryApprovals.unpausableReason(gateResult.mandatoryOf(req), effectiveToolApprovals, userId,
+                    groupConversationId);
+            if (refusal == null) {
+                stillGated.add(req);
+                continue;
+            }
+            LOGGER.infof("Refusing tool '%s' without executing it: it needs a mandatory approval this conversation cannot pause for (%s)",
+                    sanitize(req.name()), refusal);
+            addResult(currentMessages, aiMessage, req, MandatoryApprovals.refusalResult(refusal), exchangeRecorder);
+            Map<String, Object> step = new HashMap<>();
+            step.put("type", "tool_error");
+            step.put("tool", req.name());
+            withCallId(step, req);
+            step.put("error", "mandatory_approval_unavailable");
+            trace.add(step);
+        }
+        return stillGated.size() == gateResult.gated().size() ? gateResult : gateResult.withGated(stillGated);
     }
 
     /**
@@ -1713,6 +1799,9 @@ class ToolLoopRunner {
             withCallId(mockedStep, toolRequest);
             mockedStep.put("result", SecretRedactionFilter.redact(mockedResult));
             mockedStep.put("mocked", true);
+            if (ToolMockRegistry.isRefusal(mockedResult)) {
+                mockedStep.put(TRACE_NOT_EXECUTED, true);
+            }
             trace.add(mockedStep);
             // A mock stands in for the tool's own answer; a refusal means it never ran.
             return new ToolCallResult(mockedResult, mockedResult, ToolMockRegistry.isRefusal(mockedResult));
@@ -1871,9 +1960,29 @@ class ToolLoopRunner {
                 if (testDecision != null) {
                     ToolMockRegistry.recordToolCall(memory, toolRequest.name(), toolRequest.arguments(), mockSource, testDecision.outcome());
                 }
-                Supplier<String> execution = mock != null
-                        ? () -> mockingExecutor.executeMocked(toolRequest, mock)
-                        : () -> executor.execute(toolRequest, null);
+                // A tool that refuses a call before doing anything (an httpcall whose
+                // arguments cannot be placed in its request) says so explicitly; the call
+                // then counts as not executed, whatever its answer's wording.
+                AtomicBoolean refusedBeforeRunning = new AtomicBoolean();
+                ToolExecutor target = mock != null ? mockingExecutor : executor;
+                Supplier<String> execution;
+                if (target instanceof RefusalAwareToolExecutor judged) {
+                    execution = () -> {
+                        RefusalAwareToolExecutor.Outcome outcome = judged.executeJudged(toolRequest, mock);
+                        refusedBeforeRunning.set(outcome.refused());
+                        if (outcome.refused()) {
+                            // Thrown, not returned: a returned refusal was charged, cached and
+                            // counted as a success by the wrapper before this loop learned
+                            // it never ran.
+                            throw new ToolExecutionService.RefusedBeforeRunning(outcome.result());
+                        }
+                        return outcome.result();
+                    };
+                } else {
+                    execution = mock != null
+                            ? () -> mockingExecutor.executeMocked(toolRequest, mock)
+                            : () -> executor.execute(toolRequest, null);
+                }
                 boolean trackCost = chargeTracker && mock == null;
                 // Hard tenant ceiling (opt-in): a priced call holds its price against the
                 // monthly budget before it runs, and is refused when the budget cannot take it.
@@ -1888,8 +1997,8 @@ class ToolLoopRunner {
                                     execution, enableRateLimiting, cacheThisCall, trackCost, rateLimit, toolTimeoutMs)
                             : toolExecutionService.executeToolWrapped(invocation, toolRequest.arguments(), cacheScopeTag, conversationId,
                                     execution, enableRateLimiting, cacheThisCall, trackCost, rateLimit, toolTimeoutMs, quotaGate);
-                    // The quota refused it: the tool never ran.
-                    notExecuted = quotaGate != null && quotaGate.refused();
+                    // The quota refused it, or the tool refused its arguments: it never ran.
+                    notExecuted = refusedBeforeRunning.get() || quotaGate != null && quotaGate.refused();
                 }
             }
         } else {
@@ -1942,8 +2051,18 @@ class ToolLoopRunner {
         // truncator is reduced by the envelope's worst case. Otherwise a configured
         // ceiling is exceeded by every single result — small individually, kilobytes
         // across a long tool loop, and exactly the drift the ceiling exists to stop.
+        //
+        // The envelope also rewrites delimiter-shaped text in the body ("[" becomes
+        // "[quoted: "), eight more characters per fragment and as many fragments as
+        // the tool returned, which no fixed reserve covers. So the body is rewritten
+        // HERE, before the cut, and the ceiling applies to the text the model will
+        // receive; mark() rewrites it again, a no-op on text already rewritten.
+        String governed = screened.result();
+        if (governed != null && willWrap(task)) {
+            governed = ToolResultProvenance.neutralizeDelimiters(governed);
+        }
         toolResult = toolResponseTruncator.truncateIfNeeded(conversationId,
-                toolRequest.name(), screened.result(), reserveEnvelopeBudget(task.getToolResponseLimits(), task),
+                toolRequest.name(), governed, reserveEnvelopeBudget(task.getToolResponseLimits(), task),
                 task.getType(), task.getParameters(), summarizerSpend(memory, task, conversationId, chargeTracker, runSpend));
 
         // A summary is new text, written by a model from third-party content, and a
@@ -1952,7 +2071,7 @@ class ToolLoopRunner {
         // and the truncation summarize falls back to, only remove text, and their
         // output is not scanned twice. The equality check keeps a result that merely
         // starts like a summary, and was not cut, from being screened again.
-        if (ToolResponseTruncator.isSummary(toolResult) && !toolResult.equals(screened.result())) {
+        if (ToolResponseTruncator.isSummary(toolResult) && !toolResult.equals(governed)) {
             var summary = toolResultGuardrail.screen(toolRequest.name(), source, toolResult, guardrails);
             toolResult = summary.result();
             if (!ToolResultGuardrail.ACTION_ALLOW.equals(summary.action())) {
@@ -1964,6 +2083,15 @@ class ToolLoopRunner {
         resultStep.put("type", "tool_result");
         resultStep.put("tool", toolRequest.name());
         withCallId(resultStep, toolRequest);
+        // Agent Health reads the outcome off the trace: ran and failed, or never ran.
+        ToolOutcomeClassifier.Outcome tracedOutcome = notExecuted
+                ? ToolOutcomeClassifier.Outcome.NOT_EXECUTED
+                : ToolOutcomeClassifier.classify(untruncatedResult);
+        if (tracedOutcome.isFailure()) {
+            resultStep.put(TRACE_FAILED, true);
+        } else if (tracedOutcome == ToolOutcomeClassifier.Outcome.NOT_EXECUTED) {
+            resultStep.put(TRACE_NOT_EXECUTED, true);
+        }
         // Redacted for the same reason as the call step's arguments: an API
         // response can echo a credential (its own, or one the request carried).
         // toolResult was redacted above; it is scanned again because truncation
@@ -2028,12 +2156,12 @@ class ToolLoopRunner {
      */
     private static LlmConfiguration.ToolResponseLimits reserveEnvelopeBudget(LlmConfiguration.ToolResponseLimits limits,
                                                                              LlmConfiguration.Task task) {
-        var guardrails = task.getToolResultGuardrails();
-        boolean willWrap = guardrails == null
-                || (!Boolean.FALSE.equals(guardrails.getEnabled()) && !Boolean.FALSE.equals(guardrails.getMarkProvenance()));
-        if (limits == null || !willWrap) {
+        if (!willWrap(task)) {
             return limits;
         }
+        // No limits configured means the built-in defaults (as in the truncator), and
+        // the envelope's room is reserved against those too.
+        limits = limits != null ? limits : new LlmConfiguration.ToolResponseLimits();
         var reserved = new LlmConfiguration.ToolResponseLimits();
         reserved.setDefaultMaxChars(reduce(limits.getDefaultMaxChars()));
         reserved.setTruncationStrategy(limits.getTruncationStrategy());
@@ -2052,6 +2180,16 @@ class ToolLoopRunner {
             reserved.setPerToolLimits(perTool);
         }
         return reserved;
+    }
+
+    /**
+     * Whether the result of a call by this task reaches the model in the provenance
+     * envelope: the same test {@code ToolResultGuardrail.mark} applies.
+     */
+    private static boolean willWrap(LlmConfiguration.Task task) {
+        var guardrails = task.getToolResultGuardrails();
+        return guardrails == null
+                || (!Boolean.FALSE.equals(guardrails.getEnabled()) && !Boolean.FALSE.equals(guardrails.getMarkProvenance()));
     }
 
     /**

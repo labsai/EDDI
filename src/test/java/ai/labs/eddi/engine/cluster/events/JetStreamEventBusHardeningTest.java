@@ -370,6 +370,53 @@ class JetStreamEventBusHardeningTest {
         assertTrue(strictSeen.isEmpty(), "eddi.cluster.signing.required=true refuses unsigned events");
     }
 
+    @Test
+    @DisplayName("C4: a genuine event refused only because the nonce cache is full resyncs; a replayed or forged one does not")
+    void nonceCapacityRejectionResyncs() throws Exception {
+        ClusterMessageSigner signer = new ClusterMessageSigner(
+                ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)).withMaxRememberedNonces(1), registry);
+        JetStreamEventBus bus = new JetStreamEventBus(connections, registry, signer, Duration.ZERO);
+        bus.startCluster();
+        AtomicInteger flushes = new AtomicInteger();
+        bus.onResync(flushes::incrementAndGet);
+        List<ClusterEvent> seen = new CopyOnWriteArrayList<>();
+        bus.subscribe(ClusterEvent.SECRET_CHANGED, seen::add);
+        String subject = "eddi.EDDI.evt." + ClusterEvent.SECRET_CHANGED;
+
+        byte[] first = event(ClusterEvent.SECRET_CHANGED, "n2");
+        Headers firstHeaders = signer.sign(subject, first, null, ClusterEvent.VERSION);
+        bus.receive(subject, firstHeaders, first, 1);
+        waitFor(() -> seen.size() == 1);
+        bus.receive(subject, firstHeaders, first, 2); // replayed: dropped, no resync
+        ClusterMessageSigner attacker = new ClusterMessageSigner(
+                ClusterSigningConfig.of("another-key-that-is-long-enough-to-pass", List.of(), true, Duration.ofSeconds(60)), registry);
+        byte[] forged = event(ClusterEvent.SECRET_CHANGED, "n3");
+        bus.receive(subject, attacker.sign(subject, forged, null, ClusterEvent.VERSION), forged, 3); // forged: dropped, no resync
+        Thread.sleep(200);
+        assertEquals(0, flushes.get(), "a replayed or forged event is dropped without a resync");
+
+        byte[] second = event(ClusterEvent.SECRET_CHANGED, "n4");
+        bus.receive(subject, signer.sign(subject, second, null, ClusterEvent.VERSION), second, 4);
+        waitFor(() -> flushes.get() == 1);
+        assertEquals(1, flushes.get(), "the genuine event the full cache refused is repaired by a resync");
+        assertEquals(1, seen.size(), "the refused event itself is not handled");
+
+        // Its nonce was not remembered, so a copy replayed on the stream is refused for
+        // capacity again. Inside the interval that costs no further flush now, only
+        // one resync scheduled for the interval's end, however many copies arrive.
+        Headers secondHeaders = signer.sign(subject, second, null, ClusterEvent.VERSION);
+        for (int i = 0; i < 5; i++) {
+            bus.receive(subject, secondHeaders, second, 5 + i);
+        }
+        Thread.sleep(200);
+        assertEquals(1, flushes.get(), "replays inside the interval do not flush the caches again");
+        ArgumentCaptor<Runnable> deferred = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler, times(1)).schedule(deferred.capture(), anyLong(), eq(TimeUnit.MILLISECONDS));
+        deferred.getValue().run();
+        waitFor(() -> flushes.get() == 2);
+        assertEquals(2, flushes.get(), "the refusals inside the interval are repaired by one resync at its end");
+    }
+
     private static Headers withSignature(Headers signed, String signature) {
         Headers copy = new Headers();
         for (String key : signed.keySet()) {

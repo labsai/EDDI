@@ -40,6 +40,15 @@
 - **Font size is the text rendering matrix's vertical scale, not `TextPosition.getFontSizeInPt()`.** The latter reported a 17.5 pt heading as 17 pt, which put headings meant alike into different levels.
 - **The listener reports the right edge as well as the left (`xEnd`)**, which the plan's `(text, y, fontSize)` did not include: column detection needs it to tell columns from indented paragraphs.
 
+### Merged with `main` (2026-12-03)
+
+`main` had hardened the old inner stripper and `PdfStructureExtractor` meanwhile (#1475, #1530). Each fix now lives in the shared `BoundedTextStripper` or in the restructured extractor:
+
+- **One pass over the page tree.** `BoundedTextStripper.readPages` reads a range of pages in one `writeText`, asking a visitor for each page's glyph allowance and handing it each page's text as the page ends; `measurePages` is built on it. The manifest's page scan (estimates, headings and columns together) and `blocks()` both use it, so neither visits the whole page tree once per page. Lines end in `\n` on every host.
+- **Marked content.** A page cut at its glyph allowance has its open marked-content sequences closed, so a pending `/ActualText` does not swallow the next page.
+- **Deadline.** Checked before every page in a one-pass read, and once more after the work of `manifest` and `blocks` finishes, so a read the deadline overtook in its last step returns nothing.
+- **Cross-reference cap and named destinations.** `BoundedPdfLoader` in the text and attachment extractors and the charged, cursor-walked name tree came over from `main` unchanged.
+
 ### Not done here
 
 - **`docs/document-handover.md`** ("split strategies") is created by WP-2a.6, which is not on this branch. Its `HEADINGS` and `AUTO` text is left for that page.
