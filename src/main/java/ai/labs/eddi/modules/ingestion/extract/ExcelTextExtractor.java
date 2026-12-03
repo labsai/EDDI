@@ -52,7 +52,10 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
-        OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted, limits);
+        // The table parts are only read for the filters they carry, which only
+        // visibleTextOnly asks about; they are counted apart from the sheets.
+        OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted,
+                limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : name -> false, limits);
         if (!archive.has(WORKBOOK)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
         }
@@ -82,8 +85,11 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     private static boolean isWanted(String name) {
-        return WORKBOOK.equals(name) || WORKBOOK_RELS.equals(name) || SHARED_STRINGS.equals(name)
-                || SHEET_PART.matcher(name).matches() || SHEET_RELS_PART.matcher(name).matches() || TABLE_PART.matcher(name).matches();
+        return WORKBOOK.equals(name) || WORKBOOK_RELS.equals(name) || SHARED_STRINGS.equals(name) || SHEET_PART.matcher(name).matches();
+    }
+
+    private static boolean isTableMetadata(String name) {
+        return SHEET_RELS_PART.matcher(name).matches() || TABLE_PART.matcher(name).matches();
     }
 
     /**

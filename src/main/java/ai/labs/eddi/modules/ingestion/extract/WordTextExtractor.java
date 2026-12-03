@@ -65,10 +65,10 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         case "r" -> runHidden = false;
                         case "pPr" -> inParagraphProperties = true;
                         case "rPrChange" -> inRevisionHistory = true;
-                        // vanish: hidden text; specVanish: a paragraph mark that joins the
-                        // paragraph to the next, hidden; webHidden: hidden in the web layout,
-                        // which is what a text extractor is closest to.
-                        case "vanish", "specVanish", "webHidden" -> {
+                        // vanish: hidden text; webHidden: hidden in the web layout, which is
+                        // what a text extractor is closest to. Not specVanish: Word ignores it
+                        // on a run without vanish, whose text is therefore shown.
+                        case "vanish", "webHidden" -> {
                             // In a paragraph's own properties it hides the paragraph mark, not
                             // text.
                             if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !isOff(OpenXmlPackage.attribute(xml, "val"))) {

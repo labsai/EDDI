@@ -92,16 +92,18 @@ class HiddenContentExtractionTest {
         }
 
         @Test
-        @DisplayName("specVanish and webHidden hide a run like vanish does")
+        @DisplayName("webHidden hides a run like vanish does; specVanish alone hides nothing, as in Word")
         void otherHidingToggles() {
             byte[] file = docx("""
-                    <w:p><w:r><w:rPr><w:specVanish/></w:rPr><w:t>SPEC-VANISHED</w:t></w:r></w:p>
+                    <w:p><w:r><w:rPr><w:specVanish/></w:rPr><w:t>SPEC-VANISH-ONLY</w:t></w:r></w:p>
+                    <w:p><w:r><w:rPr><w:vanish/><w:specVanish/></w:rPr><w:t>VANISHED-TOO</w:t></w:r></w:p>
                     <w:p><w:r><w:rPr><w:webHidden/></w:rPr><w:t>WEB-HIDDEN</w:t></w:r><w:r><w:t>Shown tail.</w:t></w:r></w:p>
                     """);
 
             String text = extractor.extract(file, VISIBLE_ONLY);
 
-            assertFalse(text.contains("SPEC-VANISHED") || text.contains("WEB-HIDDEN"), text);
+            assertTrue(text.contains("SPEC-VANISH-ONLY"), text);
+            assertFalse(text.contains("VANISHED-TOO") || text.contains("WEB-HIDDEN"), text);
             assertTrue(text.contains("Shown tail."), text);
             assertTrue(extractor.extract(file, EVERYTHING).contains("WEB-HIDDEN"));
         }
@@ -342,6 +344,45 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("table parts are counted apart from the sheets: more of them than their allowance leaves no sheet unread")
+        void tableMetadataDoesNotUseUpTheSheetBudget() {
+            var limits = new ExtractionLimits(200_000, 2, 5_000, 64, 64L * 1024 * 1024);
+            Map<String, String> parts = new LinkedHashMap<>();
+            parts.put("xl/workbook.xml", """
+                    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                      <sheets><sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets>
+                    </workbook>
+                    """);
+            parts.put("xl/_rels/workbook.xml.rels", """
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+                      <Relationship Id="rId2" Target="worksheets/sheet2.xml"/>
+                    </Relationships>
+                    """);
+            parts.put("xl/worksheets/sheet1.xml", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                    + "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>FIRST-SHEET</t></is></c></row></sheetData></worksheet>");
+            StringBuilder rels = new StringBuilder("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+            int tables = OpenXmlPackage.metadataCeiling(limits) + 4;
+            for (int i = 1; i <= tables; i++) {
+                rels.append("<Relationship Id=\"rId").append(i).append("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/")
+                        .append("relationships/table\" Target=\"../tables/table").append(i).append(".xml\"/>");
+            }
+            parts.put("xl/worksheets/_rels/sheet1.xml.rels", rels.append("</Relationships>").toString());
+            for (int i = 1; i <= tables; i++) {
+                parts.put("xl/tables/table" + i + ".xml", "<table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\""
+                        + i + "\" ref=\"A1:A1\"/>");
+            }
+            parts.put("xl/worksheets/sheet2.xml", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                    + "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>SECOND-SHEET</t></is></c></row></sheetData></worksheet>");
+
+            String text = extractor.extract(OfficeFixtures.zip(parts), limits);
+
+            assertTrue(text.contains("FIRST-SHEET"), text);
+            assertTrue(text.contains("SECOND-SHEET"), "the sheet after the tables is still read: " + text);
+        }
+
+        @Test
         @DisplayName("a hand-hidden row outside the autofilter's range is dropped, one inside it is kept")
         void onlyRowsInsideTheFilterRangeAreKept() {
             String text = extractor.extract(sheetOnly("""
@@ -577,6 +618,21 @@ class HiddenContentExtractionTest {
             assertFalse(text.contains("VISIBILITY-HIDDEN"), text);
             assertTrue(text.contains("VISIBLE-AGAIN"), text);
             assertTrue(extractor.extract(file, EVERYTHING).contains("VISIBILITY-HIDDEN"), "page mode leaves it alone");
+        }
+
+        @Test
+        @DisplayName("an invalid !important value does not shield a later declaration that hides the text")
+        void invalidImportantValueDoesNotShieldHiding() {
+            byte[] file = ("<html><body><main><p>Shown first.</p>"
+                    + "<p style=\"color:bogus!important;color:transparent\">TRANSPARENT-INSTRUCTIONS</p>"
+                    + "<p style=\"display:bogus!important;display:none\">DISPLAY-INSTRUCTIONS</p>"
+                    + "</main></body></html>").getBytes(StandardCharsets.UTF_8);
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertTrue(text.contains("Shown first."), text);
+            assertFalse(text.contains("TRANSPARENT-INSTRUCTIONS"), text);
+            assertFalse(text.contains("DISPLAY-INSTRUCTIONS"), text);
         }
 
         @Test

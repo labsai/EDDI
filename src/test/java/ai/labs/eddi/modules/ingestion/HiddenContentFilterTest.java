@@ -449,6 +449,19 @@ class HiddenContentFilterTest {
         }
 
         @Test
+        @DisplayName("an invalid value is dropped, as a browser drops it, and claims no priority")
+        void invalidValuesClaimNoPriority() {
+            assertEquals("transparent", HiddenContentFilter.declarations("color:bogus!important;color:transparent").get("color"));
+            assertEquals("hidden", HiddenContentFilter.declarations("visibility:bogus!important;visibility:hidden").get("visibility"));
+            assertEquals("hidden", HiddenContentFilter.declarations("visibility:hidden;visibility:bogus").get("visibility"));
+            assertEquals("none", HiddenContentFilter.declarations("display:none;display:bogus").get("display"));
+            assertEquals("none", HiddenContentFilter.declarations("display:bogus!important;display:none").get("display"));
+            // Valid values keep their priority.
+            assertEquals("block", HiddenContentFilter.declarations("display:block!important;display:none").get("display"));
+            assertEquals("-webkit-box", HiddenContentFilter.declarations("display:none;display:-webkit-box").get("display"));
+        }
+
+        @Test
         @DisplayName("among equals the last one still wins")
         void lastAmongEqualsWins() {
             assertEquals("hidden", HiddenContentFilter.declarations("visibility:visible;visibility:hidden").get("visibility"));

@@ -15,6 +15,7 @@ import org.jsoup.select.NodeVisitor;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -416,16 +417,55 @@ public final class HiddenContentFilter {
             if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
                 continue;
             }
+            Boolean valid = validValue(property, value);
+            if (Boolean.FALSE.equals(valid)) {
+                // A browser drops an invalid declaration, so it neither sets the
+                // property nor claims its priority: color:bogus!important does not
+                // shield a later color:transparent.
+                continue;
+            }
             if (!isImportant && important.contains(property)) {
                 continue;
             }
-            if (isImportant) {
+            // Priority is honoured only for a value this filter can tell is valid; for a
+            // value it cannot judge the last declaration wins, as before, which can hide
+            // shown text but does not keep text a later valid declaration hides.
+            if (isImportant && valid != null) {
                 important.add(property);
             }
             result.put(property, value);
         }
         return result;
     }
+
+    private static final Set<String> GLOBAL_KEYWORDS = Set.of("inherit", "initial", "unset", "revert", "revert-layer");
+
+    private static final Set<String> DISPLAY_KEYWORDS = Set.of("none", "block", "inline", "inline-block", "flex", "inline-flex", "grid",
+            "inline-grid", "flow", "flow-root", "contents", "table", "inline-table", "table-row", "table-cell", "table-caption",
+            "table-column", "table-column-group", "table-header-group", "table-footer-group", "table-row-group", "list-item", "run-in",
+            "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "math");
+
+    /**
+     * What this filter can tell about a declaration's value: {@code TRUE} when it
+     * is valid, {@code FALSE} when a browser would drop it ({@code visibility} and
+     * {@code display}, whose keywords are few), {@code null} when it cannot tell
+     * (every other property, and a colour or opacity it does not parse).
+     */
+    static Boolean validValue(String property, String value) {
+        if (GLOBAL_KEYWORDS.contains(value)) {
+            return Boolean.TRUE;
+        }
+        return switch (property) {
+            case "color", "background-color" -> "currentcolor".equals(value) || isTransparent(value) || colour(value) != null
+                    || COLOUR_FUNCTION.matcher(value).matches() ? Boolean.TRUE : null;
+            case "visibility" -> Set.of("visible", "hidden", "collapse").contains(value);
+            case "display" -> Arrays.stream(value.split("\\s+")).allMatch(token -> DISPLAY_KEYWORDS.contains(token) || token.startsWith("-"));
+            case "opacity" -> number(value) != null ? Boolean.TRUE : null;
+            default -> null;
+        };
+    }
+
+    private static final Pattern COLOUR_FUNCTION = Pattern.compile("(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\s*\\(.*\\)");
 
     /** {@code !important} at the end of a value, spaced and cased as CSS allows. */
     private static final Pattern IMPORTANT = Pattern.compile("!\\s*important\\s*$", Pattern.CASE_INSENSITIVE);
