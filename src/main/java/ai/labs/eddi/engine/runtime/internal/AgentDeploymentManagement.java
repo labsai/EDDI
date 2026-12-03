@@ -657,6 +657,13 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
      * actually returned (an exception means "no information", never "undeploy
      * everything"), and only after the agent was missing in consecutive sweeps at
      * least five seconds apart.
+     * <p>
+     * {@code meantToBeDeployed} comes from the lenient read, which leaves out a row
+     * this release cannot read, so absence from it does not prove a record is gone.
+     * Before the first undeploy of a sweep the records are read again with the
+     * strict read. If that fails (an unreadable row, or the store is down), nothing
+     * is undeployed this sweep and the agents stay pending; if it succeeds, only an
+     * agent missing from it as well is undeployed.
      */
     private void reconcileUndeployed(List<DeploymentInfo> meantToBeDeployed) {
         Set<String> wanted = new HashSet<>();
@@ -667,6 +674,10 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         unrecorded.removeAll(wanted); // a record exists now: the sweep owns it again
         Instant now = clock.instant();
         Set<String> seenMissing = new HashSet<>();
+        // The strict read: made at most once per sweep, and only when an undeploy is
+        // due. Null until then, and null if it failed.
+        Set<String> confirmed = null;
+        boolean confirmAttempted = false;
         for (Environment environment : Environment.values()) {
             List<IAgent> served;
             try {
@@ -688,12 +699,45 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 seenMissing.add(key);
                 Instant first = missingSince.putIfAbsent(key, now);
                 if (first != null && Duration.between(first, now).toSeconds() >= 5) {
+                    if (!confirmAttempted) {
+                        confirmAttempted = true;
+                        confirmed = readDeployedKeysStrictly();
+                    }
+                    if (confirmed == null) {
+                        // No complete information: keep missingSince and decide on a later sweep.
+                        continue;
+                    }
                     missingSince.remove(key);
+                    if (confirmed.contains(key)) {
+                        // There after all: a record the lenient read left out, or one written
+                        // between the two reads.
+                        seenMissing.remove(key);
+                        continue;
+                    }
                     undeployLocally(environment, agent.getAgentId(), agent.getAgentVersion(), "its deployment record is gone");
                 }
             }
         }
         missingSince.keySet().retainAll(seenMissing);
+    }
+
+    /**
+     * Every {@code deployed} record as an environment/agent/version key, read with
+     * the strict read, which fails rather than leave a row out; {@code null} when
+     * it fails.
+     */
+    private Set<String> readDeployedKeysStrictly() {
+        try {
+            Set<String> keys = new HashSet<>();
+            for (DeploymentInfo info : deploymentStore.readDeploymentInfos(deployed)) {
+                keys.add(keyOf(info.getEnvironment(), info.getAgentId(), info.getAgentVersion()));
+            }
+            return keys;
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Not every deployment record could be read (%s): no agent is undeployed for a missing record "
+                    + "until they can be", e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -1084,8 +1128,9 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             // undeployed record until a restart.
             untrackWhatIsNotServed();
             // Readable records only: one row this release cannot read must not stop
-            // every other agent from being deployed. The sweep only deploys what it
-            // reads, so a row left out is an agent not deployed, never one removed.
+            // every other agent from being deployed. A row left out is an agent not
+            // deployed, never one removed: reconcileUndeployed confirms an absence
+            // with the strict read before it undeploys anything.
             List<DeploymentInfo> meantToBeDeployed = deploymentStore.readReadableDeploymentInfos(deployed).stream()
                     .filter(deploymentInfo -> deploymentInfo.getAgentId() != null && deploymentInfo.getAgentVersion() != null).toList();
             // A deployment that is no longer meant to be deployed is no longer failing.

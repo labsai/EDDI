@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.migration.WorkspaceAccessIndexMigration;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.deployment.mongo.DeploymentStore;
 import ai.labs.eddi.engine.cluster.ClusterConfig;
 import ai.labs.eddi.engine.cluster.events.ClusterEvent;
@@ -50,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -401,6 +403,54 @@ class AgentDeploymentManagementClusterTest {
         verify(agentFactory, never()).undeployAgent(Environment.production, "agent1", 1);
         sweepAt(t0.plusSeconds(16));
         verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an agent whose row the lenient read left out is not undeployed while the strict read fails")
+    void anUnreadableRowIsNotARecordGone() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        // The row became unreadable: the lenient read leaves it out, the strict one
+        // fails.
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenThrow(new IResourceStore.ResourceStoreException("1 deployment row(s) have a status or environment this release does not know"));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(20));
+        sweepAt(t0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // Readable again and genuinely gone: the pending absence is acted on.
+        doReturn(List.of()).when(deploymentStore).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+        sweepAt(t0.plusSeconds(40));
+        verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an agent the lenient read missed but the strict read finds is not undeployed")
+    void aRecordTheStrictReadFindsIsNotGone() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(20));
+        sweepAt(t0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
     }
 
     @Test

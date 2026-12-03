@@ -55,8 +55,22 @@ Three small robustness fixes, independent of each other.
   `IDeploymentStorage` / `IDeploymentStore` (the default delegates to the strict read, so
   MongoDB is unchanged), used only by `AgentDeploymentManagement`: the sweep, the
   on-demand cluster check and the daily superseded-version cleanup act only on the rows
-  they read, so a row left out means that agent is not deployed or touched, never that
-  something is removed.
+  they read, so a row left out means that agent is not deployed or touched. The one
+  place that acts on an absence, the cluster-mode undeploy of a served agent whose
+  record is gone, confirms it first (see the next item).
+- **Review follow-up: a row the lenient read leaves out no longer undeploys its agent in
+  cluster mode.** The clustered sweep passed the lenient listing to `reconcileUndeployed`,
+  which undeploys a served agent whose record has been missing for 5 seconds; a row left
+  out of that listing looked like a record that was gone (CodeRabbit). Before the first
+  such undeploy of a sweep, `AgentDeploymentManagement` now reads the `deployed` records
+  again with the strict `readDeploymentInfos(deployed)`. If that read fails (an unreadable
+  row, or the store is down), nothing is undeployed that sweep and the absence stays
+  pending, with a WARN; if it succeeds, only an agent absent from it too is undeployed.
+  The extra read happens only when an undeploy is due, not on every sweep. Tests:
+  `AgentDeploymentManagementClusterTest.anUnreadableRowIsNotARecordGone` and
+  `aRecordTheStrictReadFindsIsNotGone`. `langchain.md` now also says that a blank
+  `logSizeLimit` falls back without a warning; only a non-integer or a number below
+  `-1` warns (CodeRabbit).
 
 ### Design decisions
 

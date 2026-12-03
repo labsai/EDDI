@@ -39,7 +39,8 @@ public interface IDeploymentStorage {
      * read is logged and left out instead of failing the read. Only for callers to
      * which a missing record means nothing worse than not acting on it, such as the
      * deployment sweep: one bad row must not stop every other agent from being
-     * deployed at startup.
+     * deployed at startup. A caller that would act on a record's absence must
+     * confirm it with the strict read first, as the sweep's cluster undeploy does.
      */
     default List<DeploymentInfo> readReadableDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
         return readDeploymentInfos(deploymentStatus);
