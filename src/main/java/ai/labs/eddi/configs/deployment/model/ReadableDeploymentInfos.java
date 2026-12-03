@@ -9,23 +9,44 @@ import java.util.List;
 
 /**
  * The result of a lenient deployment read: the records it could read, carrying
- * the {@code deployed} records that same read met and left out because this
- * release cannot read them, as {@code environment/agentId/version} with the
- * stored environment name.
+ * the rows that same read met and left out because this release cannot read
+ * them.
  * <p>
  * The skipped rows travel with the read that found them rather than being
  * sampled afterwards from state the storage shares between reads: a concurrent
- * read could change that state between the sweep's read and its health update,
- * and a sweep that skipped a row would then be reported as a clean one.
+ * read could change that state between the caller's read and its use of the
+ * result.
  */
 public final class ReadableDeploymentInfos extends AbstractList<DeploymentInfo> {
 
-    private final List<DeploymentInfo> infos;
-    private final List<String> unreadableDeployedRows;
+    /**
+     * A row the read left out, with its stored (raw) environment and status: the
+     * environment may not be one this release knows, and the status may be null or
+     * unknown. Agent id and version are always readable.
+     */
+    public record SkippedRow(String environment, String agentId, int agentVersion, String status) {
 
-    public ReadableDeploymentInfos(List<DeploymentInfo> infos, List<String> unreadableDeployedRows) {
+        /** {@code environment/agentId/version}, with the stored environment name. */
+        public String key() {
+            return environment + "/" + agentId + "/" + agentVersion;
+        }
+
+        /** {@code agentId/version}: what the row is about, in any environment. */
+        public String agentVersionKey() {
+            return agentId + "/" + agentVersion;
+        }
+
+        boolean isDeployed() {
+            return DeploymentInfo.DeploymentStatus.deployed.name().equals(status);
+        }
+    }
+
+    private final List<DeploymentInfo> infos;
+    private final List<SkippedRow> skippedRows;
+
+    public ReadableDeploymentInfos(List<DeploymentInfo> infos, List<SkippedRow> skippedRows) {
         this.infos = List.copyOf(infos);
-        this.unreadableDeployedRows = unreadableDeployedRows.stream().sorted().toList();
+        this.skippedRows = List.copyOf(skippedRows);
     }
 
     @Override
@@ -38,9 +59,25 @@ public final class ReadableDeploymentInfos extends AbstractList<DeploymentInfo> 
         return infos.size();
     }
 
-    /** The {@code deployed} rows this read left out, sorted. */
+    /** Every row this read left out, whatever its status. */
+    public List<SkippedRow> skippedRows() {
+        return skippedRows;
+    }
+
+    /**
+     * The {@code deployed} rows this read left out, as
+     * {@code environment/agentId/version}, sorted.
+     */
     public List<String> unreadableDeployedRows() {
-        return unreadableDeployedRows;
+        return skippedRows.stream().filter(SkippedRow::isDeployed).map(SkippedRow::key).sorted().toList();
+    }
+
+    /**
+     * The rows the read that returned {@code infos} left out; empty for a list from
+     * a read that never leaves a row out.
+     */
+    public static List<SkippedRow> skippedRowsOf(List<DeploymentInfo> infos) {
+        return infos instanceof ReadableDeploymentInfos readable ? readable.skippedRows() : List.of();
     }
 
     /**

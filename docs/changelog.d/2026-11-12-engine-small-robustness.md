@@ -115,6 +115,33 @@ Three small robustness fixes, independent of each other.
   And the sweep that grants readiness deferred at startup now publishes its
   agents-in-error list first, so a health check in between cannot see UP with the old
   count (`AgentDeploymentManagementBranchTest.deferredReadinessIsGrantedAfterTheErrorListIsPublished`).
+- **Review follow-up: holds scoped to the unreadable row's agent; tombstones and the
+  daily fallback respect them (CodeRabbit).** The strict unfiltered confirmation read
+  above failed as a whole on one unreadable row, so a single bad row held the cleanup
+  of every unrelated agent, in every environment. The confirmation is now the lenient
+  unfiltered `readReadableDeploymentInfos()` (new on `IDeploymentStorage` /
+  `IDeploymentStore`; the default delegates to the strict `readDeploymentInfos()`, so
+  MongoDB still holds everything on a bad row). `ReadableDeploymentInfos` now carries
+  every skipped row as a `SkippedRow` (raw environment and status), and a removal is
+  held only for an agent version with a skipped row, in any environment, since the
+  environment may be the unreadable part; a failed read still holds everything. The
+  agent id and version are always readable, so the hold can always be scoped; the
+  storage WARNs the row itself, the sweep logs each hold at DEBUG. The same
+  confirmation, read at most once per sweep, now guards the tombstone branch of
+  `reconcileTransient`, which undeployed an `autoDeploy=false` agent from its
+  tombstone with no persistent read at all, though a tombstone can outlive a later
+  persistent redeploy whose row is unreadable. And the daily deployment job no longer
+  runs the end-old-conversations fallback for an agent with a skipped row in its read:
+  that row may be the compatible successor. Tests:
+  `AgentDeploymentManagementClusterTest.anUnrelatedUnreadableRowDoesNotHoldTheUndeploy`,
+  `anUnreadableRowIsNotARecordGone`,
+  `AgentDeploymentManagementTransientTest.tombstoneIsHeldWhileTheAgentsRowIsUnreadable`,
+  `AgentDeploymentManagementIdleSweepTest.noFallbackWhileARowOfTheAgentIsUnreadable`.
+  Not changed, by design: the readiness check reads the error count and the readiness
+  flag as two separate gauges, which can come from different sweeps (the producer
+  publishes the count first); and an invalid per-turn `logSizeLimit` falls back to the
+  task's own `conversationHistoryLimit`, the operator's explicit setting, even when
+  that is wider.
 
 ### Design decisions
 

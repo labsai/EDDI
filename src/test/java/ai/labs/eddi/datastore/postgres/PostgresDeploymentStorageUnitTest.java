@@ -286,8 +286,11 @@ class PostgresDeploymentStorageUnitTest {
         when(resultSet.getInt("AGENT_VERSION")).thenReturn(1, 2);
         when(resultSet.getString("deployment_status")).thenReturn("deployed", "undeployed");
 
-        assertEquals(List.of("unrestricted/agent-deployed/1"),
-                ReadableDeploymentInfos.unreadableDeployedRowsOf(storage.readReadableDeploymentInfos(null)));
+        List<DeploymentInfo> read = storage.readReadableDeploymentInfos();
+        assertEquals(List.of("unrestricted/agent-deployed/1"), ReadableDeploymentInfos.unreadableDeployedRowsOf(read));
+        // Every skipped row, whatever its status: removal decisions are held for each.
+        assertEquals(List.of("agent-deployed/1", "agent-undeployed/2"),
+                ReadableDeploymentInfos.skippedRowsOf(read).stream().map(ReadableDeploymentInfos.SkippedRow::agentVersionKey).toList());
     }
 
     @Test

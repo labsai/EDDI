@@ -43,11 +43,20 @@ public interface IDeploymentStorage {
      * deployed at startup. A caller that would act on a record's absence must
      * confirm it with the strict read first, as the sweep's cluster undeploy does.
      * A storage that leaves rows out returns a {@link ReadableDeploymentInfos}
-     * naming the {@code deployed} rows this read skipped, so the readiness check
-     * can count them.
+     * naming the rows this read skipped, so the readiness check can count them and
+     * removal decisions can be held for the agents they are about.
      */
     default List<DeploymentInfo> readReadableDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
         return readDeploymentInfos(deploymentStatus);
+    }
+
+    /**
+     * As {@link #readReadableDeploymentInfos(String)} over every record, whatever
+     * its status — so a row whose status this release cannot read is reported as
+     * skipped instead of being filtered out by the query.
+     */
+    default List<DeploymentInfo> readReadableDeploymentInfos() throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos();
     }
 
     /**

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.migration.WorkspaceAccessIndexMigration;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -158,6 +159,27 @@ class AgentDeploymentManagementIdleSweepTest {
         void recentConversationOnStaleAgentSurvives() throws Exception {
             givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(1, ChronoUnit.HOURS)),
                     Instant.now().minus(730, ChronoUnit.DAYS));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), eq(ConversationState.ENDED));
+        }
+
+        /**
+         * The skipped row may be the compatible successor the old version's
+         * conversations belong on: the fallback that ends them is not run for an agent
+         * with a skipped row in this read.
+         */
+        @Test
+        @DisplayName("an idle conversation is NOT ended while a deployment row of its agent cannot be read")
+        void noFallbackWhileARowOfTheAgentIsUnreadable() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            var info = new DeploymentInfo();
+            info.setEnvironment(Environment.production);
+            info.setAgentId("agent-1");
+            info.setAgentVersion(1);
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(new ReadableDeploymentInfos(
+                    List.of(info), List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-1", 2, "deployed"))));
 
             management.manageAgentDeployments();
 

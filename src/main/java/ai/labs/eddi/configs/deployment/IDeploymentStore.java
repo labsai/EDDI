@@ -47,6 +47,15 @@ public interface IDeploymentStore {
     }
 
     /**
+     * As {@link IDeploymentStorage#readReadableDeploymentInfos()}: every record,
+     * whatever its status, leaving out (and reporting) the rows this release cannot
+     * read.
+     */
+    default List<DeploymentInfo> readReadableDeploymentInfos() throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos();
+    }
+
+    /**
      * Deletes every deployment record belonging to an Agent, across all
      * environments and versions. For when the whole Agent is gone.
      *

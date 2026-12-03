@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -407,7 +408,7 @@ class AgentDeploymentManagementClusterTest {
     }
 
     @Test
-    @DisplayName("an agent whose row the lenient read left out is not undeployed while the strict read fails")
+    @DisplayName("an agent whose own row cannot be read is not undeployed, nor while the confirmation read fails")
     void anUnreadableRowIsNotARecordGone() throws Exception {
         clustered(true);
         IAgent served = mock(IAgent.class);
@@ -420,18 +421,22 @@ class AgentDeploymentManagementClusterTest {
 
         // The row became unreadable: the lenient read leaves it out, and so would a
         // strict read filtered on status in SQL (an unknown status is not 'deployed').
-        // The unfiltered strict read fails on it.
+        // The unfiltered confirmation read reports it as skipped.
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos())
-                .thenThrow(new IResourceStore.ResourceStoreException("1 deployment row(s) have a status or environment this release does not know"));
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent1", 1, "PAUSED"))));
         sweepAt(t0.plusSeconds(10));
         sweepAt(t0.plusSeconds(20));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // The confirmation read fails outright: no information, still held.
+        when(deploymentStore.readReadableDeploymentInfos()).thenThrow(new IResourceStore.ResourceStoreException("down"));
         sweepAt(t0.plusSeconds(30));
         verify(agentFactory, never()).undeployAgent(any(), any(), any());
 
         // Readable again and genuinely gone: the pending absence is acted on.
-        doReturn(List.of()).when(deploymentStore).readDeploymentInfos();
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
         sweepAt(t0.plusSeconds(40));
         verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
     }
@@ -449,7 +454,7 @@ class AgentDeploymentManagementClusterTest {
         sweepAt(t0);
 
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos()).thenReturn(List.of(deployed("agent1")));
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(List.of(deployed("agent1")));
         sweepAt(t0.plusSeconds(10));
         sweepAt(t0.plusSeconds(20));
         sweepAt(t0.plusSeconds(30));
@@ -471,7 +476,28 @@ class AgentDeploymentManagementClusterTest {
         DeploymentInfo undeployedRecord = deployed("agent1");
         undeployedRecord.setDeploymentStatus(DeploymentInfo.DeploymentStatus.undeployed);
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
-        when(deploymentStore.readDeploymentInfos()).thenReturn(List.of(undeployedRecord));
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(List.of(undeployedRecord));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("an unreadable row of another agent does not hold the undeploy of this one")
+    void anUnrelatedUnreadableRowDoesNotHoldTheUndeploy() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(served));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("agent1")));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent2", 1, "deployed"),
+                        new ReadableDeploymentInfos.SkippedRow("production", "agent1", 2, "PAUSED"))));
         sweepAt(t0.plusSeconds(10));
         sweepAt(t0.plusSeconds(16));
         verify(agentFactory).undeployAgent(Environment.production, "agent1", 1);

@@ -170,7 +170,8 @@ class AgentDeploymentManagementRetryTest {
         when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
         // The skipped row rides on the sweep's own read, not on shared storage state.
         when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
-                .thenReturn(new ReadableDeploymentInfos(List.of(info("agent-a", 1)), List.of("unrestricted/agent-legacy/2")));
+                .thenReturn(new ReadableDeploymentInfos(List.of(info("agent-a", 1)),
+                        List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-legacy", 2, "deployed"))));
 
         sweepAt(Duration.ZERO);
         assertEquals(List.of("unrestricted/agent-legacy/2"), readiness.getAgentsInError());

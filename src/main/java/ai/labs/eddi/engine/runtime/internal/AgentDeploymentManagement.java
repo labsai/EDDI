@@ -662,12 +662,15 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
      * <p>
      * {@code meantToBeDeployed} comes from the lenient read, which leaves out a row
      * this release cannot read, so absence from it does not prove a record is gone.
-     * Before the first undeploy of a sweep the records are read again with the
-     * strict read. If that fails (an unreadable row, or the store is down), nothing
-     * is undeployed this sweep and the agents stay pending; if it succeeds, only an
-     * agent missing from it as well is undeployed.
+     * Before the first undeploy of a sweep every record is read again, whatever its
+     * status ({@link ConfirmationRead}). If that read fails (the store is down),
+     * nothing is undeployed this sweep and the agents stay pending. If it skipped a
+     * row it cannot read, only that row's agent version stays pending: the hold is
+     * scoped to the agent the row is about, so one bad row does not stop the
+     * cleanup of unrelated agents. Otherwise only an agent missing from it as well
+     * is undeployed.
      */
-    private void reconcileUndeployed(List<DeploymentInfo> meantToBeDeployed) {
+    private void reconcileUndeployed(List<DeploymentInfo> meantToBeDeployed, ConfirmationRead confirmation) {
         Set<String> wanted = new HashSet<>();
         for (DeploymentInfo info : meantToBeDeployed) {
             wanted.add(info.getEnvironment() + "/" + info.getAgentId() + "/" + info.getAgentVersion());
@@ -676,10 +679,6 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         unrecorded.removeAll(wanted); // a record exists now: the sweep owns it again
         Instant now = clock.instant();
         Set<String> seenMissing = new HashSet<>();
-        // The strict read: made at most once per sweep, and only when an undeploy is
-        // due. Null until then, and null if it failed.
-        Set<String> confirmed = null;
-        boolean confirmAttempted = false;
         for (Environment environment : Environment.values()) {
             List<IAgent> served;
             try {
@@ -701,16 +700,14 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 seenMissing.add(key);
                 Instant first = missingSince.putIfAbsent(key, now);
                 if (first != null && Duration.between(first, now).toSeconds() >= 5) {
-                    if (!confirmAttempted) {
-                        confirmAttempted = true;
-                        confirmed = readDeployedKeysStrictly();
-                    }
-                    if (confirmed == null) {
-                        // No complete information: keep missingSince and decide on a later sweep.
+                    Confirmation confirmed = confirmation.get();
+                    if (confirmed == null || confirmed.holds(agent.getAgentId(), agent.getAgentVersion())) {
+                        // No information, or this agent's own row cannot be read: keep
+                        // missingSince and decide on a later sweep.
                         continue;
                     }
                     missingSince.remove(key);
-                    if (confirmed.contains(key)) {
+                    if (confirmed.deployedKeys().contains(key)) {
                         // There after all: a record the lenient read left out, or one written
                         // between the two reads.
                         seenMissing.remove(key);
@@ -723,37 +720,78 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
         missingSince.keySet().retainAll(seenMissing);
     }
 
-    /** Whether the last strict read failed: its WARN is logged once per streak. */
+    /**
+     * Whether the last confirmation read failed: its WARN is logged once per
+     * streak.
+     */
     private final AtomicBoolean strictReadFailing = new AtomicBoolean();
 
     /**
-     * Every {@code deployed} record as an environment/agent/version key, read with
-     * the strict read, which fails rather than leave a row out; {@code null} when
-     * it fails.
+     * What the confirmation read found: every {@code deployed} record as an
+     * environment/agent/version key, and the agent versions
+     * ({@code agentId/version}) of the rows it could not read. A removal decision
+     * for one of those agent versions is held, in every environment: the row's
+     * environment may itself be the part that cannot be read, and its status may be
+     * {@code deployed}.
      */
-    private Set<String> readDeployedKeysStrictly() {
+    record Confirmation(Set<String> deployedKeys, Set<String> heldAgentVersions) {
+        boolean holds(String agentId, Object version) {
+            return heldAgentVersions.contains(agentId + "/" + version);
+        }
+    }
+
+    /**
+     * The confirmation read of one sweep: made at most once, and only when a
+     * removal is due. Shared by {@link #reconcileUndeployed} and the tombstone
+     * branch of {@link #reconcileTransient}.
+     */
+    final class ConfirmationRead {
+        private boolean attempted;
+        private Confirmation result;
+
+        /** The confirmation, or {@code null} when the read failed. */
+        Confirmation get() {
+            if (!attempted) {
+                attempted = true;
+                result = readConfirmation();
+            }
+            return result;
+        }
+    }
+
+    /**
+     * Every record, whatever its status, read leniently: a status filter in the
+     * query would leave out a row whose status this release cannot read, and its
+     * agent would look undeployed. A row the read skips holds removals for its own
+     * agent version only (logged at DEBUG here; the storage WARNs the row itself
+     * once). {@code null} when the read fails.
+     */
+    private Confirmation readConfirmation() {
         try {
+            List<DeploymentInfo> all = deploymentStore.readReadableDeploymentInfos();
             Set<String> keys = new HashSet<>();
-            // Every record, not only the deployed ones: a status filter in the query
-            // would leave out a row whose status this release cannot read, and the
-            // agent would look undeployed. Unfiltered, such a row fails the read, and
-            // the undeploy is held.
-            for (DeploymentInfo info : deploymentStore.readDeploymentInfos()) {
+            for (DeploymentInfo info : all) {
                 if (info.getDeploymentStatus() == deployed) {
                     keys.add(keyOf(info.getEnvironment(), info.getAgentId(), info.getAgentVersion()));
                 }
             }
-            if (strictReadFailing.compareAndSet(true, false)) {
-                LOGGER.info("Deployment records are all readable again: undeploys for missing records resume");
+            Set<String> held = new HashSet<>();
+            for (ReadableDeploymentInfos.SkippedRow row : ReadableDeploymentInfos.skippedRowsOf(all)) {
+                held.add(row.agentVersionKey());
+                LOGGER.debugf("Deployment row %s cannot be read: removals of agent %s version %d are held until it can", sanitize(row.key()),
+                        sanitize(row.agentId()), row.agentVersion());
             }
-            return keys;
+            if (strictReadFailing.compareAndSet(true, false)) {
+                LOGGER.info("Deployment records can be read again: undeploys for missing records resume");
+            }
+            return new Confirmation(keys, held);
         } catch (ResourceStoreException | RuntimeException e) {
             // Retried on every sweep while an undeploy is due: WARN once per streak.
             if (strictReadFailing.compareAndSet(false, true)) {
-                LOGGER.warnf("Not every deployment record could be read (%s): no agent is undeployed for a missing record "
+                LOGGER.warnf("Deployment records could not be read (%s): no agent is undeployed for a missing record "
                         + "until they can be", e.getMessage());
             } else {
-                LOGGER.debugf("Deployment records still not all readable (%s); undeploys for missing records stay held", e.getMessage());
+                LOGGER.debugf("Deployment records still not readable (%s); undeploys for missing records stay held", e.getMessage());
             }
             return null;
         }
@@ -767,9 +805,12 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
      * out-of-order undeploy event), refreshes the records of what it serves before
      * they expire, and re-creates a record that expired under a deployment it still
      * serves and saw confirmed within the TTL. An unreadable bucket changes
-     * nothing: no information is never read as "undeploy".
+     * nothing: no information is never read as "undeploy". Nor does a tombstone
+     * whose agent version has a persistent row the confirmation read cannot read
+     * (or a persistent {@code deployed} record): {@code meantToBeDeployed} leaves
+     * such a row out, and a tombstone can outlive a later persistent redeploy.
      */
-    private void reconcileTransient(List<DeploymentInfo> meantToBeDeployed) {
+    private void reconcileTransient(List<DeploymentInfo> meantToBeDeployed, ConfirmationRead confirmation) {
         if (!transientRecorded()) {
             return;
         }
@@ -827,6 +868,12 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 }
                 TransientDeployments.Entry entry = byKey.get(key);
                 if (entry != null && entry.state() == TransientDeployments.State.UNDEPLOYED) {
+                    Confirmation confirmed = confirmation.get();
+                    if (confirmed == null || confirmed.holds(agent.getAgentId(), agent.getAgentVersion())
+                            || confirmed.deployedKeys().contains(key)) {
+                        // Its persistent row cannot be read, or says deployed: keep it.
+                        continue;
+                    }
                     transientConfirmed.remove(key);
                     undeployLocally(environment, agent.getAgentId(), agent.getAgentVersion(), "its autoDeploy=false deployment was undeployed");
                 } else if (entry == null
@@ -1157,8 +1204,9 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             failingDeployments.keySet().retainAll(meantToBeDeployed);
             trackedConfigChecks.keySet().retainAll(meantToBeDeployed);
             if (clustered()) {
-                reconcileUndeployed(meantToBeDeployed);
-                reconcileTransient(meantToBeDeployed);
+                ConfirmationRead confirmation = new ConfirmationRead();
+                reconcileUndeployed(meantToBeDeployed, confirmation);
+                reconcileTransient(meantToBeDeployed, confirmation);
             }
             Instant now = clock.instant();
             meantToBeDeployed.stream()
@@ -1467,7 +1515,13 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             var oneHourAgo = Instant.now().minus(1, ChronoUnit.HOURS);
             if (lastDeploymentCheck == null || lastDeploymentCheck.isBefore(oneHourAgo)) {
                 lastDeploymentCheck = Instant.now();
-                var postUndeloymentAttempts = deploymentStore.readReadableDeploymentInfos(deployed).stream()
+                List<DeploymentInfo> readable = deploymentStore.readReadableDeploymentInfos(deployed);
+                // An agent with a row this read skipped may have its compatible successor
+                // in that row: its old versions are not pushed into the fallback that ends
+                // their conversations this run.
+                Set<String> agentsWithSkippedRows = new HashSet<>();
+                ReadableDeploymentInfos.skippedRowsOf(readable).forEach(row -> agentsWithSkippedRows.add(row.agentId()));
+                var postUndeloymentAttempts = readable.stream()
                         .filter(deploymentInfo -> deploymentInfo.getAgentId() != null && deploymentInfo.getAgentVersion() != null)
                         .map(deploymentInfo -> {
                             var environmentName = deploymentInfo.getEnvironment().toString();
@@ -1497,6 +1551,12 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                                             // Evaluated here, after every current version has been
                                             // deployed above, so a newer compatible version is ready.
                                             if (retireIfConversationsCanMove(environment, agentId, agentVersion)) {
+                                                return;
+                                            }
+                                            if (agentsWithSkippedRows.contains(agentId)) {
+                                                LOGGER.infof("Not ending the conversations of agent %s version %d: a deployment row of this "
+                                                        + "agent cannot be read, and it may be the newer version they belong on",
+                                                        sanitize(agentId), agentVersion);
                                                 return;
                                             }
                                             // attempt to undeploy Agent if this Agent version is no longer in use

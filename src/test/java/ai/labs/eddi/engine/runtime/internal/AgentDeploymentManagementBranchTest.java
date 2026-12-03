@@ -202,7 +202,8 @@ class AgentDeploymentManagementBranchTest {
         void deferredReadinessIsGrantedAfterTheErrorListIsPublished() throws Exception {
             when(v6RenameMigration.isPending()).thenReturn(true, true, true, false);
             when(deploymentStore.readReadableDeploymentInfos(deployed))
-                    .thenReturn(new ReadableDeploymentInfos(List.of(), List.of("unrestricted/agent-legacy/2")));
+                    .thenReturn(new ReadableDeploymentInfos(List.of(),
+                            List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-legacy", 2, "deployed"))));
             doAnswer(inv -> {
                 ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
                 return null;

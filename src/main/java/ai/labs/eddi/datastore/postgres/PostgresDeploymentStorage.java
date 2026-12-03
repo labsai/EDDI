@@ -148,6 +148,11 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         return readDeploymentInfos(deploymentStatus, true);
     }
 
+    @Override
+    public List<DeploymentInfo> readReadableDeploymentInfos() throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(null, true);
+    }
+
     /**
      * @param skipUnreadable
      *            leave out a row {@link #toDeploymentInfo} cannot read (it logs
@@ -167,10 +172,10 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             }
             int unreadable = 0;
             Set<RowKey> seen = new HashSet<>();
-            List<String> skippedDeployed = new ArrayList<>();
+            List<ReadableDeploymentInfos.SkippedRow> skipped = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    DeploymentInfo info = toDeploymentInfo(rs, seen, skippedDeployed);
+                    DeploymentInfo info = toDeploymentInfo(rs, seen, skipped);
                     if (info != null) {
                         results.add(info);
                     } else {
@@ -187,7 +192,7 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             }
             // The skipped rows come from this read's own loop, never from
             // unreadableRows: another read may prune that before the caller looks.
-            return skipUnreadable ? new ReadableDeploymentInfos(results, skippedDeployed) : results;
+            return skipUnreadable ? new ReadableDeploymentInfos(results, skipped) : results;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to read deployment infos", e);
         }
@@ -247,7 +252,7 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
      * place first. EDDI 5 never ran on PostgreSQL, so this table holds v5 names
      * only if it was written by a pre-6.0 development build.
      */
-    private DeploymentInfo toDeploymentInfo(ResultSet rs, Set<RowKey> seen, List<String> skippedDeployed) throws SQLException {
+    private DeploymentInfo toDeploymentInfo(ResultSet rs, Set<RowKey> seen, List<ReadableDeploymentInfos.SkippedRow> skipped) throws SQLException {
         String environment = rs.getString("environment");
         String agentId = rs.getString("AGENT_ID");
         int agentVersion = rs.getInt("AGENT_VERSION");
@@ -259,8 +264,8 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         DeploymentInfo.DeploymentStatus deploymentStatus = parseStatus(status);
         Environment deploymentEnvironment = parseEnvironment(environment);
         if (deploymentStatus == null || deploymentEnvironment == null) {
-            if (skippedDeployed != null && DeploymentInfo.DeploymentStatus.deployed.name().equals(status)) {
-                skippedDeployed.add(environment + "/" + agentId + "/" + agentVersion);
+            if (skipped != null) {
+                skipped.add(new ReadableDeploymentInfos.SkippedRow(environment, agentId, agentVersion, status));
             }
             if (deploymentStatus == null) {
                 noteUnreadable(key, status,
