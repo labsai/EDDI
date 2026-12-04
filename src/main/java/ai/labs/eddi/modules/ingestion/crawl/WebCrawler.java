@@ -435,21 +435,22 @@ public class WebCrawler {
             if (href == null || href.isBlank()) {
                 continue;
             }
-            href = toSeedScheme(href, request);
             // rel=nofollow is the site asking not to be crawled through this link.
             if (link.attr("rel").toLowerCase().contains("nofollow")) {
                 continue;
             }
             // jsoup resolves href="my doc.html" without encoding the space, and the
-            // fetcher's URI.create refuses it: the request goes out encoded.
-            String fetchUrl = CrawlUrls.fetchable(href);
+            // fetcher's URI.create refuses it: the request goes out encoded. Encoded
+            // before the scheme upgrade, whose URI parse refuses the raw space and left
+            // such a link on http, which the scope then dropped.
+            String fetchUrl = toSeedScheme(CrawlUrls.fetchable(href), request);
             // The bound applies to the URL that will be fetched: canonicalizing drops
             // tracking parameters, so a short canonical id must not let an oversized
             // href through.
             if (fetchUrl.isEmpty() || fetchUrl.length() > MAX_LINK_LENGTH) {
                 continue;
             }
-            String canonical = CrawlUrls.canonicalize(href);
+            String canonical = CrawlUrls.canonicalize(fetchUrl);
             if (canonical.isEmpty() || visited.contains(canonical) || queued.contains(canonical)) {
                 continue;
             }
@@ -580,14 +581,13 @@ public class WebCrawler {
                     counters.discoveryIncomplete = true;
                     break;
                 }
-                String url = toSeedScheme(listed, request);
-                // Encoded and bounded as fetched, before canonicalization drops tracking
-                // parameters (see enqueueLinks)
-                String fetchUrl = CrawlUrls.fetchable(url);
+                // Encoded, then upgraded to the seed's scheme, and bounded as fetched,
+                // before canonicalization drops tracking parameters (see enqueueLinks)
+                String fetchUrl = toSeedScheme(CrawlUrls.fetchable(listed), request);
                 if (fetchUrl.isEmpty() || fetchUrl.length() > MAX_LINK_LENGTH) {
                     continue;
                 }
-                String canonical = CrawlUrls.canonicalize(url);
+                String canonical = CrawlUrls.canonicalize(fetchUrl);
                 // A sitemap is written by the site, not by the operator, and may list
                 // anything at all — so it earns no exemption from the scope.
                 if (!canonical.isEmpty() && isInScope(fetchUrl, seedHost, request, excludes) && frontier.queued.add(canonical)

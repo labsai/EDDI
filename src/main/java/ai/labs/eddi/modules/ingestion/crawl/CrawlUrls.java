@@ -363,8 +363,11 @@ public final class CrawlUrls {
                 return url;
             }
             String authority = c.getRawAuthority();
-            if (c.getPort() == 80) {
-                authority = authority.substring(0, authority.length() - ":80".length());
+            if (c.getPort() != -1) {
+                // From the last colon, not a fixed ":80": "host:0080" is port 80 too, and
+                // cutting three characters left "host:0". The port is the authority's
+                // tail, so its last colon precedes it even after user info or an IPv6 host.
+                authority = authority.substring(0, authority.lastIndexOf(':'));
             }
             // The rest exactly as written, after the authority: path, query and fragment.
             int afterAuthority = url.indexOf(c.getRawAuthority(), url.indexOf("//") + 2) + c.getRawAuthority().length();

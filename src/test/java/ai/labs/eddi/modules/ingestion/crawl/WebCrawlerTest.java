@@ -425,6 +425,26 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("an https seed upgrades an http:// link it must encode first, from a page and from a sitemap")
+        void httpsSeedUpgradesPlainHttpLinksThatNeedEncoding() {
+            // The upgrade parses with new URI(), which refuses a raw space: run before
+            // encoding, it left these links on http and the scope dropped them.
+            FakeSite site = new FakeSite()
+                    .robots(SITE, "User-agent: *" + NEWLINE + "Sitemap: " + SITE + "/sitemap.xml")
+                    .page(SITE + "/", linkTo("http://example.com/my doc.html"))
+                    .page(SITE + "/my%20doc.html", "<html><body>D</body></html>")
+                    .sitemap(SITE + "/sitemap.xml", "http://example.com:0080/my listed.html")
+                    .page(SITE + "/my%20listed.html", "<html><body>L</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(new CrawlRequest(SITE + "/", Scope.defaults(), Limits.defaults(),
+                    new Politeness(Duration.ZERO, "EDDI-Crawler/1.0", true)), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/my%20doc.html"), sink.documentIds().toString());
+            assertTrue(sink.documentIds().contains(SITE + "/my%20listed.html"), sink.documentIds().toString());
+        }
+
+        @Test
         @DisplayName("applies exclude globs against the path")
         void appliesExcludes() {
             FakeSite site = new FakeSite()

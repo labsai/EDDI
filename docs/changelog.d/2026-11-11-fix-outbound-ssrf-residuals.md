@@ -212,3 +212,12 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   them every page the site only links that way, which a later run then reconciled as missing. An
   archive whose ingestion source has a `maxBytesPerPage` above the 50 MiB ceiling is imported with the
   value lowered to the ceiling (logged), as chunk settings already are, instead of failing the import.
+- **2026-12-04 review of `5cc084b8f5`**: the scheme upgrade drops the whole explicit port
+  (`http://host:0080/a` became `https://host:0/a`, out of scope), and runs after a link or sitemap
+  entry is encoded, not before: its URI parse refused a raw space, so `http://host/my doc.html` stayed
+  on http and was dropped. Every knowledge-base write of an import or upgrade
+  (`RestImportService.updateRagClamped`) clamps chunk settings and `maxBytesPerPage` before the REST
+  store validates them: the upgrade path did not, so an older archive failed there, and a failed
+  merge's rollback, writing back a document stored above the ceiling, was refused and left the
+  archive's version in place. The clamped values are the ones the source already ran with; new input
+  above the ceiling is still refused.
