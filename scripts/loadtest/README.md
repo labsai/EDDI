@@ -176,7 +176,9 @@ What is gated, and what is not:
   *settles* before both snapshots: it waits until each node's `eddi_audit_queue_depth` is 0, then
   one more flush interval (`LOADTEST_AUDIT_FLUSH_S`, default 3).
 - **`max_collection_ops_per_turn`** caps the operations of the collections a turn reads and writes
-  itself (`top` per collection): conversation memory, descriptors, vault, user memory.
+  itself (`top` per collection): conversation memory, descriptors, vault, user memory, and the
+  Agent Health turn rows (`healthturns`, one asynchronous upsert per turn — written off the turn's
+  thread, but once per turn, not on a timer).
 - **Clock-driven reads are reported, not gated.** Agent, workflow and quota caches refresh on a
   timer and the audit ledger flushes in batches, so those collections do more work the longer the
   run takes — i.e. on a slower runner. The loose `query` total (5 operations of headroom) is the only
