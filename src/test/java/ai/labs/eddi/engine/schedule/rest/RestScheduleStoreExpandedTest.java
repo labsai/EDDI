@@ -638,6 +638,39 @@ class RestScheduleStoreExpandedTest {
         }
 
         @Test
+        @DisplayName("the document job sweeper is server-minted: its marker and name are refused, and the stored one is protected")
+        @SuppressWarnings("unchecked")
+        void documentJobSweeperIsServerMinted() throws Exception {
+            var marked = new ScheduleConfiguration();
+            marked.setAgentId("agent-1");
+            marked.setCronExpression("0 9 * * *");
+            marked.setMessage("hello");
+            marked.setMetadata(Map.of("documentJobType", "sweeper"));
+            var named = new ScheduleConfiguration();
+            named.setAgentId("agent-1");
+            named.setCronExpression("0 9 * * *");
+            named.setMessage("hello");
+            named.setName(" Document-Job-Sweeper ");
+            for (var body : List.of(marked, named)) {
+                assertEquals(400, sut.createSchedule(body).getStatus());
+                assertEquals(400, sut.updateSchedule("s1", body).getStatus());
+            }
+            verify(scheduleStore, never()).createSchedule(any());
+
+            var stored = makeHeartbeatSchedule("sweeper");
+            stored.setName("document-job-sweeper");
+            stored.setAgentId(null);
+            stored.setMetadata(Map.of("documentJobType", "sweeper"));
+            when(scheduleStore.readSchedule("sweeper")).thenReturn(stored);
+            for (Response response : List.of(sut.updateSchedule("sweeper", makeHeartbeatSchedule("sweeper")), sut.deleteSchedule("sweeper"),
+                    sut.disableSchedule("sweeper"))) {
+                assertEquals(409, response.getStatus());
+                assertEquals("SYSTEM_SCHEDULE", ((Map<String, String>) response.getEntity()).get("error"));
+            }
+            verify(scheduleStore, never()).deleteSchedule("sweeper");
+        }
+
+        @Test
         @DisplayName("the system schedule can still be recovered — retry, enable and dismiss are not refused as SYSTEM_SCHEDULE")
         void systemScheduleRecoveryStaysOpen() throws Exception {
             var stored = makeHeartbeatSchedule("sys");
