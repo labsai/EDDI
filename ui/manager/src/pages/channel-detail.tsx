@@ -303,9 +303,12 @@ export function ChannelDetailPage() {
   const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
   const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
   const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
-    // An Apply that finishes after the page moved on must not replace the other channel's entries.
-    if (!routeRef.current.startsWith(`${id}@`)) return;
-    setSenderDraft((prev) => ({ id: id!, edits: update(prev !== null && prev.id === id ? prev.edits : NO_SENDER_EDITS) }));
+    const shown = routeRef.current.startsWith(`${id}@`);
+    setSenderDraft((prev) => {
+      if (prev !== null && prev.id === id) return { id: id!, edits: update(prev.edits) };
+      // An Apply that finishes after the page moved on must not replace the other channel's entries.
+      return shown ? { id: id!, edits: update(NO_SENDER_EDITS) } : prev;
+    });
   };
   const isDirty =
     draft !== null && baseline !== null && JSON.stringify(draft) !== baseline;

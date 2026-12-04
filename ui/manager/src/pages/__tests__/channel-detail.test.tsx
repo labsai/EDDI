@@ -647,6 +647,44 @@ describe("ChannelDetailPage — email integration", () => {
     expect(screen.getByText("dave@partner.com")).toBeInTheDocument();
   });
 
+  it("drops the applied entries even when the page had moved to another channel", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let answered = false;
+    server.use(
+      http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
+      http.post("*/channelstore/channels/:id/email-senders", async () => {
+        await held;
+        answered = true;
+        return HttpResponse.json({
+          previousVersion: 1, version: 2, changed: true, allow: ["alice@partner.com"], block: [],
+          added: ["allow:alice@partner.com"], removed: [], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <Link to="/manage/channels/mail1?version=1">first channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    release();
+    await waitFor(() => expect(answered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    await user.click(screen.getByRole("link", { name: "first channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    expect(screen.queryByTestId("email-senders-apply")).toBeNull();
+  });
+
   it("does not keep Save blocked on another channel when a sender change's version failed to load", async () => {
     let failedVersionReads = 0;
     server.use(
