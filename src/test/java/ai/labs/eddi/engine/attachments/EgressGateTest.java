@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -95,6 +96,7 @@ class EgressGateTest {
         step = mock(IConversationMemory.IWritableConversationStep.class);
         when(memory.getConversationId()).thenReturn(CONV);
         when(memory.getUserId()).thenReturn(USER);
+        when(memory.getResolutionProvenance()).thenReturn(ResolutionPrincipal.Provenance.VERIFIED);
         when(memory.getAgentId()).thenReturn("agent-1");
         when(memory.getCurrentStep()).thenReturn(step);
         when(memory.getAgentToolApprovalsConfig()).thenReturn(gateOn());
@@ -294,6 +296,15 @@ class EgressGateTest {
         @DisplayName("an anonymous conversation sends only its own files")
         void anonymous() {
             when(memory.getUserId()).thenReturn(null);
+
+            assertTrue(clearApproved(List.of("report.pdf"), OPEN).cleared());
+            assertEquals(EgressGate.Refusal.OTHER_OWNER.text(), reasonOf(clearApproved(List.of("notes.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a self-asserted user id is not 'the same user': only the conversation's own files may leave")
+        void selfAssertedUser() {
+            when(memory.getResolutionProvenance()).thenReturn(ResolutionPrincipal.Provenance.SELF_ASSERTED);
 
             assertTrue(clearApproved(List.of("report.pdf"), OPEN).cleared());
             assertEquals(EgressGate.Refusal.OTHER_OWNER.text(), reasonOf(clearApproved(List.of("notes.pdf"), OPEN)));

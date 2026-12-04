@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -65,11 +66,11 @@ import java.util.UUID;
  * one — never a page range (no slice builder in this release, and a part is
  * never widened to its whole file); its root <b>not withheld</b>; readable by
  * the conversation; and its root's <b>owner</b> one whose files this
- * conversation may send — the conversation itself, the conversation's own user
- * (a file another conversation of the same user owns, or the user's library),
- * or a team whose {@link TeamExternalShare#allowsExternalShare} says so. A file
- * another user owns — a grant from a group with a HUMAN member, say — never
- * leaves.</li>
+ * conversation may send — the conversation itself, the conversation's own
+ * verified user (a file another conversation of the same user owns, or the
+ * user's library), or a team whose
+ * {@link TeamExternalShare#allowsExternalShare} says so. A file another user
+ * owns — a grant from a group with a HUMAN member, say — never leaves.</li>
  * <li>The path's <b>MIME allow-list</b>, <b>file count</b> and <b>byte cap</b>
  * (all files of the call together).</li>
  * </ol>
@@ -446,7 +447,10 @@ public class EgressGate {
         } catch (Exception e) {
             return Refusal.NOT_FOUND;
         }
-        Refusal ownerRefusal = ownerRule(owner, conversationId, memory.getUserId());
+        // A user id counts as "the same user" only when somebody authenticated it (I2):
+        // a self-asserted id must not reach files another conversation owns.
+        String verifiedUserId = memory.getResolutionProvenance() == ResolutionPrincipal.Provenance.VERIFIED ? memory.getUserId() : null;
+        Refusal ownerRefusal = ownerRule(owner, conversationId, verifiedUserId);
         if (ownerRefusal != null) {
             return ownerRefusal;
         }

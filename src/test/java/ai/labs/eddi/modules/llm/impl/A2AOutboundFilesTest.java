@@ -7,6 +7,9 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.attachments.ClearedFiles;
 import ai.labs.eddi.engine.attachments.EgressGate;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteDialect;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteEndpoint;
@@ -17,7 +20,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -28,7 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * The wire side of A2A outbound files: inline bytes in the peer's dialect,
@@ -108,6 +117,80 @@ class A2AOutboundFilesTest {
 
             assertFalse(result.sent());
             assertTrue(result.text().contains("pre-0.2"), result.text());
+        }
+    }
+
+    @Nested
+    @DisplayName("sending, with the HTTP facade mocked (no sockets)")
+    class Sending {
+
+        private final OutboundHttp http = mock(OutboundHttp.class);
+
+        private A2AToolProviderManager manager() {
+            return new A2AToolProviderManager(mock(GlobalVariableResolver.class), mock(SecretResolver.class), false, 1024, 32_768, 524_288L,
+                    null, http);
+        }
+
+        private static OutboundResponse<byte[]> ok(String json) {
+            return new OutboundResponse<>(200, "OK", Map.of(), URI.create("https://peer.example.com/a2a"), List.of(),
+                    json.getBytes(StandardCharsets.UTF_8), false);
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, Object> sentBody() throws Exception {
+            ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+            verify(http).send(request.capture(), any());
+            return JSON.readValue(new String(request.getValue().body().toBytes(), StandardCharsets.UTF_8), Map.class);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static List<Map<String, Object>> parts(Map<String, Object> body) {
+            return (List<Map<String, Object>>) ((Map<String, Object>) ((Map<String, Object>) body.get("params")).get("message")).get("parts");
+        }
+
+        @Test
+        @DisplayName("a file call posts inline parts, reads the reply and reports that it sent")
+        void sendsFiles() throws Exception {
+            when(http.send(any(), any())).thenReturn((OutboundResponse) ok(
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"message\":{\"role\":\"ROLE_AGENT\",\"parts\":[{\"text\":\"reviewed\"}]}}}"));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "review", List.of(file()));
+
+            assertTrue(result.sent());
+            assertEquals("reviewed", result.text());
+            List<Map<String, Object>> parts = parts(sentBody());
+            assertEquals("review", parts.get(0).get("text"));
+            assertEquals(Base64.getEncoder().encodeToString(BYTES), parts.get(1).get("raw"));
+        }
+
+        @Test
+        @DisplayName("a plain tool call is unchanged: one text part, the reply as before")
+        void textCallUnchanged() throws Exception {
+            when(http.send(any(), any())).thenReturn((OutboundResponse) ok(
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"message\":{\"role\":\"ROLE_AGENT\",\"parts\":[{\"text\":\"hello\"}]}}}"));
+            var config = new A2AAgentConfig();
+            config.setUrl("https://peer.example.com/a2a");
+            var endpoint = new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0);
+            // No files: the same send() the plain tool executor uses.
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(new PeerBinding(endpoint, config), "hi", List.of());
+
+            assertEquals("hello", result.text());
+            List<Map<String, Object>> parts = parts(sentBody());
+            assertEquals(1, parts.size());
+            assertEquals(Map.of("text", "hi"), parts.get(0));
+        }
+
+        @Test
+        @DisplayName("a target the SSRF check refuses: nothing is sent, and the result says so")
+        void refusedTargetSendsNothing() throws Exception {
+            var peer = new PeerBinding(new RemoteEndpoint("http://169.254.169.254/latest", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertTrue(result.text().startsWith("Error calling A2A agent"), result.text());
+            verify(http, never()).send(any(), any());
         }
     }
 
