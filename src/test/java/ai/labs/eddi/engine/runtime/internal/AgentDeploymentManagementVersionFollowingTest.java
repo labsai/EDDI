@@ -147,7 +147,7 @@ class AgentDeploymentManagementVersionFollowingTest {
         IResourceStore.IResourceId latest = mock(IResourceStore.IResourceId.class);
         when(latest.getVersion()).thenReturn(6);
         when(agentStore.getCurrentResourceId(AGENT)).thenReturn(latest);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(old));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(old));
         when(conversationMemoryStore.getActiveConversationCount(AGENT, 5)).thenReturn(3L);
         version(5, 2);
         readyOfGeneration(2, 6);
@@ -179,7 +179,7 @@ class AgentDeploymentManagementVersionFollowingTest {
         AtomicReference<DeploymentInfo.DeploymentStatus> record = new AtomicReference<>(DeploymentInfo.DeploymentStatus.deployed);
         when(agentFactory.getAllDeployedAgents(ENV)).thenAnswer(inv -> registry.get());
         when(agentFactory.getAgent(ENV, AGENT, 5)).thenAnswer(inv -> registry.get().isEmpty() ? null : served);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
                 .thenAnswer(inv -> record.get() == DeploymentInfo.DeploymentStatus.deployed ? List.of(deployedRecord(5)) : List.of());
         // The first sweep confirms the deployment READY and tracks it.
         management.checkDeployments();

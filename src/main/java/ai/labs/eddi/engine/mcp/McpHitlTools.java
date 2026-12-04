@@ -349,9 +349,10 @@ public class McpHitlTools {
                     "BAD_REQUEST", null);
         }
         try {
-            // As REST: an owner must still be allowed to USE the agent to resume.
-            hitlAccessGuard.requireConversationResumeAccess(conversationId);
             HitlDecision decision = new HitlDecision();
+            // As REST: an owner must still be allowed to USE the agent to resume, and
+            // the admission is bound to the pause it was checked against.
+            hitlAccessGuard.requireConversationResumeAccess(conversationId, decision);
             decision.setVerdict(parsed);
             decision.setNote(note);
             decision.setDecidedBy(principalWithMcpPrefix());

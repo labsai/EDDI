@@ -133,6 +133,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * @author ginccc
  */
 @ApplicationScoped
+@BackupConcurrencyLimited
 public class RestImportService extends AbstractBackupService implements IRestImportService {
     private final RagSourceIngestionService ragSourceIngestionService;
 
@@ -3960,10 +3961,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
 
         List<ImportPreview> previews = new ArrayList<>();
+        // One response budget for the whole batch: every preview keeps its source
+        // documents until the batch answers, so a budget per mapping bounded each
+        // mapping but not the heap the batch holds.
+        var budget = RemoteApiResourceSource.ResponseBudget.configured();
         for (SyncMapping mapping : mappings) {
+            if (budget.exhausted()) {
+                previews.add(new ImportPreview(mapping.sourceAgentId(), null, mapping.targetAgentId(), null, List.of(),
+                        "Not previewed: this batch already read " + budget.maxBytes() + " bytes from the source ("
+                                + RemoteApiResourceSource.MAX_TOTAL_RESPONSE_BYTES_PROPERTY + "); preview it in a smaller batch"));
+                continue;
+            }
             try (var source = new RemoteApiResourceSource(
                     sourceUrl, mapping.sourceAgentId(), mapping.sourceAgentVersion(),
-                    sourceAuth, jsonSerialization, remoteSecretScrubber, outbound(), peerSsrf(sourceUrl))) {
+                    sourceAuth, jsonSerialization, remoteSecretScrubber, outbound(), peerSsrf(sourceUrl)).sharing(budget)) {
                 previews.add(redactForCaller(previewOnto(source, mapping.sourceAgentId(), mapping.targetAgentId(), mapping.createNew())));
             } catch (Exception e) {
                 LOGGER.warnf(e, "Batch preview failed for agent %s", LogSanitizer.sanitize(mapping.sourceAgentId()));
