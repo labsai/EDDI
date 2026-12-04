@@ -516,6 +516,52 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     private void executeTask(IConversationMemory memory, Task task, IWritableConversationStep currentStep, Map<String, Object> templateDataObjects,
                              int llmTaskIndex)
             throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
+        TextObservingEventSink textObserver = observeStreamedText(memory);
+        try {
+            executeTask(memory, task, currentStep, templateDataObjects, llmTaskIndex, textObserver);
+        } finally {
+            stopObservingStreamedText(memory, textObserver);
+        }
+    }
+
+    /**
+     * Wraps the memory's event sink for one task's model phase, so the task knows
+     * whether any of its text reached the client — through its own emission, the
+     * streaming bridges, the tool loop or a cascade's live step, which all write to
+     * the memory's sink. A failure after that text fails the turn even under
+     * {@code onError: fallback}: streamed text cannot be taken back, and a fallback
+     * appended to it would show the client one answer and store another.
+     *
+     * @return the observer, or {@code null} when the turn is not streamed
+     */
+    private static TextObservingEventSink observeStreamedText(IConversationMemory memory) {
+        ConversationEventSink sink = memory.getEventSink();
+        if (sink == null) {
+            return null;
+        }
+        var observer = new TextObservingEventSink(sink);
+        memory.setEventSink(observer);
+        return observer;
+    }
+
+    /**
+     * Puts back the sink {@link #observeStreamedText} wrapped, unless it was
+     * replaced.
+     */
+    private static void stopObservingStreamedText(IConversationMemory memory, TextObservingEventSink observer) {
+        if (observer != null && memory.getEventSink() == observer) {
+            memory.setEventSink(observer.delegate());
+        }
+    }
+
+    /** Whether text of this task's model phase reached the client. */
+    private static boolean textReachedClient(TextObservingEventSink observer) {
+        return observer != null && observer.forwardedText();
+    }
+
+    private void executeTask(IConversationMemory memory, Task task, IWritableConversationStep currentStep, Map<String, Object> templateDataObjects,
+                             int llmTaskIndex, TextObservingEventSink textObserver)
+            throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
 
         // onRejection: REVISE — where this task's output begins, so a revision can
         // cut back what the draft (and the tasks that run again after it) wrote.
@@ -829,7 +875,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         int failureMark = LlmFailureRecords.mark(currentStep);
 
         // Detect streaming mode — event sink is set when SSE endpoint is used
-        ConversationEventSink eventSink = memory.getEventSink();
+        ConversationEventSink eventSink = textObserver != null ? textObserver : memory.getEventSink();
 
         // When addToOutput is explicitly "false" (structured JSON with postResponse),
         // do NOT stream or add the raw response — the postResponse will generate proper
@@ -1148,9 +1194,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // A cascade counts each step's failure itself (with the step's model).
                 countFailure(e, resolveModelNameOf(processedParams, resolvedType));
             }
+            // Text of this phase already reached the client: SSE cannot take it back, so
+            // the failure fails the turn (the streaming contract) rather than a fallback
+            // being appended to it.
+            boolean afterStreamedText = textReachedClient(textObserver);
             LlmFailureRecords.settle(currentStep, e, cascadeActive ? null : resolveModelNameOf(processedParams, resolvedType),
-                    fallbackOnError && !memory.isCancelled() ? HealthFailure.FALLBACK : HealthFailure.NONE, failureMark);
-            if (!fallbackOnError || memory.isCancelled() || LlmFallbackHandler.isControlFlow(e)) {
+                    fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE, failureMark);
+            if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(e)) {
                 recordFailedPhaseSpend(currentStep, e);
                 throw e;
             }
@@ -1241,7 +1291,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // /v1 adapter reports the tokens and TurnCostMeter charges the cost.
         accumulateUsageAndCost(currentStep, responseMetadata, task);
 
-        if (fallbackServed != null && eventSink != null && !addToOutputExplicitlyFalse && !modelTextStreamed) {
+        if (fallbackServed != null && eventSink != null && !addToOutputExplicitlyFalse && !modelTextStreamed && !textReachedClient(textObserver)) {
             eventSink.onToken(fallbackServed.text());
         } else if (bufferOutput && fallbackServed == null && eventSink != null && !addToOutputExplicitlyFalse && responseContent != null) {
             eventSink.onToken(responseContent);
@@ -2345,6 +2395,17 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     private void executeResume(IConversationMemory memory, LlmConfiguration llmConfig, PendingToolCallBatch batch, HitlDecision resumeDecision,
                                IWritableConversationStep currentStep, Map<String, Object> templateDataObjects)
             throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
+        TextObservingEventSink textObserver = observeStreamedText(memory);
+        try {
+            executeResume(memory, llmConfig, batch, resumeDecision, currentStep, templateDataObjects, textObserver);
+        } finally {
+            stopObservingStreamedText(memory, textObserver);
+        }
+    }
+
+    private void executeResume(IConversationMemory memory, LlmConfiguration llmConfig, PendingToolCallBatch batch, HitlDecision resumeDecision,
+                               IWritableConversationStep currentStep, Map<String, Object> templateDataObjects, TextObservingEventSink textObserver)
+            throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
 
         // === Task-identity binding (config-drift guard) ===
         // The batch records the task index AND id at pause time. If the workflow/llm
@@ -2432,7 +2493,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()));
         var resumeBridge = bufferOutput
                 ? null
-                : createToolLoopStreamingBridge(memory.getEventSink(),
+                : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(),
                         "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT)), resolvedType, processedParams, task, memory);
 
         // Spend gate: the same preflight as the live path, asked before the approved
@@ -2476,9 +2537,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // answer; a pause, a cancel or a refused approval is control flow and
             // propagates as before.
             countFailure(failure, resolveModelNameOf(processedParams, resolvedType));
+            // As on the live path: a failure after text reached the client fails the turn.
+            boolean afterStreamedText = textReachedClient(textObserver);
             LlmFailureRecords.settle(currentStep, failure, resolveModelNameOf(processedParams, resolvedType),
-                    fallbackOnError && !memory.isCancelled() ? HealthFailure.FALLBACK : HealthFailure.NONE, Integer.MAX_VALUE);
-            if (!fallbackOnError || memory.isCancelled() || LlmFallbackHandler.isControlFlow(failure)) {
+                    fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE,
+                    Integer.MAX_VALUE);
+            if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(failure)) {
                 recordFailedPhaseSpend(currentStep, failure);
                 throw failure;
             }
@@ -2555,8 +2619,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         accumulateUsageAndCost(currentStep, responseMetadata, task);
 
         boolean outputSuppressed = "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT));
-        var resumeSink = memory.getEventSink();
-        if (fallbackServed != null && resumeSink != null && !outputSuppressed && !modelTextStreamed) {
+        var resumeSink = textObserver != null ? textObserver : memory.getEventSink();
+        if (fallbackServed != null && resumeSink != null && !outputSuppressed && !modelTextStreamed && !textReachedClient(textObserver)) {
             resumeSink.onToken(fallbackServed.text());
         } else if (bufferOutput && fallbackServed == null && resumeSink != null && !outputSuppressed && responseContent != null) {
             resumeSink.onToken(responseContent);

@@ -33,6 +33,9 @@ import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.model.chat.StreamingChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.FinishReason;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.qute.Engine;
@@ -48,16 +51,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -491,6 +497,36 @@ class LlmTaskFallbackTest {
             run(withOnError(task(false), "fallback"));
 
             verify(sink).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+        }
+
+        @Test
+        @DisplayName("a stream that fails after text reached the client fails the turn: no fallback is appended to that text")
+        void streamFailingAfterTextIsNotAbsorbed() throws Exception {
+            var sink = mock(ConversationEventSink.class);
+            // The memory's sink as a real memory keeps it: the task observes the text
+            // that goes through it.
+            var memorySink = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> memorySink.get());
+            doAnswer(inv -> {
+                memorySink.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    handler.onPartialResponse("Half an ans");
+                    handler.onError(new IllegalStateException("connection reset"));
+                }
+            });
+
+            assertThrows(LifecycleException.class, () -> run(withOnError(task(false), "fallback")));
+
+            verify(sink).onToken("Half an ans");
+            verify(sink, never()).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+            verify(dataFactory, never()).createData("llm:fallback:taskA", Boolean.TRUE);
+            assertEquals(0, recovery("onError"));
+            assertSame(sink, memorySink.get(), "the memory gets its own sink back");
         }
 
         @Test

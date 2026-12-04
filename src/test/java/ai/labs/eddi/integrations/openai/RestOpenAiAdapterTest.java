@@ -228,4 +228,31 @@ class RestOpenAiAdapterTest {
         verify(bridge, times(1)).abandon(turn);
         assertEquals(0, SseStreamsTestSupport.totalActive(adapter.sseStreams));
     }
+    @Test
+    void streamRefusedAtTheNodeStreamCap_answersInTheOpenAiEnvelopeWithItsRetryAfter() throws Exception {
+        var resolver = mock(AgentModelResolver.class);
+        var bridge = mock(OpenAiConversationBridge.class);
+        var adapter = new RestOpenAiAdapter(resolver, bridge, OpenAiTestFixtures.config(b -> {
+        }), objectMapper);
+        var guards = SseStreamsTestSupport.guardList();
+        adapter.sseStreams = SseStreamsTestSupport.withManualGuards(guards, 1);
+        when(resolver.resolve(any())).thenReturn(stateless);
+        when(bridge.prepare(any(), any(), any(), any()))
+                .thenReturn(new OpenAiConversationBridge.PreparedTurn("66c0ffee0000000000000004", null, true));
+        var requestContext = mock(ContainerRequestContext.class);
+        when(requestContext.getProperty(OpenAiAuthFilter.PROP_USER_ID)).thenReturn("u_812");
+        var request = parse("""
+                {"model":"support-a3f9c1:stateless","messages":[{"role":"user","content":"Hi"}],"stream":true}""");
+        // The one stream the node accepts.
+        adapter.chatCompletions(request, mock(HttpHeaders.class), requestContext);
+
+        var refused = assertThrows(OpenAiApiException.class,
+                () -> adapter.chatCompletions(request, mock(HttpHeaders.class), requestContext));
+
+        assertEquals(503, refused.getStatus());
+        assertEquals("capacity_exceeded", refused.toErrorResponse().error().code());
+        int retryAfter = refused.getRetryAfterSeconds();
+        assertTrue(retryAfter >= 3 && retryAfter <= 8, "the cap's own jittered Retry-After is kept: " + retryAfter);
+        verify(bridge, times(1)).prepare(any(), any(), any(), any());
+    }
 }

@@ -311,3 +311,31 @@ copy, via `scripts/sync-monitoring-assets.py`), which `MetricsDashboardCoverageT
   already have armed a later turn's continuation.
 - `CascadingModelExecutorCoverageTest.durationCeiling_returnsBest` gets wider margins (300 ms budget, 200 ms step 0).
 
+
+## 🐛 fix(streaming): no fallback after streamed text, a fence that never waits on the client, a lease-lost resume restores its pause (2026-12-04)
+
+Repo: EDDI, branch `fix/streaming-contract`. CodeRabbit's review of `6c66711b63`.
+
+- **A failure after text reached the client fails the turn, `onError: fallback` included.** `LlmTask` wraps the
+  memory's event sink in a `TextObservingEventSink` for each task's model phase (and for the resumed one), so it
+  knows whether text went out through any path — its own emission, the streaming bridges, the tool loop or a
+  cascade's live step. A failure after that is no longer absorbed by the fallback, which used to be appended to the
+  partial tokens while the stored answer held only the fallback. The sink is put back when the task ends.
+- **The cascade's fence never waits on a blocked client write.** `TextObservingEventSink` decides each forward under
+  its lock (fenced or not, text or not) and calls the delegate after releasing it; the `/v1` delegate flushes every
+  frame to the socket, so a client that stopped reading used to hold the fence past the step's deadline. A fence
+  that returns `false` means no text was or ever will be forwarded; `true` means text was admitted, and the turn
+  fails.
+- **A lease-lost resume is not settled as a cancel.** Its lease callback abandons the memory (as the say path does)
+  instead of raising a caller cancel, and the completion leaves the state alone when the lease is lost, so the
+  fenced restore of the pause still finds `IN_PROGRESS` and re-arms the timeout. A caller's cancel of a leased resume
+  settles `IN_PROGRESS` with the fenced compare-and-set, so it never ends a successor's turn.
+- **The `/v1` stream-cap refusal is an OpenAI error.** `503` with `capacity_exceeded` and the cap's own jittered
+  `Retry-After`, instead of EDDI's native body that OpenAI SDKs and Open WebUI cannot parse.
+- **A keyed duplicate of a cancelled turn hears the cancel.** The plain path's `SnapshotSink` forwards
+  `onCancelRequested` before `onComplete`, as the owner and the streaming duplicate already did.
+- Docs: `done` is the terminal event of a turn that ran to its end, `error` that of the watchdog, lease, backstop and
+  shutdown paths ([langchain](../langchain.md#the-streaming-contract)); the per-stream buffer settings name the
+  streams they bound ([configuration reference](../configuration-reference.md)); a stalled `/v1` or A2A client holds
+  its slot until the HTTP idle timeout; the cascade's live-step bounds are rewritten from the code
+  ([model cascade](../model-cascade.md)). Two cascade tests are renamed to what they assert.

@@ -945,9 +945,17 @@ class ConversationHitlService {
                 }
 
                 private void settleCancelledResume() {
+                    // Cluster mode: fenced, so the settlement stands only while no node that
+                    // took the conversation over has started on it — an IN_PROGRESS of a
+                    // successor is never this resume's to end.
+                    Long fence = memory.getFenceToken();
                     try {
-                        if (conversationMemoryStore.compareAndSetState(conversationId, ConversationState.IN_PROGRESS,
-                                ConversationState.EXECUTION_INTERRUPTED)) {
+                        boolean settled = fence != null
+                                ? conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS,
+                                        ConversationState.EXECUTION_INTERRUPTED, fence)
+                                : conversationMemoryStore.compareAndSetState(conversationId, ConversationState.IN_PROGRESS,
+                                        ConversationState.EXECUTION_INTERRUPTED);
+                        if (settled) {
                             conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
                         }
                     } catch (Exception e) {
@@ -959,6 +967,13 @@ class ConversationHitlService {
                 private void persistResumeOutcome() {
                     if (memory.isCancelled()) {
                         // Cancelled (before or during execution): nothing of it is persisted.
+                        // A lost lease raises the same flag, but it is no caller's cancel:
+                        // the resume's own task restores the pause under its fence once this
+                        // returns (settleLostResume), which a state moved on here would
+                        // defeat. So nothing is written for it here.
+                        if (resumeLeaseLost.get() || memory.isLeaseLost()) {
+                            return;
+                        }
                         // A canceller that went through the store has already moved the state
                         // on; one that only raised the flag (a stream's disconnect cancel,
                         // whose store part may be late, dropped or find this resume gone)
@@ -1126,9 +1141,12 @@ class ConversationHitlService {
                         }
                         memory.setFenceToken(held.fence());
                         memory.setLeaseLostCheck(held::isLost);
+                        // As on the say path: the lease-lost mark goes first, and the turn is
+                        // abandoned rather than cancelled — no caller asked it to stop, so its
+                        // completion must never settle it as a cancel.
                         held.onLost(() -> {
                             resumeLeaseLost.set(true);
-                            memory.setCancelled(true);
+                            memory.abandon();
                         });
                     }
                     try {

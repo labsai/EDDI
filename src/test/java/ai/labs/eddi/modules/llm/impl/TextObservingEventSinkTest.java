@@ -10,10 +10,16 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -77,5 +83,31 @@ class TextObservingEventSinkTest {
 
         assertTrue(sink.fence());
         verify(delegate).onToken("partial");
+    }
+    @Test
+    @DisplayName("a fence does not wait behind a forward blocked on the client, reports its text, and stops every later token")
+    void fenceDoesNotWaitForABlockedForward() throws Exception {
+        var delegate = mock(ConversationEventSink.class);
+        var writing = new CountDownLatch(1);
+        var clientReads = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            // A /v1 writer whose client stopped reading: the flush blocks.
+            writing.countDown();
+            clientReads.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(delegate).onToken("partial");
+        var sink = new TextObservingEventSink(delegate);
+        var forward = CompletableFuture.runAsync(() -> sink.onToken("partial"));
+        assertTrue(writing.await(5, TimeUnit.SECONDS));
+        try {
+            boolean textWentOut = assertTimeoutPreemptively(Duration.ofSeconds(2), sink::fence,
+                    "the fence must not wait for the blocked client write");
+            assertTrue(textWentOut, "the admitted token counts as text that reached the client");
+            sink.onToken("late");
+            verify(delegate, never()).onToken("late");
+        } finally {
+            clientReads.countDown();
+        }
+        forward.get(5, TimeUnit.SECONDS);
     }
 }

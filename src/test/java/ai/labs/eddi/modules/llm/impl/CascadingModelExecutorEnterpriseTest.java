@@ -359,11 +359,11 @@ class CascadingModelExecutorEnterpriseTest {
                 0.0001);
     }
 
-    // ─── live-stream mid-failure de-dup ──────────────────────────────
+    // ─── live-stream mid-failure after text ──────────────────────────
 
     @Test
-    @DisplayName("live-streamed final step fails mid-stream → fallback marked streamedLive so LlmTask won't re-emit a duplicate")
-    void streamingFinalStepFailsMidStream_fallbackMarkedStreamedLive() throws Exception {
+    @DisplayName("live-streamed final step fails mid-stream after text → the turn fails, no earlier answer replaces the streamed text")
+    void streamingFinalStepFailsMidStream_failsTheTurn() throws Exception {
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);
         cascade.setEvaluationStrategy("heuristic"); // non-structured → the last step is eligible for live streaming
@@ -663,7 +663,7 @@ class CascadingModelExecutorEnterpriseTest {
     }
 
     @Test
-    @DisplayName("streamed final step that times out falls back to best, like a mid-stream error does")
+    @DisplayName("streamed final step that times out before any text falls back to best")
     void streamingFinalStepTimesOut_fallsBackToBest() throws Exception {
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);

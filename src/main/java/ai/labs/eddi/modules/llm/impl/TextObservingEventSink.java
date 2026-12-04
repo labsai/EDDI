@@ -23,11 +23,16 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>
  * Abandoning the step does not stop a provider that ignores interruption, so
  * the cascade {@link #fence() fences} the sink when it decides: from then on
- * nothing is forwarded, and the fence and each forward are mutually exclusive
- * (a per-sink lock, uncontended on the token path), so the answer it returns —
- * whether text went out — stays true for the rest of the step's life. A token
- * cannot slip out between the check and the earlier answer that replaces the
- * step.
+ * nothing is forwarded. Each forward is admitted under a per-sink lock
+ * (uncontended on the token path) that also records whether it carries text;
+ * the delegate is called after the lock is released, so a fence never waits
+ * behind a delegate blocked on client I/O (the {@code /v1} writer flushes each
+ * frame to the client's socket). The fence's answer is therefore exact about
+ * admission: {@code false} means no text was or ever will be forwarded, and
+ * {@code true} means text was admitted — at most the forwards admitted before
+ * the fence can still be completing, and the cascade fails the turn in that
+ * case anyway. A token cannot slip out between the fence's answer and the
+ * earlier answer that replaces the step.
  * <p>
  * Every method of {@link ConversationEventSink}, the defaults included, is
  * overridden: a default left out would drop that event for the wrapped stream.
@@ -44,15 +49,22 @@ final class TextObservingEventSink implements ConversationEventSink {
         this.delegate = delegate;
     }
 
+    /** The sink this one forwards to. */
+    ConversationEventSink delegate() {
+        return delegate;
+    }
+
     /** Whether a non-empty token was forwarded through this sink. */
     boolean forwardedText() {
         return forwardedText;
     }
 
     /**
-     * Stops all forwarding and reports whether a non-empty token went out before.
-     * Waits only for a forward in progress (one non-blocking hand-over to the
-     * stream).
+     * Stops all forwarding and reports whether a non-empty token was admitted
+     * before. Never waits for the delegate: it waits only for another thread's
+     * admission check (a field read and write), not for that forward's write to the
+     * client, which may still complete after this returns when this returns
+     * {@code true}.
      */
     boolean fence() {
         lock.lock();
@@ -65,15 +77,30 @@ final class TextObservingEventSink implements ConversationEventSink {
     }
 
     /**
-     * Runs {@code forward} unless the sink is fenced, exclusive with
-     * {@link #fence}.
+     * Runs {@code forward} unless the sink is fenced. The admission is exclusive
+     * with {@link #fence}; the forward itself runs outside the lock.
      */
     private void forward(Runnable forward) {
+        if (admit(false)) {
+            forward.run();
+        }
+    }
+
+    /**
+     * Whether a forward may go out, decided under the lock: never once fenced, and
+     * a forward carrying text is recorded before the lock is released, so a fence
+     * that follows reports it.
+     */
+    private boolean admit(boolean carriesText) {
         lock.lock();
         try {
-            if (!fenced) {
-                forward.run();
+            if (fenced) {
+                return false;
             }
+            if (carriesText) {
+                forwardedText = true;
+            }
+            return true;
         } finally {
             lock.unlock();
         }
@@ -81,17 +108,8 @@ final class TextObservingEventSink implements ConversationEventSink {
 
     @Override
     public void onToken(String token) {
-        lock.lock();
-        try {
-            if (fenced) {
-                return;
-            }
-            if (token != null && !token.isEmpty()) {
-                forwardedText = true;
-            }
+        if (admit(token != null && !token.isEmpty())) {
             delegate.onToken(token);
-        } finally {
-            lock.unlock();
         }
     }
 

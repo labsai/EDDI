@@ -23,6 +23,7 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -181,7 +182,7 @@ public class RestOpenAiAdapter {
         SseStreams.Slot slot = null;
         try {
             if (request.isStreaming()) {
-                slot = sseStreams.acquireSlot(SseStreams.Kind.OPENAI, SseStreams.SLOT_BODY_START_GRACE_MILLIS);
+                slot = acquireStreamSlot();
             }
             var turn = bridge.prepare(model, request, headers, userId);
             String completionId = "chatcmpl-eddi-" + UUID.randomUUID();
@@ -213,6 +214,34 @@ public class RestOpenAiAdapter {
                 // Taken, but no response body owns it: prepare refused the turn.
                 slot.releaseFailed();
             }
+        }
+    }
+
+    /**
+     * A slot of the node's stream cap, or the cap's refusal in the OpenAI error
+     * envelope: {@link SseStreams#acquireSlot} refuses with EDDI's native 503 body,
+     * which OpenAI SDKs and Open WebUI cannot parse. The refusal keeps its status
+     * and its {@code Retry-After}, as {@code capacity_exceeded} — what the node
+     * answers when its turn capacity is spent.
+     */
+    private SseStreams.Slot acquireStreamSlot() {
+        try {
+            return sseStreams.acquireSlot(SseStreams.Kind.OPENAI, SseStreams.SLOT_BODY_START_GRACE_MILLIS);
+        } catch (WebApplicationException e) {
+            Response refused = e.getResponse();
+            if (refused == null || refused.getStatus() != Response.Status.SERVICE_UNAVAILABLE.getStatusCode()) {
+                throw e;
+            }
+            var atCapacity = OpenAiApiException.capacityExceeded("Too many open streams on this server. Please retry shortly.");
+            String retryAfter = refused.getHeaderString("Retry-After");
+            if (retryAfter != null) {
+                try {
+                    atCapacity.withRetryAfter(Integer.parseInt(retryAfter.trim()));
+                } catch (NumberFormatException notSeconds) {
+                    // Not a number of seconds: the default of capacityExceeded stands.
+                }
+            }
+            throw atCapacity;
         }
     }
 

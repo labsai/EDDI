@@ -2420,6 +2420,15 @@ public class ConversationService implements IConversationService, UserErasurePar
                 }
 
                 @Override
+                public void done(SimpleConversationMemorySnapshot answer, boolean cancelRequested) {
+                    // A duplicate of a turn somebody stopped hears so, as the owner did.
+                    if (cancelRequested) {
+                        responseHandler.onCancelRequested();
+                    }
+                    responseHandler.onComplete(answer);
+                }
+
+                @Override
                 public void skipped(SimpleConversationMemorySnapshot answer) {
                     responseHandler.onSkipped(answer);
                 }

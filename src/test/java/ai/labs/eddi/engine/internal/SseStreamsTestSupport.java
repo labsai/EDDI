@@ -30,7 +30,15 @@ public final class SseStreamsTestSupport {
      * every slot whose body has not started.
      */
     public static SseStreams withManualGuards(List<Runnable> guards) {
-        SseStreams streams = SseStreams.unmetered();
+        return withManualGuards(guards, SseStreams.DEFAULT_MAX_CONCURRENT);
+    }
+
+    /**
+     * As {@link #withManualGuards(List)}, accepting at most {@code maxConcurrent}
+     * open streams: the next one is refused as a node at capacity refuses it.
+     */
+    public static SseStreams withManualGuards(List<Runnable> guards, int maxConcurrent) {
+        SseStreams streams = new SseStreams(maxConcurrent, SseStreams.DEFAULT_MAX_PENDING_EVENTS, SseStreams.DEFAULT_MAX_PENDING_BYTES, null);
         streams.shutdown();
         ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
         doAnswer(invocation -> {
