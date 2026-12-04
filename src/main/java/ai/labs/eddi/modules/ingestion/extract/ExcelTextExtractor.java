@@ -55,7 +55,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         // The table parts are only read for the filters they carry, which only
         // visibleTextOnly asks about; they are counted apart from the sheets.
         OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted,
-                limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : name -> false, limits);
+                limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : OpenXmlPackage.NO_METADATA, limits);
         if (!archive.has(WORKBOOK)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
         }
@@ -72,7 +72,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                 break;
             }
             List<int[]> tableFilters = limits.visibleTextOnly() ? tableFilterRanges(archive, sheet.getValue()) : List.of();
-            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, tableFilters);
+            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, tableFilters,
+                    archive.metadataSkipped(), OpenXmlPackage.metadataCeiling(limits));
             rendered++;
             if (rows.isEmpty()) {
                 continue;
@@ -269,7 +270,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits,
-                                                List<int[]> tableFilters) {
+                                                List<int[]> tableFilters, boolean filtersIncomplete, int metadataCeiling) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         String cellType = null;
@@ -359,6 +360,13 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         for (int i = rows.size() - 1; i >= 0; i--) {
             int hiddenRow = handHiddenRows.get(i);
             if (hiddenRow >= 0 && !insideAny(hiddenRow, filterFrom, filterTo, tableFilters)) {
+                if (filtersIncomplete) {
+                    // A table part that was not read may hold the filter that hides this
+                    // row: it can be neither kept nor dropped on good grounds.
+                    throw new UnreadableDocumentException("This workbook has more sheet relationship and table parts than are read ("
+                            + metadataCeiling + "), so a row it hides cannot be told apart from a row a table filter hides; it was not "
+                            + "read. Set visibleTextOnly to false on the source to read it whole.");
+                }
                 rows.remove(i);
             }
         }

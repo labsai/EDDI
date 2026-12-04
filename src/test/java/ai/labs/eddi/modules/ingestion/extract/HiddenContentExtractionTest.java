@@ -343,6 +343,75 @@ class HiddenContentExtractionTest {
             assertFalse(text.contains("HAND-HIDDEN-ROW"), "row 6 is outside both filters: " + text);
         }
 
+        /**
+         * A workbook whose first sheet hides row 3, followed by {@code extraSheets}
+         * sheets of one row each.
+         */
+        private Map<String, String> workbookHidingRow3(int extraSheets) {
+            Map<String, String> parts = new LinkedHashMap<>();
+            StringBuilder sheets = new StringBuilder("<sheet name=\"S1\" sheetId=\"1\" r:id=\"rId1\"/>");
+            StringBuilder rels = new StringBuilder("<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/>");
+            for (int i = 2; i <= extraSheets + 1; i++) {
+                sheets.append("<sheet name=\"S").append(i).append("\" sheetId=\"").append(i).append("\" r:id=\"rId").append(i).append("\"/>");
+                rels.append("<Relationship Id=\"rId").append(i).append("\" Target=\"worksheets/sheet").append(i).append(".xml\"/>");
+            }
+            parts.put("xl/workbook.xml", "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+                    + "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>" + sheets + "</sheets></workbook>");
+            parts.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                    + rels + "</Relationships>");
+            parts.put("xl/worksheets/sheet1.xml", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+                    + "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>SHOWN-ROW</t></is></c></row>"
+                    + "<row r=\"3\" hidden=\"1\"><c r=\"A3\" t=\"inlineStr\"><is><t>HIDDEN-ROW</t></is></c></row></sheetData></worksheet>");
+            for (int i = 2; i <= extraSheets + 1; i++) {
+                parts.put("xl/worksheets/sheet" + i + ".xml", "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                        + "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>SHEET-" + i + "</t></is></c></row></sheetData></worksheet>");
+            }
+            return parts;
+        }
+
+        private static String tableRels(int tables) {
+            StringBuilder rels = new StringBuilder("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+            for (int i = 1; i <= tables; i++) {
+                rels.append("<Relationship Id=\"rId").append(i).append("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/")
+                        .append("relationships/table\" Target=\"../tables/table").append(i).append(".xml\"/>");
+            }
+            return rels.append("</Relationships>").toString();
+        }
+
+        @Test
+        @DisplayName("a table filter stored after more sheets than are read is still read for the sheets that are")
+        void tableFilterAfterThePageCeilingIsRead() {
+            var limits = new ExtractionLimits(200_000, 1, 5_000, 64, 64L * 1024 * 1024);
+            // 2 workbook parts and 17 sheets: past the 17 pages the reader keeps for one
+            // page.
+            Map<String, String> parts = workbookHidingRow3(16);
+            parts.put("xl/worksheets/_rels/sheet1.xml.rels", tableRels(1));
+            parts.put("xl/tables/table1.xml", "<table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\"1\" "
+                    + "ref=\"A1:A5\"><autoFilter ref=\"A1:A5\"/></table>");
+
+            String text = extractor.extract(OfficeFixtures.zip(parts), limits);
+
+            assertTrue(text.contains("SHOWN-ROW"), text);
+            assertTrue(text.contains("HIDDEN-ROW"), "row 3 lies inside the table's filter, read after the sheets: " + text);
+        }
+
+        @Test
+        @DisplayName("a hidden row whose filter may sit in a table part that was not read refuses the workbook instead of guessing")
+        void skippedTableMetadataIsNotProofOfNoFilter() {
+            var limits = new ExtractionLimits(200_000, 1, 5_000, 64, 64L * 1024 * 1024);
+            Map<String, String> parts = workbookHidingRow3(0);
+            int tables = OpenXmlPackage.metadataCeiling(limits) + 1;
+            parts.put("xl/worksheets/_rels/sheet1.xml.rels", tableRels(tables));
+            for (int i = 1; i <= tables; i++) {
+                String filter = i == tables ? "<autoFilter ref=\"A1:A5\"/>" : "";
+                parts.put("xl/tables/table" + i + ".xml", "<table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\""
+                        + i + "\" ref=\"A1:A5\">" + filter + "</table>");
+            }
+
+            var refused = assertThrows(UnreadableDocumentException.class, () -> extractor.extract(OfficeFixtures.zip(parts), limits));
+            assertTrue(refused.getMessage().contains("visibleTextOnly"), refused.getMessage());
+        }
+
         @Test
         @DisplayName("table parts are counted apart from the sheets: more of them than their allowance leaves no sheet unread")
         void tableMetadataDoesNotUseUpTheSheetBudget() {
