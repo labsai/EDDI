@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -167,6 +168,21 @@ class RestRagStoreWriteValidationTest {
 
         assertThrows(Exception.class, () -> restRagStore.updateRag(RAG_ID, 1, switchedOff));
         verify(ragStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("version 0 is resolved once: the write is pinned to the version the update was judged against")
+    void currentVersionIsResolvedOnceForTheCheckAndTheWrite() throws Exception {
+        // Promoted to v2 between the read and the write: resolving 0 again at the write
+        // would replace v2 with an update judged against v1.
+        when(ragStore.getCurrentResourceId(RAG_ID)).thenReturn(resourceId(RAG_ID, 1), resourceId(RAG_ID, 2));
+        when(ragStore.read(RAG_ID, 1)).thenReturn(new RagConfiguration());
+
+        restRagStore.updateRag(RAG_ID, 0, new RagConfiguration());
+
+        verify(ragStore).read(RAG_ID, 1);
+        verify(ragStore).update(eq(RAG_ID), eq(1), any());
+        verify(ragStore, never()).update(anyString(), eq(2), any());
     }
 
     @Test

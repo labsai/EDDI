@@ -637,7 +637,9 @@ public class RagIngestionService {
      * @throws IllegalStateException
      *             when the configuration is not an eligible document index, or the
      *             store cannot delete the document's previous chunks (the new ones
-     *             are then stored alongside them), or the lease was lost
+     *             are then stored alongside them), or the lease was lost, or an
+     *             in-memory index holds vectors of another embedding configuration
+     *             (nothing is stored, and its documents are kept)
      * @throws LeaseUnavailableException
      *             when the document stayed held by another replacement or delete
      *             past the wait, or its lease could not be had at all; nothing was
@@ -681,11 +683,12 @@ public class RagIngestionService {
         // The document's lock and cluster lease, keyed by the doclib: tag and the
         // document id: exactly the scope the cleanup below deletes by.
         return underDocumentLease(kbId, documentId, replaceLeaseWait, lease -> {
-            // Looked up only once the lease is held: for an in-memory store built
-            // under another embedding configuration this replaces it, discarding the
-            // index's other documents (nothing re-embeds them), which an ingestion
-            // that is then refused the lease must not have done.
-            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
+            // Never the replacing lookup: an in-memory store built under another
+            // embedding configuration (a ${vars:...} model that changed, a stale
+            // configuration) would be replaced, discarding the index's other
+            // documents, which nothing re-embeds. The write is refused instead and the
+            // store keeps them. Saving such a change is refused by the RAG store.
+            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateKeepingDocuments(ragConfigId, ragConfig);
             // Split, embed and store as separate steps, as storeAndReplace does, so the
             // lease is checked after the slow part and before the write: a lease known
             // to be lost by then stops the write instead of restoring chunks that a

@@ -70,6 +70,25 @@ public final class DocumentIndexEligibility {
         return config != null && Boolean.TRUE.equals(config.getDocumentIndex());
     }
 
+    /**
+     * Whether a workflow step must be treated as naming a document index: the
+     * version it pins is one, or the configuration's current version is. A
+     * configuration that became a document index stays one (the flag cannot be
+     * switched off), so an earlier, ordinary version is still a version of an index
+     * — and one in the 6.5.0 name layout retrieves without a tag filter, from the
+     * same location if the promotion kept it. The workflow save check and
+     * retrieval's runtime skip both decide by this.
+     *
+     * @param pinned
+     *            the version the step names, or {@code null} when it cannot be read
+     * @param current
+     *            the configuration's current version, or {@code null} when there is
+     *            none
+     */
+    public static boolean namesDocumentIndex(RagConfiguration pinned, RagConfiguration current) {
+        return isDocumentIndex(pinned) || isDocumentIndex(current);
+    }
+
     /** Whether the configuration may hold document chunks. */
     public static boolean isEligible(RagConfiguration config) {
         return ineligibility(config) == null;

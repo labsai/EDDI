@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -193,6 +194,8 @@ public class KnowledgeBaseStorageGuard {
      * that agents' retrieval may read; moved, they would be stranded where nothing
      * deletes them. Delete the configuration instead (its chunks go with the
      * store);</li>
+     * <li>nor can its embedding configuration change: its chunks were embedded with
+     * the current one, and nothing re-embeds them;</li>
      * <li>it cannot be turned on while a workflow uses the configuration as a RAG
      * step — the workflow side refuses the reverse order.</li>
      * </ul>
@@ -208,6 +211,14 @@ public class KnowledgeBaseStorageGuard {
                 || KnowledgeBaseStorage.movesServer(previous, updated))) {
             throw new BadRequestException("The storage of a document index cannot be moved (store type, server, layout or location): "
                     + "the document chunks already written would be left where nothing deletes them.");
+        }
+        // Compared as configured, as the storage above is: the chunks are prepared
+        // text that nothing re-embeds, so vectors of another model would make every
+        // search over them meaningless — and an in-memory index would be emptied.
+        if (wasIndex && isIndex && !EmbeddingStoreFactory.embeddingSignature(previous).equals(EmbeddingStoreFactory.embeddingSignature(updated))) {
+            throw new BadRequestException("The embedding configuration of a document index cannot be changed (provider, model, "
+                    + "deployment, endpoint or dimensions): its document chunks were embedded with the current one and are not "
+                    + "re-embedded. Create a new document index instead.");
         }
         requireEligibleIfDocumentIndex(updated);
         if (isIndex && !wasIndex) {

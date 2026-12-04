@@ -132,8 +132,27 @@ public class RagContextProvider {
             // uses); this is the runtime backstop for whatever got past that — a
             // stored workflow, an import, a direct write. Before anything else, so
             // neither a knowledge-base reference by name nor workflow discovery
-            // reaches its store.
-            if (DocumentIndexEligibility.isDocumentIndex(ragConfig)) {
+            // reaches its store. The configuration's current version counts too: a
+            // step pinned to an earlier, ordinary version of a configuration that is
+            // now a document index is skipped as well (see
+            // DocumentIndexEligibility.namesDocumentIndex). When that cannot be
+            // decided, the knowledge base is reported as failed, not searched.
+            boolean documentIndex;
+            try {
+                RagConfiguration current = DocumentIndexEligibility.isDocumentIndex(ragConfig)
+                        ? null
+                        : currentVersionOf(step.stepConfig(), ragConfig);
+                documentIndex = DocumentIndexEligibility.namesDocumentIndex(ragConfig, current);
+            } catch (Exception e) {
+                LOGGER.warnf("Knowledge base '%s' is skipped: whether it is a document index could not be checked (%s)",
+                        LogSanitizer.sanitize(kbName), LogSanitizer.sanitize(e.getMessage()));
+                Map<String, Object> errorTrace = new HashMap<>();
+                errorTrace.put("kb", kbName);
+                errorTrace.put("error", "could not check whether the knowledge base is a document index");
+                traceEntries.add(errorTrace);
+                continue;
+            }
+            if (documentIndex) {
                 String stepUri = step.stepConfig() == null ? null : String.valueOf(step.stepConfig().get("uri"));
                 if (warnedDocumentIndexes.add(String.valueOf(stepUri))) {
                     LOGGER.warnf("Workflow RAG step %s names a document index (\"documentIndex\": true); it is skipped. "
@@ -282,6 +301,45 @@ public class RagContextProvider {
             throw new IllegalArgumentException("The workflow step's knowledge base URI names no id: " + uri);
         }
         return resourceId.getId();
+    }
+
+    /**
+     * The current version of the RAG configuration a workflow step binds, when the
+     * step pins an older one; {@code pinned} itself when the step pins none (it was
+     * read at the current version) or pins the current one, which costs one lookup
+     * of the current version and no second read.
+     *
+     * @throws IllegalStateException
+     *             when the step's URI names no configuration, or its current
+     *             version cannot be determined — a configuration with no live
+     *             version left included
+     */
+    private RagConfiguration currentVersionOf(Map<String, Object> stepConfig, RagConfiguration pinned) throws Exception {
+        Object uri = stepConfig == null ? null : stepConfig.get("uri");
+        if (uri == null) {
+            throw new IllegalStateException("the workflow step names no knowledge base");
+        }
+        URI stepUri = URI.create(uri.toString());
+        IResourceStore.IResourceId pinnedId = RestUtilities.extractResourceId(stepUri);
+        if (pinnedId == null || pinnedId.getId() == null) {
+            throw new IllegalStateException("the workflow step's knowledge base URI names no id");
+        }
+        if (pinnedId.getVersion() == null || pinnedId.getVersion() < 1) {
+            return pinned;
+        }
+        IResourceStore.IResourceId current = resourceClientLibrary.getCurrentResourceId(stepUri);
+        if (current == null || current.getVersion() == null) {
+            throw new IllegalStateException("its current version cannot be determined");
+        }
+        if (pinnedId.getVersion().equals(current.getVersion())) {
+            return pinned;
+        }
+        URI currentUri = new URI(stepUri.getScheme(), stepUri.getAuthority(), stepUri.getPath(), "version=" + current.getVersion(), null);
+        RagConfiguration currentConfig = resourceClientLibrary.getResource(currentUri, RagConfiguration.class);
+        if (currentConfig == null) {
+            throw new IllegalStateException("its current version cannot be read");
+        }
+        return currentConfig;
     }
 
     /**

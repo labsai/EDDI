@@ -100,9 +100,12 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
      * users' and conversations' files, and a RAG step's retrieval answers every
      * user of the agent. This also covers an LLM task's {@code knowledgeBases} and
      * {@code enableWorkflowRag}, which only ever reach the workflow's own RAG
-     * steps. The RAG side refuses the reverse order (the flag turned on while a
-     * workflow uses the configuration); a step whose configuration does not exist
-     * is left to the runtime skip in {@code RagContextProvider}.
+     * steps. A step is refused when the version it pins or the configuration's
+     * current version is a document index, so pinning an earlier, ordinary version
+     * of a promoted index does not get past it. The RAG side refuses the reverse
+     * order (the flag turned on while a workflow uses the configuration); a step
+     * whose configuration does not exist is left to the runtime skip in
+     * {@code RagContextProvider}.
      *
      * @throws IllegalArgumentException
      *             naming the step
@@ -120,21 +123,42 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
             if (ragId == null) {
                 continue;
             }
-            RagConfiguration rag;
-            try {
-                IRagStore rags = ragStore.get();
-                Integer version = ragId.version() == null
-                        ? rags.getCurrentResourceId(ragId.id()).getVersion()
-                        : ragId.version();
-                rag = rags.read(ragId.id(), version);
-            } catch (IResourceStore.ResourceNotFoundException e) {
-                continue;
-            }
-            if (DocumentIndexEligibility.isDocumentIndex(rag)) {
+            // Both the version the step pins and the current one: a configuration
+            // promoted to a document index stays one, and an earlier, ordinary
+            // version in the 6.5.0 name layout retrieves without a tag filter — from
+            // the same location, if the promotion kept it.
+            IRagStore rags = ragStore.get();
+            Integer currentVersion = currentVersionOf(rags, ragId.id());
+            RagConfiguration current = currentVersion == null ? null : readOrNull(rags, ragId.id(), currentVersion);
+            RagConfiguration pinned = ragId.version() == null || ragId.version().equals(currentVersion)
+                    ? current
+                    : readOrNull(rags, ragId.id(), ragId.version());
+            if (DocumentIndexEligibility.namesDocumentIndex(pinned, current)) {
                 throw new IllegalArgumentException("workflowSteps[" + i + "] uses RAG configuration " + ragId.id()
                         + ", which is a document index (\"documentIndex\": true). A document index holds users' documents "
                         + "and is never an agent's knowledge base; use an ordinary RAG configuration.");
             }
+        }
+    }
+
+    /** The configuration's current version, or {@code null} when it has none. */
+    private static Integer currentVersionOf(IRagStore rags, String id) throws IResourceStore.ResourceStoreException {
+        try {
+            IResourceStore.IResourceId current = rags.getCurrentResourceId(id);
+            return current == null ? null : current.getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    /**
+     * That version of the configuration, or {@code null} when it does not exist.
+     */
+    private static RagConfiguration readOrNull(IRagStore rags, String id, Integer version) throws IResourceStore.ResourceStoreException {
+        try {
+            return rags.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
         }
     }
 

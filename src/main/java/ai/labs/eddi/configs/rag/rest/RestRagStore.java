@@ -134,6 +134,11 @@ public class RestRagStore implements IRestRagStore {
         // past both refusals. A failed read fails the update before anything is
         // written; one the store would refuse anyway (a missing or stale version)
         // fails it the same way.
+        // Version 0 ("current") is resolved once, here, and the read and the write
+        // both use the result: resolved twice, a promotion to a document index in
+        // between would be judged against the version before it and then written
+        // over. Pinned, the write of a superseded version is refused (409).
+        version = restVersionInfo.validateParameters(id, version);
         RagConfiguration previous = restVersionInfo.read(id, version);
         if (previous == null) {
             throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");

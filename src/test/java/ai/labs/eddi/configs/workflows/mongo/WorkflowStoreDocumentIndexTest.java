@@ -127,6 +127,23 @@ class WorkflowStoreDocumentIndexTest {
     }
 
     @Test
+    @DisplayName("a step pinned to an earlier, ordinary version of a configuration that is now a document index is refused")
+    void earlierVersionOfAPromotedIndexIsRefused() throws Exception {
+        String promoted = "65f0aa11bb22cc33dd44ee88";
+        var legacy = rag(null);
+        legacy.setStoreNamespace(null);
+        when(ragStore.read(promoted, 1)).thenReturn(legacy);
+        when(ragStore.read(promoted, 2)).thenReturn(rag(true));
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(2);
+        when(ragStore.getCurrentResourceId(promoted)).thenReturn(current);
+
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> store.refuseDocumentIndexSteps(workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + promoted + "?version=1")));
+        assertTrue(refused.getMessage().contains("document index"), refused.getMessage());
+    }
+
+    @Test
     @DisplayName("an ordinary knowledge base, or one that does not exist, is not refused here")
     void ordinaryOrMissingKnowledgeBaseIsAccepted() {
         assertDoesNotThrow(() -> store.refuseDocumentIndexSteps(workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + ORDINARY + "?version=1")));

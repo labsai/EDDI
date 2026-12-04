@@ -193,6 +193,36 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
         }
 
         @Test
+        @DisplayName("an index keeps its embedding configuration; a rotated credential is not a change")
+        void embeddingConfigurationCannotChange() {
+            var before = kb(true, null);
+            before.setEmbeddingProvider("openai");
+            before.setEmbeddingParameters(Map.of("model", "text-embedding-3-small", "apiKey", "${vault:openai}"));
+
+            var remodelled = kb(true, null);
+            remodelled.setEmbeddingProvider("openai");
+            remodelled.setEmbeddingParameters(Map.of("model", "text-embedding-3-large", "apiKey", "${vault:openai}"));
+            var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, before, remodelled));
+            assertTrue(refused.getMessage().contains("embedding configuration"), refused.getMessage());
+
+            var otherProvider = kb(true, null);
+            otherProvider.setEmbeddingProvider("ollama");
+            otherProvider.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+            assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, before, otherProvider));
+
+            var rotated = kb(true, null);
+            rotated.setEmbeddingProvider("openai");
+            rotated.setEmbeddingParameters(Map.of("model", "text-embedding-3-small", "apiKey", "${vault:openai-2}"));
+            assertDoesNotThrow(() -> guard.prepareUpdate(SELF, before, rotated));
+
+            var ordinaryBefore = kb(null, null);
+            ordinaryBefore.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+            var ordinaryAfter = kb(null, null);
+            ordinaryAfter.setEmbeddingParameters(Map.of("model", "text-embedding-3-large"));
+            assertDoesNotThrow(() -> guard.prepareUpdate(SELF, ordinaryBefore, ordinaryAfter), "an ordinary knowledge base may change its model");
+        }
+
+        @Test
         @DisplayName("an unchanged index may be saved — renamed, retuned — and stays eligible")
         void unchangedIndexSaves() {
             var renamed = kb(true, null);
