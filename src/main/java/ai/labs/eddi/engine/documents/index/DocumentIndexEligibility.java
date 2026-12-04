@@ -118,6 +118,29 @@ public final class DocumentIndexEligibility {
     }
 
     /**
+     * The RAG configuration a workflow step's {@code config.uri} names, or
+     * {@code null} when it names none (another resource host, or a URI that does
+     * not parse). The version is {@code null} for "the current one": no version, or
+     * a version below 1, which is how a step resolves it.
+     * <p>
+     * The one parser for step references. {@code WorkflowStore} uses it both to
+     * refuse a document-index step when a workflow is saved and to find the
+     * workflows that use a configuration, so the two can never disagree about which
+     * URI forms name it — extra query parameters, a negative version and no version
+     * included.
+     */
+    public static Reference ragStepReference(Object uri) {
+        if (uri == null || !uri.toString().contains("://")) {
+            return null;
+        }
+        try {
+            return parseReference(uri.toString());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
      * Parses a reference: a RAG resource URI
      * ({@code eddi://ai.labs.rag/ragstore/rags/<id>}, {@code ?version=<n>}
      * optional) or a bare id.

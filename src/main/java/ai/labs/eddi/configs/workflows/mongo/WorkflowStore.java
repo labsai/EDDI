@@ -8,10 +8,13 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.ResourceUtilities;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.AbstractResourceStore;
+import ai.labs.eddi.datastore.IResourceFilter;
+import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
@@ -23,6 +26,7 @@ import ai.labs.eddi.utils.RuntimeUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -109,32 +113,25 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         }
         List<WorkflowConfiguration.WorkflowStep> steps = workflowConfiguration.getWorkflowSteps();
         for (int i = 0; i < steps.size(); i++) {
-            Object uri = steps.get(i).getConfig() == null ? null : steps.get(i).getConfig().get("uri");
-            URI configUri = uri == null ? null : parseResourceUri(uri.toString());
-            if (configUri == null || !DocumentIndexEligibility.RAG_RESOURCE_HOST.equals(configUri.getHost())) {
-                continue;
-            }
-            IResourceStore.IResourceId ragId;
-            try {
-                ragId = RestUtilities.extractResourceId(configUri);
-            } catch (IllegalArgumentException e) {
-                continue; // malformed: RagTask refuses it at deploy
-            }
-            if (ragId == null || ragId.getId() == null) {
+            // The same parser getWorkflowDescriptorsWithRagStep decides by. A step it
+            // cannot read as a RAG reference (another host, malformed) is not judged
+            // here: RagTask refuses a malformed one at deploy.
+            DocumentIndexEligibility.Reference ragId = DocumentIndexEligibility.ragStepReference(ragStepUri(steps.get(i)));
+            if (ragId == null) {
                 continue;
             }
             RagConfiguration rag;
             try {
                 IRagStore rags = ragStore.get();
-                Integer version = ragId.getVersion() == null || ragId.getVersion() < 1
-                        ? rags.getCurrentResourceId(ragId.getId()).getVersion()
-                        : ragId.getVersion();
-                rag = rags.read(ragId.getId(), version);
+                Integer version = ragId.version() == null
+                        ? rags.getCurrentResourceId(ragId.id()).getVersion()
+                        : ragId.version();
+                rag = rags.read(ragId.id(), version);
             } catch (IResourceStore.ResourceNotFoundException e) {
                 continue;
             }
             if (DocumentIndexEligibility.isDocumentIndex(rag)) {
-                throw new IllegalArgumentException("workflowSteps[" + i + "] uses RAG configuration " + ragId.getId()
+                throw new IllegalArgumentException("workflowSteps[" + i + "] uses RAG configuration " + ragId.id()
                         + ", which is a document index (\"documentIndex\": true). A document index holds users' documents "
                         + "and is never an agent's knowledge base; use an ordinary RAG configuration.");
             }
@@ -167,19 +164,70 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
     }
 
     @Override
-    public List<DocumentDescriptor> getWorkflowDescriptorsContainingUnversionedResource(String resourceURI)
-            throws IResourceStore.ResourceStoreException {
-        URI parsed = parseResourceUri(resourceURI);
-        if (parsed == null || parsed.getHost() == null || parsed.getRawQuery() != null || parsed.getRawFragment() != null) {
-            throw new IResourceStore.ResourceStoreException(
-                    "Unversioned reverse lookup requires a resource URI without a query, got: " + resourceURI);
+    public List<DocumentDescriptor> getWorkflowDescriptorsWithRagStep(String ragConfigId) throws IResourceStore.ResourceStoreException {
+        if (ragConfigId == null || ragConfigId.isBlank()) {
+            throw new IResourceStore.ResourceStoreException("A RAG configuration id is required");
         }
-        // Stored as submitted, so matched in both forms a step resolves to the
-        // current version: no query at all, and ?version=0.
-        List<DocumentDescriptor> ret = new LinkedList<>();
-        addCurrentReferrers(referrersOf(resourceURI), ret);
-        addCurrentReferrers(referrersOf(resourceURI + VERSION_QUERY_PARAM + 0), ret);
+        // Not referrersOf: storage matches a stored URI exactly, and a step's
+        // config.uri is stored as submitted, so the forms that name this
+        // configuration — extra query parameters, a negative version, none — cannot
+        // be listed in advance. Every current workflow is read instead and its steps
+        // decided by the parser refuseDocumentIndexSteps uses. One page, no paging: a
+        // listing without a sort is not stable across pages, and one that may have
+        // missed a workflow must not answer "unused".
+        List<IResourceStore.IResourceId> current;
+        try {
+            current = resourceStorage.findResources(new IResourceFilter.QueryFilters[0], null, 0, IResourceStorage.MAX_RESULT_LIMIT);
+        } catch (RuntimeException e) {
+            throw new IResourceStore.ResourceStoreException("Could not list the workflows: " + e.getMessage(), e);
+        }
+        if (current.size() >= IResourceStorage.MAX_RESULT_LIMIT) {
+            throw new IResourceStore.ResourceStoreException("More than " + (IResourceStorage.MAX_RESULT_LIMIT - 1)
+                    + " workflows exist, too many to check every one of them for a RAG step");
+        }
+        List<DocumentDescriptor> ret = new ArrayList<>();
+        for (IResourceStore.IResourceId workflowId : current) {
+            WorkflowConfiguration workflow;
+            try {
+                IResourceStorage.IResource<WorkflowConfiguration> resource = resourceStorage.read(workflowId.getId(), workflowId.getVersion());
+                if (resource == null) {
+                    continue; // deleted or superseded since it was listed
+                }
+                workflow = resource.getData();
+            } catch (IOException | RuntimeException e) {
+                // Fail closed: the workflow that cannot be read may be the one that uses it.
+                throw new IResourceStore.ResourceStoreException("Could not read workflow " + workflowId.getId() + ": " + e.getMessage(), e);
+            }
+            if (workflow == null || workflow.getWorkflowSteps() == null) {
+                continue;
+            }
+            boolean uses = workflow.getWorkflowSteps().stream()
+                    .map(step -> DocumentIndexEligibility.ragStepReference(ragStepUri(step)))
+                    .anyMatch(reference -> reference != null && ragConfigId.equals(reference.id()));
+            if (uses) {
+                ret.add(descriptorOf(workflowId));
+            }
+        }
         return ret;
+    }
+
+    /** A step's {@code config.uri}, or {@code null}. */
+    private static Object ragStepUri(WorkflowConfiguration.WorkflowStep step) {
+        return step == null || step.getConfig() == null ? null : step.getConfig().get("uri");
+    }
+
+    /**
+     * The workflow's descriptor; one that is missing still counts, under the
+     * workflow's resource URI, so a workflow without a descriptor is not left out.
+     */
+    private DocumentDescriptor descriptorOf(IResourceStore.IResourceId workflowId) throws IResourceStore.ResourceStoreException {
+        try {
+            return documentDescriptorStore.readDescriptor(workflowId.getId(), workflowId.getVersion());
+        } catch (ResourceNotFoundException e) {
+            DocumentDescriptor bare = new DocumentDescriptor();
+            bare.setResource(URI.create(IRestWorkflowStore.resourceURI + workflowId.getId() + VERSION_QUERY_PARAM + workflowId.getVersion()));
+            return bare;
+        }
     }
 
     /**

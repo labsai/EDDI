@@ -360,46 +360,6 @@ class WorkflowStoreTest {
         verifyNoInteractions(resourceStorage);
     }
 
-    // ==================== getWorkflowDescriptorsContainingUnversionedResource
-
-    @Test
-    @DisplayName("getWorkflowDescriptorsContainingUnversionedResource — finds current workflows holding the bare URI or ?version=0, once each")
-    void findsUnversionedReferences() throws Exception {
-        String bare = "eddi://ai.labs.rag/ragstore/rags/aabbccddeeff112233445577";
-        String live = "111111111111111111111111";
-        String superseded = "333333333333333333333333";
-        IResourceStore.IResourceId liveRef = resourceId(live, 2);
-        IResourceStore.IResourceId supersededRef = resourceId(superseded, 1);
-        when(resourceStorage.findResourceIdsContaining(anyString(), anyString())).thenReturn(List.of());
-        when(resourceStorage.findHistoryResourceIdsContaining(anyString(), anyString())).thenReturn(List.of());
-        when(resourceStorage.findResourceIdsContaining(WorkflowStore.WORKFLOW_EXTENSIONS_CONFIG_URI_FIELD, bare))
-                .thenReturn(List.of(liveRef));
-        when(resourceStorage.findResourceIdsContaining(WorkflowStore.WORKFLOW_EXTENSIONS_CONFIG_URI_FIELD, bare + "?version=0"))
-                .thenReturn(List.of(liveRef));
-        // A superseded workflow version that held the reference no longer counts.
-        when(resourceStorage.findHistoryResourceIdsContaining(WorkflowStore.WORKFLOW_EXTENSIONS_CONFIG_URI_FIELD, bare))
-                .thenReturn(List.of(supersededRef));
-        when(resourceStorage.getCurrentVersion(live)).thenReturn(2);
-        when(resourceStorage.getCurrentVersion(superseded)).thenReturn(2);
-        DocumentDescriptor descriptor = new DocumentDescriptor();
-        descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + live + "?version=2"));
-        when(documentDescriptorStore.readDescriptor(live, 2)).thenReturn(descriptor);
-
-        List<DocumentDescriptor> result = store.getWorkflowDescriptorsContainingUnversionedResource(bare);
-
-        assertEquals(List.of(descriptor), result);
-        verify(documentDescriptorStore, never()).readDescriptor(eq(superseded), anyInt());
-    }
-
-    @Test
-    @DisplayName("getWorkflowDescriptorsContainingUnversionedResource — a URI with a query is a declared ResourceStoreException")
-    void unversionedLookupRefusesAQuery() {
-        assertThrows(IResourceStore.ResourceStoreException.class,
-                () -> store.getWorkflowDescriptorsContainingUnversionedResource("eddi://ai.labs.rag/ragstore/rags/x?version=1"));
-        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.getWorkflowDescriptorsContainingUnversionedResource(" "));
-        verifyNoInteractions(resourceStorage);
-    }
-
     // ==================== deleteAllPermanently ====================
 
     @Test

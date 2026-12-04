@@ -68,7 +68,7 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
         IResourceStore.IResourceId otherCurrent = mock(IResourceStore.IResourceId.class);
         when(otherCurrent.getVersion()).thenReturn(2);
         when(ragStore.getCurrentResourceId(OTHER)).thenReturn(otherCurrent);
-        when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean())).thenReturn(List.of());
+        when(workflowStore.getWorkflowDescriptorsWithRagStep(anyString())).thenReturn(List.of());
         guard = new KnowledgeBaseStorageGuard(ragStore, descriptorStore, accessGuard);
         guard.useWorkflowStore(() -> workflowStore);
     }
@@ -217,26 +217,13 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
             var descriptor = new DocumentDescriptor();
             descriptor.setName("support workflow");
             descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=1"));
-            when(workflowStore.getWorkflowDescriptorsContainingResource("eddi://ai.labs.rag/ragstore/rags/" + SELF + "?version=4", true))
-                    .thenReturn(List.of(descriptor));
+            // Which URI forms count as a use is WorkflowStore's to decide (and
+            // WorkflowStoreDocumentIndexTest's to show); the guard asks by id.
+            when(workflowStore.getWorkflowDescriptorsWithRagStep(SELF)).thenReturn(List.of(descriptor));
             when(accessGuard.canAccess(descriptor, AccessLevel.VIEW)).thenReturn(true);
 
             var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
             assertTrue(refused.getMessage().contains("support workflow"), refused.getMessage());
-        }
-
-        @Test
-        @DisplayName("turned on while a workflow uses it without naming a version: refused too")
-        void unversionedWorkflowReferenceIsFound() throws Exception {
-            var descriptor = new DocumentDescriptor();
-            descriptor.setName("latest-version workflow");
-            descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=3"));
-            when(workflowStore.getWorkflowDescriptorsContainingUnversionedResource("eddi://ai.labs.rag/ragstore/rags/" + SELF))
-                    .thenReturn(List.of(descriptor));
-            when(accessGuard.canAccess(descriptor, AccessLevel.VIEW)).thenReturn(true);
-
-            var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
-            assertTrue(refused.getMessage().contains("latest-version workflow"), refused.getMessage());
         }
 
         @Test
@@ -245,8 +232,8 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
             var descriptor = new DocumentDescriptor();
             descriptor.setName("someone else's workflow");
             descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=1"));
-            when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean())).thenReturn(List.of(descriptor));
-            when(workflowStore.getWorkflowDescriptorsContainingUnversionedResource(anyString())).thenReturn(List.of(descriptor));
+            // Listed twice (two steps): counted once.
+            when(workflowStore.getWorkflowDescriptorsWithRagStep(anyString())).thenReturn(List.of(descriptor, descriptor));
 
             var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
             assertFalse(refused.getMessage().contains("someone else's workflow"), refused.getMessage());
@@ -275,8 +262,7 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
             var unchecked = new KnowledgeBaseStorageGuard(ragStore, descriptorStore, accessGuard);
             assertThrows(BadRequestException.class, () -> unchecked.prepareUpdate(SELF, kb(null, null), kb(true, null)));
 
-            when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean()))
-                    .thenThrow(new IResourceStore.ResourceStoreException("down"));
+            when(workflowStore.getWorkflowDescriptorsWithRagStep(anyString())).thenThrow(new IResourceStore.ResourceStoreException("down"));
             assertThrows(IllegalStateException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
         }
 

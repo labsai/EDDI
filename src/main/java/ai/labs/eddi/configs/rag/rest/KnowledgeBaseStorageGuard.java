@@ -8,7 +8,6 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
-import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -255,18 +254,13 @@ public class KnowledgeBaseStorageGuard {
         }
         Map<String, DocumentDescriptor> users = new LinkedHashMap<>();
         try {
-            Integer current = ragStore.getCurrentResourceId(id).getVersion();
-            IWorkflowStore workflows = workflowStore.get();
-            // Every version of this configuration, as referenced by the current
-            // version of any workflow — and the references that name no version
-            // (or version 0), which follow the current one wherever it goes.
-            List<DocumentDescriptor> found = new ArrayList<>(
-                    workflows.getWorkflowDescriptorsContainingResource(IRestRagStore.resourceURI + id + "?version=" + current, true));
-            found.addAll(workflows.getWorkflowDescriptorsContainingUnversionedResource(IRestRagStore.resourceURI + id));
-            for (DocumentDescriptor descriptor : found) {
+            // Every current workflow with a step that names this configuration — any
+            // version or none, in any form the workflow save check accepts, since both
+            // decide with the same parser.
+            for (DocumentDescriptor descriptor : workflowStore.get().getWorkflowDescriptorsWithRagStep(id)) {
                 users.putIfAbsent(workflowIdOf(descriptor), descriptor);
             }
-        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             // Fail closed, like the location scan.
             throw new IllegalStateException("Could not list the workflows that use knowledge base " + id
                     + " to check that it may become a document index", e);
