@@ -72,9 +72,28 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   or overflowing value counts as absent and the body is still read under the stream cap. Pinned by
   two new `OutboundDriveTransportTest` cases.
 
+### Review follow-up (2026-12-04)
+
+- **Naming a connection needs USE on it.** A Drive source copies whatever its connection's account
+  can read, so EDIT on the knowledge base no longer suffices: `SourceConnectionAccess` looks the
+  connection up by name and calls `ResourceAccessGuard.requireUseAccess`, the check a
+  connection-backed channel integration makes on its connection. Applied on create and update
+  (`RestRagStore`, `400`), on import of a new knowledge base (`RestImportService`, `403`) and on a
+  caller's run or preview (`RestRagIngestion`, `403`, for the version asked for). A missing and a
+  forbidden connection get one answer. A scheduled run has no caller and runs on its save's authority.
+- **A stored file's checksum is computed from what was downloaded**, not copied from the listing, so a
+  file edited between listing and download, then edited back, is read again rather than left stale.
+- **Preview counts a rename as a re-embedding** where the store cannot update metadata in place, as a
+  run would, asking `EmbeddingStoreFactory.updatesMetadataInPlace` instead of taking the write store.
+- A failed run-scoped delete during a type-change cleanup is logged as an error, no longer as a
+  completed cleanup. It and the citation-refresh race are documented as known limits in `rag.md`.
+- Tests: the failed-save cleanup test seeds an earlier run's chunk; the Drive source UI test finds the
+  sources section by `data-testid`.
+
 ### Not done
 
-- No save-time check of the connection's binding or allowlist (the run refuses, naming the rule).
+- No save-time check of the connection's binding or allowlist (the run refuses, naming the rule);
+  only the caller's USE access to it is checked on save.
 - `changes.list` cursors, `captureAcl` / `DOCUMENT_ACL`, per-user Drive (Phase A), slide numbers as
   citation metadata, the `sourceType` meter tag.
 - Not run against a real Google tenant.

@@ -895,6 +895,17 @@ Drive's listing query; the connection name is held to the connections framework'
 > retrieve what this source ingested, **whatever each file's sharing says**. Scope the source to the
 > folders meant for that audience. The Manager says so on the source.
 
+**Who may name a connection.** EDIT on the knowledge base is not enough: the source copies whatever
+the connection's account can read into it, so naming a connection is using it, and the caller needs
+**USE on the connection** — the rule a connection-backed channel integration applies to its
+`platformConfig.connection`. It is checked when the knowledge base is created, updated or imported
+(`400`, or `403` on import), and again when a caller runs or previews the source (`403`), for the
+version asked for. A connection that does not exist gets the same answer as one the caller may not
+use. Administrators, and every caller where workspaces are not enforced, pass. A **scheduled** run
+has no caller: it runs on the authority of the save that scheduled it, as a channel's sends run on
+its save, so taking USE away from someone does not stop a schedule they already saved — save the
+knowledge base again, or remove the source.
+
 #### Setting up the service account
 
 1. In the Google Cloud console, create a **service account** in a project of your organisation. It
@@ -963,7 +974,11 @@ Drive's listing query; the connection name is held to the connections framework'
   visited set is the cycle guard a shortcut back to a parent needs. A shortcut to a file is skipped:
   the file is listed in its own folder, or it is out of scope.
 - **Versions.** A stored file's version is its `md5Checksum` (its `headRevisionId` where Drive has no
-  checksum), known from the listing, so an unchanged file is not downloaded. A Google Doc, Sheet or
+  checksum), known from the listing, so an unchanged file is not downloaded. The checksum recorded
+  with a downloaded file is the MD5 of the bytes actually downloaded, not the listing's: a file
+  edited between the listing and the download is recorded as what was indexed, so editing it back
+  is seen as a change. (A `headRevisionId` cannot be derived from bytes and is kept as listed.) A
+  Google Doc, Sheet or
   Slides file has no checksum: an unchanged `version` skips the export, and a changed one is exported
   and the hash of the export decides whether to embed — `version` also moves on a rename or a sharing
   change, which must not re-embed a document. A rename still reaches the citation: the chunks get the
@@ -994,6 +1009,21 @@ Drive's listing query; the connection name is held to the connections framework'
 
 Before every run the drive and each listed folder are checked (`drives.get`, `files.get`), so a typo
 in an id or a service account that is not a member fails at once with that explanation.
+
+**Known limits.**
+
+- **A source changed while it ran, and run again before the old run ended.** The old run's cleanup
+  then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
+  error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
+  the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+- **A rename racing a newer run.** A citation is rewritten in place after the run checks that it
+  still owns the source, but the rewrite matches the document, not a version: a run superseded
+  between the check and the write can put its title on chunks the newer run has already
+  re-titled. Both runs read the same listing, so the title is normally the same one; the next rename
+  rewrites it again.
+- **Preview and metadata updates.** A preview counts a renamed document as a re-embedding where the
+  store cannot update metadata in place. A store that offers the update and then refuses it is only
+  found out by a run.
 
 **Preview lists without downloading.** A Drive preview walks the listing only — no export, no
 download — and its `message` describes what it found: the number of files by format, the bytes of the
