@@ -849,5 +849,31 @@ class DeploymentHardeningTest {
                 assertTrue(text.contains("EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS"), file);
             }
         }
+
+        /**
+         * .env.example tells the operator to set the switch in .env. Compose reads .env
+         * only to interpolate the compose file, so a variable the eddi service does not
+         * list in its environment never reaches the container: with the lines commented
+         * out, "turning SSRF protection on" left it off without a word. The parsed
+         * environment, not the text, decides: a comment would satisfy a contains().
+         */
+        @Test
+        @DisplayName("the compose files pass the SSRF switches from .env to the container")
+        void composeFilesPassTheSsrfSwitches() throws IOException {
+            for (String file : new String[]{"docker-compose.yml", "docker-compose.postgres-only.yml", "docker-compose.cluster.yml"}) {
+                JsonNode environment = YAML.readTree(read(file)).path("services").path("eddi").path("environment");
+                Set<String> passed = new TreeSet<>();
+                if (environment.isArray()) {
+                    environment.forEach(entry -> passed.add(entry.asText()));
+                } else {
+                    environment.properties().forEach(e -> passed.add(e.getKey() + "=" + e.getValue().asText()));
+                }
+                assertTrue(passed.contains("EDDI_SECURITY_SSRF_PROTECTION_ENABLED=${EDDI_SECURITY_SSRF_PROTECTION_ENABLED:-false}"),
+                        file + " must pass EDDI_SECURITY_SSRF_PROTECTION_ENABLED (default false) to the eddi service: " + passed);
+                assertTrue(passed.contains(
+                        "EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS=${EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS:-127.0.0.1:7070,localhost:7070}"),
+                        file + " must pass EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS to the eddi service: " + passed);
+            }
+        }
     }
 }

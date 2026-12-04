@@ -264,6 +264,34 @@ Seventh round (CodeRabbit on `13bac660`):
   `eddi update` is all-or-nothing for the file swap only (release metadata and activation
   are separate steps), and the GCP HTTPS setup is ordered, not transactional.
 
+### Redone review fixes (2026-12-04)
+
+Two fixes from a 2026-12-02 review pass were committed on a local branch that was never
+pushed and whose objects were later lost. Of its three deploy parts, two had since been
+redone (the credential checks read the container's real port binding in 23a5ec86a; the
+generated `docker-compose.override.yml` is kept by `eddi update` since 6393a9af5). The
+other two are redone here:
+
+- **The compose files pass the SSRF switch.** `.env.example` says to set
+  `EDDI_SECURITY_SSRF_PROTECTION_ENABLED=true` in `.env`, but `docker-compose.yml`,
+  `docker-compose.postgres-only.yml` and `docker-compose.cluster.yml` had the two
+  `EDDI_SECURITY_SSRF_PROTECTION_*` lines commented out. Compose reads `.env` only to
+  fill in the compose file, so the setting never reached the container and protection
+  stayed off without a word. The lines are now live with the old defaults (`false`;
+  `127.0.0.1:7070,localhost:7070`), so nothing changes until an operator sets them.
+  `DeploymentHardeningTest.composeFilesPassTheSsrfSwitches` checks the parsed
+  `services.eddi.environment` of each file, not the text.
+- **Auto-approve never approves a change to a REST interface or resource.** The
+  protected list covered `engine/api/**` only, about a fifth of the JAX-RS resources:
+  a Copilot PR that dropped a role or an ownership check from a store's `IRest*`
+  interface or its `Rest*` implementation (`configs/*/rest/`, `engine/gdpr`,
+  `engine/audit`, `ui/`) could be approved on a green CI run. `auto-approve-copilot.yml`
+  now protects `src/main/java/**/IRest*.java`, `**/Rest*.java` and `**/rest/**`.
+  `AutoApproveCopilotPolicyTest.everyRestResourceIsProtected` sweeps `src/main/java`
+  for every file that declares a `@Path` or implements an `IRest*` interface and runs
+  the workflow's own matcher over each, so a resource in a new package fails the
+  build until the globs cover it.
+
 ### Not changed
 
 `io.opentelemetry:opentelemetry-api` resolves to 1.62.0 through the Quarkus platform

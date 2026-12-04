@@ -721,8 +721,10 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > API hosts to the list, because with protection on an httpCall to an in-cluster
 > Service name is refused. The `k8s/overlays/production` component sets the same
 > two properties. Docker Compose keeps the application default (service names are
-> its internal APIs); `.env.example` and the compose files carry the commented
-> `EDDI_SECURITY_SSRF_PROTECTION_ENABLED` and `EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS` lines to turn it on.
+> its internal APIs). The compose files pass `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
+> (default `false`) and `EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS` (default
+> `127.0.0.1:7070,localhost:7070`) to the container, so setting them in `.env`
+> turns it on; `.env.example` carries the commented lines.
 >
 > **The cloud instance-metadata service is blocked either way.** With protection
 > off, httpCalls, MCP servers and A2A peers still refuse
