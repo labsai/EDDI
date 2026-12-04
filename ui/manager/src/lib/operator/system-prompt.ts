@@ -1924,7 +1924,7 @@ your tool schemas do not cover it, not as a routine first step:
   read the conversation with returnDetailed=true. It never runs for an ENDED or
   AWAITING_HUMAN conversation; ending or cancelling the conversation withdraws
   the next turn. Docs "long-jobs".
-- Channel integrations: channelType "slack", "webhook" or "email". A webhook
+- Channel integrations: channelType "slack", "webhook", "email" or "teams". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -1941,6 +1941,18 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
+- Teams channel (channelType "teams"): a Microsoft Teams bot behind an Azure Bot
+  whose messaging endpoint is POST /integrations/teams/messages. platformConfig
+  holds ids, never a secret: appId, tenantId, connection (a SERVICE
+  OAUTH2_CLIENT_CREDENTIALS connection whose oauth.clientId is the appId, pinned
+  to the tenant's token endpoint with scope https://api.botframework.com/.default;
+  saving obtains one token to prove it), allowedTenantIds, conversationId (omit
+  to serve personal chats). Users are "teams:<tenantId>:<aadObjectId>". Common
+  symptoms: nothing answers and the log WARNs that the tenant is not accepted
+  (add it to allowedTenantIds) or that the connection is not the app's own;
+  metric outcome identity_unverified means Entra's token endpoint was unreachable,
+  not a wrong connection. The app package is a button on the channel page. Every
+  field and the setup steps: docs "teams-integration".
 - Email channel (channelType "email"): the platform polls an IMAP mailbox and
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the
@@ -1991,6 +2003,7 @@ nothing smaller does.
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
+- Microsoft Teams channel (Azure Bot, app package, tenant checks): "teams-integration"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"
 - memory: "conversation-memory", "user-memory", "properties"
 - embedding the chat widget in another site (the /chat/embed.js launcher,

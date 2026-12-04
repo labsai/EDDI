@@ -37,6 +37,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @ApplicationScoped
 public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Announcer {
+
+    /**
+     * Bot Connector activity de-duplication (Teams retries a delivery it saw no 2xx
+     * for).
+     */
+    public static final String TEAMS_ACTIVITY_DEDUP = "teams-activity-dedup";
+
     private final ConcurrentHashMap<String, Cache<?, ?>> caches = new ConcurrentHashMap<>();
 
     // ---- cluster mode (eddi.messaging.type=nats) ----
@@ -48,21 +55,22 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     /**
      * Caches that hold state rather than copies, and are therefore shared by every
      * node through a KV bucket (name → bucket): replay nonces, A2A task mappings,
-     * paginated tool responses, Slack and webhook event de-duplication, channel
-     * thread locks, and knowledge-base ingestion statuses, which a poll may ask any
-     * node for.
+     * paginated tool responses, Slack, webhook and Teams event de-duplication,
+     * channel thread locks, and knowledge-base ingestion statuses, which a poll may
+     * ask any node for.
      */
-    static final Map<String, String> SHARED_BUCKETS = Map.of(
-            "nonce-replay-protection", "NONCES",
-            "a2aTaskMapping", "A2A_TASKS",
-            "a2aTaskMapping:context", "A2A_CONTEXTS",
-            "a2aTaskMapping:erasing", "A2A_ERASING",
-            "a2aTaskMapping:index", "A2A_INDEX",
-            "paginated-tool-responses", "TOOL_PAGES",
-            "slack-event-dedup", "DEDUP",
-            "webhook-event-dedup", "DEDUP",
-            "channel-thread-locks", "CHANNEL",
-            "rag-ingestion-status", "RAG_INGESTION");
+    static final Map<String, String> SHARED_BUCKETS = Map.ofEntries(
+            Map.entry("nonce-replay-protection", "NONCES"),
+            Map.entry("a2aTaskMapping", "A2A_TASKS"),
+            Map.entry("a2aTaskMapping:context", "A2A_CONTEXTS"),
+            Map.entry("a2aTaskMapping:erasing", "A2A_ERASING"),
+            Map.entry("a2aTaskMapping:index", "A2A_INDEX"),
+            Map.entry("paginated-tool-responses", "TOOL_PAGES"),
+            Map.entry("slack-event-dedup", "DEDUP"),
+            Map.entry("webhook-event-dedup", "DEDUP"),
+            Map.entry(TEAMS_ACTIVITY_DEDUP, "DEDUP"),
+            Map.entry("channel-thread-locks", "CHANNEL"),
+            Map.entry("rag-ingestion-status", "RAG_INGESTION"));
 
     /**
      * Node-local copies of database state that the other nodes must drop when this
@@ -306,7 +314,14 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // SlackEventHandler: "this user has no part in this thread", 5 minutes.
             // Keyed by channel, thread and user, so occupancy is the human threads
             // active in that window times their posters.
-            Map.entry("slack-thread-nonparticipants", 10_000L));
+            Map.entry("slack-thread-nonparticipants", 10_000L),
+
+            // Floor only, like the Slack cache - the real capacity is derived from the
+            // TTL, see RATE_SIZED_CACHES. One key per verified Teams activity, shared by
+            // every Teams integration; within a Bot Connector token's lifetime it is the
+            // only replay control, so a key evicted early lets a captured request run
+            // again.
+            Map.entry(TEAMS_ACTIVITY_DEDUP, 10_000L));
 
     private static final long DEFAULT_MAX_SIZE = 1_000L;
 
@@ -333,6 +348,13 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
      * holds 120,000 keys.
      */
     public static final int SLACK_PEAK_DEDUP_KEYS_PER_SECOND = 100;
+
+    /**
+     * Peak sustained rate of verified Teams activities the dedup cache is sized to
+     * hold, per second across ALL Teams bots: one key per activity. At the
+     * 10-minute TTL the cache holds 120,000 keys.
+     */
+    public static final int TEAMS_PEAK_DEDUP_KEYS_PER_SECOND = 100;
 
     /**
      * Head-room multiplier applied on top of the steady-state occupancy of a
@@ -362,7 +384,8 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     private static final Map<String, Integer> RATE_SIZED_CACHES = Map.of(
             "nonce-replay-protection", NONCE_PEAK_SIGNED_RPS,
             "webhook-event-dedup", WEBHOOK_PEAK_DEDUP_KEYS_PER_SECOND,
-            "slack-event-dedup", SLACK_PEAK_DEDUP_KEYS_PER_SECOND);
+            "slack-event-dedup", SLACK_PEAK_DEDUP_KEYS_PER_SECOND,
+            TEAMS_ACTIVITY_DEDUP, TEAMS_PEAK_DEDUP_KEYS_PER_SECOND);
 
     /**
      * Maximum entry count for {@code cacheName} when built with {@code ttl}
