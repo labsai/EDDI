@@ -108,6 +108,17 @@ public class DeploymentStore implements IDeploymentStore {
     }
 
     @Override
+    public List<DeploymentInfo> readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus deploymentStatus)
+            throws IResourceStore.ResourceStoreException {
+        return storage.readReadableDeploymentInfos(deploymentStatus.toString());
+    }
+
+    @Override
+    public List<DeploymentInfo> readReadableDeploymentInfos() throws IResourceStore.ResourceStoreException {
+        return storage.readReadableDeploymentInfos();
+    }
+
+    @Override
     public int deleteDeploymentInfos(String agentId) throws IResourceStore.ResourceStoreException {
         int deleted = storage.deleteDeploymentInfos(agentId);
         if (transientDeployments != null) {

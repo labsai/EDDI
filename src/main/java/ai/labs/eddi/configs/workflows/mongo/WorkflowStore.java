@@ -6,13 +6,19 @@ package ai.labs.eddi.configs.workflows.mongo;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.ResourceUtilities;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.AbstractResourceStore;
+import ai.labs.eddi.datastore.IResourceFilter;
+import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.RuntimeUtilities;
@@ -20,6 +26,7 @@ import ai.labs.eddi.utils.RuntimeUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -69,10 +76,90 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         this.resourceClientLibrary = resourceClientLibrary;
     }
 
+    /**
+     * Where a RAG step's configuration is read from to refuse a document index.
+     * Lazily, and optional so the store can still be built with {@code new}: then
+     * the save check is skipped and retrieval's runtime skip is what holds.
+     */
+    private Provider<IRagStore> ragStore;
+
+    @Inject
+    void useRagStore(Provider<IRagStore> ragStore) {
+        this.ragStore = ragStore;
+    }
+
     @Override
     public IResourceStore.IResourceId create(WorkflowConfiguration workflowConfiguration) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkCollectionNoNullElements(workflowConfiguration.getWorkflowSteps(), WORKFLOW_EXTENSIONS_FIELD);
+        refuseDocumentIndexSteps(workflowConfiguration);
         return super.create(workflowConfiguration);
+    }
+
+    /**
+     * A workflow may not use a document index as a RAG step: a document index holds
+     * users' and conversations' files, and a RAG step's retrieval answers every
+     * user of the agent. This also covers an LLM task's {@code knowledgeBases} and
+     * {@code enableWorkflowRag}, which only ever reach the workflow's own RAG
+     * steps. A step is refused when the version it pins or the configuration's
+     * current version is a document index, so pinning an earlier, ordinary version
+     * of a promoted index does not get past it. The RAG side refuses the reverse
+     * order (the flag turned on while a workflow uses the configuration); a step
+     * whose configuration does not exist is left to the runtime skip in
+     * {@code RagContextProvider}.
+     *
+     * @throws IllegalArgumentException
+     *             naming the step
+     */
+    void refuseDocumentIndexSteps(WorkflowConfiguration workflowConfiguration) throws IResourceStore.ResourceStoreException {
+        if (ragStore == null || workflowConfiguration == null || workflowConfiguration.getWorkflowSteps() == null) {
+            return;
+        }
+        List<WorkflowConfiguration.WorkflowStep> steps = workflowConfiguration.getWorkflowSteps();
+        for (int i = 0; i < steps.size(); i++) {
+            // The same parser getWorkflowDescriptorsWithRagStep decides by. A step it
+            // cannot read as a RAG reference (another host, malformed) is not judged
+            // here: RagTask refuses a malformed one at deploy.
+            DocumentIndexEligibility.Reference ragId = DocumentIndexEligibility.ragStepReference(ragStepUri(steps.get(i)));
+            if (ragId == null) {
+                continue;
+            }
+            // Both the version the step pins and the current one: a configuration
+            // promoted to a document index stays one, and an earlier, ordinary
+            // version in the 6.5.0 name layout retrieves without a tag filter — from
+            // the same location, if the promotion kept it.
+            IRagStore rags = ragStore.get();
+            Integer currentVersion = currentVersionOf(rags, ragId.id());
+            RagConfiguration current = currentVersion == null ? null : readOrNull(rags, ragId.id(), currentVersion);
+            RagConfiguration pinned = ragId.version() == null || ragId.version().equals(currentVersion)
+                    ? current
+                    : readOrNull(rags, ragId.id(), ragId.version());
+            if (DocumentIndexEligibility.namesDocumentIndex(pinned, current)) {
+                throw new IllegalArgumentException("workflowSteps[" + i + "] uses RAG configuration " + ragId.id()
+                        + ", which is a document index (\"documentIndex\": true). A document index holds users' documents "
+                        + "and is never an agent's knowledge base; use an ordinary RAG configuration.");
+            }
+        }
+    }
+
+    /** The configuration's current version, or {@code null} when it has none. */
+    private static Integer currentVersionOf(IRagStore rags, String id) throws IResourceStore.ResourceStoreException {
+        try {
+            IResourceStore.IResourceId current = rags.getCurrentResourceId(id);
+            return current == null ? null : current.getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    /**
+     * That version of the configuration, or {@code null} when it does not exist.
+     */
+    private static RagConfiguration readOrNull(IRagStore rags, String id, Integer version) throws IResourceStore.ResourceStoreException {
+        try {
+            return rags.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
     }
 
     @Override
@@ -80,6 +167,7 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
     public Integer update(String id, Integer version, WorkflowConfiguration workflowConfiguration)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         RuntimeUtilities.checkCollectionNoNullElements(workflowConfiguration.getWorkflowSteps(), WORKFLOW_EXTENSIONS_FIELD);
+        refuseDocumentIndexSteps(workflowConfiguration);
         return super.update(id, version, workflowConfiguration);
     }
 
@@ -92,31 +180,126 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         int version = lookup.startVersion();
 
         do {
-            for (IResourceStore.IResourceId workflowId : referrersOf(lookup.uriWithoutVersion() + version)) {
-                if (isStaleReference(workflowId.getId(), workflowId.getVersion())) {
-                    continue;
-                }
-
-                boolean alreadyContainsResource = ret.stream().anyMatch(resource -> {
-                    var id = RestUtilities.extractResourceId(resource.getResource()).getId();
-                    return id.equals(workflowId.getId());
-                });
-                if (alreadyContainsResource) {
-                    continue;
-                }
-
-                try {
-                    var packageDescriptor = documentDescriptorStore.readDescriptor(workflowId.getId(), workflowId.getVersion());
-                    ret.add(packageDescriptor);
-                } catch (ResourceNotFoundException e) {
-                    // skip, as this resource is not available anymore due to deletion
-                }
-            }
-
+            addCurrentReferrers(referrersOf(lookup.uriWithoutVersion() + version), ret);
             version--;
         } while (includePreviousVersions && version >= 1);
 
         return ret;
+    }
+
+    @Override
+    public List<DocumentDescriptor> getWorkflowDescriptorsWithRagStep(String ragConfigId) throws IResourceStore.ResourceStoreException {
+        if (ragConfigId == null || ragConfigId.isBlank()) {
+            throw new IResourceStore.ResourceStoreException("A RAG configuration id is required");
+        }
+        // Not referrersOf: storage matches a stored URI exactly, and a step's
+        // config.uri is stored as submitted, so the forms that name this
+        // configuration — extra query parameters, a negative version, none — cannot
+        // be listed in advance. Every current workflow is read instead and its steps
+        // decided by the parser refuseDocumentIndexSteps uses. One page, no paging: a
+        // listing without a sort is not stable across pages, and one that may have
+        // missed a workflow must not answer "unused".
+        List<IResourceStore.IResourceId> current;
+        try {
+            current = resourceStorage.findResources(new IResourceFilter.QueryFilters[0], null, 0, IResourceStorage.MAX_RESULT_LIMIT);
+        } catch (RuntimeException e) {
+            throw new IResourceStore.ResourceStoreException("Could not list the workflows: " + e.getMessage(), e);
+        }
+        if (current.size() >= IResourceStorage.MAX_RESULT_LIMIT) {
+            throw new IResourceStore.ResourceStoreException("More than " + (IResourceStorage.MAX_RESULT_LIMIT - 1)
+                    + " workflows exist, too many to check every one of them for a RAG step");
+        }
+        List<DocumentDescriptor> ret = new ArrayList<>();
+        for (IResourceStore.IResourceId workflowId : current) {
+            String id = workflowId.getId();
+            int version = workflowId.getVersion();
+            WorkflowConfiguration workflow;
+            try {
+                IResourceStorage.IResource<WorkflowConfiguration> resource = resourceStorage.read(id, version);
+                if (resource == null) {
+                    // Updated since it was listed: its new version may use the configuration
+                    // too, so it is read again rather than skipped. Only a workflow that no
+                    // longer exists is left out.
+                    Integer now = resourceStorage.getCurrentVersion(id);
+                    if (now == null || now < 1) {
+                        continue;
+                    }
+                    resource = resourceStorage.read(id, now);
+                    if (resource == null) {
+                        throw new IResourceStore.ResourceStoreException("Workflow " + id + " changed while it was being checked");
+                    }
+                    version = now;
+                }
+                workflow = resource.getData();
+            } catch (IOException | RuntimeException e) {
+                // Fail closed: the workflow that cannot be read may be the one that uses it.
+                throw new IResourceStore.ResourceStoreException("Could not read workflow " + id + ": " + e.getMessage(), e);
+            }
+            if (workflow == null || workflow.getWorkflowSteps() == null) {
+                continue;
+            }
+            // Case-insensitive: both backends read an id regardless of case (an ObjectId,
+            // a ::uuid cast), so a step naming it in another case uses the same
+            // configuration — and the id the RAG side asks with comes from a REST path.
+            boolean uses = workflow.getWorkflowSteps().stream()
+                    .map(step -> DocumentIndexEligibility.ragStepReference(ragStepUri(step)))
+                    .anyMatch(reference -> reference != null && ragConfigId.equalsIgnoreCase(reference.id()));
+            if (uses) {
+                ret.add(descriptorOf(id, version));
+            }
+        }
+        return ret;
+    }
+
+    /** A step's {@code config.uri}, or {@code null}. */
+    private static Object ragStepUri(WorkflowConfiguration.WorkflowStep step) {
+        return step == null || step.getConfig() == null ? null : step.getConfig().get("uri");
+    }
+
+    /**
+     * The workflow's descriptor; one that is missing still counts, under the
+     * workflow's resource URI, so a workflow without a descriptor is not left out.
+     */
+    private DocumentDescriptor descriptorOf(String id, int version) throws IResourceStore.ResourceStoreException {
+        try {
+            DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, version);
+            if (descriptor != null) {
+                return descriptor;
+            }
+        } catch (ResourceNotFoundException e) {
+            // counted below, under its resource URI
+        }
+        DocumentDescriptor bare = new DocumentDescriptor();
+        bare.setResource(URI.create(IRestWorkflowStore.resourceURI + id + VERSION_QUERY_PARAM + version));
+        return bare;
+    }
+
+    /**
+     * Adds the descriptor of each referrer that is its workflow's current version,
+     * once per workflow; deleted workflows are skipped.
+     */
+    private void addCurrentReferrers(List<IResourceStore.IResourceId> referrers, List<DocumentDescriptor> ret)
+            throws IResourceStore.ResourceStoreException {
+        for (IResourceStore.IResourceId workflowId : referrers) {
+            if (isStaleReference(workflowId.getId(), workflowId.getVersion())) {
+                continue;
+            }
+
+            boolean alreadyContainsResource = ret.stream().anyMatch(resource -> {
+                var id = RestUtilities.extractResourceId(resource.getResource()).getId();
+                return id.equals(workflowId.getId());
+            });
+            if (alreadyContainsResource) {
+                continue;
+            }
+
+            try {
+                var packageDescriptor = documentDescriptorStore.readDescriptor(workflowId.getId(), workflowId.getVersion());
+                ret.add(packageDescriptor);
+            } catch (ResourceNotFoundException e) {
+                // skip, as this resource is not available anymore due to deletion
+            }
+        }
     }
 
     @Override
