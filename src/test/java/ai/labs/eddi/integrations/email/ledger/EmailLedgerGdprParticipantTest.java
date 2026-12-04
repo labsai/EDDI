@@ -28,6 +28,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -110,6 +111,7 @@ class EmailLedgerGdprParticipantTest {
         assertTrue(erasure.getFirst().contains("no user account uses the address itself as its user id"), erasure.getFirst());
         assertTrue(erasure.getFirst().contains("deletes everything"), erasure.getFirst());
         assertTrue(erasure.getFirst().contains("email-suppressions/clear"), "points at the address-scoped clear that does exist");
+        assertTrue(erasure.getFirst().contains("email channel identities"), "names the mail identities left in place");
         assertFalse(erasure.getFirst().contains("carol@example.com"), "the response must not carry the address");
         String export = participant.notices("mallory", IGdprParticipant.Operation.EXPORT).getFirst();
         assertTrue(export.contains("not exported"), export);
@@ -143,6 +145,59 @@ class EmailLedgerGdprParticipantTest {
 
         assertEquals(2, participant.erase("carol@example.com"));
         assertNull(participant.export("carol@example.com"));
+    }
+
+    @Test
+    @DisplayName("an account named after an address it is not verified for does not own it: rows stay, the skip is told and recorded")
+    void accountNamedAfterAnAddress() throws Exception {
+        // mallory chose carol's address as her username; the IdP verified nothing
+        when(directory.find("carol@example.com")).thenReturn(Optional.of(new DirectoryUser("carol@example.com", "sub-2", "carol@example.com",
+                null, false, "Mallory", List.of(), Instant.now(), Instant.now())));
+
+        assertNull(participant.export("carol@example.com"));
+        assertEquals(0, participant.erase("carol@example.com"));
+        assertEquals(2, ledger.findByRecipient("carol@example.com").size(), "carol's rows stay");
+        assertFalse(participant.ownsUserIdAddress("carol@example.com"));
+
+        Map<String, Object> basis = participant.auditBasis("carol@example.com");
+        assertEquals(0, basis.get("emailAddresses"));
+        assertEquals(true, basis.get("unverifiedUserIdAddressSkipped"));
+        assertEquals(false, basis.get("unverifiedDirectoryEmailSkipped"));
+
+        List<String> erasure = participant.notices("carol@example.com", IGdprParticipant.Operation.ERASURE);
+        assertEquals(1, erasure.size(), erasure.toString());
+        assertTrue(erasure.getFirst().startsWith(EmailLedgerGdprParticipant.UNVERIFIED_USER_ID_ADDRESS), erasure.getFirst());
+        assertTrue(erasure.getFirst().contains("email channel identities"), erasure.getFirst());
+        assertTrue(erasure.getFirst().contains("second erasure under the same user id"), "the second-erasure caveat");
+        String export = participant.notices("carol@example.com", IGdprParticipant.Operation.EXPORT).getFirst();
+        assertTrue(export.contains("not exported"), export);
+
+        // the same account with the address recorded but unverified: one notice, not
+        // two
+        when(directory.find("carol@example.com")).thenReturn(Optional.of(new DirectoryUser("carol@example.com", "sub-2", "carol@example.com",
+                "Carol@Example.com", false, "Mallory", List.of(), Instant.now(), Instant.now())));
+        assertEquals(0, participant.erase("carol@example.com"));
+        assertEquals(1, participant.notices("carol@example.com", IGdprParticipant.Operation.ERASURE).size());
+    }
+
+    @Test
+    @DisplayName("an account whose id is its own verified address owns it")
+    void accountVerifiedForItsAddressId() {
+        when(directory.find("carol@example.com")).thenReturn(Optional.of(new DirectoryUser("carol@example.com", "sub-1", "carol@example.com",
+                "Carol@Example.com", true, "Carol", List.of(), Instant.now(), Instant.now())));
+
+        assertTrue(participant.ownsUserIdAddress("carol@example.com"));
+        assertTrue(participant.notices("carol@example.com", IGdprParticipant.Operation.ERASURE).isEmpty());
+        assertEquals(2, participant.erase("carol@example.com"));
+    }
+
+    @Test
+    @DisplayName("a directory that cannot be read fails the step instead of counting as no account")
+    void unreadableDirectoryFailsClosed() {
+        when(directory.find("carol@example.com")).thenThrow(new IllegalStateException("directory down"));
+
+        assertThrows(IllegalStateException.class, () -> participant.erase("carol@example.com"));
+        assertEquals(2, ledger.findByRecipient("carol@example.com").size());
     }
 
     @Test

@@ -70,13 +70,21 @@ the cascade actually finished:
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the
-> status code. Each starts with the participant's name and a stable code. The one
-> EDDI emits today is `emailLedger: unverifiedDirectoryEmail: …` — the user
+> status code. Each starts with the participant's name and a stable code. EDDI
+> emits two today. `emailLedger: unverifiedDirectoryEmail: …` — the user
 > directory records an e-mail address for the user that the identity provider has
-> not marked verified, so the email ledger and suppression rows under it were not
-> erased (see step 15 for why). Many identity providers never set
-> `email_verified`, so for a genuine user this is common. The notice deliberately
-> does not repeat the address. The procedure:
+> not marked verified, so the email ledger rows, the suppression entries and the
+> email channel identities (`email:<integrationId>:<address>`, with their
+> conversations and memories) under it were not erased (see step 15 for why).
+> Many identity providers never set `email_verified`, so for a genuine user this is
+> common. `emailLedger: unverifiedUserIdAddress: …` — the user id is itself an
+> address, but a user account has that id and its directory entry does not record
+> that address as verified, so the same three were left in place: the id may be a
+> username the account holder chose after somebody else's address. **Second-erasure
+> caveat:** this erasure deletes the account's directory entry, so a second erasure
+> under the same id finds no account and *does* reach the address — run one only
+> once the address is confirmed as the data subject's. Neither notice repeats the
+> address. The procedure:
 >
 > 1. Look the address up in the user directory, or ask the data subject.
 > 2. Confirm out of band that the address is theirs — for example a reply from that
@@ -253,15 +261,24 @@ each of their conversations, and every node drains its asynchronous writers — 
     holder typed into their identity-provider profile, so matching on it let one
     user's erasure delete — and their export disclose — the ledger and suppression
     rows of somebody else's address. Such an address is skipped; the response says so
-    in `notices` (see the procedure above) and the compliance entry records it (below). The `email:<integrationId>:<address>`
+    in `notices` (see the procedure above) and the compliance entry records it (below).
+    **Nor is a user id that is an address, when an account holds it unverified.** The
+    id owns its address — the ledger rows, suppression entries and email identities
+    above — only when no user account has that id (the operator named an address) or
+    the account's directory entry records that address as verified. An account id is
+    whatever the identity provider used as the principal, often a username the holder
+    chose, so an account named after somebody else's address would otherwise erase and
+    export that person's mail data. A user directory that cannot be read fails the
+    steps rather than counting as "no account". The `email:<integrationId>:<address>`
     identities need no such check: an email integration mints one only for a sender
     whose mail passed DKIM-aligned authentication, and the address expansion runs
     only for an id the operator named.
     The `GDPR_ERASURE` and `GDPR_EXPORT` entries in the audit ledger record the basis
     on which the email participants matched, as `emailLedgerBasis`: how many
     addresses (`emailAddresses`), where each came from (`emailAddressSources`:
-    `userId`, `emailIdentity`, `directoryVerified`) and whether an unverified
-    directory email was skipped (`unverifiedDirectoryEmailSkipped`) — never the
+    `userId`, `emailIdentity`, `directoryVerified`), whether an unverified
+    directory email was skipped (`unverifiedDirectoryEmailSkipped`) and whether an
+    address-shaped user id was (`unverifiedUserIdAddressSkipped`) — never the
     addresses themselves. The field is absent when nothing was matched by address,
     and entries written by earlier releases do not have it. Both entries also carry
     `notices` when there were any, and the `GDPR_EXPORT` entry an `outcome`:
