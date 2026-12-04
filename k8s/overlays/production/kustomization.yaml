@@ -43,9 +43,12 @@ patches:
   # running install. MCP server and A2A peer URLs ignore the list: an in-cluster
   # MCP server or A2A peer is refused while this is on, so set the flag to "false"
   # for such an install, or if every agent author is as trusted as you are.
-  # EDDI reads eddi-config through envFrom, i.e. once at container start: applying
-  # this component to a RUNNING install changes the ConfigMap, not the pods, so
-  # the protection is off until they are replaced. Restart them afterwards:
+  # EDDI reads eddi-config through envFrom, i.e. once at container start. The
+  # first apply of this component also changes the Deployment's resources below,
+  # which rolls the pods; a re-apply that changes this value but leaves the pod
+  # template as it is (say, flipping it on an install that already uses the
+  # component) updates only the ConfigMap, and the running pods keep their old
+  # setting until they are replaced. Restart them then:
   #   kubectl rollout restart deployment/eddi -n eddi
   # See docs/security.md, "SSRF Protection".
   - target:

@@ -361,10 +361,16 @@ other two are redone here:
   `127.0.0.1:7070,localhost:7070` whenever the key is absent (`hasKey`, so an explicit
   `[]` still allows none). The manifest-lint job renders both cases. Chart version stays
   2.15.0: this PR already moves it from 2.14.4 and 2.15.0 was never released.
-- **Production component on a running install.** The SSRF setting lands in `eddi-config`,
-  which EDDI reads through `envFrom` at container start, so the protection is off until
-  the pods are replaced. [`k8s/overlays/production`](../../k8s/overlays/production/kustomization.yaml)
-  and [`docs/kubernetes.md`](../kubernetes.md) now say to run `kubectl rollout restart`.
+- **Production component re-applied to a running install.** The SSRF setting lands in
+  `eddi-config`, which EDDI reads through `envFrom` at container start. The first apply
+  also changes the Deployment's resources and so rolls the pods, but a re-apply that
+  changes only the ConfigMap leaves them on the old value.
+  [`k8s/overlays/production`](../../k8s/overlays/production/kustomization.yaml) and
+  [`docs/kubernetes.md`](../kubernetes.md) now say to run `kubectl rollout restart` then.
+- **Tag builds and a primary-key prefix match.** `DeploymentHardeningTest` now also checks
+  that every `maven-v1-` cache key in the workflows ends at its `hashFiles(...)` digest,
+  so a prefix hit on the primary key would need a saved key extending that digest, which
+  no workflow writes.
 - **Tests that check behaviour, not text.** `InstallerReleaseRefTest` runs `eddi update`
   with a `SHA256SUMS` that matches the compose files but not a monitoring asset (nothing
   replaced, staged or recorded; a matching list goes through), and runs the GCP startup

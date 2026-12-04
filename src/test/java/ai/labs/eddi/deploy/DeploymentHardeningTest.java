@@ -921,6 +921,21 @@ class DeploymentHardeningTest {
             long restores = ci.lines().filter(l -> l.trim().startsWith("restore-keys:")).count();
             assertTrue(guarded > 0, "the Maven cache restores are no longer recognised");
             assertEquals(restores, guarded, "every Maven cache restore must drop the prefix fallback on tags");
+            // actions/cache also prefix-matches the primary key itself. Every key that can
+            // be saved or restored ends at the full hashFiles digest, so a prefix hit
+            // would need a saved key that extends that digest, and no workflow writes
+            // one: the primary key matches exactly or not at all.
+            String keyShape = "key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}";
+            try (Stream<Path> workflows = Files.list(Path.of(".github", "workflows"))) {
+                for (Path workflow : workflows.filter(f -> f.toString().endsWith(".yml")).toList()) {
+                    for (String line : read(workflow.toString()).split("\n")) {
+                        String trimmed = line.trim();
+                        if (trimmed.startsWith("key:") && trimmed.contains("maven-v1-")) {
+                            assertEquals(keyShape, trimmed, workflow + ": a Maven cache key must end at the hashFiles digest");
+                        }
+                    }
+                }
+            }
         }
     }
 

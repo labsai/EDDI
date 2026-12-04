@@ -292,9 +292,10 @@ kubectl apply -k k8s/examples/mongodb-full/
 # SSRF protection). No database password is shipped: create postgres-secrets with
 # the command in k8s/overlays/postgres/postgres-secret.yaml.example first.
 kubectl apply -k k8s/examples/postgres-ha/
-# Applied to a RUNNING install, the production component's SSRF setting lands in
-# the eddi-config ConfigMap, which EDDI reads only at container start: restart it.
-kubectl rollout restart deployment/eddi -n eddi
+# EDDI reads eddi-config only at container start. A re-apply that changes its SSRF
+# setting but not the pod template (the component was already in use) leaves the
+# running pods on the old value: restart them in that case.
+# kubectl rollout restart deployment/eddi -n eddi
 ```
 
 ## Architecture on Kubernetes
