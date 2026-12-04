@@ -6064,7 +6064,7 @@
     "remove": "Quitar {{entry}}",
     "addLabel": "Añadir a {{list}}",
     "add": "Añadir",
-    "hint": "Prefiera direcciones exactas. Cada cambio aplicado es una nueva versión de esta integración y queda registrado en el registro de auditoría con su motivo. Una conversación iniciada por un correo nunca puede cambiar estas listas.",
+    "hint": "Prefiera direcciones exactas. Cada cambio aplicado es una nueva versión de esta integración y queda registrado, en la medida de lo posible, en el registro de auditoría con su motivo. Una conversación iniciada por un correo nunca puede cambiar estas listas.",
     "saveFirst": "Guarde o descarte primero sus otros cambios; las listas de remitentes se aplican por separado.",
     "reason": "Por qué (para el registro de auditoría)",
     "reasonPlaceholder": "p. ej. nuevo proveedor, contrato 2026-114",

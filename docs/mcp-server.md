@@ -317,7 +317,7 @@ See [GDPR / CCPA Compliance](gdpr-compliance.md) for data erasure, export, and r
 | `update_channel_integration`    | Update an existing channel integration                                                                          |
 | `delete_channel_integration`    | Delete a channel integration (soft or permanent)                                                                |
 | `list_email_senders`            | Read an email integration's sender allowlist and blocklist, with the version to edit                            |
-| `update_email_senders`          | Add or remove sender-list entries of an email integration with `expectedVersion`; a new version, audited — [Managing senders](email-integration.md#managing-senders) |
+| `update_email_senders`          | Add or remove sender-list entries of an email integration with `expectedVersion`; a new version, audited best effort — [Managing senders](email-integration.md#managing-senders) |
 | `run_email_self_test`           | Start an email integration's sending-health self-test (no `token`), or read its result (`token`): DKIM, alignment, S/MIME, DMARC |
 
 See [Slack Integration](slack-integration.md) for Slack-specific setup and multi-agent thread discussions.

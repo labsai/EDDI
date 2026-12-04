@@ -306,10 +306,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         requireUseOnTargets(channelConfiguration);
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, id);
-            refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(id, version));
+            ChannelIntegrationConfiguration stored = storedConfiguration(id, version);
+            refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
             if (isEmail(channelConfiguration)) {
-                emailSupport().validateAgainstDeployment(channelConfiguration, id);
+                // Targets the stored version already had are not inspected for guarded
+                // tools again: an edit that changes no target stays possible. Only when
+                // that version was an email integration too: a Slack or webhook one
+                // turned into email routes mail to its targets for the first time.
+                emailSupport().validateAgainstDeployment(channelConfiguration, id, isEmail(stored) ? stored : null);
             }
             Response response = restVersionInfo.update(id, version, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
@@ -952,13 +957,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
-    private String storedChannelId(String id, Integer version) {
+    /** The stored version an update replaces, or null when it cannot be read. */
+    private ChannelIntegrationConfiguration storedConfiguration(String id, Integer version) {
         try {
-            ChannelIntegrationConfiguration stored = channelStore.read(id, restVersionInfo.validateParameters(id, version));
-            return stored == null || stored.getPlatformConfig() == null ? null : stored.getPlatformConfig().get("channelId");
+            return channelStore.read(id, restVersionInfo.validateParameters(id, version));
         } catch (Exception e) {
-            return null; // unreadable: judge the channelId as new, the stricter answer
+            // unreadable: the channelId is judged new and every target is inspected, the
+            // stricter answers
+            return null;
         }
+    }
+
+    private static String storedChannelId(ChannelIntegrationConfiguration stored) {
+        return stored == null || stored.getPlatformConfig() == null ? null : stored.getPlatformConfig().get("channelId");
     }
 
     // ─── Name uniqueness ───────────────────────────────────────────────────────

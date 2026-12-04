@@ -1496,7 +1496,7 @@ public class McpAdminTools {
 
     @Tool(name = "update_email_senders", description = "Add or remove entries of an email integration's sender allowlist and "
             + "blocklist without rewriting the integration. Every change creates a new version of the integration (history and "
-            + "rollback as for any save) and an audit entry with the reason. Prefer exact addresses (alice@partner.com) over "
+            + "rollback as for any save) and, best effort, an audit entry with the reason. Prefer exact addresses (alice@partner.com) over "
             + "domains (*@partner.com) and subdomain patterns (*@*.partner.com). Entries that change nothing are reported, not "
             + "refused. A stale expectedVersion is refused with the current lists: read them again with list_email_senders. "
             + "Removing the last allowlist entry opens the integration to every sender and needs confirmOpen true. Never callable "

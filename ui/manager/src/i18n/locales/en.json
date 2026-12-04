@@ -6009,7 +6009,7 @@
     "remove": "Remove {{entry}}",
     "addLabel": "Add to {{list}}",
     "add": "Add",
-    "hint": "Prefer exact addresses. Each applied change is a new version of this integration and is recorded in the audit log with its reason. A conversation that an email started can never change these lists.",
+    "hint": "Prefer exact addresses. Each applied change is a new version of this integration and is recorded, best effort, in the audit log with its reason. A conversation that an email started can never change these lists.",
     "saveFirst": "Save or discard your other changes first; the sender lists are applied on their own.",
     "reason": "Why (for the audit log)",
     "reasonPlaceholder": "e.g. new supplier, contract 2026-114",

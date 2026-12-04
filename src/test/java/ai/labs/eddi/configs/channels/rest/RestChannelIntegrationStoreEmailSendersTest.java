@@ -141,7 +141,7 @@ class RestChannelIntegrationStoreEmailSendersTest {
         verify(channelStore).update(eq(ID), eq(3), captor.capture());
         assertEquals("bob@partner.com,alice@partner.com", captor.getValue().getPlatformConfig().get("senderAllowlist"));
         // The same deployment checks and follow-up as a save of the whole document.
-        verify(support).validateAgainstDeployment(any(), eq(ID));
+        verify(support).validateAgainstDeployment(any(), eq(ID), any());
         verify(support).afterSave(eq(ID), any());
         verify(support).auditSenderListChange(ID, 3, 4, List.of("allow:alice@partner.com"), List.of(), "partner onboarding", false);
         var result = (EmailSenderLists.UpdateResult) response.getEntity();

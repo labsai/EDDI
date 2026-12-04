@@ -6064,7 +6064,7 @@
     "remove": "Remover {{entry}}",
     "addLabel": "Adicionar a {{list}}",
     "add": "Adicionar",
-    "hint": "Prefira endereços exatos. Cada alteração aplicada é uma nova versão desta integração e fica registrada no log de auditoria com o motivo. Uma conversa iniciada por um e-mail nunca pode alterar estas listas.",
+    "hint": "Prefira endereços exatos. Cada alteração aplicada é uma nova versão desta integração e fica registrada, na medida do possível, no log de auditoria com o motivo. Uma conversa iniciada por um e-mail nunca pode alterar estas listas.",
     "saveFirst": "Salve ou descarte primeiro suas outras alterações; as listas de remetentes são aplicadas separadamente.",
     "reason": "Por quê (para o log de auditoria)",
     "reasonPlaceholder": "ex.: novo fornecedor, contrato 2026-114",

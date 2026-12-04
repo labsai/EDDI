@@ -6009,7 +6009,7 @@
     "remove": "{{entry}} entfernen",
     "addLabel": "Zu {{list}} hinzufügen",
     "add": "Hinzufügen",
-    "hint": "Verwenden Sie lieber genaue Adressen. Jede angewendete Änderung ist eine neue Version dieser Integration und wird mit ihrem Grund im Audit-Log festgehalten. Eine Unterhaltung, die eine E-Mail gestartet hat, kann diese Listen nie ändern.",
+    "hint": "Verwenden Sie lieber genaue Adressen. Jede angewendete Änderung ist eine neue Version dieser Integration und wird, soweit möglich, mit ihrem Grund im Audit-Log festgehalten. Eine Unterhaltung, die eine E-Mail gestartet hat, kann diese Listen nie ändern.",
     "saveFirst": "Speichern oder verwerfen Sie zuerst Ihre anderen Änderungen; die Absenderlisten werden für sich angewendet.",
     "reason": "Warum (für das Audit-Log)",
     "reasonPlaceholder": "z. B. neuer Lieferant, Vertrag 2026-114",

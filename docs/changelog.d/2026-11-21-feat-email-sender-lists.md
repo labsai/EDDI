@@ -16,8 +16,8 @@ than 200 entries, or an entry both added and removed is a `400`. Removing the la
 integration to every sender, so it needs `confirmOpen: true` and warns `email.allowlist-emptied`. Every save now also
 warns `email.allowlist-broad` for an allowlist entry over a public suffix or the integration's own domain
 (`EmailChannelSettings.allowlistIsBroad`, using the bundled Public Suffix List). MCP: `list_email_senders`,
-`update_email_senders` (122 tools). Each change writes one audit-ledger entry (`EmailSenderListAudit`, task
-`email.senders`): actor, integration, versions, diff, reason.
+`update_email_senders` (122 tools). Each change writes one audit-ledger entry, best effort (`EmailSenderListAudit`,
+task `email.senders`): actor, integration, versions, diff, reason.
 
 **The escalation guard (§5.3).** A turn that a mail started must never widen who can make EDDI act, nor decide its own
 approvals. `TurnOrigin` is the taint, `EscalationGuard` the refusal:
@@ -75,6 +75,14 @@ unsaved changes. The create dialog keeps the comma-separated fields.
   requests (a later phase). `/hitl/autonomy` and `/hitl/samples` writes are not treated as approval endpoints.
 - "The last change and who made it" in the Manager (§5.4) is not shown yet: the audit entry records it, but there is
   no read of it per integration.
+- **Review round on 71fde1b64e (2026-12-04).** The save-time guarded-tool check inspects only the targets an update
+  adds or repoints (`EmailChannelSupport.validateAgainstDeployment(…, previous)`), so tightening the senders of an
+  integration whose agent gained such a tool stays possible while a repointed target is still refused (an update
+  from another channel type into email still inspects every target). Documented, not changed: the sender-list audit
+  entry is best effort and written after the version is stored, as `SpendControlAudit` and `TeamBudgetAudit` entries
+  are (no audit-before-commit pattern exists to follow), and the Manager hint and the MCP tool text now say so;
+  REST/MCP entrypoints that do not carry the email origin mean the guard is no end-to-end sender-policy boundary; an
+  A2A origin header persists into a reused context's conversation.
 
 ### Decision log
 
@@ -86,7 +94,7 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 ### Regression notes
 
 ```regression-note
-| 2026-11-21 | Saving an email integration now fails (400) when a target agent holds a channel, sender-list or HITL-decision tool by name, or an httpcalls write to a guarded path | The email v3 §5.3 save-time check | Remove the tool from that agent, or point the target at another agent | feat/email-sender-lists |
+| 2026-11-21 | Saving an email integration now fails (400) when a target agent holds a channel, sender-list or HITL-decision tool by name, or an httpcalls write to a guarded path; on an update only the targets it adds or repoints are inspected | The email v3 §5.3 save-time check | Remove the tool from that agent, or point the target at another agent | feat/email-sender-lists |
 ```
 
 ## Channel page keeps unapplied sender entries (2026-12-04)

@@ -36,7 +36,7 @@ export function hasSenderEdits(edits: SenderEdits): boolean {
  * The sender allowlist and blocklist of a saved email integration, edited one
  * entry at a time (email plan v3 §5.1): every applied change is a new version
  * of the integration, written by the backend with the version this view read,
- * and recorded in the audit ledger with its reason.
+ * and recorded (best effort, after the write) in the audit ledger with its reason.
  *
  * Disabled while the page holds unsaved changes: applying would move the
  * integration to a new version under a draft that still carries the old lists.
@@ -232,7 +232,7 @@ export function EmailSenderListsEditor({
       <p className="text-[10px] text-muted-foreground">
         {t(
           "emailSenders.hint",
-          "Prefer exact addresses. Each applied change is a new version of this integration and is recorded in the audit log with its reason. A conversation that an email started can never change these lists.",
+          "Prefer exact addresses. Each applied change is a new version of this integration and is recorded, best effort, in the audit log with its reason. A conversation that an email started can never change these lists.",
         )}
       </p>
       {disabled && (

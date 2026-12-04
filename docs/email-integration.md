@@ -469,10 +469,16 @@ curl -X POST "http://localhost:7070/channelstore/channels/$CHANNEL_ID/email-send
   is refused unless the request says `"confirmOpen": true`, and then warns `email.allowlist-emptied`.
 - Saves warn `email.allowlist-broad` for an allowlist entry over a whole public suffix (`*@*.co.uk`, `*@github.io`)
   or over the integration's own domain or organisational domain. Prefer exact addresses.
-- **Audit**: every change writes one audit-ledger entry (task `email.senders`, action `EMAIL_SENDERS_CHANGED`) with
+- **Audit**: a change writes one audit-ledger entry (task `email.senders`, action `EMAIL_SENDERS_CHANGED`) with
   the actor, the integration, the old and new version, what was added and removed, and the `reason` (at most 500
   characters). An exact address is recorded as its keyed pseudonym — the token the inbound refusals and GDPR erasure
-  use for it — and only a domain pattern in clear, because a ledger entry can never be erased.
+  use for it — and only a domain pattern in clear, because a ledger entry can never be erased. **The entry is best
+  effort, not a guarantee:** it is written after the new version is stored, and a failed write never undoes the
+  change. With the ledger disabled (`eddi.audit.enabled=false`), unavailable, dropping the entry, or the node stopping
+  between the two steps, the change stands without its entry (a write that throws is logged as a warning; an entry the
+  ledger drops because its queue is full is not), and retrying
+  with the old `expectedVersion` gets a `409`, not the missing entry. The version history of the integration still
+  shows every change; who made it and why is in the ledger only.
 - Reading needs view access to the integration, changing it edit access.
 
 ### A mail cannot change its own rules
@@ -483,9 +489,18 @@ and every member and nested discussion of it, a check-back it books (`schedule_f
 over A2A (the `X-Eddi-Turn-Origin` header). **Known limit of this revision:** a tainted turn that calls EDDI's own
 API (an httpcall to `POST /agents/{id}/start` or the schedule store, or the MCP tools `chat_with_agent`,
 `create_schedule` and `start_group_discussion`) starts a conversation that does not inherit the taint; the guard
-does not see it. Choose the tools of an email-facing agent with that in mind. The taint is stored with the conversation, so a HITL resume next week or
+does not see it. The same holds for the sender-list endpoint: an email-facing agent that can reach such an entrypoint
+with credentials that may edit channel integrations can change sender lists through a conversation the guard does not
+see as mail-started, so the guard is not an end-to-end sender-policy boundary on its own. Choose the tools and
+credentials of an email-facing agent with that in mind. The taint is stored with the conversation, so a HITL resume next week or
 a self-continuation still carries it, and nothing clears it. A conversation of an `email:` or `email-anon:` user
 counts as tainted even when it predates the stored taint.
+
+The A2A header is accepted from any caller, without proof that a mail was involved, because it can only restrict. It
+is stored like any taint: when a peer reuses an A2A context, the conversation behind it stays tainted, and later turns
+in that context are refused the guarded operations below even if they did not send the header. That is a loss of
+availability for the peer, never a gain of privilege; a peer that mixes mail-started and other work under one
+principal should open a new context for the other work.
 
 A tainted turn is refused, at runtime:
 
@@ -502,7 +517,12 @@ This runtime check is the boundary. On top of it, saving an email integration is
 holds one of those tools by name (an LLM task's `tools` or `builtInToolsWhitelist`, an `mcpcalls` whitelist or call)
 or an `httpcalls` write to one of those paths. That check is best effort: it cannot see the tools an MCP server lists
 at runtime, skips GROUP targets and documents it cannot read, and does not run when the agent changes after the
-integration was saved.
+integration was saved. On an update it inspects only the targets the save adds or repoints: a target whose type and
+agent the stored version already had is not inspected again. So an edit that changes no target — tightening the sender
+lists, through the sender-list endpoint or a whole-document save — stays possible for exactly the integration whose
+agent gained such a tool after it was saved (the runtime refusal above still applies to its turns), while a save that
+points a target at another agent, or restores an older version that does, is checked as before. An update that turns
+another channel type into an email integration has every target inspected: none of them received mail before.
 
 ## Personal data
 

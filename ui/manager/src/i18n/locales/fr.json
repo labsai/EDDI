@@ -6064,7 +6064,7 @@
     "remove": "Retirer {{entry}}",
     "addLabel": "Ajouter à {{list}}",
     "add": "Ajouter",
-    "hint": "Préférez des adresses exactes. Chaque modification appliquée est une nouvelle version de cette intégration et est consignée dans le journal d'audit avec sa raison. Une conversation lancée par un e-mail ne peut jamais modifier ces listes.",
+    "hint": "Préférez des adresses exactes. Chaque modification appliquée est une nouvelle version de cette intégration et est consignée, dans la mesure du possible, dans le journal d'audit avec sa raison. Une conversation lancée par un e-mail ne peut jamais modifier ces listes.",
     "saveFirst": "Enregistrez ou abandonnez d'abord vos autres modifications ; les listes d'expéditeurs s'appliquent séparément.",
     "reason": "Pourquoi (pour le journal d'audit)",
     "reasonPlaceholder": "p. ex. nouveau fournisseur, contrat 2026-114",
