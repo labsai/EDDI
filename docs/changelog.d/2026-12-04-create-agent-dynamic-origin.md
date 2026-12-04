@@ -13,6 +13,7 @@
 - [`docs/group-conversations.md`](../group-conversations.md): "What the tools may touch".
 
 **Design decisions:**
+- Rollback stops when the agent delete fails. The dependency deletes are permanent and check only their own version, not who references them, so continuing would leave a surviving agent pointing at deleted documents. Orphans are the recoverable failure. Rollback stays best effort: it does not recover from a crash between the create and the stamp.
 - The field is dropped, not refused, like update, duplicate and import. A client that round-trips an agent it read into a create (`McpAdminTools.create_agent`, sync) keeps working.
 - The stamp is written in place rather than through `update`. An update writes version + 1, and the version `create_sub_agent` deploys would stay unmarked.
 - The REST path does not check the caller's identity. `create_sub_agent` also runs on background, group and scheduled turns, which have no request context to check against.
@@ -20,6 +21,6 @@
 **Tests:**
 - `RestAgentStoreTest`: a create cannot plant a marker naming another user's conversation.
 - `AgentStoreTest`: the stamp reads from the primary and replaces the same version only while it is current; a missing version writes nothing.
-- `AgentSetupServiceTest`: the marker is stamped in-process and not sent. A person's setup gets none. A failed stamp, or a missing in-process store, rolls the agent back.
+- `AgentSetupServiceTest`: the marker is stamped in-process and not sent. A person's setup gets none. A failed stamp, or a missing in-process store, rolls the agent back. If that agent delete is refused (another writer saved a newer version), rollback stops there and keeps the workflow, extension documents and vaulted secret the surviving agent may reference.
 
 Each behavioural test was mutation-checked.

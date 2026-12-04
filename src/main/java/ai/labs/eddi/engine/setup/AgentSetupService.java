@@ -491,6 +491,7 @@ public class AgentSetupService {
             }
         }
         Collections.reverse(locations);
+        boolean agentSurvives = false;
         for (String uri : locations) {
             if (uri.isBlank()) {
                 continue;
@@ -500,7 +501,23 @@ public class AgentSetupService {
             } catch (Exception e) {
                 LOGGER.warnf("Rollback could not delete '%s': %s — it is orphaned and must be removed manually",
                         LogSanitizer.sanitize(uri), LogSanitizer.sanitize(e.getMessage()));
+                if (uri.contains("/agentstore/")) {
+                    // The agent is created last, so it is deleted first. A refused delete
+                    // (typically stale: another writer saved a newer version) means the
+                    // agent survives, and that version may reference the workflow and the
+                    // extension documents below. Their permanent deletes check only their
+                    // own version, not who refers to them, so carrying on would leave a
+                    // live agent pointing at deleted documents. An orphan is the
+                    // recoverable failure of the two; stop here.
+                    agentSurvives = true;
+                    break;
+                }
             }
+        }
+        if (agentSurvives) {
+            LOGGER.warnf("Rollback for '%s' kept the dependent documents and the vaulted secret: the agent could not be deleted and may still "
+                    + "reference them", LogSanitizer.sanitize(agentName));
+            return;
         }
 
         // The auto-vaulted secret is created BEFORE the LLM document, so a later

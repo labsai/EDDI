@@ -975,6 +975,24 @@ class AgentSetupServiceTest {
             }
 
             @Test
+            @DisplayName("a refused agent delete keeps the documents and the secret the surviving agent may reference")
+            void refusedAgentDeleteKeepsDependencies() throws Exception {
+                doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(inProcessStore).stampDynamicOrigin(AGENT_ID, 1,
+                        origin);
+                when(agentStore.deleteAgent(AGENT_ID, 1, true, false)).thenThrow(new RuntimeException("stale: agent is at version 2"));
+
+                assertThrows(AgentSetupService.AgentSetupException.class, () -> wiredService.setupAgent(fullRequest(), origin));
+
+                verify(agentStore).deleteAgent(AGENT_ID, 1, true, false);
+                verify(workflowStore, never()).deleteWorkflow(anyString(), anyInt(), anyBoolean(), anyBoolean());
+                verify(parserStore, never()).deleteParser(anyString(), anyInt(), anyBoolean());
+                verify(ruleSetStore, never()).deleteRuleSet(anyString(), anyInt(), anyBoolean());
+                verify(llmStore, never()).deleteLlm(anyString(), anyInt(), anyBoolean());
+                verify(mcpCallsStore, never()).deleteMcpCalls(anyString(), anyInt(), anyBoolean());
+                verify(outputStore, never()).deleteOutputSet(anyString(), anyInt(), anyBoolean());
+            }
+
+            @Test
             @DisplayName("without an in-process store the setup fails and rolls back instead of skipping the marker")
             void missingInProcessStoreFails() {
                 wiredService.agentStore = null;
