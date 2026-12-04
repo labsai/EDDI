@@ -132,6 +132,20 @@ class McpAdminToolsTest {
         assertTrue(result.contains("Failed to deploy agent"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"400,BAD_REQUEST", "403,FORBIDDEN", "404,NOT_FOUND", "409,CONFLICT", "500,INTERNAL"})
+    void deployAgent_refusalIsAnErrorPayloadTheLedgerRecordsWithItsStatus(int status, String code) {
+        when(agentAdmin.deployAgent(Environment.production, AGENT_ID, 7, true, true))
+                .thenReturn(Response.status(status).entity("refused for this test").build());
+
+        String result = tools.deployAgent(AGENT_ID, 7, "production");
+
+        assertTrue(McpErrorResultInterceptor.isErrorPayload(result), result);
+        assertTrue(result.contains("\"errorCode\":\"" + code + "\""), result);
+        assertTrue(result.contains("refused for this test"), result);
+        assertEquals(status, McpAuditInterceptor.statusOf(result));
+    }
+
     // --- uriToResourceType ---
 
     @ParameterizedTest
@@ -165,6 +179,21 @@ class McpAdminToolsTest {
         tools.undeployAgent(AGENT_ID, 1, null, true);
 
         verify(agentAdmin).undeployAgent(Environment.production, AGENT_ID, 1, true, false);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"400,BAD_REQUEST", "403,FORBIDDEN", "409,CONFLICT"})
+    void undeployAgent_refusalIsAnErrorPayloadTheLedgerRecordsWithItsStatus(int status, String code) {
+        when(agentAdmin.undeployAgent(Environment.production, AGENT_ID, 7, false, false))
+                .thenReturn(Response.status(status).entity("refused for this test").build());
+
+        String result = tools.undeployAgent(AGENT_ID, 7, "production", false);
+
+        assertTrue(McpErrorResultInterceptor.isErrorPayload(result), result);
+        assertTrue(result.contains("\"errorCode\":\"" + code + "\""), result);
+        assertTrue(result.contains("refused for this test"), result);
+        assertFalse(result.contains("undeployed"), result);
+        assertEquals(status, McpAuditInterceptor.statusOf(result));
     }
 
     // --- getDeploymentStatus ---
