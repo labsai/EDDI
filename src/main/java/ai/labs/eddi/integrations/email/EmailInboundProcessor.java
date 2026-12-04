@@ -756,7 +756,8 @@ public class EmailInboundProcessor {
             if (!integrationId.equals(earlier.integrationId()) || earlier.kind() != Kind.TRIGGER || earlier.direction() != Direction.IN
                     || earlier.state() != State.DONE || earlier.id().equals(current.id()) || earlier.conversationId() == null
                     || earlier.lastError() != null && EmailApprovalNotes.NOT_A_CONTACT.contains(earlier.lastError())
-                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())) {
+                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())
+                    || EmailApprovalNotes.AWAITING_REVIEW.equals(earlier.approvalState())) {
                 continue;
             }
             if (++lookups > MAX_FIRST_CONTACT_LOOKUPS) {
@@ -924,9 +925,12 @@ public class EmailInboundProcessor {
         } catch (RuntimeException e) {
             LOGGER.warnf("Email integration %s: the cost of mail %s could not be recorded: %s", sanitize(integrationId), row.id(), e.getMessage());
         }
+        // Trigger mode never replies: a turn that ran is a contact there.
+        boolean answered = true;
         if (!skipped && ctx.settings().replies()) {
+            LedgerEntry current;
             try {
-                LedgerEntry current = ledger.findById(row.id()).orElse(row);
+                current = ledger.findById(row.id()).orElse(row);
                 replies.onTurnCompleted(integrationId, ctx.settings(), current, conversationId, snapshot, now);
             } catch (RuntimeException e) {
                 // The row stays TURN_SUBMITTED; the stranded sweep rebuilds the reply.
@@ -934,13 +938,22 @@ public class EmailInboundProcessor {
                         e.getMessage());
                 return;
             }
+            try {
+                answered = replies.answered(current, conversationId, snapshot);
+            } catch (RuntimeException e) {
+                // Not known to be answered: not a contact.
+                answered = false;
+            }
         }
         ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
+        // A turn that ran to its end without a reply (nothing to send, or a reply that
+        // was held, refused or suppressed) answered nothing: no contact for
+        // firstContact, so the sender's next mail is still their first.
         String note = skipped
                 ? "turn_skipped"
                 : state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED
                         ? "turn_failed"
-                        : state == ConversationState.AWAITING_HUMAN ? "awaiting_human" : null;
+                        : state == ConversationState.AWAITING_HUMAN ? "awaiting_human" : answered ? null : EmailApprovalNotes.NO_REPLY;
         if (skipped) {
             LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); the mail is not retried",
                     sanitize(integrationId), row.id(), state);

@@ -22,6 +22,7 @@ import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.EmailOwnerNotifier;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
@@ -75,12 +76,13 @@ class EmailReplySenderReplyReviewTest {
     EmailReplySenderTest.RecordingTransport transport;
     EmailReplySender sender;
     InMemoryEmailSuppressionStore suppressions;
+    EmailIntegrationDirectory directory;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         ledger = new InMemoryEmailMessageLedger();
-        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+        directory = mock(EmailIntegrationDirectory.class);
         var configuration = new ChannelIntegrationConfiguration();
         configuration.setName("Orders");
         configuration.setChannelType("email");
@@ -293,6 +295,145 @@ class EmailReplySenderReplyReviewTest {
         assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isEmpty());
 
         assertEquals("awaiting_human", inbound().lastError(), "no reply row: still not a contact");
+    }
+
+    /** A later turn of the conversation (not a mail's) whose pause was decided. */
+    private static ConversationOutput laterDecided(String verdict, String text) {
+        ConversationOutput later = output(text, null);
+        later.put(EmailReplySender.HITL_DECISION_OUTPUT, verdict);
+        return later;
+    }
+
+    @Test
+    @DisplayName("the decision of a later pause after an approved review is mailed, without agent text")
+    void laterPauseAfterApprovedReviewIsMailed() throws Exception {
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null));
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent(), "the review's own reply");
+
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null),
+                laterDecided(HitlVerdict.APPROVED.name(), "Unreviewed later answer."));
+        Optional<LedgerEntry> notice = sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW);
+
+        assertTrue(notice.isPresent(), "the later pause's decision is mailed");
+        assertTrue(notice.get().sourceRef().contains("|resume|"), notice.get().sourceRef());
+        assertEquals(2, transport.messages.size());
+        String text = sentText(1);
+        assertTrue(text.contains("A reviewer approved the pending step."), text);
+        assertFalse(text.contains("Unreviewed later answer."), "no unreviewed agent text: " + text);
+        assertFalse(text.contains(DRAFT), text);
+    }
+
+    @Test
+    @DisplayName("the decision of a later pause after a rejected review is mailed, and the mail stays rejected")
+    void laterPauseAfterRejectedReviewIsMailed() throws Exception {
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.REJECTED, null),
+                laterDecided(HitlVerdict.REJECTED.name(), "Unreviewed later answer."));
+
+        Optional<LedgerEntry> notice = sender.onResumeCompleted(CONVERSATION, HitlVerdict.REJECTED, NOW);
+
+        assertTrue(notice.isPresent(), "the later pause's decision is mailed");
+        String text = sentText(0);
+        assertTrue(text.contains("A reviewer declined the pending step"), text);
+        assertFalse(text.contains(DRAFT), text);
+        assertEquals(EmailApprovalNotes.REPLY_REJECTED, inbound().lastError());
+    }
+
+    @Test
+    @DisplayName("a later pause's notice does not make a reviewed mail, whose reply never went, an answered contact")
+    void laterNoticeIsNoContact() throws Exception {
+        // The approved reply was throttled: its row exists, SUPPRESSED; the mail is no
+        // contact. A later pause is approved after the budget recovered.
+        LedgerEntry base = inbound();
+        ledger.put(new LedgerEntry("reply-throttled", INTEGRATION, Kind.REPLY, Direction.OUT, "<r@contoso.com>",
+                CONVERSATION, EmailReplySender.sourceRef(base.id(), EmailReplySender.ReplyKind.REPLY, "0"),
+                EmailReplySender.idempotencyKey(CONVERSATION, base.id(), EmailReplySender.ReplyKind.REPLY, "0"), SENDER, State.SUPPRESSED, 0, null,
+                null, null, "THREAD_BUDGET", NOW, NOW, NOW.plus(Duration.ofDays(30))));
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null),
+                laterDecided(HitlVerdict.APPROVED.name(), "Unreviewed later answer."));
+
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent(), "the later decision is mailed");
+
+        assertEquals("awaiting_human", inbound().lastError(), "a notice is no answer to the reviewed mail");
+    }
+
+    @Test
+    @DisplayName("an unarmed turn's pause and resume notices carry no agent text when the current settings ask for a review")
+    void unarmedNoticesCarryNoAgentTextWhenReviewNowRequired() throws Exception {
+        var configuration = new ChannelIntegrationConfiguration();
+        configuration.setChannelType("email");
+        configuration.setPlatformConfig(new HashMap<>(conversationConfig(Map.of())));
+        when(directory.find(INTEGRATION)).thenReturn(Optional.of(new EmailIntegration(INTEGRATION, configuration,
+                reviewSettings(EmailControl.ReplyReview.ALWAYS))));
+
+        conversation(ConversationState.AWAITING_HUMAN, output(DRAFT, mail()));
+        assertTrue(sender.onPauseCommitted(CONVERSATION, "1762077600000", NOW).isPresent());
+        conversation(ConversationState.READY, output(DRAFT, mail()));
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+
+        assertEquals(2, transport.messages.size());
+        for (int i = 0; i < 2; i++) {
+            assertFalse(sentText(i).contains(DRAFT), "no unreviewed agent text: " + sentText(i));
+        }
+        assertTrue(EmailReplySender.mayCarryAgentText(settings(), inbound(), output(DRAFT, mail())), "without a review it does");
+    }
+
+    @Test
+    @DisplayName("an approved reply whose resume event was missed is recovered from the conversation, once")
+    void approvedReplyRecovered() throws Exception {
+        conversation(ConversationState.AWAITING_HUMAN, reviewed(EmailReplyReview.PENDING, null));
+        assertTrue(sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION,
+                conversations.readConversation(CONVERSATION, true, false, List.of()), NOW).isEmpty());
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, inbound().approvalState(), "the row says its reply waits for review");
+        assertFalse(sender.settleReview(inbound(), conversations.readConversation(CONVERSATION, true, false, List.of()), NOW),
+                "still waiting: nothing changes");
+
+        // Approved; the resume observer never ran.
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null));
+        assertTrue(sender.settleReview(inbound(), conversations.readConversation(CONVERSATION, true, false, List.of()), NOW));
+
+        assertEquals(1, transport.messages.size());
+        assertTrue(sentText(0).contains(DRAFT));
+        assertEquals(EmailApprovalNotes.REVIEW_SETTLED, inbound().approvalState());
+        assertNull(inbound().lastError(), "an answered contact");
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isEmpty(), "a late observer sends nothing more");
+        assertEquals(1, transport.messages.size());
+    }
+
+    @Test
+    @DisplayName("a missed rejection is settled as rejected: nothing sent, no contact")
+    void rejectedReviewRecovered() throws Exception {
+        conversation(ConversationState.AWAITING_HUMAN, reviewed(EmailReplyReview.PENDING, null));
+        sender.ensureFor(settings(), inbound(), conversations.readConversation(CONVERSATION, true, false, List.of()), NOW);
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, inbound().approvalState(), "the stranded sweep's rebuild records it too");
+
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.REJECTED, null));
+        assertTrue(sender.settleReview(inbound(), conversations.readConversation(CONVERSATION, true, false, List.of()), NOW));
+
+        assertTrue(transport.messages.isEmpty());
+        assertEquals(EmailApprovalNotes.REPLY_REJECTED, inbound().lastError());
+    }
+
+    @Test
+    @DisplayName("a turn with nothing to send, or a held reply, is not answered; a queued reply is")
+    void answeredOnlyWithReplyRow() throws Exception {
+        conversation(ConversationState.READY, output("", mail()));
+        var silent = conversations.readConversation(CONVERSATION, true, false, List.of());
+        sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION, silent, NOW);
+        assertFalse(sender.answered(inbound(), CONVERSATION, silent));
+
+        conversation(ConversationState.READY, output(DRAFT, mail()));
+        var held = conversations.readConversation(CONVERSATION, true, false, List.of());
+        sender.onTurnCompleted(INTEGRATION, reviewSettings(EmailControl.ReplyReview.ALWAYS), inbound(), CONVERSATION, held, NOW);
+        assertFalse(sender.answered(inbound(), CONVERSATION, held), "a reply held for review answered nothing");
+    }
+
+    @Test
+    @DisplayName("a queued reply answers the mail")
+    void answeredWithQueuedReply() throws Exception {
+        conversation(ConversationState.READY, output(DRAFT, mail()));
+        var snapshot = conversations.readConversation(CONVERSATION, true, false, List.of());
+        assertTrue(sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION, snapshot, NOW).isPresent());
+        assertTrue(sender.answered(inbound(), CONVERSATION, snapshot));
     }
 
     private EmailChannelSettings reviewSettings(EmailControl.ReplyReview mode, String... internalDomains) {

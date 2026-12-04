@@ -79,6 +79,38 @@ reply).
   "a reviewer declined" text would tell an outside sender that a reply was held.
 - No new ledger state, no new REST or MCP surface.
 
+### Second review round (2026-12-04)
+
+A self-review of the branch, redone after its first fix commits were lost before they were pushed.
+
+- **No unreviewed agent text in notices.** A turn that was not armed sent its pause notice (output so far) and its
+  resume continuation even when the current settings ask for a review — the reply of such a turn was already held,
+  its notices were not. `EmailReplySender.mayCarryAgentText` is now the one test for both: not armed and
+  `reviewNowRequired` null, else the notice says only what happened.
+- **A later pause's decision is mailed.** After a review was decided, a pause of a later turn of the conversation was
+  routed back into the review's own path: an approved review re-asked its (existing) reply and a rejected one noted
+  itself again, so the later decision never reached the sender, who had been told "you will get another message".
+  `decidedAfter` (a `hitlDecision` on an output after the mail's step) sends such a resume down the general path,
+  which for a reviewed mail mails a neutral notice. The approved reply is still asked first on every resume (once,
+  by its step key).
+- **A later pause's notice is no answer.** That general path cleared the mail's `awaiting_human` note once its notice
+  was queued, which made a reviewed mail whose approved reply never went (throttled, say) an answered contact. It now
+  clears it only when the notice carries the turn's own answer.
+- **An approved reply is recovered.** The review's row was closed `DONE` / `awaiting_human`, outside every sweep, so an
+  approval whose resume event was missed lost its reply. The row now carries `approvalState`
+  `email_gate:awaiting_review` (set by the turn callback or the stranded sweep's rebuild); the observer settles it
+  (`email_gate:review_settled`), and `EmailInboundSweeper.settleReviews` settles what the observer missed through
+  `EmailReplySender.settleReview` — approved → the reply under the same key, rejected → `email_gate:reply_rejected`,
+  still waiting → looked at again after `stranded-after`, the pause gone or the conversation gone → settled, nothing
+  sent. New `approvalState` values only, read by the existing `findByApprovalState`: no schema change. A mail whose
+  review waits is no contact for `firstContact`.
+- **A silent turn is no contact.** A conversation-mode turn that ran to its end without a reply row (nothing to send,
+  a held, refused or suppressed reply) closed its row with no note — an answered contact, so the sender's next mail
+  skipped a `firstContact` review or approval. It is noted `no_reply` (`EmailApprovalNotes.NO_REPLY`, in
+  `NOT_A_CONTACT`); `EmailReplySender.answered` asks for a pending or sent reply row.
+- Not changed, predating this branch: the stranded sweep's `recovered:awaiting_human` and `recovered:failed` notes are
+  not in `NOT_A_CONTACT`, and its `recovered:done` does not tell a silent turn apart.
+
 ### Not done
 
 - No live run against the test mailbox yet (§13 asks for one before relying on it).

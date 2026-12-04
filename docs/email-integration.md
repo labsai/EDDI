@@ -594,7 +594,8 @@ approved → back to the poll; rejected → `email_gate:rejected` (and `rejected
 still waiting for its approver is looked at again every `eddi.email.inbound.stranded-after`.
 
 **First contact** means: no earlier mail from that address to this integration whose turn ran to an answer in a
-conversation of this target's agent. Mail that was rejected, skipped, failed or is still waiting does not count. An
+conversation of this target's agent. Mail that was rejected, skipped, failed, is still waiting or (in conversation mode)
+got no reply does not count. An
 unauthenticated sender is always a first contact — its `From` proves nothing. The check reads the message ledger, so a
 sender counts as new again once their rows expire (`eddi.email.ledger-retention`, default 30 days).
 
@@ -664,14 +665,24 @@ with credential shapes redacted (its first 3,000 characters).
 - **The sender hears nothing while the reply waits**: the [in-thread notice](#approvals-in-the-thread) would carry the
   unreviewed draft. Any other pause of a reviewed turn (a gated tool call, the email gate's wait before the agent runs)
   sends the notice without the agent's output; once that pause is approved the turn runs to its end and its reply
-  waits for review in turn.
+  waits for review in turn. A pause of a later turn of the same conversation, after the review was decided, gets its
+  decision mailed as a neutral notice, never with what the agent wrote. A turn that was not armed sends its pause and
+  resume notices without its output too when the settings now ask for a review (`always`, or `external` with an
+  external recipient) — the same test that holds its reply.
+- **An approved reply is not lost with the resume event.** While a review waits, the mail's ledger row carries
+  `approvalState` `email_gate:awaiting_review`. The resume observer sends the approved reply (or notes the
+  rejection) and marks it `email_gate:review_settled`; when that observer missed the decision — a node that died, an
+  event that never came — the stranded sweep settles it from the conversation, under the same reply key, so the
+  reply goes once. A review still waiting is looked at again every `eddi.email.inbound.stranded-after`.
 - A turn with nothing to send does not wait. A reviewed turn that ended without reaching its review (a rejected step,
   an error) never sends what the agent wrote.
 - The decision runs no task again: no rule, no model call, no `postResponse`.
 - A turn that ends its conversation (`CONVERSATION_END`, `STOP_CONVERSATION`) waits for its review first; the decision
   then ends the conversation.
 - Under `firstContact`, a sender becomes an answered contact only once a reply row was written: a refused, suppressed
-  or throttled reply, or one with nothing to send, does not count.
+  or throttled reply, or one with nothing to send, does not count. A turn that ran to its end without a reply notes
+  its row `no_reply`; a mail whose review is still waiting is no contact either, and a later pause's notice does not
+  make a reviewed mail one.
 - **A mail-started turn cannot decide a review**, its own or another's: `resume_conversation` and the resume and
   approval endpoints are refused for a turn tainted `origin=email` ([above](#a-mail-cannot-change-its-own-rules)).
 

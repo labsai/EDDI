@@ -53,13 +53,29 @@ public final class EmailApprovalNotes {
      * group's answer cannot wait for review, so none was sent.
      */
     public static final String REPLY_REVIEW_UNSUPPORTED = "email_gate:reply_review_unsupported";
+    /**
+     * Conversation mode: the mail's turn ran to its end, but no reply was written
+     * for it - it had nothing to send, or its reply was held, refused or
+     * suppressed. Not a contact: no answer reached the sender.
+     */
+    public static final String NO_REPLY = "no_reply";
+
+    /**
+     * {@code approvalState} of a mail whose reply waits for review (email plan v3
+     * §8.2). The resume observer settles it when the review is decided; the
+     * stranded sweep settles what the observer missed, so an approved reply is sent
+     * even when the resume event never came.
+     */
+    public static final String AWAITING_REVIEW = "email_gate:awaiting_review";
+    /** {@code approvalState} of a mail whose reply review was settled. */
+    public static final String REVIEW_SETTLED = "email_gate:review_settled";
 
     /**
      * Notes of {@code DONE} rows whose mail did not (or not yet) run to an answer:
      * they are no earlier contact for {@code firstContact}.
      */
     public static final Set<String> NOT_A_CONTACT = Set.of(AWAITING_START, REJECTED, START_FAILED, START_CANCELLED, CONVERSATION_GONE,
-            REPLY_REJECTED, REPLY_REVIEW_UNSUPPORTED, "awaiting_human", "turn_skipped", "turn_failed");
+            REPLY_REJECTED, REPLY_REVIEW_UNSUPPORTED, NO_REPLY, "awaiting_human", "turn_skipped", "turn_failed");
 
     private EmailApprovalNotes() {
     }

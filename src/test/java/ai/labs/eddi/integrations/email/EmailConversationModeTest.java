@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -369,6 +370,35 @@ class EmailConversationModeTest {
 
         assertEquals(0.4, stateStore.read(INTEGRATION).orElseThrow().spentUsd(), 1e-9, "the turn's cost counts against the day");
         assertEquals(State.TURN_SUBMITTED, inbound(mail).state(), "the sweep rebuilds the reply");
+    }
+
+    @Test
+    @DisplayName("a turn that ran to its end with nothing to send answered nothing: its row is no contact for firstContact")
+    void silentTurnIsNoContact() throws Exception {
+        EmailTestMail mail = EmailTestMail.mail();
+        assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+        // Neither CONVERSATION_START nor the turn said anything.
+        outputs.get(sayConversations.get(0)).clear();
+
+        complete(0, "");
+
+        assertTrue(sent.isEmpty());
+        LedgerEntry row = inbound(mail);
+        assertEquals(State.DONE, row.state());
+        assertEquals(EmailApprovalNotes.NO_REPLY, row.lastError());
+        assertTrue(EmailApprovalNotes.NOT_A_CONTACT.contains(row.lastError()), "no answer reached the sender");
+    }
+
+    @Test
+    @DisplayName("a turn whose reply is queued is an answered contact")
+    void answeredTurnIsContact() throws Exception {
+        EmailTestMail mail = EmailTestMail.mail();
+        assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+
+        complete(0, "Your order ships tomorrow.");
+
+        assertEquals(1, sent.size());
+        assertNull(inbound(mail).lastError());
     }
 
     @Test
