@@ -9,11 +9,17 @@ import ai.labs.eddi.engine.cluster.ClusterMessageSigner;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.cluster.KvKeys;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.datastore.IResourceStorage;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -34,6 +40,7 @@ import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
+import ai.labs.eddi.engine.runtime.BoundedLogStore;
 import ai.labs.eddi.engine.runtime.IDatabaseLogs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -172,6 +179,15 @@ public class GdprComplianceService {
      */
     @Inject
     GdprPseudonymizer pseudonymizer;
+
+    /**
+     * Group configurations, read by the export to tell a discussion's human members
+     * from its agents (their ids are masked in the subject's bundle).
+     * Field-injected and lazy; null in tests built with {@code new}, which fall
+     * back to the transcript heuristics of {@link ThirdPartyIdentifiers}.
+     */
+    @Inject
+    Instance<IAgentGroupStore> agentGroupStore;
 
     /**
      * The durable record of erased people that projections rebuilt from the audit
@@ -601,6 +617,16 @@ public class GdprComplianceService {
                         drainUnconfirmed = true;
                         recordFailure(failedSteps, "clusterStop", new IllegalStateException(
                                 "node " + reply.getKey() + " did not confirm that its async writers drained — retry the erasure"), pseudonym);
+                    }
+                    // A clean reply from a node of an older release that lacks one of this
+                    // node's stop steps (the log buffer rewrite, say): it still holds or may
+                    // still persist the user's raw id there, so the stop is not complete.
+                    List<String> missingSteps = stopStepsMissingFrom(reply.getValue(), erasureParticipants);
+                    if (!missingSteps.isEmpty()) {
+                        recordFailure(failedSteps, "clusterStop", new IllegalStateException("node " + reply.getKey()
+                                + " did not confirm the stop step(s) " + missingSteps
+                                + " (a node of an older release, mid rolling upgrade) — re-run the erasure once every node is upgraded"),
+                                pseudonym);
                     }
                 }
                 LOGGER.infof("[GDPR] Cluster stop answered by node(s) %s [%s]", replies.keySet(), pseudonym);
@@ -1106,10 +1132,15 @@ public class GdprComplianceService {
         // workspace notifications, the email ledger. They need no ordering against the
         // steps above, but one among themselves: a participant that finds rows by the
         // person's email address reads it from the user directory, which erases that
-        // address and so runs LAST. When an earlier participant failed, the LAST ones
+        // address and so runs LAST. When any earlier step failed — a participant or a
+        // step of the cascade above (clusterStop, auditRedaction, ...) — the LAST ones
         // are kept and reported as failed: erasing the directory entry now would leave
         // the re-run nothing to find those rows by (the same reason step 4c keeps the
-        // snapshots until a retry).
+        // snapshots until a retry), and would change who owns an address-shaped id
+        // between the run and its retry: with the account gone, the retry would read
+        // the id as an address the operator named and reach that address's email
+        // ledger, suppression entries and email identities, which the first run kept
+        // because an account had that id.
         // 8a. Record the erasure again, now, before the participants pseudonymise the
         // stored rows: a decision made while the cascade ran is covered by this time,
         // and a projection that inserts such a row either re-checks after this write
@@ -1118,13 +1149,17 @@ public class GdprComplianceService {
         recordErasedSubject(userId, Instant.now(), failedSteps, pseudonym);
 
         Map<String, Long> additionalDeleted = new LinkedHashMap<>();
-        List<String> participantsFailed = new ArrayList<>();
+        Map<String, Object> participantBases = new LinkedHashMap<>();
+        List<String> notices = new ArrayList<>();
         for (IGdprParticipant participant : participants()) {
-            if (participant.order() >= IGdprParticipant.LAST && !participantsFailed.isEmpty()) {
+            if (participant.order() >= IGdprParticipant.LAST && !failedSteps.isEmpty()) {
                 recordFailure(failedSteps, participant.name(),
-                        new IllegalStateException("kept until " + participantsFailed + " are erased; retry the erasure"), pseudonym);
+                        new IllegalStateException("kept until " + List.copyOf(failedSteps) + " succeed; retry the erasure"), pseudonym);
                 continue;
             }
+            // Read before the erase: the basis may come from a record the erase removes.
+            collectAuditBasis(participant, userId, participantBases, pseudonym);
+            collectNotices(participant, userId, IGdprParticipant.Operation.ERASURE, notices, pseudonym);
             try {
                 long removed = participant.erase(userId);
                 additionalDeleted.put(participant.name(), removed);
@@ -1132,7 +1167,6 @@ public class GdprComplianceService {
                     LOGGER.infof("[GDPR] Deleted %d %s records [%s]", removed, participant.name(), pseudonym);
                 }
             } catch (Exception e) {
-                participantsFailed.add(participant.name());
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
             }
         }
@@ -1154,7 +1188,7 @@ public class GdprComplianceService {
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,
                 checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
                 schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, Instant.now(), additionalDeleted,
-                auditRedacted);
+                auditRedacted, notices);
 
         if (result.complete()) {
             LOGGER.infof("[GDPR] Erasure cascade complete [%s]: "
@@ -1190,11 +1224,83 @@ public class GdprComplianceService {
         auditDetails.put("auditPseudonymized", auditPseudonymized);
         auditDetails.put("auditRedacted", auditRedacted);
         additionalDeleted.forEach((participant, removed) -> auditDetails.put(participant + "Deleted", removed));
+        auditDetails.putAll(participantBases);
+        if (!notices.isEmpty()) {
+            auditDetails.put("notices", List.copyOf(notices));
+        }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());
         submitComplianceAuditEntry("GDPR_ERASURE", pseudonym, auditDetails);
 
         return result;
+    }
+
+    /**
+     * Adds {@code participant}'s {@link IGdprParticipant#auditBasis} under
+     * {@code <name>Basis} when it has one. Optional detail of the compliance entry:
+     * a failure is logged and leaves it out, it never fails the step.
+     */
+    private static void collectAuditBasis(IGdprParticipant participant, String userId, Map<String, Object> bases, String pseudonym) {
+        try {
+            Map<String, Object> basis = participant.auditBasis(userId);
+            if (basis != null && !basis.isEmpty()) {
+                bases.put(participant.name() + "Basis", basis);
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("[GDPR] Could not record the basis of %s [%s]: %s", participant.name(), pseudonym, e.getMessage());
+        }
+    }
+
+    /**
+     * The ids the current configuration of group {@code groupId} lists as
+     * {@code HUMAN} members, which the export masks in that group's transcripts.
+     * The configuration may only add masks: it describes the group as it is now,
+     * not as it was during the discussion, so its AGENT entries are not read at all
+     * — an agent is recognised only from what the stored discussion recorded
+     * ({@link ThirdPartyIdentifiers}). Empty when there is no group store, no such
+     * group any more, or it cannot be read; the export never fails for it.
+     */
+    Set<String> configuredHumanMembers(String groupId) {
+        if (groupId == null || agentGroupStore == null || !agentGroupStore.isResolvable()) {
+            return Set.of();
+        }
+        try {
+            IAgentGroupStore store = agentGroupStore.get();
+            IResourceStore.IResourceId current = store.getCurrentResourceId(groupId);
+            AgentGroupConfiguration config = current == null ? null : store.read(groupId, current.getVersion());
+            if (config == null || config.getMembers() == null) {
+                return Set.of();
+            }
+            Set<String> humans = new HashSet<>();
+            for (GroupMember member : config.getMembers()) {
+                if (member != null && member.agentId() != null && member.memberType() == MemberType.HUMAN) {
+                    humans.add(member.agentId());
+                }
+            }
+            return humans;
+        } catch (Exception e) {
+            LOGGER.debugf("[GDPR] Group configuration %s not readable for the export: %s", LogSanitizer.sanitize(groupId), e.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * Adds {@code participant}'s {@link IGdprParticipant#notices} to
+     * {@code notices}, each prefixed with the participant's name. A failure is
+     * logged and adds nothing.
+     */
+    private static void collectNotices(IGdprParticipant participant, String userId, IGdprParticipant.Operation operation, List<String> notices,
+                                       String pseudonym) {
+        try {
+            List<String> found = participant.notices(userId, operation);
+            if (found != null) {
+                for (String notice : found) {
+                    notices.add(participant.name() + ": " + notice);
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("[GDPR] Could not read the notices of %s [%s]: %s", participant.name(), pseudonym, e.getMessage());
+        }
     }
 
     /** Writes the erased-subject record; a failure marks the erasure incomplete. */
@@ -1237,7 +1343,10 @@ public class GdprComplianceService {
      * Principals that are not people. {@code __service__} owns every tenant's
      * service-bound connection grants: "erasing" it would delete them all and
      * disconnect every agent that uses a service connection, and exporting it would
-     * hand out the list of them. Refused as a caller error.
+     * hand out the list of them. {@code gdpr-erased} is what a node that hears of
+     * an erasure only by hash writes into the in-memory log store: erasing it would
+     * rewrite every entry of every user erased that way under one new pseudonym.
+     * Refused as a caller error.
      * <p>
      * {@code mailbox:<address>} owns a dedicated mailbox's grant on a
      * {@code MAILBOX} connection. A dedicated mailbox is not a person, and erasing
@@ -1246,7 +1355,7 @@ public class GdprComplianceService {
      * /connections/{name}/mailbox-grants/unlink} instead.
      */
     public static boolean isReservedPrincipal(String userId) {
-        return ConnectionResolver.SERVICE_PRINCIPAL.equals(userId)
+        return ConnectionResolver.SERVICE_PRINCIPAL.equals(userId) || BoundedLogStore.REMOTE_ERASURE_MARKER.equals(userId)
                 || (userId != null && userId.regionMatches(true, 0, MailboxGrants.PRINCIPAL_PREFIX, 0, MailboxGrants.PRINCIPAL_PREFIX.length()));
     }
 
@@ -1320,6 +1429,28 @@ public class GdprComplianceService {
         String pseudonym = pseudonymFor(userId);
         LOGGER.infof("[GDPR] Starting data export [%s]", pseudonym);
 
+        // An export that read personal data leaves a ledger entry whatever happens
+        // after the first read: an exception escaping the assembly (a participant
+        // listing that throws, an Error) used to skip the entry, because it was
+        // written at the end. It records what was gathered up to that point, the
+        // participants' bases included, and whether the bundle was handed out.
+        Map<String, Object> exportDetails = new LinkedHashMap<>();
+        boolean assembled = false;
+        try {
+            UserDataExport export = assembleExport(userId, pseudonym, exportDetails);
+            assembled = true;
+            return export;
+        } finally {
+            exportDetails.put("outcome", assembled ? "completed" : "aborted");
+            submitComplianceAuditEntry("GDPR_EXPORT", pseudonym, exportDetails);
+        }
+    }
+
+    /**
+     * The body of {@link #exportUserData}; fills {@code exportDetails} for the
+     * compliance entry the caller writes.
+     */
+    private UserDataExport assembleExport(String userId, String pseudonym, Map<String, Object> exportDetails) {
         // 1. User memories
         var memories = new ArrayList<UserMemoryEntry>();
         try {
@@ -1431,12 +1562,17 @@ public class GdprComplianceService {
         var groupConversationEntries = new ArrayList<UserDataExport.GroupConversationExportEntry>();
         boolean groupConversationsTruncated = false;
         Set<String> blobOwnerIds = new LinkedHashSet<>(conversationIds);
+        // One configuration read per group, however many of its discussions the user
+        // started.
+        Map<String, Set<String>> configuredHumans = new HashMap<>();
         try {
             GroupConversationsPage page = groupConversationsOf(userId, GROUP_CONVERSATION_EXPORT_LIMIT);
             groupConversationsTruncated = page.truncated();
             for (GroupConversation gc : page.owned()) {
+                Set<String> humans = configuredHumans.computeIfAbsent(gc.getGroupId(), this::configuredHumanMembers);
                 groupConversationEntries.add(new UserDataExport.GroupConversationExportEntry(gc.getId(), gc.getGroupId(),
-                        gc.getState() != null ? gc.getState().name() : null, gc.getOriginalQuestion(), gc.getTranscript(),
+                        gc.getState() != null ? gc.getState().name() : null, gc.getOriginalQuestion(),
+                        ThirdPartyIdentifiers.transcriptFor(gc, userId, humans),
                         gc.getCreated(), gc.getLastModified()));
                 blobOwnerIds.add(gc.getId());
                 if (gc.getMemberConversationIds() != null) {
@@ -1522,12 +1658,11 @@ public class GdprComplianceService {
                 failedConversationIds.size(), managedConversations.size(), auditExportEntries.size(),
                 attachmentEntries.size());
 
-        // Write compliance event to immutable audit ledger.
+        // The compliance event for the immutable audit ledger (written by the caller).
         // conversationsFailed is part of the record because the ledger entry is the
         // evidence that this export happened: an entry saying 998 of 1,000 were
         // exported with nothing to explain the two is a discrepancy nobody can
         // account for after the fact.
-        var exportDetails = new LinkedHashMap<String, Object>();
         exportDetails.put("memoriesExported", memories.size());
         exportDetails.put("conversationsExported", conversations.size());
         exportDetails.put("totalConversations", totalConversations);
@@ -1542,10 +1677,19 @@ public class GdprComplianceService {
         exportDetails.put("sharedArtifactsExported", sharedArtifactEntries.size());
         exportDetails.put("sharedArtifactsTruncated", sharedArtifactsTruncated);
         exportDetails.put("failedCategories", List.copyOf(failedCategories));
-        submitComplianceAuditEntry("GDPR_EXPORT", pseudonym, exportDetails);
 
         Map<String, Object> additionalData = new LinkedHashMap<>();
+        List<String> notices = new ArrayList<>();
         for (IGdprParticipant participant : participants()) {
+            // Straight into the details: an export aborted further on still records
+            // the bases gathered up to then.
+            collectAuditBasis(participant, userId, exportDetails, pseudonym);
+            collectNotices(participant, userId, IGdprParticipant.Operation.EXPORT, notices, pseudonym);
+            if (!notices.isEmpty()) {
+                // Into the details as they come, like the bases: a later participant that
+                // aborts the export must not drop the notices already gathered.
+                exportDetails.put("notices", List.copyOf(notices));
+            }
             try {
                 Object held = participant.export(userId);
                 if (held != null) {
@@ -1559,12 +1703,11 @@ public class GdprComplianceService {
                 additionalData.put(participant.name(), UserDataExport.EXPORT_FAILED);
             }
         }
-
         return new UserDataExport(userId, Instant.now(), memories,
                 conversations, managedConversations, auditExportEntries, attachmentEntries,
                 totalConversations, conversationsTruncated, failedConversationIds, connectionGrants, additionalData,
                 groupConversationEntries, groupConversationsTruncated, sharedArtifactEntries, sharedArtifactsTruncated,
-                failedCategories);
+                failedCategories, notices);
     }
 
     // === Right to Restriction of Processing (GDPR Art. 18) ===
@@ -1746,6 +1889,16 @@ public class GdprComplianceService {
         if (erasureGuard != null) {
             request.put(TOMBSTONED, true);
         }
+        // This node's own stop steps: a peer that runs one this node lacks knows the
+        // coordinator is of an older release, whose own copy of what that step
+        // rewrites (its log buffer, say) is not reached, and answers with an error.
+        List<String> localSteps = new ArrayList<>();
+        for (UserErasureParticipant participant : erasureParticipants) {
+            if (participant.erasureStepName() != null) {
+                localSteps.add(participant.erasureStepName());
+            }
+        }
+        request.put(STOP_STEPS, localSteps);
         if (clusterSigner != null && clusterSigner.isResolvable()) {
             String sealed = clusterSigner.get().seal(hash);
             if (sealed != null) {
@@ -1762,6 +1915,41 @@ public class GdprComplianceService {
      * tombstones before it.
      */
     public static final String TOMBSTONED = "tombstoned";
+
+    /**
+     * Key of the {@code gdpr-stop} request listing the erasing node's own stop
+     * steps, and of the reply listing the
+     * {@link UserErasureParticipant#erasureStepName stop steps} the answering node
+     * ran — or tried to: a step that failed is listed too, and reported in the
+     * reply's {@code error}. A node of an older release answers without one of this
+     * node's steps (without the key at all, before it existed); its reply is
+     * otherwise clean, so this list is how the erasing node tells it from a node
+     * that ran them.
+     */
+    public static final String STOP_STEPS = "stopSteps";
+
+    /**
+     * This node's stop steps that {@code reply} does not list as run on the
+     * answering node; empty when it ran all of them (or more, a newer release).
+     * Also read the other way round by a peer, on the {@code gdpr-stop} request:
+     * the peer's steps that the erasing node does not run.
+     */
+    public static List<String> stopStepsMissingFrom(Map<String, Object> reply, Iterable<UserErasureParticipant> local) {
+        Set<String> ran = new HashSet<>();
+        if (reply != null && reply.get(STOP_STEPS) instanceof Collection<?> listed) {
+            listed.forEach(step -> ran.add(String.valueOf(step)));
+        }
+        Set<String> missing = new TreeSet<>();
+        if (local != null) {
+            for (UserErasureParticipant participant : local) {
+                String step = participant.erasureStepName();
+                if (step != null && !ran.contains(step)) {
+                    missing.add(step);
+                }
+            }
+        }
+        return List.copyOf(missing);
+    }
 
     /**
      * Drop a cached restriction verdict. Null-safe because it is called from catch
