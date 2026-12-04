@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.gdpr;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanTaskNotes;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.PendingHumanInput;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
@@ -127,6 +128,72 @@ class ThirdPartyIdentifiersTest {
         assertEquals(TurnOutcome.FAILED, masked.get(0).outcome());
         assertEquals(OTHER_PERSON, masked.get(1).targetAgentId());
         assertEquals(TurnOutcome.TIMED_OUT, masked.get(1).outcome());
+    }
+
+    @Test
+    @DisplayName("the engine's own speakers are kept, in a legacy discussion too, unless a human was recorded under the id")
+    void engineSpeakersAreKept() {
+        for (GroupConversation discussion : List.of(recorded(), new GroupConversation())) {
+            discussion.setTranscript(List.of(entry("user", "User", TranscriptEntryType.QUESTION, null),
+                    entry("system", "System", TranscriptEntryType.PLAN, null)));
+
+            List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+            assertSame(discussion.getTranscript().get(0), masked.get(0), "the starter's question reads as the user's");
+            assertSame(discussion.getTranscript().get(1), masked.get(1), "an engine note reads as the system's");
+        }
+        GroupConversation discussion = recorded();
+        discussion.setTranscript(List.of(entry("system", "Sys Admin", TranscriptEntryType.HUMAN_INPUT, null)));
+
+        List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+        assertEquals(OTHER_PERSON, masked.getFirst().speakerAgentId(), "a human member under the id is still a person");
+        assertEquals(OTHER_PERSON, masked.getFirst().speakerDisplayName());
+    }
+
+    @Test
+    @DisplayName("an engine entry names a masked member nowhere: not in its display name, not in its generated text")
+    void engineTextLosesTheNamesOfMaskedMembers() {
+        GroupConversation discussion = recorded();
+        discussion.recordHumanMember("x");
+        discussion.getMemberConversationIds().put("agent-1", "conv-a");
+        discussion.setTranscript(List.of(
+                // a human's task left as it failed
+                new TranscriptEntry("system", "System", HumanTaskNotes.notReworked("Draft the summary", "Xena Example"), 0, "p",
+                        TranscriptEntryType.VERIFICATION, Instant.EPOCH, null, null),
+                // a failed task's note, shown under the member's name and aimed at them
+                new TranscriptEntry("system", "Xena Example", "[ERROR] Task 'Draft' failed: timeout", 0, "p", TranscriptEntryType.TASK_RESULT,
+                        Instant.EPOCH, null, "x"),
+                new TranscriptEntry("system", "Analyst", "[ERROR] Task 'Plan' failed: timeout", 0, "p", TranscriptEntryType.TASK_RESULT,
+                        Instant.EPOCH, null, "agent-1"),
+                // the same wording from an agent is the agent's own text
+                new TranscriptEntry("agent-1", "Analyst", HumanTaskNotes.notReworked("Draft", "Xena Example"), 0, "p",
+                        TranscriptEntryType.OPINION, Instant.EPOCH, null, null)));
+
+        List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+        assertEquals(HumanTaskNotes.notReworked("Draft the summary", OTHER_PERSON), masked.get(0).content());
+        assertEquals("system", masked.get(0).speakerAgentId());
+        assertEquals("System", masked.get(0).speakerDisplayName());
+        assertEquals("system", masked.get(1).speakerAgentId());
+        assertEquals(OTHER_PERSON, masked.get(1).speakerDisplayName(), "the member's name goes with the member");
+        assertEquals(OTHER_PERSON, masked.get(1).targetAgentId());
+        assertSame(discussion.getTranscript().get(2), masked.get(2), "a note about an agent is kept as written");
+        assertSame(discussion.getTranscript().get(3), masked.get(3));
+    }
+
+    @Test
+    @DisplayName("masking a not-reworked note fails closed on a subject or a name that contains the separator")
+    void maskAssigneeFailsClosed() {
+        assertEquals(HumanTaskNotes.notReworked("Draft", "[x]"), HumanTaskNotes.maskAssignee(HumanTaskNotes.notReworked("Draft", "Ann"), "[x]"));
+        assertEquals(HumanTaskNotes.notReworked("Draft", "[x]"),
+                HumanTaskNotes.maskAssignee(HumanTaskNotes.notReworked("Draft", "Ann is assigned to a human (Bob"), "[x]"));
+        assertEquals(HumanTaskNotes.notReworked("A", "[x]"),
+                HumanTaskNotes.maskAssignee(HumanTaskNotes.notReworked("A is assigned to a human (B) x", "Ann"), "[x]"));
+        assertEquals("Not reworked: Draft is assigned to a human ([x])",
+                HumanTaskNotes.maskAssignee("Not reworked: Draft is assigned to a human (Ann) — changed wording", "[x]"));
+        assertEquals("Rework stopped", HumanTaskNotes.maskAssignee("Rework stopped", "[x]"));
+        assertNull(HumanTaskNotes.maskAssignee(null, "[x]"));
     }
 
     private static TranscriptEntry entry(String speaker, String name, TranscriptEntryType type, String target) {

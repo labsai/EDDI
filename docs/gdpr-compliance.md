@@ -641,9 +641,15 @@ subject's id can name someone else, and the bundle keeps the fact that another
 person was involved but not who: their id becomes `[other person]`. That covers the
 approver (`decidedBy`) of a decision in the subject's conversation, the owner
 (`userId`) of a conversation the subject decided in, the reviewer (`reviewedBy`) of an
-audit sample, and the other human members of a group discussion the subject started
-(speaker and target id and display name in `transcript`). The subject's own id and
-`system:*` principals are kept. In a transcript the rule fails closed: an id stays
+audit sample, the other party of a workspace notification (the `actor` and `actorLabel`
+of one the subject received, the `recipient` of one they caused), and the other human
+members of a group discussion the subject started (speaker and target id and display
+name in `transcript`). The subject's own id and `system:*` principals are kept, and in
+a transcript so are the engine's own speakers, `system` and `user` (the starter's
+question), unless a human member was recorded under that id. Where the engine wrote a
+member's name into its own entry — a timed-out human turn's skip reason, a human task's
+*"Not reworked: … is assigned to a human (…)"* note, the display name of a note about a
+member's failed task — the name is masked with that member. In a transcript the rule fails closed: an id stays
 only if the stored discussion itself recorded it as an agent at the time — it started
 a member conversation for it, recruited or created it, or added it as a dynamic
 member of a non-human type — and every other id is masked. The group's *current*
@@ -659,7 +665,7 @@ never got a member conversation (one that was only ever skipped, say) reads
 agents as `[other person]` as well:** those discussions carry no record of their human
 members, and a human turn written as an opinion or a vote left no other trace, so agent
 evidence is not trusted for them and every id except the subject's own (and
-`system:*`) is masked. What another person *wrote* in a discussion
+`system:*` and the engine's own speakers) is masked. What another person *wrote* in a discussion
 the subject started stays in the transcript; review it before handing the bundle over.
 (Earlier releases exported those identifiers as stored.)
 

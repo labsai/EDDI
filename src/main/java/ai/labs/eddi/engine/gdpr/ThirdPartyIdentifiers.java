@@ -9,12 +9,14 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.HumanTaskNotes;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -56,6 +58,18 @@ public final class ThirdPartyIdentifiers {
     }
 
     /**
+     * The speaker ids the group engine writes its own entries under: {@code system}
+     * (notes, errors, plans) and {@code user} (the question and follow-ups of the
+     * discussion's starter, who is the data subject). They are labels, not anyone's
+     * id, so they stay in a transcript — unless the discussion recorded a human
+     * member under the same id.
+     */
+    private static final Set<String> ENGINE_SPEAKERS = Set.of("system", "user");
+
+    /** The display names the engine gives its own speakers. */
+    private static final Set<String> ENGINE_LABELS = Set.of("System", "User");
+
+    /**
      * The transcript of {@code discussion} with nobody but the subject and the
      * group's agents left recognisable, without a group configuration — see
      * {@link #transcriptFor(GroupConversation, String, Set)}.
@@ -69,9 +83,14 @@ public final class ThirdPartyIdentifiers {
      * group's agents left recognisable. Fails closed: an id is kept only when it is
      * absent (a system entry names no speaker), the subject's own, names no person
      * ({@code system:*}, {@code unknown}, {@code anonymous}) or is <em>positively
-     * known</em> to be an agent. Every other speaker id and target id, and the
-     * display name of a masked speaker, becomes {@value #OTHER_PERSON}; the content
-     * of the entries is not changed.
+     * known</em> to be an agent. The engine's own speakers ({@code system} and
+     * {@code user}, see {@link #ENGINE_SPEAKERS}) are kept too, unless a human
+     * member was recorded under the same id. Every other speaker id and target id,
+     * and the display name of a masked speaker, becomes {@value #OTHER_PERSON}. The
+     * content of the entries is not changed, except where the engine generated it
+     * with a member's name in it: a timed-out human turn's skip reason, a human
+     * task's not-reworked note ({@link HumanTaskNotes}), and the display name of an
+     * engine entry about a masked member.
      * <p>
      * A transcript entry does not record whether its speaker was human — a human
      * member's turn can carry any entry type, and a human id need not look like an
@@ -163,12 +182,21 @@ public final class ThirdPartyIdentifiers {
             }
             boolean speakerMasked = !recognisable(entry.speakerAgentId(), subjectId, agents, humans);
             boolean targetMasked = !recognisable(entry.targetAgentId(), subjectId, agents, humans);
-            if (!speakerMasked && !targetMasked) {
+            boolean engineEntry = !speakerMasked && (entry.speakerAgentId() == null || ENGINE_SPEAKERS.contains(entry.speakerAgentId()));
+            // The engine names a member it writes about in the display name (a failed
+            // task's note) or in its own text (a human task left un-reworked); masked
+            // with that member. Nothing a person or an agent wrote is touched.
+            boolean nameMasked = speakerMasked
+                    || engineEntry && targetMasked && entry.speakerDisplayName() != null && !ENGINE_LABELS.contains(entry.speakerDisplayName());
+            String content = engineEntry && "system".equals(entry.speakerAgentId()) && entry.type() == TranscriptEntryType.VERIFICATION
+                    ? HumanTaskNotes.maskAssignee(entry.content(), OTHER_PERSON)
+                    : entry.content();
+            if (!speakerMasked && !targetMasked && !nameMasked && Objects.equals(content, entry.content())) {
                 masked.add(entry);
                 continue;
             }
             masked.add(new TranscriptEntry(speakerMasked ? OTHER_PERSON : entry.speakerAgentId(),
-                    speakerMasked ? OTHER_PERSON : entry.speakerDisplayName(), entry.content(), entry.phaseIndex(), entry.phaseName(),
+                    nameMasked ? OTHER_PERSON : entry.speakerDisplayName(), content, entry.phaseIndex(), entry.phaseName(),
                     entry.type(), entry.timestamp(),
                     // A timed-out human turn's reason is generated with the member's display
                     // name in it; masked with the speaker. Nothing a person wrote is touched.
@@ -207,7 +235,7 @@ public final class ThirdPartyIdentifiers {
         if (id == null || id.isBlank() || id.equals(subjectId) || agents.contains(id)) {
             return true;
         }
-        if (!humans.contains(id) && namesNoPerson(id)) {
+        if (!humans.contains(id) && (namesNoPerson(id) || ENGINE_SPEAKERS.contains(id))) {
             return true;
         }
         Optional<String> address = AddressNormalizer.tryNormalize(id);
