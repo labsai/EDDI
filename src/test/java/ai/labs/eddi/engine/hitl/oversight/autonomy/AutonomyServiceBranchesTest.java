@@ -105,7 +105,7 @@ class AutonomyServiceBranchesTest {
         when(configLookup.agent(eq(AGENT), any())).thenAnswer(inv -> agent());
         when(configLookup.currentVersion(AGENT)).thenReturn(3);
         when(agentStore.read(AGENT, 3)).thenAnswer(inv -> agent());
-        when(decisionStore.query(any(), anyInt(), anyInt())).thenAnswer(inv -> List.copyOf(evidence));
+        when(decisionStore.queryIncludingPending(any(), anyInt(), anyInt())).thenAnswer(inv -> List.copyOf(evidence));
         when(restAgentStore.updateAgent(eq(AGENT), eq(3), any(), eq(false))).thenReturn(Response.ok().build());
     }
 
@@ -258,7 +258,7 @@ class AutonomyServiceBranchesTest {
             assertEquals(1, service.evaluateAgent(AGENT, 3, hitl));
             assertEquals(0, service.evaluateAgent(AGENT, 3, hitl), "already open");
 
-            when(decisionStore.query(any(), anyInt(), anyInt())).thenThrow(new IllegalStateException("db down"));
+            when(decisionStore.queryIncludingPending(any(), anyInt(), anyInt())).thenThrow(new IllegalStateException("db down"));
             seed(AutonomyState.initial(AGENT, "tool:other"));
             assertEquals(0, service.evaluateAgent(AGENT, 3, hitl), "the failure is logged, not thrown");
         }
@@ -384,6 +384,27 @@ class AutonomyServiceBranchesTest {
 
             service.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, null)));
             assertEquals(NOW, stateStore.read(AGENT, CATEGORY).orElseThrow().evidenceResetAt());
+        }
+
+        @Test
+        @DisplayName("a rejection handed over again changes nothing: a promotion opened since its reset stays open")
+        void repeatedHandOffIsANoOp() {
+            service.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, NOW.minusSeconds(10))));
+            AutonomyState afterFirst = stateStore.read(AGENT, CATEGORY).orElseThrow();
+            stateStore.save(afterFirst.withRecommendation(rec(Recommendation.Kind.PROMOTE, Recommendation.Status.OPEN, 3, PATTERN, true, null)),
+                    afterFirst.version()).orElseThrow();
+            AutonomyState before = stateStore.read(AGENT, CATEGORY).orElseThrow();
+
+            service.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, NOW.minusSeconds(10))));
+
+            assertEquals(before, stateStore.read(AGENT, CATEGORY).orElseThrow());
+        }
+
+        @Test
+        @DisplayName("a rejection whose reset cannot be written throws, so the caller hands it over again")
+        void unwritableResetThrows() {
+            AutonomyService failing = serviceOver(failingSaves());
+            assertThrows(IllegalStateException.class, () -> failing.onDecisions(List.of(rejection(AGENT, "FALSE_CLAIM", false, NOW))));
         }
 
         @Test
