@@ -26,7 +26,7 @@ import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks
 import { useChannel, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
 import { EmailPlatformFields, EmailSecurityNotes } from "@/components/channels/email-settings";
-import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { EmailSenderListsEditor, NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/components/channels/email-sender-lists";
 import { emailConfigProblems, emailMode, withEmailFixedKeys } from "@/lib/email-channel";
 import { platformConfigForType, adoptStoredVersion } from "@/lib/channel-platform-config";
 import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
@@ -294,10 +294,19 @@ export function ChannelDetailPage() {
   };
   // A sender-list change was stored and the page has not yet adopted the version
   // it wrote: saving now would send the old lists with the new version.
-  const [pendingSenderVersion, setPendingSenderVersion] = useState<number | null>(null);
+  // It belongs to that channel only: this page instance is reused across ids.
+  const [pendingSender, setPendingSender] = useState<{ id: string; version: number } | null>(null);
+  const pendingSenderVersion = pendingSender !== null && pendingSender.id === id ? pendingSender.version : null;
+  // Sender entries added or removed but not applied, per channel like the above.
+  // Held here because a save or a type switch unmounts their editor, and kept
+  // apart from `isDirty`, which disables that editor.
+  const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
+  const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
+  const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) =>
+    setSenderDraft((prev) => ({ id: id!, edits: update(prev !== null && prev.id === id ? prev.edits : NO_SENDER_EDITS) }));
   const isDirty =
     draft !== null && baseline !== null && JSON.stringify(draft) !== baseline;
-  useUnsavedChangesGuard(isDirty);
+  useUnsavedChangesGuard(isDirty || hasSenderEdits(senderEdits));
 
   /*
    * Seed the draft once per channel version — not on every `config` object.
@@ -323,7 +332,7 @@ export function ChannelDetailPage() {
     if (config && seededFor.current !== key) {
       const sameChannel = seededFor.current?.startsWith(`${id}@`) ?? false;
       seededFor.current = key;
-      if (pendingSenderVersion === version) setPendingSenderVersion(null);
+      if (!sameChannel || pendingSenderVersion === version) setPendingSender(null);
       // Either way the form is seeded again: a save sent before this must not touch it.
       seedGeneration.current += 1;
       const previous = baselineRef.current;
@@ -622,8 +631,10 @@ export function ChannelDetailPage() {
                   key={id}
                   integrationId={id}
                   disabled={isDirty}
+                  pending={senderEdits}
+                  onPendingChange={updateSenderEdits}
                   onChanged={(newVersion) => {
-                    setPendingSenderVersion(newVersion);
+                    setPendingSender({ id, version: newVersion });
                     setSearchParams({ version: String(newVersion) }, { replace: true });
                   }}
                 />

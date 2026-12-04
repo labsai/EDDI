@@ -1,16 +1,25 @@
+import { useState } from "react";
 import { describe, it, expect, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Toaster } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
-import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { EmailSenderListsEditor, NO_SENDER_EDITS } from "@/components/channels/email-sender-lists";
+
+/** Holds the pending edits, as the channel page does. */
+function Harness({ disabled, onChanged }: { disabled: boolean; onChanged: (version: number) => void }) {
+  const [pending, setPending] = useState(NO_SENDER_EDITS);
+  return (
+    <EmailSenderListsEditor integrationId="mail1" disabled={disabled} onChanged={onChanged} pending={pending} onPendingChange={setPending} />
+  );
+}
 
 function render(onChanged = vi.fn(), disabled = false) {
   renderWithProviders(
     <>
       <Toaster />
-      <EmailSenderListsEditor integrationId="mail1" disabled={disabled} onChanged={onChanged} />
+      <Harness disabled={disabled} onChanged={onChanged} />
     </>,
   );
   return onChanged;

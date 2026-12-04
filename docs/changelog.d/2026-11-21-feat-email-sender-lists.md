@@ -88,3 +88,10 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 ```regression-note
 | 2026-11-21 | Saving an email integration now fails (400) when a target agent holds a channel, sender-list or HITL-decision tool by name, or an httpcalls write to a guarded path | The email v3 §5.3 save-time check | Remove the tool from that agent, or point the target at another agent | feat/email-sender-lists |
 ```
+
+## Channel page keeps unapplied sender entries (2026-12-04)
+
+**Repo:** EDDI (`feat/email-sender-lists`)
+
+- Sender entries added or removed but not applied are now held by the channel page: leaving the page asks first, and saving or switching the channel type no longer drops them.
+- A sender change whose new version failed to load no longer blocks Save on another channel.

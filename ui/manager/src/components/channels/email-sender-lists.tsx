@@ -18,12 +18,19 @@ function normalise(entry: string): string {
   return entry.trim().toLowerCase();
 }
 
-interface Pending {
+/** Entries marked to be added or removed, not yet applied. */
+export interface SenderEdits {
   add: Record<ListName, string[]>;
   remove: Record<ListName, string[]>;
 }
 
-const NOTHING_PENDING: Pending = { add: { allow: [], block: [] }, remove: { allow: [], block: [] } };
+// eslint-disable-next-line react-refresh/only-export-components
+export const NO_SENDER_EDITS: SenderEdits = { add: { allow: [], block: [] }, remove: { allow: [], block: [] } };
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function hasSenderEdits(edits: SenderEdits): boolean {
+  return (["allow", "block"] as const).some((l) => edits.add[l].length > 0 || edits.remove[l].length > 0);
+}
 
 /**
  * The sender allowlist and blocklist of a saved email integration, edited one
@@ -38,21 +45,26 @@ export function EmailSenderListsEditor({
   integrationId,
   disabled = false,
   onChanged,
+  pending,
+  onPendingChange,
 }: {
   integrationId: string;
   /** The page has unsaved changes; applying is not offered. */
   disabled?: boolean;
   /** Called with the new version after a change was stored. */
   onChanged: (version: number) => void;
+  /** Held by the page, so a save or a type switch that unmounts this keeps them. */
+  pending: SenderEdits;
+  onPendingChange: (update: (pending: SenderEdits) => SenderEdits) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
   const { data, isLoading, isError, error, refetch } = useEmailSenders(integrationId);
   const mutation = useUpdateEmailSenders();
-  const [pending, setPending] = useState<Pending>(NOTHING_PENDING);
   const [drafts, setDrafts] = useState<Record<ListName, string>>({ allow: "", block: "" });
   const [reason, setReason] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const hasPending = hasSenderEdits(pending);
 
   if (isError && !data) {
     // The inline sender fields are not shown beside this editor, so a failed load
@@ -71,7 +83,6 @@ export function EmailSenderListsEditor({
   }
 
   const current: Record<ListName, string[]> = { allow: data.allow, block: data.block };
-  const hasPending = (["allow", "block"] as const).some((l) => pending.add[l].length > 0 || pending.remove[l].length > 0);
   const remainingAllow = current.allow.filter((e) => !pending.remove.allow.includes(e)).length + pending.add.allow.length;
   const emptiesAllowlist = current.allow.length > 0 && remainingAllow === 0;
 
@@ -87,7 +98,7 @@ export function EmailSenderListsEditor({
       toast.error(t("emailSenders.onBothLists", "That sender is on the other list. Remove it there first."));
       return;
     }
-    setPending((p) => {
+    onPendingChange((p) => {
       if (p.remove[list].includes(entry)) {
         return { ...p, remove: { ...p.remove, [list]: p.remove[list].filter((e) => e !== entry) } };
       }
@@ -98,7 +109,7 @@ export function EmailSenderListsEditor({
   };
 
   const toggleRemove = (list: ListName, entry: string) => {
-    setPending((p) => {
+    onPendingChange((p) => {
       if (p.add[list].includes(entry)) {
         return { ...p, add: { ...p.add, [list]: p.add[list].filter((e) => e !== entry) } };
       }
@@ -111,7 +122,7 @@ export function EmailSenderListsEditor({
   };
 
   const reset = () => {
-    setPending(NOTHING_PENDING);
+    onPendingChange(() => NO_SENDER_EDITS);
     setReason("");
     setConfirmOpen(false);
   };

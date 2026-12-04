@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
+import { Link } from "react-router-dom";
 import { Toaster } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -542,6 +543,71 @@ describe("ChannelDetailPage — email integration", () => {
     await waitFor(() => expect(saved).toBeDefined());
     expect(saved?.platformConfig?.host).toBe("stored-host.example.com");
     expect(saved?.platformConfig?.senderAllowlist).toBe("alice@partner.com");
+  });
+
+  it("guards leaving the page while sender entries are added but not applied", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    const leaveIsHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    expect(leaveIsHeld()).toBe(false);
+
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    expect(leaveIsHeld()).toBe(true);
+    // The editor holding the edits stays usable: they are not a dirty page draft.
+    expect(screen.getByTestId("email-senders-apply")).toBeEnabled();
+
+    await user.click(screen.getByTestId("email-senders-discard"));
+    expect(leaveIsHeld()).toBe(false);
+  });
+
+  it("keeps unapplied sender entries across a page save, which unmounts their editor", async () => {
+    useEmailChannel();
+    server.use(
+      http.put("*/channelstore/channels/:id", () =>
+        new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } }),
+      ),
+    );
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.type(screen.getByTestId("email-host"), ".example");
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    await waitFor(() => expect(screen.queryByTestId("email-sender-lists")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("email-senders-apply")).toBeInTheDocument());
+    expect(screen.getByText("alice@partner.com")).toBeInTheDocument();
+  });
+
+  it("does not keep Save blocked on another channel when a sender change's version failed to load", async () => {
+    let failedVersionReads = 0;
+    server.use(
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          failedVersionReads += 1;
+          return HttpResponse.json({ error: "down" }, { status: 500 });
+        }
+        return HttpResponse.json(emailChannel);
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(failedVersionReads).toBeGreaterThan(0));
+
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
   });
 
   it("shows the email form and setup notes instead of a webhook URL", async () => {
