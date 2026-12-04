@@ -340,6 +340,54 @@ class LlmTaskToolLoopStreamingTest {
         assertInstanceOf(ToolLoopStreamingChatModel.class, modelCaptor.getValue());
     }
 
+    private LlmConfiguration.Task toolTaskWithTruncationFallback() {
+        var task = toolTask();
+        var validation = new LlmConfiguration.ResponseValidation();
+        validation.setEnabled(true);
+        validation.setOnTruncation("fallback");
+        task.setResponseValidation(validation);
+        return task;
+    }
+
+    @Test
+    @DisplayName("a validation policy that can replace the answer → no bridge: the tool loop's answer is buffered")
+    void replacingValidationGetsNoBridge() throws Exception {
+        lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(streamingModel());
+        doReturn(new AgentOrchestrator.ExecutionResult(FINAL_ANSWER, new ArrayList<>()))
+                .when(agentOrchestrator).executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any());
+
+        llmTask.execute(memory, new LlmConfiguration(List.of(toolTaskWithTruncationFallback())));
+
+        ArgumentCaptor<ChatModel> modelCaptor = ArgumentCaptor.forClass(ChatModel.class);
+        verify(agentOrchestrator).executeIfToolsEnabled(modelCaptor.capture(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any());
+        assertSame(chatModel, modelCaptor.getValue());
+        // The answer reaches the client once, after validation.
+        verify(eventSink).onToken(FINAL_ANSWER);
+        verify(eventSink, times(1)).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("the resume loop gets no bridge either when a validation policy can replace the answer")
+    void resumeWithReplacingValidationGetsNoBridge() throws Exception {
+        lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(streamingModel());
+        var batch = new PendingToolCallBatch();
+        batch.setLlmTaskId("taskA");
+        batch.setLlmTaskIndex(0);
+        var resumeDecision = new HitlDecision();
+        resumeDecision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        when(memory.getHitlPendingToolCalls()).thenReturn(batch);
+        when(memory.getHitlResumeDecision()).thenReturn(resumeDecision);
+        doReturn(new AgentOrchestrator.ExecutionResult(FINAL_ANSWER, new ArrayList<>()))
+                .when(agentOrchestrator).resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any());
+
+        llmTask.execute(memory, new LlmConfiguration(List.of(toolTaskWithTruncationFallback())));
+
+        ArgumentCaptor<ChatModel> modelCaptor = ArgumentCaptor.forClass(ChatModel.class);
+        verify(agentOrchestrator).resumeToolLoop(modelCaptor.capture(), any(), any(), any(), any(), anyBoolean(), any());
+        assertSame(chatModel, modelCaptor.getValue());
+        verify(eventSink).onToken(FINAL_ANSWER);
+    }
+
     @Test
     @DisplayName("kill-switch off → the bridge is never built, previous behaviour exactly")
     void killSwitchOffKeepsPreviousBehaviour() throws Exception {

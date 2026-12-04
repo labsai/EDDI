@@ -567,9 +567,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * or {@code error} on one of them while {@code onError: fallback} absorbs it.
      * Such a task is buffered (like a task that may re-ask, R5): a streamed answer
      * cannot be taken back, so the client would keep the model's text while the
-     * fallback is stored. Not {@code onEmpty} (an empty answer streamed nothing)
-     * nor {@code onStreamingTimeout} (only a streamed call can time out that way,
-     * so buffering would switch off what it watches; see docs/langchain.md).
+     * fallback is stored. Not {@code onEmpty} (the answer it replaces is empty) nor
+     * {@code onStreamingTimeout} (only a streamed call can time out that way, so
+     * buffering would switch off what it watches): a timeout fallback after a
+     * streamed partial leaves the partial on screen and stores the fallback, which
+     * the turn's done snapshot carries (docs/langchain.md, the streaming contract).
      */
     static boolean validationMayReplaceAnswer(Task task, boolean convertObject) {
         ResponseValidation validation = task.getResponseValidation();

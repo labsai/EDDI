@@ -350,8 +350,8 @@ Repo: EDDI, branch `fix/streaming-contract`. CodeRabbit's review of `277ff99e99`
   on one of them with `onError: fallback`, now buffers the task in `LlmTask` (live path, HITL resume and the
   cascade's live final step) like a task that may re-ask. Before, the tool loop's new `warning: truncated` made such
   a fallback reachable after streamed text: the client kept the model's text while the fallback was stored.
-  `onEmpty` and `onStreamingTimeout` do not buffer (nothing was sent, and only a streamed call can time out that
-  way). A validation `error` after text reached the client is no longer absorbed by `onError: fallback` either; it
+  `onEmpty` and `onStreamingTimeout` do not buffer (the replaced answer is empty, and only a streamed call can time
+  out that way; a timeout fallback after a streamed partial still leaves the partial on screen, documented). A validation `error` after text reached the client is no longer absorbed by `onError: fallback` either; it
   fails the turn as a model failure after streamed text does
   ([the streaming contract](../langchain.md#the-streaming-contract)).
 - **A resume cancelled between its tasks is delivered as `EXECUTION_INTERRUPTED`.** `ConversationHitlService`'s

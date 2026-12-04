@@ -390,7 +390,7 @@ public class SseStreams {
      * again could start a second discussion or repeat a round; reading the group
      * conversation shows how far it got.
      */
-    static final String SHUTDOWN_EVENT_GROUP = "{\"error\":\"The server is shutting down; the discussion may still progress and is stored "
+    static final String SHUTDOWN_EVENT_GROUP = "{\"error\":\"The server is shutting down; the discussion may have progressed and is stored "
             + "round by round - read the group conversation before sending the request again\",\"code\":\"" + SERVER_SHUTDOWN_CODE
             + "\",\"retryable\":false}";
 
