@@ -171,6 +171,8 @@ class ReservedPrincipalsTest {
     void matching() {
         assertTrue(ReservedPrincipals.isReserved("SLACK:T1:U2"));
         assertTrue(ReservedPrincipals.isReserved("anonymous"));
+        assertTrue(ReservedPrincipals.isReserved("gdpr-erased"), "the remote log-erasure marker");
+        assertTrue(!ReservedPrincipals.isReserved("gdpr-erased-fan"));
         assertTrue(ReservedPrincipals.isReserved("Unverified:alice"));
         // A dedicated mailbox's grant principal: no signed-in user may carry it, or
         // they could list, overwrite or resolve that mailbox's grant as their own.
