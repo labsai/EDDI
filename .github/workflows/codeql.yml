@@ -50,6 +50,23 @@ jobs:
         if: matrix.language == 'java-kotlin'
         run: chmod +x mvnw
 
+      # The Maven distribution mvnw runs (~/.m2/wrapper/dists), apart from the
+      # ~/.m2/repository cache: mvnw downloads it with one wget and no retry, and a
+      # single failed request failed whole jobs, merge-queue runs included. The
+      # cache is keyed on the wrapper properties, whose checksum mvnw verifies on
+      # install; the install step retries a miss. See
+      # .mvn/wrapper/ci-install-distribution.sh.
+      - name: Cache the Maven wrapper distribution
+        if: matrix.language == 'java-kotlin'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        if: matrix.language == 'java-kotlin'
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
       - name: Build
         if: matrix.language == 'java-kotlin'
         # -DskipUi=true: compiling Java for analysis needs no npm build of the UIs.
