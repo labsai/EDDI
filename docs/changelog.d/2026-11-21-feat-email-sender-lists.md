@@ -103,3 +103,9 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 
 - Sender entries added or removed but not applied are now held by the channel page: leaving the page asks first, and saving or switching the channel type no longer drops them.
 - A sender change whose new version failed to load no longer blocks Save on another channel.
+
+## docs-site DOMPurify 3.5.1 (2026-12-04)
+
+**Repo:** EDDI (`feat/email-sender-lists`)
+
+- `docs-site/package-lock.json`: dompurify 3.4.17 to 3.5.1 (CVE-2026-144292), which turned the Trivy filesystem scan red. Same lockfile change as Dependabot #1585.
