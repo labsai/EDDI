@@ -857,6 +857,10 @@ public class IngestionPipeline {
                 }
                 break;
             }
+            // Per partition: a partition behind a bot challenge learned nothing, whatever
+            // an earlier partition of the same run ingested.
+            int usableBefore = collector.ingested + collector.unchanged;
+            int definitiveBefore = collector.definitive;
             DiscoveryResult result;
             try {
                 result = discoverPartition(connector, context, partition, stored.get(partition.id()), runStart,
@@ -880,7 +884,7 @@ public class IngestionPipeline {
             first = first == null ? result : first;
             boolean partitionCovered = switch (result.coverage()) {
                 case FULL_LISTING -> true;
-                case FULL_TRAVERSAL -> learnedSomething(collector);
+                case FULL_TRAVERSAL -> learnedSomething(collector, usableBefore, definitiveBefore);
                 case INCREMENTAL, PARTIAL -> false;
             };
             covered &= partitionCovered;
@@ -958,12 +962,18 @@ public class IngestionPipeline {
         if (!resyncDue) {
             return stored;
         }
-        // Not cleared in the store: the new listing's first checkpoint replaces each
-        // cursor, and a run that fails before it leaves the resync still due.
         LOGGER.infof("Source '%s' lists in full this run: its change cursors continue a listing older than %d "
                 + "days (fullResyncEveryDays)", LogSanitizer.sanitize(source.getName()),
                 source.settings().fullResyncEveryDaysOrDefault());
         if (mode == Mode.INGEST) {
+            // Cleared, not merely ignored. A partition that cannot be read this run
+            // would otherwise keep its old cursor, keep the resync due, and send every
+            // healthy partition back to the start of a full listing on every run. Without
+            // a cursor, a partition lists in full anyway, and a new listing starts the
+            // clock again from its first checkpoint.
+            for (String partitionId : stored.keySet()) {
+                stateStore.clearCursor(sourceKey, partitionId);
+            }
             collector.cursorReset(CURSOR_RESET_RESYNC);
         }
         return Map.of();
@@ -1007,6 +1017,16 @@ public class IngestionPipeline {
         if (result.nextCursor() != null) {
             discovery.checkpoint(result.nextCursor());
         }
+        if (discovery.cursor != null
+                && (result.coverage() == Coverage.FULL_LISTING || result.coverage() == Coverage.FULL_TRAVERSAL)) {
+            // A discovery that resumed from a cursor saw only what came after it, however
+            // the connector labels it. Counting it as a full listing would count every
+            // document of the earlier runs as missed, and tombstone them.
+            LOGGER.debugf("Source type '%s' reported %s for partition '%s' resumed from a cursor; treated as "
+                    + "INCREMENTAL", connector.type(), result.coverage(), LogSanitizer.sanitize(partition.id()));
+            result = new DiscoveryResult(result.stopReason(), Coverage.INCREMENTAL, result.incompleteReason(),
+                    result.nextCursor());
+        }
         return result;
     }
 
@@ -1037,9 +1057,9 @@ public class IngestionPipeline {
      * Applying a crawler's caution to it would leave a deleted document answering
      * questions for ever, because an upload source has no next crawl to correct it.
      */
-    private static boolean learnedSomething(Collector collector) {
-        boolean nothingUsable = collector.ingested + collector.unchanged == 0;
-        return !(nothingUsable && collector.definitive == 0);
+    private static boolean learnedSomething(Collector collector, int usableBefore, int definitiveBefore) {
+        boolean nothingUsable = collector.ingested + collector.unchanged == usableBefore;
+        return !(nothingUsable && collector.definitive == definitiveBefore);
     }
 
     /**
@@ -1115,6 +1135,10 @@ public class IngestionPipeline {
             }
             if (next.length() > IIngestionStateStore.MAX_CURSOR_LENGTH) {
                 held = true;
+                // Cleared, so the log tells the truth: left in place, the next run would
+                // resume from an older checkpoint and stall there every time.
+                stateStore.clearCursor(context.sourceKey(), partition.id());
+                collector.cursorHeld();
                 LOGGER.warnf("Source type '%s' returned a cursor of %d characters for partition '%s'; it is not "
                         + "stored, and the next run lists the partition in full", connector.type(), next.length(),
                         LogSanitizer.sanitize(partition.id()));
@@ -1150,7 +1174,15 @@ public class IngestionPipeline {
 
         @Override
         public void accept(WorkItem item) {
-            collector.process(item, connector, context);
+            try {
+                collector.process(item, connector, context);
+            } catch (RuntimeException e) {
+                // The document may not be recorded — a state store that threw midway. A
+                // connector that catches per-item exceptions and carries on must not be
+                // able to checkpoint past it.
+                collector.unsettled++;
+                throw e;
+            }
         }
 
         @Override
@@ -1531,7 +1563,13 @@ public class IngestionPipeline {
          * {@link #reconcileDeletions}.
          */
         void onDeleted(String documentId) {
-            if (mode != Mode.INGEST || !stillOwnsRun(true)) {
+            if (mode != Mode.INGEST) {
+                return;
+            }
+            if (!stillOwnsRun(true)) {
+                // The deletion was not applied, and a change feed reports it only once:
+                // the cursor must stay before it.
+                unsettled++;
                 return;
             }
             try {

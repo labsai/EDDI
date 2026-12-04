@@ -67,7 +67,42 @@ class IngestionPipelineCursorTest {
 
     private static final String KB_RESOURCE_ID = "5a8b1c2d3e4f5a6b7c8d9e0f";
 
-    private InMemoryIngestionStateStore stateStore;
+    /** The in-memory store, with two failures a test can switch on. */
+    private static class FaultyStore extends InMemoryIngestionStateStore {
+        boolean failMarkTombstoned;
+        boolean failActiveRun;
+
+        @Override
+        public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+            if (failMarkTombstoned) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            super.markTombstoned(sourceId, documentIds);
+        }
+
+        @Override
+        public synchronized Optional<String> startRun(String sourceId, Instant staleAfter) {
+            // The double's own claim reads activeRun; the failure is meant for the
+            // pipeline's ownership checks, not for claiming the run.
+            boolean armed = failActiveRun;
+            failActiveRun = false;
+            try {
+                return super.startRun(sourceId, staleAfter);
+            } finally {
+                failActiveRun = armed;
+            }
+        }
+
+        @Override
+        public synchronized Optional<IngestionRun> activeRun(String sourceId) {
+            if (failActiveRun) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            return super.activeRun(sourceId);
+        }
+    }
+
+    private FaultyStore stateStore;
     private RecordingEmbeddingStore embeddingStore;
     private EmbeddingStoreFactory storeFactory;
     private EmbeddingModelFactory modelFactory;
@@ -75,7 +110,7 @@ class IngestionPipelineCursorTest {
 
     @BeforeEach
     void setUp() {
-        stateStore = new InMemoryIngestionStateStore();
+        stateStore = new FaultyStore();
         embeddingStore = new RecordingEmbeddingStore();
         storeFactory = mock(EmbeddingStoreFactory.class);
         modelFactory = mock(EmbeddingModelFactory.class);
@@ -116,6 +151,22 @@ class IngestionPipelineCursorTest {
         /** Partitions whose stored cursor the provider no longer accepts. */
         final Set<String> expiredCursors = new HashSet<>();
         final List<String> cursorsSeen = new ArrayList<>();
+        /** Reports a full listing even when it resumed from a cursor. */
+        boolean claimsFullWhenResumed;
+        /**
+         * Reports FULL_TRAVERSAL rather than FULL_LISTING for a discovery from nothing.
+         */
+        boolean traversal;
+        /**
+         * Catches a per-item exception and carries on, as a lenient connector might.
+         */
+        boolean swallowItemErrors;
+        /** Checkpoints a cursor longer than the store keeps. */
+        boolean oversizedCursors;
+
+        private String cursorFor(int next) {
+            return oversizedCursors ? "x".repeat(IIngestionStateStore.MAX_CURSOR_LENGTH + 1) : String.valueOf(next);
+        }
 
         Feed page(String partitionId, Entry... entries) {
             pages.computeIfAbsent(partitionId, k -> new ArrayList<>()).add(List.of(entries));
@@ -150,15 +201,22 @@ class IngestionPipelineCursorTest {
                     return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, null);
                 }
                 for (Entry entry : feed.get(i)) {
-                    context.accept(entry.delete()
-                            ? WorkItem.delete(entry.id(), context.partition())
-                            : WorkItem.upsert(entry.id(), null, context.partition(), null));
+                    try {
+                        context.accept(entry.delete()
+                                ? WorkItem.delete(entry.id(), context.partition())
+                                : WorkItem.upsert(entry.id(), null, context.partition(), null));
+                    } catch (RuntimeException e) {
+                        if (!swallowItemErrors) {
+                            throw e;
+                        }
+                    }
                 }
-                context.checkpoint(String.valueOf(i + 1));
+                context.checkpoint(cursorFor(i + 1));
             }
+            Coverage full = traversal ? Coverage.FULL_TRAVERSAL : Coverage.FULL_LISTING;
             return new DiscoveryResult(StopReason.COMPLETED,
-                    cursor.isPresent() ? Coverage.INCREMENTAL : Coverage.FULL_LISTING, null,
-                    String.valueOf(feed.size()));
+                    cursor.isPresent() && !claimsFullWhenResumed ? Coverage.INCREMENTAL : full, null,
+                    cursorFor(feed.size()));
         }
 
         @Override
@@ -454,6 +512,101 @@ class IngestionPipelineCursorTest {
         assertNull(storedCursor("p2"), "re-adding p2 must list it in full, not resume past its tombstones");
         assertEquals("1", storedCursor("p1"));
         assertEquals(1.0, resets(IngestionPipeline.CURSOR_RESET_PARTITION_REMOVED));
+    }
+
+    @Test
+    @DisplayName("a resync clears every stale cursor, so one unreadable partition does not resync the rest for ever")
+    void resyncDoesNotRepeatForAFailingPartition() {
+        var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("b"));
+        feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
+        run(feed);
+        backdateListing("p1", "1", Duration.ofDays(8));
+        backdateListing("p2", "1", Duration.ofDays(8));
+        feed.failingPartitions.add("p1");
+
+        run(feed);
+        assertNull(storedCursor("p1"), "the unreadable partition's stale cursor is gone");
+        assertEquals("1", storedCursor("p2"));
+
+        feed.cursorsSeen.clear();
+        run(feed);
+        assertEquals(List.of("p2=1"), feed.cursorsSeen, "p2 resumes; the resync is not due again");
+    }
+
+    @Test
+    @DisplayName("a discovery resumed from a cursor is never a full listing, whatever the connector reports")
+    void resumedDiscoveryIsIncremental() {
+        var feed = new Feed().page("default", Entry.upsert("a"), Entry.upsert("b"));
+        run(feed);
+
+        feed.claimsFullWhenResumed = true;
+        feed.page("default", Entry.upsert("c"));
+        IngestionReport report = run(feed);
+
+        assertFalse(tombstoned("a"), "a and b were listed by the earlier run, not missing from this one");
+        assertFalse(tombstoned("b"));
+        assertEquals(0, report.documentsTombstoned());
+    }
+
+    @Test
+    @DisplayName("a state store failing inside accept holds the cursor, even when the connector carries on")
+    void failureInsideAcceptHoldsTheCursor() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+
+        feed.swallowItemErrors = true;
+        feed.page("default", Entry.delete("a")).page("default", Entry.upsert("b"));
+        stateStore.failMarkTombstoned = true;
+        run(feed);
+
+        assertEquals("1", storedCursor("default"), "the deletion of a was never recorded");
+    }
+
+    @Test
+    @DisplayName("a deletion dropped because ownership could not be verified holds the cursor")
+    void unverifiedDeletionHoldsTheCursor() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+
+        feed.page("default", Entry.delete("a"));
+        stateStore.failActiveRun = true;
+        run(feed);
+        stateStore.failActiveRun = false;
+
+        assertFalse(tombstoned("a"));
+        assertEquals("1", storedCursor("default"), "the next run must see the deletion again");
+    }
+
+    @Test
+    @DisplayName("a crawl partition that learned nothing is not covered because another partition ingested")
+    void learnedSomethingIsPerPartition() {
+        var feed = new Feed().page("p1", Entry.upsert("a")).page("p2", Entry.upsert("x"));
+        feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
+        feed.traversal = true;
+        run(feed);
+        stateStore.clearCursors(key());
+
+        // p2 now answers with nothing at all — a challenge page, not a deletion.
+        feed.pages.put("p2", new ArrayList<>());
+        IngestionReport report = run(feed);
+
+        assertFalse(tombstoned("x"));
+        assertEquals(0, report.documentsTombstoned());
+    }
+
+    @Test
+    @DisplayName("a cursor too long to store clears the old one, so the next run lists in full instead of stalling")
+    void oversizedCursorClearsTheOldOne() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        assertEquals("1", storedCursor("default"));
+
+        feed.oversizedCursors = true;
+        feed.page("default", Entry.upsert("b"));
+        run(feed);
+
+        assertNull(storedCursor("default"));
+        assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
     }
 
     @Test

@@ -1110,9 +1110,12 @@ connector reports.
 
   `eddi.ingestion.cursor.resets{reason}` counts each: `invalid`, `resync`, `partition_removed`,
   `operator`.
-- **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`.** A backfill that spans runs saw only
-  part of the partition in any one of them, so it reconciles deletions through explicit `DELETE`
-  items only. Absence is reconciled only when a full listing finishes within one run.
+- **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`**, whatever the connector reports: the
+  framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
+  them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only
+  when a full listing finishes within one run.
+- **A resync clears the stale cursors** when it starts, so a partition that cannot be read does not
+  keep the resync due and send the healthy partitions back to the start on every run.
 
 `SourceMetadataKeys` also reserves `acl.principals`, a list of namespaced principals such as
 `google:user:a@x.com`, `entra:group:<object-id>`, `link:organization` or `anyone`. It is schema only,
