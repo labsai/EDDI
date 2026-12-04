@@ -162,9 +162,10 @@ public class TaskForceEngine {
      * Shared by the PLAN phase and by an EXECUTE phase that runs with no plan
      * before it — see {@link #executeTaskExecutionPhase}.
      * <p>
-     * Runs once per discussion: a second call (a repeated PLAN phase, a resume)
-     * finds {@link SharedTaskList#isConfiguredTasksMaterialized()} set and files
-     * nothing.
+     * Not idempotent by itself, deliberately: each PLAN phase files the configured
+     * tasks — a continuation round re-runs them against its new question. An
+     * EXECUTE phase calls this only while the task list is empty, so an EXECUTE
+     * after a PLAN never files them twice.
      * <p>
      * A task with {@link TaskDefinition#attachments()} gets its file parts resolved
      * here ({@link TaskAttachmentResolver}) and stored on the task, so a resumed
@@ -176,11 +177,6 @@ public class TaskForceEngine {
         if (gc.getTaskList() == null) {
             gc.setTaskList(new SharedTaskList());
         }
-        if (gc.getTaskList().isConfiguredTasksMaterialized()) {
-            LOGGER.debugf("Configured tasks of group conversation '%s' are already on its task list", LogSanitizer.sanitize(gc.getId()));
-            return;
-        }
-        gc.getTaskList().setConfiguredTasksMaterialized(true);
         // First pass: create all TaskItems, with their file parts resolved
         List<TaskItem> createdItems = new ArrayList<>();
         Map<String, String> unresolvable = new LinkedHashMap<>();

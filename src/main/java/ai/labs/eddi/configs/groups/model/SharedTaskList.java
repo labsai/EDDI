@@ -933,24 +933,6 @@ public class SharedTaskList {
         this.agentFiledTaskCount = Math.max(0, agentFiledTaskCount);
     }
 
-    /**
-     * Whether the group's configured {@code tasks} have been turned into this list.
-     * Set once by the engine, so a second PLAN pass (a repeated phase, a resume)
-     * does not file the configured tasks again — tasks members filed before do not
-     * count, so they never stop the configured ones from being filed. Persisted
-     * with the discussion; a document written before this flag existed reads
-     * {@code false} and behaves as before.
-     */
-    private boolean configuredTasksMaterialized;
-
-    public synchronized boolean isConfiguredTasksMaterialized() {
-        return configuredTasksMaterialized;
-    }
-
-    public synchronized void setConfiguredTasksMaterialized(boolean configuredTasksMaterialized) {
-        this.configuredTasksMaterialized = configuredTasksMaterialized;
-    }
-
     // ==================== approved-result actions ====================
 
     /** Where an approved-result action stands. */

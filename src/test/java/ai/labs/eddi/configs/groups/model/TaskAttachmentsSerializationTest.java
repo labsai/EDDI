@@ -20,7 +20,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * WP 3.1: stored documents written before task file parts existed still load,
@@ -46,7 +45,6 @@ class TaskAttachmentsSerializationTest {
 
         TaskItem task = gc.getTaskList().findById("t1");
         assertEquals(List.of(), task.attachments());
-        assertFalse(gc.getTaskList().isConfiguredTasksMaterialized());
     }
 
     @Test
@@ -56,7 +54,6 @@ class TaskAttachmentsSerializationTest {
         var list = new SharedTaskList();
         list.addTask(new TaskItem("t1", "Chapter 2", "summarize", TaskStatus.ASSIGNED, "a", "A", List.of(), null, null, false, 0,
                 Instant.parse("2026-12-04T10:00:00Z"), null, null, null, List.of(PART, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9d1"))));
-        list.setConfiguredTasksMaterialized(true);
         gc.setTaskList(list);
 
         String serialized = json.serialize(gc);
@@ -64,7 +61,6 @@ class TaskAttachmentsSerializationTest {
 
         assertFalse(serialized.contains("wholeFile"), serialized);
         assertEquals(List.of(PART, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9d1")), back.getTaskList().findById("t1").attachments());
-        assertTrue(back.getTaskList().isConfiguredTasksMaterialized());
         // Strict reading, as a stricter mapper would: every key written is a key read.
         new ObjectMapper().findAndRegisterModules().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true)
                 .readValue(json.serialize(PART), AttachmentSelector.class);

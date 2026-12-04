@@ -1077,9 +1077,8 @@ When `tasks` is provided, the system posts `[System] "Pre-configured task plan: 
 A `CUSTOM` group whose phases include `EXECUTE` but no `PLAN` gets the same
 materialization at the start of `EXECUTE`. A `requiresApproval` gate on a PLAN
 phase does not apply there, because there is no plan phase to pause after.
-The configured tasks are filed once per discussion: a repeated or resumed PLAN
-phase does not file them a second time, and tasks members filed earlier do not
-stop them from being filed.
+An EXECUTE phase materializes the configured tasks only while the task list is
+empty, so an EXECUTE after a PLAN never files them twice.
 
 #### Task file parts (`tasks[].attachments`)
 
@@ -1131,8 +1130,9 @@ and **not** the discussion-wide set. Each part travels with its pages, so the me
 when its own agent cuts the file into different chapters. A document-capable model receives a PDF of only
 those pages; other models receive the pages' text (see
 [What the model receives](attachments-guide.md#what-the-model-receives)). The task prompt says which pages are attached ("This task
-covers pages 80-91 of the discussion's file(s)."). A task without `attachments` behaves exactly as before:
-its member gets the discussion's files on its first turn. A nested `GROUP` member assigned such a task hands
+covers pages 80-91 of the discussion's file(s)."). A task without `attachments` behaves as before: its
+member gets the discussion's files on its first turn. A member whose first turn is a task with
+`attachments` is never given the discussion-wide set, not even on a later turn for a task without them. A nested `GROUP` member assigned such a task hands
 its sub-group the parts, not the whole files.
 
 **When parts cannot be sent, the task fails before it runs** — with the reason in its `verificationNote` and

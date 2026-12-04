@@ -31,7 +31,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link GroupConversationStore#updateIfStateAndPause} against a real
@@ -204,7 +203,6 @@ class GroupConversationStorePostgresContainerTest extends PostgresTestBase {
         var part = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
         list.addTask(new SharedTaskList.TaskItem("Chapter 2", "summarize", 0).withAttachments(List.of(part)));
         list.addTask(new SharedTaskList.TaskItem("Plain", "no file", 1));
-        list.setConfiguredTasksMaterialized(true);
         gc.setTaskList(list);
         store.create(gc);
 
@@ -213,6 +211,5 @@ class GroupConversationStorePostgresContainerTest extends PostgresTestBase {
         var tasks = after.getTaskList().getTasks();
         assertEquals(List.of(part), tasks.stream().filter(t -> t.subject().equals("Chapter 2")).findFirst().orElseThrow().attachments());
         assertEquals(List.of(), tasks.stream().filter(t -> t.subject().equals("Plain")).findFirst().orElseThrow().attachments());
-        assertTrue(after.getTaskList().isConfiguredTasksMaterialized());
     }
 }

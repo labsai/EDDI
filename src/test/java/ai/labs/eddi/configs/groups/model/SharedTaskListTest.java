@@ -1020,16 +1020,4 @@ class SharedTaskListTest {
         assertEquals(List.of(), new TaskItem("id", "s", "d", SharedTaskList.TaskStatus.PENDING, null, null, List.of(), null, null, false, 0,
                 Instant.now(), null, null, null, null).attachments());
     }
-
-    @Test
-    void configuredTasksMaterialized_survivesARoundTrip() throws Exception {
-        var mapper = new ObjectMapper().findAndRegisterModules().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        list.setConfiguredTasksMaterialized(true);
-
-        var restored = mapper.readValue(mapper.writeValueAsString(list), SharedTaskList.class);
-
-        assertTrue(restored.isConfiguredTasksMaterialized());
-        assertFalse(mapper.readValue("{\"tasks\":[]}", SharedTaskList.class).isConfiguredTasksMaterialized(),
-                "a document written before the flag reads false");
-    }
 }

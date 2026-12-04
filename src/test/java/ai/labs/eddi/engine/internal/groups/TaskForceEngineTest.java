@@ -726,32 +726,25 @@ class TaskForceEngineTest {
         assertTrue(chapter.attachments().isEmpty());
     }
 
+    /**
+     * Spec step 5: PLAN and an EXECUTE without a plan both materialize. The guard
+     * that keeps them from filing the configured tasks twice is EXECUTE's "only
+     * while the list is empty" — relied on, not replaced.
+     */
     @Test
-    void materialize_calledTwice_filesTheConfiguredTasksOnce() {
+    void execute_afterPlanMaterialized_doesNotFileTheConfiguredTasksAgain() throws Exception {
         var engine = engine();
         var config = configWithTasks(new TaskDefinition("Research", "gather facts"), new TaskDefinition("Write", "write it up"));
         var gc = new GroupConversation();
         gc.setId("gc-1");
-
         engine.materializeConfiguredTasks(gc, config, 0, executePhase());
-        engine.materializeConfiguredTasks(gc, config, 0, executePhase());
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(AGENT_A, AGENT_A, "done", 0, "Execution", TranscriptEntryType.TASK_RESULT, Instant.now(),
+                        null, null));
 
-        assertEquals(2, gc.getTaskList().size());
-    }
+        engine.executeTaskExecutionPhase(gc, config, executePhase(), protocol(), "Q", 1, null, new AtomicInteger(), 50);
 
-    @Test
-    void materialize_afterAMemberFiledATask_stillFilesTheConfiguredTasks() {
-        var engine = engine();
-        var config = configWithTasks(new TaskDefinition("Research", "gather facts"));
-        var gc = new GroupConversation();
-        gc.setId("gc-1");
-        gc.setTaskList(new SharedTaskList());
-        gc.getTaskList().addTask(new TaskItem("Filed earlier", "by a member", 0).filedBy(AGENT_B));
-
-        engine.materializeConfiguredTasks(gc, config, 0, executePhase());
-
-        assertEquals(2, gc.getTaskList().size());
-        assertTrue(gc.getTaskList().all().stream().anyMatch(t -> t.subject().equals("Research")));
+        assertEquals(2, gc.getTaskList().size(), "the EXECUTE phase found the tasks PLAN filed and filed none of its own");
     }
 
     @Test

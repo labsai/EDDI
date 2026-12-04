@@ -67,13 +67,11 @@ public class GroupConversation {
      * is what an unbudgeted run carries (identity hop).
      * <p>
      * {@code taskList.tasks[].attachments} (WP 3.1, a task's resolved file parts)
-     * and {@code taskList.configuredTasksMaterialized} ride v5, deliberately, on
-     * the tombstones' reasoning: both fail soft. A legacy document reads an empty
-     * list and {@code false} (identity hop). An older pod re-saving a paused
-     * document drops them, after which a task runs as it did before the field
+     * rides v5, deliberately, on the tombstones' reasoning: it fails soft. A legacy
+     * document reads an empty list (identity hop). An older pod re-saving a paused
+     * document drops it, after which the task runs as it did before the field
      * existed — its member gets the discussion's files, which every member may read
-     * anyway — and a repeated PLAN phase may file the configured tasks again, as it
-     * always did. Neither corrupts the document.
+     * anyway. That does not corrupt the document.
      */
     // v4: the 2026-08 release shape — adds I11's negotiationState, I12's
     // runtimePhases, I6's pausedRepeatSliceBase and the teardown tombstone set
