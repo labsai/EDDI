@@ -52,6 +52,19 @@ not change.
 **Not in this package:** the 72 classes that hand work off with raw async APIs outside the
 chokepoints. `OrgHandOffGuardTest` pins them, and the later packages work through them.
 
+**Low review findings.** The ratchet's pattern now also matches `Thread.startVirtualThread`,
+`Thread.ofPlatform`, `orTimeout`, `completeOnTimeout` and `delayedExecutor`. That caught
+`RagIngestionService`, whose ingestion virtual thread wrote the knowledge base's stores with no
+binding: its body now runs under `OrgPropagation.wrap` (a test shows the request's org on that
+thread). `DeploymentListener` (a timeout that removes its own map entry) and
+`TurnIdempotencyService` (a timeout-driven continuation) are pinned as leftovers, `TurnIdempotencyService`
+to be decided in the package that gives the idempotency store an org. The test's javadoc states
+what a class-level check cannot see, and names the open item for package 5b:
+`ClusterConversationCoordinator`'s dead-letter forwarder (periodic pass, reconnect callback, retry
+scheduler) still runs `forwardLocalDeadLetters()` unbound on the NATS scheduler while the class
+counts as propagating for its turn path. It needs platform scope for the job and a per-entry org
+bind once dead letters carry their org.
+
 ### Tests
 
 - `BaseRuntimeTest`: the work and its callback see the submitter's binding on the worker thread.
