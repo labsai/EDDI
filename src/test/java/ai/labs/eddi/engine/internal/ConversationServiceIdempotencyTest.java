@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.caching.ICache;
@@ -374,6 +375,174 @@ class ConversationServiceIdempotencyTest {
         verify(conversation, times(1)).say(anyString(), any());
         verify(retry).onComplete(any());
         verify(retry, never()).onSkipped(any());
+    }
+
+    // ---- the environment-qualified overload (the scheduler's) admits a key the
+    // same way ----
+
+    /**
+     * A scheduled fire's retry: its first attempt's turn committed after the fire
+     * gave up, and the retry loads the conversation AFTER that commit. The
+     * qualified overload used to skip admission entirely — the stored-key check ran
+     * only when a queued turn was rebuilt over a newer document, which a fresh load
+     * never needs — so the retry ran the same input a second time.
+     */
+    @Test
+    @DisplayName("qualified say: a key already stored in the conversation is answered from it, not run again — also on another node")
+    void qualifiedSay_aStoredKeyIsServedNotRunAgain() throws Exception {
+        sayQualified("schedule:s@1", mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot persisted = persistedSnapshot();
+        assertTrue(hasStoredKey(persisted, "schedule:s@1"), "the qualified path records its key too");
+
+        // The retry, on another node or after a restart: only the store knows.
+        conversationService.turnIdempotency = service(600);
+        doReturn(persisted).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        ConversationResponseHandler retry = mock(ConversationResponseHandler.class);
+        sayQualified("schedule:s@1", retry);
+
+        verify(retry, timeout(2000)).onComplete(any());
+        verify(retry, never()).onSkipped(any());
+        verify(conversation, times(1)).say(anyString(), any());
+        verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+    }
+
+    @Test
+    @DisplayName("qualified say: a duplicate while the turn runs on this node gets that turn's answer; the pipeline runs once")
+    void qualifiedSay_aDuplicateDuringTheTurnWaitsForIt() throws Exception {
+        ConversationResponseHandler first = mock(ConversationResponseHandler.class);
+        ConversationResponseHandler duplicate = mock(ConversationResponseHandler.class);
+
+        sayQualified("schedule:s@2", first);
+        sayQualified("schedule:s@2", duplicate);
+        runQueuedTurns(1);
+
+        verify(conversation, times(1)).say(anyString(), any());
+        verify(duplicate, timeout(2000)).onComplete(any());
+    }
+
+    @Test
+    @DisplayName("qualified say: the agent check still applies to a keyed turn, and the refused key is released")
+    void qualifiedSay_aKeyedTurnForAnotherAgentIsRefused() throws Exception {
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey("schedule:s@3");
+        assertThrows(IConversationService.AgentMismatchException.class, () -> conversationService.say(ENV, "another-agent", CONVERSATION_ID,
+                false, true, List.of(), input, false, mock(ConversationResponseHandler.class)));
+
+        sayQualified("schedule:s@3", mock(ConversationResponseHandler.class));
+        verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+    }
+
+    @Test
+    @DisplayName("qualified say: a stored key is not served to a caller naming another agent; it is refused as a new key would be")
+    void qualifiedSay_aStoredKeyIsNotServedToAnotherAgent() throws Exception {
+        sayQualified("schedule:s@4", mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot persisted = persistedSnapshot();
+        assertTrue(hasStoredKey(persisted, "schedule:s@4"));
+        doReturn(persisted).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        ConversationResponseHandler other = mock(ConversationResponseHandler.class);
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey("schedule:s@4");
+        assertThrows(IConversationService.AgentMismatchException.class,
+                () -> conversationService.say(ENV, "another-agent", CONVERSATION_ID, false, true, List.of(), input, false, other));
+        verify(other, never()).onComplete(any());
+        verify(other, never()).onSkipped(any());
+    }
+
+    // ---- a permanent key (a scheduled occurrence's) is checked whatever the TTL
+    // ----
+
+    /**
+     * {@code eddi.turns.idempotency.ttl-seconds=0} switches admission off, and with
+     * it every check of a request key. A scheduled retry that loaded the
+     * conversation after its first attempt's turn committed then ran the input a
+     * second time. An occurrence key is never reused, so it is checked against the
+     * stored steps when the turn is built, whatever the TTL.
+     */
+    @Test
+    @DisplayName("TTL 0: a permanent key already stored in the conversation is refused, not run again")
+    void ttlZero_aStoredPermanentKeyIsNotRunAgain() throws Exception {
+        conversationService.turnIdempotency = service(0);
+        sayQualified("schedule:s@9", true, mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot persisted = persistedSnapshot();
+        assertTrue(hasStoredKey(persisted, "schedule:s@9"), "a settled turn records its key with the TTL at 0 too");
+
+        doReturn(persisted).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        ConversationResponseHandler retry = mock(ConversationResponseHandler.class);
+        assertThrows(TurnIdempotencyService.TurnAlreadyRecordedException.class, () -> sayQualified("schedule:s@9", true, retry));
+
+        verify(conversation, times(1)).say(anyString(), any());
+        verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+        verify(retry, never()).onComplete(any());
+    }
+
+    /**
+     * The control: a request key is not permanent. With the TTL at 0 the feature is
+     * off for it, as before, and the same input runs again.
+     */
+    @Test
+    @DisplayName("TTL 0: an ordinary request key is not checked (the feature is off for it)")
+    void ttlZero_anOrdinaryKeyIsNotChecked() throws Exception {
+        conversationService.turnIdempotency = service(0);
+        sayQualified("k-ttl0", false, mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot persisted = persistedSnapshot();
+        doReturn(persisted).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        sayQualified("k-ttl0", false, mock(ConversationResponseHandler.class));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callable<Void>> captor = ArgumentCaptor.forClass(Callable.class);
+        verify(conversationCoordinator, times(2)).submitInOrder(eq(CONVERSATION_ID), captor.capture());
+        captor.getAllValues().getLast().call();
+
+        verify(conversation, times(2)).say(anyString(), any());
+    }
+
+    /**
+     * The retry loaded the conversation BEFORE the first attempt's turn committed,
+     * and runs after it: the turn is rebuilt over the newer document under the
+     * conversation's lease, where the permanent key is found and the retry is
+     * answered as skipped.
+     */
+    @Test
+    @DisplayName("TTL 0: a permanent-key turn queued behind its first attempt's commit is skipped when it holds the lease")
+    void ttlZero_aPermanentKeyCommittedWhileQueuedIsSkipped() throws Exception {
+        conversationService.turnIdempotency = service(0);
+        sayQualified("schedule:s@10", true, mock(ConversationResponseHandler.class));
+        runQueuedTurns(1);
+        ConversationMemorySnapshot committed = persistedSnapshot();
+        committed.setRevision(2L);
+
+        doReturn(snapshot(1)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        ConversationResponseHandler retry = mock(ConversationResponseHandler.class);
+        sayQualified("schedule:s@10", true, retry);
+
+        doReturn(committed).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        doReturn(2L).when(conversationMemoryStore).getRevision(CONVERSATION_ID);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callable<Void>> captor = ArgumentCaptor.forClass(Callable.class);
+        verify(conversationCoordinator, times(2)).submitInOrder(eq(CONVERSATION_ID), captor.capture());
+        captor.getAllValues().getLast().call();
+
+        verify(conversation, times(1)).say(anyString(), any());
+        verify(retry, timeout(2000)).onSkipped(any());
+        verify(retry, never()).onComplete(any());
+    }
+
+    private void sayQualified(String key, boolean permanent, ConversationResponseHandler handler) throws Exception {
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey(key);
+        input.setIdempotencyKeyPermanent(permanent);
+        conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), input, false, handler);
+    }
+
+    private void sayQualified(String key, ConversationResponseHandler handler) throws Exception {
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey(key);
+        conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), input, false, handler);
     }
 
     private void say(String key, ConversationResponseHandler handler) throws Exception {

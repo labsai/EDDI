@@ -116,8 +116,9 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
 | `prompt`                   | string  | Override user input (if not set, uses actual input)   | ""                |
 | **Context Control**        |         |                                                       |                   |
-| `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none) | falls back to `conversationHistoryLimit` (default 10) |
+| `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none). Read after templating, surrounding whitespace ignored; an empty value means unset and the fallback applies without a warning, while a non-integer (a whitespace-only value included) or a number below `-1` is ignored with a WARN and the fallback applies — except that with `conversationHistoryLimit` set to `null` an invalid value falls back to `10`, never to unlimited | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
+| `emptyInputPrompt`         | string  | The user turn EDDI adds to a model request that would otherwise hold no user or assistant message. Unset (or blank): `(The conversation has just started. Greet the user.)` at the opening of the conversation (the greeting that runs at conversation start with empty input), `(Continue the conversation.)` afterward. A default, not a switch: a request that already has content is never changed. The turn is English, so an agent that answers in the user's language should set this in that language, or as a template such as `Greet the user in {context.language}.` — the parameter is templated like every other, except when a paused human-approval turn cannot restore its transcript: that degraded rebuild uses the raw text, as it does for `systemMessage` and `prompt`. Request-only: never stored in the conversation | see description |
 | **Output Control**         |         |                                                       |                   |
 | `convertToObject`          | boolean | Parse response as JSON. Enables three-layer enforcement: system prompt reinforcement, native API JSON mode (see the [provider matrix](#native-json-mode--provider-matrix)), and pre-parse validation | false             |
 | `responseSchema`           | string  | JSON schema for structured output. When set with `convertToObject=true`, the exact schema is injected into the system prompt so the LLM knows the expected format. If it is a JSON Schema it is also validated against the parsed reply and sent natively to OpenAI, Azure OpenAI, Mistral and Gemini — see [Structured Output](#shape-validation-responseschema-and-nonblankfields) | ""                |
@@ -930,7 +931,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `maxToolCallsPerTurn`      | int      | Most tool calls executed across the whole turn (all iterations, including those a HITL resume continues). Refused the same way. `-1`/`0` disables | 100 |
 | `toolRepeatGuard` | object | Refuses a tool call that already failed identically with nothing succeeding since, instead of re-running it. **On by default**; `{"enabled": false}` turns it off. See [Repeated failing tool calls](#repeated-failing-tool-calls) | enabled |
 | `maxToolContextTokens`     | int      | Aggregate token ceiling on the **in-turn** tool-call context (tool requests + tool results across all loop iterations). The oldest complete tool exchange is evicted when exceeded. `-1`/`0` disables. See [In-Turn Tool Context Budget](#in-turn-tool-context-budget). | 60000 |
-| `toolResponseLimits`       | object   | Character limit on each single tool result, and what to do with a result over it. See [Tool Response Limits](#tool-response-limits) | (none) |
+| `toolResponseLimits`       | object   | Character limit on each single tool result, and what to do with a result over it. See [Tool Response Limits](#tool-response-limits) | 50,000 chars, `headTail` |
 | **Cost & Performance**     |          |                                                  |                        |
 | `maxBudgetPerConversation` | number   | Ceiling on accumulated **tool** cost per conversation, in USD. Enforced unless `enforceBudget` opts out | (unlimited) |
 | `enforceBudget`            | boolean  | Refuse tool calls once `maxBudgetPerConversation` is passed. **Opt-out** — `false` keeps the ceiling report-only (cost is still tracked), and such a task is named once in a WARN | true (`eddi.tools.budget.enforce-by-default`) |
@@ -959,7 +960,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `ragDefaults`              | object   | `maxResults` / `minScore` applied under `enableWorkflowRag`; falls back to each KB's own defaults | (KB defaults) |
 | `httpCallRag`              | string   | Name of an httpCall to execute as a search, injecting its response as `## Search Results:`. Needs no vector store and no workflow step, but calls an **external** search API — it cannot query an EDDI knowledge base | (none) |
 | `maxRagContextChars`       | int      | Ceiling on the assembled RAG context, in characters, per retrieval block (vector-store RAG and `httpCallRag` are capped independently). `-1` or `0` disables it and restores the older unbounded behaviour | 20000 |
-| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context — source '…' …]` … `[end of retrieved context]` envelope that marks it as data, not instructions, before it joins the system prompt. The envelope adds about 200 characters on top of `maxRagContextChars` | true |
+| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 random hex characters drawn afresh for every block, and the header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
 | **Prompt & History Limits** |         |                                                  |                        |
 | `maxSystemPromptChars`     | int      | Hard ceiling on the whole assembled system prompt, applied after RAG context, counterweight, identity masking and response-format blocks are appended. `-1` leaves it untouched | -1 |
 | `conversationSummary`      | object   | Rolling conversation summary — see [Rolling Conversation Summary](#rolling-conversation-summary) | (none) |
@@ -1412,7 +1413,7 @@ All three are checked at deploy time: a missing parameter, a bad issue code or a
 
 ### Where guardrails run
 
-- **Input** guardrails screen the user's message **before retrieval**: a blocked message issues no RAG query and no `httpCallRag` call, and a redacted one is what the retrieval query sees (the `userInput` value of an `httpCallRag` call; a call template that reads `memory.current.input` itself still gets the text as stored). After the prompt is assembled (RAG context, counterweight, identity masking, history window, attachments), and before the model is built, `preRequest` runs or the circuit breaker is consulted, the **text the user typed** is checked again only if it differs from what the first pass saw (a `prompt` template); otherwise the first result is reused, so a finding is recorded once and a redaction lands on the text the model sees. **Text added for this turn's attachments** (extracts, notes about earlier files) follows the typed text in the same message; each such part is screened as this turn's input too — recorded, able to block, redacted in place. The history builder merges the question of a turn answered by a fallback into the next user message, so text parts *before* the typed text are earlier turns, and are history. The **earlier user messages** in the history window are screened again, silently, by every type except the `classifier`: conversation memory keeps every message as the user sent it, and a message that would be blocked is replaced by `[earlier message withheld by a guardrail]`. A message that *was* blocked on its own turn — by any type — is already withheld by the history builder before this runs (see [A refused message never reaches a model on a later turn](#actions)). The [`classifier`](#the-classifier-type-a-safety-classifier-model) does not re-screen history (one model call per history message on every turn would multiply its cost by the window size), so a classifier added later, or a message it let through, is not caught on a later turn. The same re-screening applies to the earlier turns that reach a model **outside** the window: the turns the [rolling summary](#rolling-conversation-summary) condenses are screened before they are sent to the summarizer (a [`citeSources`](#traceable-summaries-citesources) retry re-sends that same screened content, and the citation check reads it too), and the turns the recall tool returns before they are returned — so a `pii-redaction` that rewrote a message for its own turn's model call also applies to the summarizer (possibly another vendor) and to the summary that every later system prompt carries. The summary itself is placed in the system prompt inside the same provenance envelope as retrieved context (`[retrieved context — source 'conversation-summary' …]`, switched off with `markRagProvenance: false`): it is a model's condensation of user and tool text, not the designer's instructions.
+- **Input** guardrails screen the user's message **before retrieval**: a blocked message issues no RAG query and no `httpCallRag` call, and a redacted one is what the retrieval query sees (the `userInput` value of an `httpCallRag` call; a call template that reads `memory.current.input` itself still gets the text as stored). After the prompt is assembled (RAG context, counterweight, identity masking, history window, attachments), and before the model is built, `preRequest` runs or the circuit breaker is consulted, the **text the user typed** is checked again only if it differs from what the first pass saw (a `prompt` template); otherwise the first result is reused, so a finding is recorded once and a redaction lands on the text the model sees. **Text added for this turn's attachments** (extracts, notes about earlier files) follows the typed text in the same message; each such part is screened as this turn's input too — recorded, able to block, redacted in place. The history builder merges the question of a turn answered by a fallback into the next user message, so text parts *before* the typed text are earlier turns, and are history. The **earlier user messages** in the history window are screened again, silently, by every type except the `classifier`: conversation memory keeps every message as the user sent it, and a message that would be blocked is replaced by `[earlier message withheld by a guardrail]`. A message that *was* blocked on its own turn — by any type — is already withheld by the history builder before this runs (see [A refused message never reaches a model on a later turn](#actions)). The [`classifier`](#the-classifier-type-a-safety-classifier-model) does not re-screen history (one model call per history message on every turn would multiply its cost by the window size), so a classifier added later, or a message it let through, is not caught on a later turn. The same re-screening applies to the earlier turns that reach a model **outside** the window: the turns the [rolling summary](#rolling-conversation-summary) condenses are screened before they are sent to the summarizer (a [`citeSources`](#traceable-summaries-citesources) retry re-sends that same screened content, and the citation check reads it too), and the turns the recall tool returns before they are returned — so a `pii-redaction` that rewrote a message for its own turn's model call also applies to the summarizer (possibly another vendor) and to the summary that every later system prompt carries. The summary itself is placed in the system prompt inside the same provenance envelope as retrieved context (`[retrieved context <id> — source 'conversation-summary' …]`, switched off with `markRagProvenance: false`): it is a model's condensation of user and tool text, not the designer's instructions.
 - **Output** guardrails run on the answer after [`responseValidation`](#recovery-policies-retry-where-it-helps), in every execution mode — plain chat, streaming, the tool loop, the model cascade and a HITL-resumed tool loop. A reprompt never re-runs a tool: in the tool loop only the final model call is re-asked, over the transcript that already holds the tool results; under the cascade the step whose answer was accepted is re-asked. Each reprompt asks the spend gate and that model's [circuit breaker](#circuit-breaker-skip-a-model-that-keeps-failing) first, like the primary call, and settles its own outcome; a reached spend limit or an open circuit stops the reprompts and the answer is blocked. (A HITL-resumed turn neither consults nor settles a circuit, so neither do its reprompts.) A reprompted answer is screened by the output guardrails again from the first one, but it is **not** run through `responseValidation` a second time — a guardrail that must enforce the answer's shape belongs in `outputGuardrails` (`json-object`) itself.
 - **Tool-call arguments** are screened by a separate list, [`toolCallGuardrails`](tool-call-guardrails.md): the same types and actions, run on the arguments of each tool call the model asks for — before the approval gate, and again, block-only, on an approved or edited call.
 - An `onError` fallback is the author's own text and is not screened.
@@ -1468,13 +1469,21 @@ These tools are assembled from the conversation or the group rather than from th
 | `group_tasks` | Group task list and bids | The group's `taskListConfig` is set with `allowAgentTaskCreation: true` |
 | `team_handoff` | `handoff_to_team` | The task's `teamHandoff` (or the group's handoff policy) names at least one target; see [Cross-Team Handoff](team-handoff.md) |
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
-| `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted |
+| `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
 
 An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md).
 
 ### Tool response limits
 
-`toolResponseLimits` caps how much of one tool response reaches the model.
+`toolResponseLimits` caps how much of one tool response reaches the model. A task that sets no `toolResponseLimits` gets the defaults below — 50,000 characters, `headTail` — rather than no ceiling: a remote tool could otherwise return tens of megabytes into the prompt and the stored trace. Room for the provenance envelope is reserved inside that ceiling, as it is for a configured one.
+
+> **Upgrade note.** Before this change a task with **no** `toolResponseLimits` passed every tool result to the model whole. It now gets the defaults above, so a result longer than 50,000 characters keeps its start and its end and loses the middle, with a note saying so. An agent that relies on large tool results sets the limit on its task — per tool or for all:
+>
+> ```json
+> "toolResponseLimits": { "defaultMaxChars": 200000, "perToolLimits": { "fetch_report": 500000 } }
+> ```
+>
+> `"defaultMaxChars": 0` (or `0` for one tool in `perToolLimits`) turns the cap off entirely, as before. There is no deployment-wide default property; the ceiling is set per LLM task.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -1525,6 +1534,14 @@ Some tools require API keys or external configuration to function. These are con
 | `duckduckgo` (default) | none | $0.001 | DuckDuckGo's Instant Answer API — an abstract and related topics, **not** a ranked results page. Fine for definitions, thin for research |
 | `brave` | `eddi.tools.websearch.brave.api-key` | $0.005 | The [Brave Search API](https://brave.com/search/api/) web endpoint, from Brave's own index: up to 10 ranked results with title, snippet and URL |
 | `google` | `eddi.tools.websearch.google.api-key` + `.cx` | $0.005 | Google's Custom Search JSON API. **Deprecated** — see below |
+
+**What an empty answer means.** With the default provider, "DuckDuckGo has no
+instant answer for this query" is *not* "no results": the Instant Answer API
+answers only a few well-known topics, so most research queries come back empty.
+The tool says so, and its description tells the model to try `searchWikipedia`
+or fetch a page. A provider whose answer cannot be read as JSON fails the call
+with an `Error: the search failed…` tool error instead of reporting "no results".
+Use `brave` for ranked results.
 
 **Brave Search API (recommended paid provider).** Create a key in the
 [Brave Search API dashboard](https://api-dashboard.search.brave.com/) on the
@@ -1793,6 +1810,82 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 - **responseObjectName**: Name for storing the full response object in memory
 - **responseMetadataObjectName**: Name for storing response metadata (token usage, finish reason) in memory
+
+## Documents (`documents`)
+
+An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
+
+**Only the delegation-sharing keys are available so far** ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+
+```
+langchain.task[0].documents.sharing.handoff is not available in this version
+```
+
+An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
+
+How values resolve, once keys become available:
+
+- **Every key is optional.** Unset means the deployment default, `eddi.documents.defaults.<path>` (for example `eddi.documents.defaults.split.maxUnitTokens=8000`), and without one the built-in default.
+- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed: a bound never un-deploys an agent.
+- **Stored keys that are not available do not stop a deploy.** Every save path — the REST API, JSON patch, ZIP import, agent setup and upgrade — refuses them, so they reach a stored configuration only by being written directly to the database or saved by a newer EDDI. At deploy such a key is ignored, and the deploy log names it at WARN.
+
+The full shape, with every key at its default:
+
+```json
+"documents": {
+  "structure": "OFF",
+  "split":   { "strategy": "AUTO", "pagesPerUnit": 10, "maxUnitTokens": 12000, "minUnitTokens": 500, "maxUnits": 60 },
+  "unitForm": "AUTO",
+  "images":  { "mode": "EMBEDDED", "pageRender": "NEVER", "maxPerUnit": 20, "maxEdgePx": 1568, "minEdgePx": 48, "renderDpi": 110 },
+  "tables":  { "image": "NEVER", "format": "MARKDOWN", "maxInlineRows": 60 },
+  "audio":   { "extract": false, "maxFiles": 10, "maxPerUnit": 2, "maxDurationSeconds": 600 },
+  "embeddedFiles": { "extract": "NONE", "mimeTypes": [] },
+  "derived": { "maxPerSource": 200, "maxBytesPerSource": 52428800 },
+  "sharing": { "delegation": false, "handoff": false, "maxFilesPerShare": 5, "maxSharesPerTurn": 10, "maxDepth": 3 },
+  "library": { "enabled": false, "promote": "TOOL", "scopes": ["self"], "teams": [], "memoryCard": true,
+               "maxCardsRecalled": 5, "retentionDays": null },
+  "index":   { "rag": null },
+  "large":   { "thresholdPages": 80, "thresholdBytes": 10485760, "processOnUpload": false, "onReady": "NOTE",
+               "summary": { "llm": null, "leafOutputTokens": 300, "reduceFanIn": 12, "maxLevels": 4,
+                            "maxParallelUnits": 4, "maxCostPerDocument": 5.00, "images": "CAPTIONS" } },
+  "bridge":  null
+}
+```
+
+| Key | Available since |
+|---|---|
+| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
+
+### Handing files to a delegated agent
+
+With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional argument, `attachments`: names of files of the calling conversation to hand to the agent it talks to. The delegate receives them exactly as if its own user had attached them — its forwarder sends a PDF natively to a model that reads PDFs and extracts its text for one that does not, and it gets `readAttachment` for later turns.
+
+```json
+"documents": {
+  "sharing": { "delegation": true, "maxFilesPerShare": 3, "maxSharesPerTurn": 6, "maxDepth": 2 }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files on. Off: the tool keeps its three arguments |
+| `sharing.maxFilesPerShare` | `5` | Most files one call shares; never more than `eddi.attachments.max-per-turn`, since the delegate's turn takes no more |
+| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn |
+| `sharing.maxDepth` | `3` | How many hops a file may travel: with 3, A→B→C→D works and D cannot pass the file on. A delegate applies the stricter of its own value and the one the file arrived with, so A's 1 stops B even when B sets 3 |
+
+The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
+
+The rules the tool follows:
+
+- **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
+- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it refused the input), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
+- **Only to a conversation this one started.** Files go to the conversation the call starts, or to one this conversation started earlier with `converse_with_agent` (recorded on its own steps under `delegation:started` while `sharing.delegation` is on). Continuing any other conversation — even one of the same user — delivers the message but no file, and the result says why.
+- **The result says what happened**: which files were shared, which were refused and why, then the delegate's answer.
+- **Depth travels with the files** in the reserved context key `attachmentShareDepth`, and the hop limit with it in `attachmentShareDepthMax` (the sharing agent's effective `maxDepth`; the receiver takes the stricter of it and its own, and the strictest a conversation ever received), which clients cannot set ([reserved context keys](passing-context-information.md#reserved-context-keys)). An operator who lists it in `eddi.conversation.client-context.permitted-reserved-keys` lets clients reset it — the warning on that property applies.
+
+- **A continued conversation must still run the named agent.** If `agentId` is not the agent of the `conversationId` given, no file is shared.
+
+A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent. A continued conversation that cannot take the turn now — busy, paused for an approval, ended — gets no file, and the result says so; name the files again once it can. If it turns busy in the moment between that check and the message, the delegate keeps the grant without the turn: it can read the file with `readAttachment`, and its own shares count hops from its memory, which did not see this one. Parts of a file (a chapter, a page range) cannot be handed on yet.
 
 ## Conversation Window Management
 
@@ -2767,6 +2860,14 @@ from the cache and never placed. Naming a tool in `toolCacheScopes`
 (`{"lookupCustomer": "user"}`) is the explicit statement that repeating the call is
 safe to skip; do it only for read-only tools.
 
+**How much is cached.** The cache is bounded by the characters it holds, not only by
+entry count: `eddi.tools.cache.max-total-chars` (default 64 Mi characters, keys included)
+per node, with every entry charged at least a ten-thousandth of that, so it still holds at
+most 10,000 small results. A result longer than `eddi.tools.cache.max-entry-chars`
+(default 262,144) is not cached at all and the next identical call runs the tool again —
+before this, ten thousand web-scraper pages of up to 5 MB each could sit in the heap for
+their TTL.
+
 Cached tool results are partitioned by identity, by the tool's source and by the
 agent. The cache key is `scopeTag|src:<source>|agent:<agentId>|toolName:arguments`
 — the agent segment is left out only for a built-in on the `global` scope, whose
@@ -2839,7 +2940,9 @@ Tools that accept URLs from LLM-generated arguments are protected against **Serv
 - Cloud metadata endpoints are blocked (`169.254.169.254`, `metadata.google.internal`)
 - Internal hostnames (`.local`, `.internal`, `localhost`) are rejected
 
-The **Calculator** tool uses a sandboxed recursive-descent math parser (`SafeMathParser`) instead of a script engine, eliminating any possibility of code injection.
+The **Calculator** tool uses a sandboxed recursive-descent math parser (`SafeMathParser`) instead of a script engine, eliminating any possibility of code injection. It answers with an `Error:` instead of a value for division by zero, overflow and undefined results (`sqrt(-1)`), never `Infinity` or `NaN`; results below 1e-4 are written in scientific notation (`1E-12`) so a small value is not shown as `0`, and `round()` does not saturate for large values.
+
+**Built-in tool answers.** The web scraper resolves relative links against the URL it finally fetched (after redirects) or the page's own `<base href>`, and decodes the page in the WHATWG order: a byte order mark first, then the server's `charset`, then a `<meta charset>` / `<meta http-equiv="content-type">` in the first 1024 bytes outside HTML comments (a `<meta>` naming UTF-16 is read as UTF-8), UTF-8 otherwise; a page cut off at the size cap loses only the character the cut split. A non-text content type is refused with a clear message — except `application/octet-stream` whose body starts like markup, a common mislabel of an HTML page. The date/time tools honour an offset or zone written in the input (`2025-11-03T10:30:00Z`) and report a local time that does not exist in the zone (the skipped hour when clocks go forward) instead of shifting it. `addTime` moves the wall clock for years, months, weeks and days (and reports a result in a skipped hour) and the instant for hours, minutes and seconds — an hour after 01:30 on the spring-forward night is 03:30, and an input carrying the later offset of the repeated autumn hour keeps it. `calculateDateDifference` between two values with an offset or zone counts elapsed time (the 23-hour spring-forward day is 0 days); between two local values it counts calendar units. A Wikipedia answer without a `query` result (an `error` envelope, warnings alone) is a failed search, not "no articles". A result that starts with `Error:` is never stored in the tool result cache, and `getCurrentDateTime` and `listTimezones` (which shows the current local times) are never cached (`@NeverCached`).
 
 See the [Security documentation](security.md) for full details.
 
@@ -3201,6 +3304,7 @@ Every `convertToObject` reply gets an outcome, recorded on the step under `llm:o
 | `valid` | Parsed as received (after trimming) |
 | `repaired` | Parsed only after fence stripping, extraction, the double-escape repair or a `fieldAliases` rename |
 | `wrapped` | Not JSON, wrapped into `{ "<wrapField>": "<the text>" }` by `onInvalidJson: "wrap"` ([Rescue near-miss replies](#rescue-near-miss-replies-without-a-second-model-call)) |
+| `recovered` | Broken JSON whose listed string fields were lifted out by `responseValidation.recoverFields` (same section) |
 | `invalid` | Not parseable; the raw string is stored |
 | `empty` | Null or blank reply; the raw value is stored |
 | `schema_mismatch` | Parsed, but violates `responseSchema` / `nonBlankFields`; the **parsed** object is stored and the reason is under `llm:output:reason:<taskId>` |
@@ -3242,7 +3346,7 @@ Two things can leave a turn without a model answer: a `responseValidation` polic
 
 ### Rescue near-miss replies without a second model call
 
-A tool-using agent on Gemini, Anthropic or Bedrock gets no native JSON mode (the provider rejects it together with tools), so a model that answers in prose, double-escapes its JSON, misspells a field or sends `{}` costs the user an answer the model had in fact written. Four opt-in, purely local repairs (no model call) cover those shapes. All are absent by default; a config without them behaves exactly as before.
+A tool-using agent on Gemini, Anthropic or Bedrock gets no native JSON mode (the provider rejects it together with tools), so a model that answers in prose, double-escapes its JSON, misspells a field or sends `{}` costs the user an answer the model had in fact written. Five opt-in, purely local repairs (no model call) cover those shapes, and one opt-in re-ask covers what they cannot. All are absent by default; a config without them behaves exactly as before.
 
 ```json
 {
@@ -3254,6 +3358,8 @@ A tool-using agent on Gemini, Anthropic or Bedrock gets no native JSON mode (the
     "onInvalidJson": "wrap",
     "wrapField": "htmlResponseText",
     "wrapDefaults": { "quickReplies": [] },
+    "recoverFields": ["htmlResponseText"],
+    "onUnwrappable": "retry",
     "onSchemaMismatch": "retry"
   }
 }
@@ -3261,12 +3367,17 @@ A tool-using agent on Gemini, Anthropic or Bedrock gets no native JSON mode (the
 
 | Failure shape | Rescue |
 | --- | --- |
-| Plain HTML or text, no JSON (Chinese and other non-Latin replies, long creative replies) | `responseValidation.onInvalidJson: "wrap"` with the required `wrapField`: the trimmed text becomes `{ "<wrapField>": "<text>" }`, plus the optional `wrapDefaults` object (for example `{"quickReplies": []}`, so the client still gets a valid shape; it never overrides `wrapField`). Outcome `wrapped`. Not wrapped: text that starts with `{` or `[` (that is broken JSON, not prose) and text longer than `wrapMaxChars` (default `20000`); both stay `invalid` and `fallbackAction` applies |
+| Plain HTML or text, no JSON (Chinese and other non-Latin replies, long creative replies) | `responseValidation.onInvalidJson: "wrap"` with the required `wrapField`: the trimmed text becomes `{ "<wrapField>": "<text>" }`, plus the optional `wrapDefaults` object (for example `{"quickReplies": []}`, so the client still gets a valid shape; it never overrides `wrapField`). Outcome `wrapped`. Not wrapped: text that starts with `{` or `[` (that is broken JSON, not prose) and text longer than `wrapMaxChars` (default `20000`); both stay `invalid` and, by default, `fallbackAction` applies (with `onUnwrappable: "retry"` the model is re-asked first, see below) |
 | Double-escaped JSON: `{\"htmlResponseText\": \"…` or `{"htmlResponseText": \"…` | Unescaped one level (`\"` to `"`, `\\` to `\`) and parsed again; accepted **only** if the result is a JSON object, and **never** tried on a reply that already parsed (a legitimately escaped quote inside a value is not touched). On whenever `onInvalidJson` is `wrap` or `retry`; otherwise off. Outcome `repaired` |
+| Broken JSON that still holds the answer: an unescaped quote inside the value, or a reply cut off mid-string (`{"htmlResponseText": "Welcome ... <br>`) | `responseValidation.recoverFields`, a list of top-level **string** field names (for example `["htmlResponseText"]`). For a reply that starts with `{` (after an opening code fence) and still does not parse, each listed field is found as `"name": "` **as a member of the root object** (a key nested inside another object or array is never lifted to the top level, nor is one that follows the root object once it closes; if the first occurrence lies inside another recovered field's text, a later top-level one is still found) and its value read leniently: the standard JSON escapes are decoded (`\"` does not end the value early); the value ends at the first unescaped `"` that is followed, after optional whitespace, by the end of the reply, by a `}` that ends the reply (or precedes a closing code fence), or by `,` and then the next real key (a quoted name of up to 128 characters, JSON escapes allowed, and a colon, as in `, "quickReplies":`, or such a name cut off by the end of the reply; a longer following key is not recognised and stays in the recovered text, a deliberate bound that keeps the check linear; prose such as `"hi", "bye"` does not end the value); a reply cut off mid-string yields the rest of the text (at most `wrapMaxChars`) without a trailing half-escape. The recovered fields are merged over `wrapDefaults` and the object is checked like any parsed reply. Outcome `recovered`. Only string fields can be recovered: an array or object field such as `quickReplies` is not read, give it a default in `wrapDefaults`. Never applied to text that does not start with `{` (that is `wrap`'s job) and never to a reply that parsed. Needs `convertToObject`; works with any `onInvalidJson`. **A recovered reply counts as usable and is not re-asked under `onInvalidJson: "retry"` or `onUnwrappable: "retry"`**, which is why recovery is opt-in per field list. It still goes through the shape check: when it violates `responseSchema` or `nonBlankFields` (a missing required field, say), `onSchemaMismatch: "retry"` re-asks it like any reply that fails that check. `fieldAliases` apply to recovered fields as they do to a reply that parsed |
 | Valid JSON, wrong field name (`htmlResponseStr`) | Task field `fieldAliases` (`{"alias": "target"}`): after parsing, a top-level key in the map is renamed **when the target key is absent**; when both exist the target wins and nothing is renamed. Explicit, no fuzzy matching, independent of `responseValidation.enabled`. Outcome `repaired` |
 | Valid but empty `{}` | Not rescued locally on purpose (there is no text to keep): the recommended combination is `nonBlankFields` plus `onSchemaMismatch: "retry"`, as in the example above |
 
-`wrapField`, an alias name and every `wrapDefaults` key are **plain top-level names**; `wrap` without a `wrapField` is rejected with a 400 when the configuration is saved. A wrapped reply is checked like any parsed reply, so `nonBlankFields` and `responseSchema` still apply to it (give `wrapDefaults` every other required field). Wrapping is counted in `eddi.llm.output{outcome=wrapped}` and `eddi.llm.recovery{action=wrap, outcome=recovered, trigger=invalid_json}` and leaves one `LLM recovery … action=wrap` log line. An un-wrappable reply under `wrap` is counted as `eddi.llm.recovery{action=wrap, outcome=not_wrappable}`. `wrap` and `retry` are alternatives for `onInvalidJson` (a policy is one action); to re-ask the reply that wrap cannot rescue, use `retry` and let the double-escape repair and `fieldAliases` do the local work.
+`wrapField`, an alias name and every `wrapDefaults` key are **plain top-level names**; `wrap` without a `wrapField` is rejected with a 400 when the configuration is saved. A wrapped reply is checked like any parsed reply, so `nonBlankFields` and `responseSchema` still apply to it (give `wrapDefaults` every other required field). Wrapping is counted in `eddi.llm.output{outcome=wrapped}` and `eddi.llm.recovery{action=wrap, outcome=recovered, trigger=invalid_json}` and leaves one `LLM recovery … action=wrap` log line. An un-wrappable reply under `wrap` is counted as `eddi.llm.recovery{action=wrap, outcome=not_wrappable}`. `wrap` and `retry` are alternatives for `onInvalidJson` (a policy is one action). To also re-ask the reply that neither `wrap` nor `recoverFields` can rescue, add `onUnwrappable: "retry"` (below), or use `onInvalidJson: "retry"` and let the double-escape repair and `fieldAliases` do the local work.
+
+**Re-asking what cannot be rescued: `onUnwrappable`.** With `onInvalidJson: "wrap"`, a reply that is neither wrappable (broken JSON, or text over `wrapMaxChars`) nor recoverable goes to `fallbackAction` at once by default (`onUnwrappable: "fallback"`). `onUnwrappable: "retry"` asks the same model once more first, with the corrective message (EDDI's reason, never model output), through the same runner as every other re-ask: it shares `maxRetries` with the other `retry` policies, is skipped when the turn deadline leaves less than `minAttemptMs`, is checked against `maxRetryCostUsd` and the conversation and tenant cost ceilings, and a cascade escalates after it. If the second reply is no better, `fallbackAction` applies as before. It is a separate field rather than `fallbackAction: "retry"` on purpose: `fallbackAction` is what happens *after* the re-asks are spent, so `retry` there would be circular, while `onUnwrappable` names the situation it reacts to. It is only valid with `onInvalidJson: "wrap"` (with `onInvalidJson: "retry"` every invalid reply is already re-asked) and a `convertToObject` task; anything else is rejected with a 400 when the configuration is saved, as is a `recoverFields` entry that is not a plain top-level name, more than 10 entries, or `recoverFields` without `convertToObject`.
+
+**Order.** A reply passes the local steps in this order, and the first that applies decides: fence strip or extraction of the object from prose, the `\'` repair and the double-escape repair, parse, `fieldAliases`, the shape check (`responseSchema`, `nonBlankFields`; a mismatch is `onSchemaMismatch`), `recoverFields` (broken JSON starting with `{`), `wrap` (prose that does not start with `{` or `[`), and only then, for a reply still unusable, the re-ask (`onUnwrappable: "retry"`, or `onInvalidJson: "retry"`) and `fallbackAction`. Recovery is counted in `eddi.llm.output{outcome=recovered}` and `eddi.llm.recovery{action=recover_fields, outcome=recovered, trigger=invalid_json}` and leaves one `LLM recovery ... action=recover_fields` log line.
 
 The same code serves the live turn, a resume after a human approval, the format-retry runner's decision to re-ask, the circuit breaker's view of the reply and every cascade step, so a reply one of them accepts is accepted by all.
 
@@ -3300,6 +3411,8 @@ A reply the task cannot use is usually fixed by asking again, and the model that
 | `onRefusal`, `refusalPatterns` | A reply that starts (trimmed, case-insensitively) with one of `refusalPatterns`; `retry` is not supported here (treated as `warn`) | `ignore`; `["i'm sorry, i can't", "i cannot", "i'm not able to", "as an ai"]` |
 | `onStreamingTimeout` | The streaming backstop fired; `retry` is not supported here (treated as `warn`) | `warn` |
 | `onInvalidJson` | A `convertToObject` reply that is not valid JSON after the local repair. `retry` re-asks with the corrective message; `wrap` (with `wrapField`) wraps a plain-text reply into an object with no model call, see [Rescue near-miss replies](#rescue-near-miss-replies-without-a-second-model-call); `warn`/`fallback`/`error` act as for the other policies | `ignore` (the raw string is stored, as before) |
+| `recoverFields` | Top-level string fields lifted out of a reply that starts with `{` but is not valid JSON, before `wrap`; see [Rescue near-miss replies](#rescue-near-miss-replies-without-a-second-model-call). Needs `convertToObject` | none (off) |
+| `onUnwrappable` | With `onInvalidJson: "wrap"`: `retry` re-asks once a reply that can be neither wrapped nor recovered, then `fallbackAction` applies; `fallback` applies `fallbackAction` at once | `fallback` |
 | `onSchemaMismatch` | A reply that parses but breaks the response shape (`responseSchema` or `nonBlankFields`, see above). `retry` re-asks like `onInvalidJson`, with the violation (for example `nonBlank: $.answer` or `schema: $.answer required`) as the corrective message's `{reason}`; `ignore` and `warn` keep the parsed object; `fallback` and `error` act as usual | `ignore` |
 | `onContextTooLong` | The provider refused the prompt as too long. `retry` re-sends **once** with the history window halved (half the `maxContextTokens`, or half the `conversationHistoryLimit`; when that is unlimited, half of the conversation). The anchored first steps (`anchorFirstSteps`) are kept. Any other value lets the failure propagate as before | `error` |
 | `maxRetries` | Same-model re-asks **per model** (per cascade step), shared by every `retry` policy. Clamped to `0..3`. `0` sends no re-ask (a cascade still escalates on invalid output). A cascade step overrides it with `steps[i].maxFormatRetries`, e.g. `0` for an expensive last-resort model | `1` |
@@ -3430,6 +3543,12 @@ not a provider requirement.
 - **Solution**: Historical. The Messages API no longer documents a "first message must be
   the user's" rule, and an assistant-first history is accepted — so `includeFirstAgentMessage`
   is not the fix for a modern Anthropic failure. Leave it unset.
+
+### `GenerateContentRequest.contents: contents is not specified` (Gemini, HTTP 400)
+
+- **Problem**: The task that opens the conversation (a greeting) fails with `INVALID_ARGUMENT` and the configured fallback is served.
+- **Cause**: The greeting runs at `CONVERSATION_START` with empty input. The history is empty, so the request held only the system message — which EDDI sends as Gemini's `systemInstruction`, not as `contents` — and Gemini rejects any request without contents.
+- **Solution**: Fixed in the release after 6.7.0: a request with no user or assistant message gets one user turn, `emptyInputPrompt` (default `(The conversation has just started. Greet the user.)` at the conversation opening, `(Continue the conversation.)` otherwise). The turn lives only in the request. Set `emptyInputPrompt` on the task to change its wording or language, for example `Greet the user in {context.language}.`
 
 ### `invalid_request_error: messages: Field required` (Anthropic)
 

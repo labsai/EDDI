@@ -255,6 +255,35 @@ public final class MemoryKeys {
     public static final String AUDIT_DISCARDED_COST = "audit:discarded_cost";
 
     /**
+     * The {@code Idempotency-Key} a settled turn recorded on its step
+     * ({@code TurnIdempotencyService.STEP_KEY}).
+     */
+    public static final String IDEMPOTENCY_KEY = "idempotency:key";
+
+    /**
+     * The prefix of a scheduled occurrence's {@code Idempotency-Key}
+     * ({@code ScheduleFireExecutor},
+     * {@code TurnIdempotencyService.SCHEDULE_KEY_PREFIX}). Such a key names one
+     * unit of work for good and is never reused.
+     */
+    public static final String OCCURRENCE_KEY_PREFIX = "schedule:";
+
+    /**
+     * The occurrence keys ({@code List<String>}, see
+     * {@link #OCCURRENCE_KEY_PREFIX}) of turns an undo moved off the history, kept
+     * on the step that became current
+     * ({@code ConversationMemory.carrySettledOccurrences}). An undo edits the
+     * transcript, not the world: the turn's tool calls happened, so a retry of the
+     * occurrence must still find it done — also after a new message discards the
+     * redo cache that holds the undone step. Read by
+     * {@code TurnIdempotencyService#isRecordedAtAnyTime}.
+     * <p>
+     * Deliberately NOT {@code "idempotency:key:..."}: step lookups by key are
+     * prefix matches (see {@link #AUDIT_METERED_COST}).
+     */
+    public static final String SETTLED_OCCURRENCE_KEYS = "idempotency:settled";
+
+    /**
      * How the step's model spend was priced: {@code {calls, unpricedCalls, sources,
      * cacheReadTokens, cacheWriteTokens}}. Deliberately not prefixed
      * {@code audit:cost} — step lookups prefix-match. Copied into the audit entry's
@@ -440,6 +469,27 @@ public final class MemoryKeys {
      */
     public static final MemoryKey<List<String>> ATTACHMENT_EXTRACTS = MemoryKey.of("attachments:extracts");
 
+    /**
+     * Files this conversation shared with another conversation this turn, one row
+     * per file: {@code fileName}, {@code targetAgentId} and {@code reason}
+     * ({@code ShareResult.toStepRecords}). Never a storage reference. Non-public —
+     * written by the tool that shared, for audit and the detailed view.
+     *
+     * @since 6.7.0
+     */
+    public static final MemoryKey<List<Map<String, String>>> ATTACHMENTS_SHARED = MemoryKey.of("attachments:shared");
+
+    /**
+     * Conversations {@code converseWithAgent} started from this conversation on
+     * this step, by id. Server-written, so it is what proves a model-supplied
+     * {@code conversationId} is one this conversation created: only such a
+     * conversation may receive this conversation's files. Written only when the
+     * agent's {@code documents.sharing.delegation} is on. Non-public.
+     *
+     * @since 6.7.0
+     */
+    public static final MemoryKey<List<String>> DELEGATIONS_STARTED = MemoryKey.of("delegation:started");
+
     // ---- Dynamic agents ----
 
     /**
@@ -471,4 +521,45 @@ public final class MemoryKeys {
      * which sees keys as strings and never resolves a typed {@code MemoryKey}.
      */
     public static final String DYNAMIC_TORN_DOWN_AGENT_IDS = "dynamic:torn_down_agent_ids";
+
+    // ---- Agent Health ----
+
+    /**
+     * The id of the turn execution that ran this step ({@code String}, a UUID) —
+     * part of the Agent Health turn row's key. Written by {@code Conversation} at
+     * the end of the step's first execution, only when absent: a HITL resume and a
+     * rerun continue the same step and keep it, so their row replaces the earlier
+     * one, while a say after an undo runs on a new step and gets a new id. At the
+     * end, not the start, for the reason {@link #AGENT_VERSION} gives. Internal:
+     * not in the simple conversation snapshot.
+     *
+     * @since 6.7.0
+     */
+    public static final String HEALTH_EXECUTION_ID = "health:execution_id";
+
+    /**
+     * The execution ids ({@code List<String>}) of the steps an undo moved to the
+     * redo cache and this step's turn then discarded — the Agent Health rows the
+     * recorder marks {@code discarded}. Written by {@code Conversation} on the new
+     * step, at its end; the counterpart of {@link #AUDIT_DISCARDED_COST}. Absent on
+     * every other step.
+     *
+     * @since 6.7.0
+     */
+    public static final String HEALTH_DISCARDED_EXECUTIONS = "health:discarded_executions";
+
+    /**
+     * Every failed LLM attempt of this step, recovered or not ({@code List<Map>} of
+     * {@code {class, model, recovery}}): {@code class} a {@code FailureClass} name,
+     * {@code model} the model when known, and {@code recovery} what the engine did
+     * next — {@code retry} (same model again), {@code cascade} (escalated, or an
+     * earlier step's answer served), {@code fallback} ({@code onError: fallback})
+     * or {@code none}. Written by the LLM task's recovery path
+     * ({@code LlmFailureRecords}), at most {@code LlmFailureRecords.MAX_RECORDS}
+     * entries; read by Agent Health. Without it a retried or cascaded failure left
+     * no trace on the step — only untagged counters. Holds no message text.
+     *
+     * @since 6.7.0
+     */
+    public static final String HEALTH_LLM_FAILURES = "health:llm_failures";
 }
