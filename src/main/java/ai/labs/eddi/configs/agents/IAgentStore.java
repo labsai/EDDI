@@ -40,6 +40,24 @@ public interface IAgentStore extends IResourceStore<AgentConfiguration> {
      */
     Integer getNewestVersionIncludingDeleted(String id) throws IResourceStore.ResourceNotFoundException;
 
+    /**
+     * Records {@code create_sub_agent}'s provenance on an agent version in place,
+     * without writing a new version.
+     * <p>
+     * In-process only, and deliberately not on {@code IRestAgentStore}: every REST
+     * write drops a {@code dynamicOrigin} the body carries, because whoever could
+     * set it could plant an agent that another user's sub-agent cap counts and
+     * another conversation's cleanup deletes. {@code AgentSetupService} creates the
+     * agent over the REST loopback without the marker and stamps it here, on the
+     * version it just created, before deploying it.
+     *
+     * @throws IResourceStore.ResourceModifiedException
+     *             if {@code version} is no longer the agent's current version — the
+     *             stamp never lands on a version a later write has replaced
+     */
+    void stampDynamicOrigin(String id, Integer version, AgentConfiguration.DynamicOrigin dynamicOrigin)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException;
+
     List<DocumentDescriptor> getAgentDescriptorsContainingWorkflow(String workflowId, Integer workflowVersion, boolean includePreviousVersions)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 }

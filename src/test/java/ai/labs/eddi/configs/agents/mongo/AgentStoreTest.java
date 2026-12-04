@@ -93,6 +93,59 @@ class AgentStoreTest {
         }
     }
 
+    /**
+     * create_sub_agent's provenance is recorded in place on the version it created:
+     * an update would write version + 1 and leave the deployed version unmarked.
+     */
+    @Nested
+    @DisplayName("stampDynamicOrigin")
+    class StampDynamicOrigin {
+
+        private static final String ID = "aabbccdd11223344eeff5566";
+
+        @SuppressWarnings("unchecked")
+        private IResourceStorage.IResource<AgentConfiguration> storedVersion(AgentConfiguration config) throws Exception {
+            IResourceStorage.IResource<AgentConfiguration> resource = mock(IResourceStorage.IResource.class);
+            when(resource.getData()).thenReturn(config);
+            doReturn(resource).when(resourceStorage).read(ID, 1);
+            return resource;
+        }
+
+        @SuppressWarnings("unchecked")
+        @Test
+        @DisplayName("replaces the same version, guarded on it still being current, with the marker set")
+        void stampsTheSameVersionInPlace() throws Exception {
+            var config = new AgentConfiguration();
+            config.setWorkflows(new ArrayList<>());
+            storedVersion(config);
+            IResourceStorage.IResource<AgentConfiguration> replacement = mock(IResourceStorage.IResource.class);
+            var written = ArgumentCaptor.forClass(AgentConfiguration.class);
+            doReturn(replacement).when(resourceStorage).newResource(eq(ID), eq(1), written.capture());
+            var origin = new AgentConfiguration.DynamicOrigin("parent", "conv-1", null, "user-1");
+
+            agentStore.stampDynamicOrigin(ID, 1, origin);
+
+            assertSame(origin, written.getValue().getDynamicOrigin());
+            verify(resourceStorage).storeIfCurrentVersion(replacement, 1);
+            verify(resourceStorage, never()).store(any(IResourceStorage.IResource.class));
+        }
+
+        @SuppressWarnings("unchecked")
+        @Test
+        @DisplayName("a version no longer current is refused, not overwritten")
+        void refusesAReplacedVersion() throws Exception {
+            var config = new AgentConfiguration();
+            config.setWorkflows(new ArrayList<>());
+            storedVersion(config);
+            doReturn(mock(IResourceStorage.IResource.class)).when(resourceStorage).newResource(eq(ID), eq(1), any());
+            doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(resourceStorage)
+                    .storeIfCurrentVersion(any(), eq(1));
+
+            assertThrows(IResourceStore.ResourceModifiedException.class,
+                    () -> agentStore.stampDynamicOrigin(ID, 1, new AgentConfiguration.DynamicOrigin("p", "c", null, "u")));
+        }
+    }
+
     @Nested
     @DisplayName("update")
     class Update {

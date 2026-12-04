@@ -2215,6 +2215,27 @@ class RestAgentStoreTest {
             verify(AgentStore).create(captor.capture());
             assertNull(captor.getValue().getDynamicOrigin());
         }
+
+        /**
+         * A POST naming another user and conversation used to be stored as sent: the
+         * agent then counted against that user's standalone sub-agent cap and was
+         * deleted by that conversation's cleanup and teardown_agent.
+         */
+        @Test
+        @DisplayName("a create cannot plant a marker naming another user's conversation")
+        void createDropsTheBodysOrigin() throws Exception {
+            when(AgentStore.create(any())).thenReturn(resourceId(AGENT_ID, 1));
+            AgentConfiguration body = new AgentConfiguration();
+            body.setWorkflows(new ArrayList<>());
+            body.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("victim-parent", "victim-conv", "victim-gc", "victim-user"));
+
+            restAgentStore.createAgent(body);
+
+            var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(AgentStore).create(captor.capture());
+            assertNull(captor.getValue().getDynamicOrigin());
+            verify(AgentStore, never()).stampDynamicOrigin(anyString(), anyInt(), any());
+        }
     }
 
     /**
