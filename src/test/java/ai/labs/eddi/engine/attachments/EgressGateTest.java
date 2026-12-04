@@ -1,0 +1,422 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.attachments;
+
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.engine.memory.model.Data;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link EgressGate}: which files of a conversation may leave the deployment.
+ * Ids are 24-hex, so nothing passes for a null id.
+ */
+class EgressGateTest {
+
+    private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String OTHER_CONV = "64b7f0c2a1d3e4f5a6b7c8da";
+    private static final String STRANGER_CONV = "64b7f0c2a1d3e4f5a6b7c8db";
+    private static final String USER = "user-6560a1";
+    private static final String STRANGER = "user-ffee01";
+
+    private static final String PDF = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String PNG = "6560a1b2c3d4e5f6a7b8c9d1";
+    private static final String MINE_ELSEWHERE = "6560a1b2c3d4e5f6a7b8c9d2";
+    private static final String THEIRS = "6560a1b2c3d4e5f6a7b8c9d3";
+    private static final String TEAM_DOC = "6560a1b2c3d4e5f6a7b8c9d4";
+    private static final String TEAM_VIEW = "6560a1b2c3d4e5f6a7b8c9d5";
+    private static final String TEAM_KEY = "tenant-team-research";
+
+    private static final byte[] PDF_BYTES = "%PDF-1.7 report".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] PNG_BYTES = new byte[]{(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
+
+    private static final MandatoryApprovalAttribution APPROVED = new MandatoryApprovalAttribution("approver-1", null,
+            MandatoryApprovalAttribution.ActingAs.APPROVER);
+
+    private static final EgressGate.Policy OPEN = new EgressGate.Policy(true, Set.of(), 5, 10_485_760L);
+
+    private InMemoryAttachmentStore store;
+    private IConversationMemory memory;
+    private IConversationMemory.IWritableConversationStep step;
+    private AuditLedgerService ledger;
+    private boolean teamAllows;
+    private EgressGate gate;
+
+    @BeforeEach
+    void setUp() {
+        store = new InMemoryAttachmentStore().put(PDF, "report.pdf", "application/pdf", PDF_BYTES, CONV)
+                .put(PNG, "chart.png", "image/png", PNG_BYTES, CONV)
+                .put(MINE_ELSEWHERE, "notes.pdf", "application/pdf", PDF_BYTES, OTHER_CONV)
+                .put(THEIRS, "contract.pdf", "application/pdf", PDF_BYTES, STRANGER_CONV)
+                .put(TEAM_DOC, "handbook.pdf", "application/pdf", PDF_BYTES, OTHER_CONV)
+                .putDerived(TEAM_VIEW, "handbook-figure.png", "image/png", TEAM_DOC, Derivation.Kind.IMAGE)
+                .owner(MINE_ELSEWHERE, new OwnerRef(OwnerScope.CONVERSATION, OTHER_CONV, USER))
+                .owner(THEIRS, new OwnerRef(OwnerScope.CONVERSATION, STRANGER_CONV, STRANGER))
+                .owner(TEAM_DOC, new OwnerRef(OwnerScope.TEAM, TEAM_KEY, STRANGER));
+        grant(MINE_ELSEWHERE);
+        grant(THEIRS);
+        grant(TEAM_DOC);
+
+        memory = mock(IConversationMemory.class);
+        step = mock(IConversationMemory.IWritableConversationStep.class);
+        when(memory.getConversationId()).thenReturn(CONV);
+        when(memory.getUserId()).thenReturn(USER);
+        when(memory.getAgentId()).thenReturn("agent-1");
+        when(memory.getCurrentStep()).thenReturn(step);
+        when(memory.getAgentToolApprovalsConfig()).thenReturn(gateOn());
+
+        ledger = mock(AuditLedgerService.class);
+        when(ledger.isEnabled()).thenReturn(true);
+        teamAllows = false;
+        gate = new EgressGate(store, teamKey -> teamAllows && TEAM_KEY.equals(teamKey), ledger, true);
+    }
+
+    private void grant(String ref) {
+        try {
+            store.grantAccess(ref, CONV);
+        } catch (IAttachmentStore.AttachmentStoreException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static ToolApprovalsConfig gateOn() {
+        ToolApprovalsConfig config = new ToolApprovalsConfig();
+        config.setRequireApproval(List.of("a2a:*"));
+        return config;
+    }
+
+    /** Records a stored view of a root on the current step, as a tool would. */
+    private void recordView(String viewRef, String fileName, String rootRef) {
+        Attachment a = new Attachment("image/png", fileName, 7, viewRef);
+        a.getMetadata().put(AttachmentSelector.META_DERIVED, "true");
+        a.getMetadata().put(AttachmentSelector.META_ROOT, rootRef);
+        doReturn(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(a))).when(step).getData(MemoryKeys.ATTACHMENTS);
+    }
+
+    private static <T> T approved(Supplier<T> work) {
+        return ApprovedCallScope.run(Protection.ofAgent("agent-1"), CONV, APPROVED, work);
+    }
+
+    private EgressGate.Outcome clearApproved(List<String> names, EgressGate.Policy policy) {
+        return approved(() -> gate.clear(memory, null, names, policy));
+    }
+
+    private static String reasonOf(EgressGate.Outcome outcome) {
+        return outcome.refused().get(0).reason();
+    }
+
+    @Nested
+    @DisplayName("call-level conditions")
+    class CallLevel {
+
+        @Test
+        @DisplayName("a cleared call hands over the stored bytes, in the order named")
+        void clearsOwnFiles() {
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", "chart.png"), OPEN);
+
+            assertTrue(outcome.cleared(), outcome.refusalText());
+            assertEquals(List.of("report.pdf", "chart.png"), outcome.files().stream().map(EgressGate.ClearedFile::displayName).toList());
+            assertArrayEquals(PDF_BYTES, outcome.files().get(0).bytes());
+            assertEquals("image/png", outcome.files().get(1).mimeType());
+        }
+
+        @Test
+        @DisplayName("without the designer's opt-in nothing is read and nothing is cleared")
+        void noOptIn() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf"), new EgressGate.Policy(false, Set.of(), 5, 1_000_000));
+
+            assertFalse(outcome.cleared());
+            assertEquals(EgressGate.Refusal.NOT_ALLOWED.text(), reasonOf(outcome));
+            verifyNoInteractions(spyStore);
+        }
+
+        @Test
+        @DisplayName("without an active approval gate the call is refused, even when approved")
+        void noApprovalGate() {
+            when(memory.getAgentToolApprovalsConfig()).thenReturn(null);
+
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf"), OPEN);
+
+            assertEquals(EgressGate.Refusal.NO_APPROVAL_GATE.text(), reasonOf(outcome));
+            assertFalse(gate.approvalConfigured(memory, null));
+        }
+
+        @Test
+        @DisplayName("a task-level requireApproval alone is an active gate")
+        void taskLevelGate() {
+            when(memory.getAgentToolApprovalsConfig()).thenReturn(null);
+
+            assertTrue(gate.approvalConfigured(memory, gateOn()));
+        }
+
+        @Test
+        @DisplayName("with tool HITL switched off there is no approval to ask for")
+        void hitlOff() {
+            gate = new EgressGate(store, (TeamExternalShare) null, ledger, false);
+
+            assertFalse(gate.approvalConfigured(memory, gateOn()));
+            assertEquals(EgressGate.Refusal.NO_APPROVAL_GATE.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a call not running as an approved mandatory call sends nothing")
+        void notApproved() {
+            EgressGate.Outcome outside = gate.clear(memory, null, List.of("report.pdf"), OPEN);
+            // Approved by the pattern gate only (no mandatory attribution): still not
+            // enough.
+            EgressGate.Outcome patternOnly = ApprovedCallScope.run(Protection.ofAgent("agent-1"), CONV, null,
+                    () -> gate.clear(memory, null, List.of("report.pdf"), OPEN));
+
+            assertEquals(EgressGate.Refusal.NOT_APPROVED.text(), reasonOf(outside));
+            assertEquals(EgressGate.Refusal.NOT_APPROVED.text(), reasonOf(patternOnly));
+            assertTrue(outside.files().isEmpty());
+        }
+
+        @Test
+        @DisplayName("no store: refused as unavailable")
+        void noStore() {
+            gate = new EgressGate((IAttachmentStore) null, (TeamExternalShare) null, ledger, true);
+
+            assertEquals(EgressGate.Refusal.UNAVAILABLE.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("no names, or only blank ones: nothing to decide")
+        void nothingNamed() {
+            assertTrue(clearApproved(List.of(" ", ""), OPEN).refused().isEmpty());
+            assertFalse(clearApproved(List.of(), OPEN).cleared());
+        }
+    }
+
+    @Nested
+    @DisplayName("names")
+    class Names {
+
+        @Test
+        @DisplayName("a listing number does not name a file: the listing may have changed since the approval")
+        void numbersAreNotNames() {
+            EgressGate.Outcome outcome = clearApproved(List.of("1"), OPEN);
+
+            assertEquals(EgressGate.Refusal.NOT_FOUND.text(), reasonOf(outcome));
+        }
+
+        @Test
+        @DisplayName("a page range is refused, never widened to the whole file")
+        void partsAreRefused() {
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf#p2-3"), OPEN);
+
+            assertEquals(EgressGate.Refusal.PART.text(), reasonOf(outcome));
+            assertTrue(outcome.files().isEmpty());
+        }
+
+        @Test
+        @DisplayName("an unknown name is 'not found' and is echoed bounded")
+        void unknown() {
+            EgressGate.Outcome outcome = clearApproved(List.of("x".repeat(500)), OPEN);
+
+            assertEquals(EgressGate.Refusal.NOT_FOUND.text(), reasonOf(outcome));
+            assertTrue(outcome.refused().get(0).requestedName().length() <= AttachmentShareService.MAX_ECHO_CHARS + 1);
+        }
+
+        @Test
+        @DisplayName("two files listed under one name are refused as ambiguous")
+        void ambiguous() {
+            store.put("6560a1b2c3d4e5f6a7b8c9e0", "report.pdf", "application/pdf", PDF_BYTES, CONV);
+
+            assertEquals(EgressGate.Refusal.AMBIGUOUS.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("the same file named twice is sent once")
+        void duplicates() {
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", " report.pdf "), OPEN);
+
+            assertEquals(1, outcome.files().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("owners, evaluated on the root")
+    class Owners {
+
+        @Test
+        @DisplayName("a file of another conversation of the same user may leave")
+        void sameUserElsewhere() {
+            assertTrue(clearApproved(List.of("notes.pdf"), OPEN).cleared());
+        }
+
+        @Test
+        @DisplayName("a file another user owns never leaves, even granted to this conversation")
+        void otherUser() {
+            EgressGate.Outcome outcome = clearApproved(List.of("contract.pdf"), OPEN);
+
+            assertEquals(EgressGate.Refusal.OTHER_OWNER.text(), reasonOf(outcome));
+        }
+
+        @Test
+        @DisplayName("an anonymous conversation sends only its own files")
+        void anonymous() {
+            when(memory.getUserId()).thenReturn(null);
+
+            assertTrue(clearApproved(List.of("report.pdf"), OPEN).cleared());
+            assertEquals(EgressGate.Refusal.OTHER_OWNER.text(), reasonOf(clearApproved(List.of("notes.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a team file is refused while the team does not allow external sharing")
+        void teamRootRefused() {
+            EgressGate.Outcome outcome = clearApproved(List.of("handbook.pdf"), OPEN);
+
+            assertEquals(EgressGate.Refusal.TEAM.text(), reasonOf(outcome));
+        }
+
+        @Test
+        @DisplayName("a stored view of a team file is a team file")
+        void teamViewRefused() {
+            recordView(TEAM_VIEW, "handbook-figure.png", TEAM_DOC);
+
+            EgressGate.Outcome outcome = clearApproved(List.of("handbook-figure.png"), OPEN);
+
+            assertEquals(EgressGate.Refusal.TEAM.text(), reasonOf(outcome));
+        }
+
+        @Test
+        @DisplayName("a team that allows external sharing lets its file and its views go")
+        void teamAllowed() {
+            teamAllows = true;
+            recordView(TEAM_VIEW, "handbook-figure.png", TEAM_DOC);
+
+            assertTrue(clearApproved(List.of("handbook.pdf", "handbook-figure.png"), OPEN).cleared());
+        }
+
+        @Test
+        @DisplayName("no team setting at all refuses every team file")
+        void noTeamSetting() {
+            gate = new EgressGate(store, (TeamExternalShare) null, ledger, true);
+
+            assertEquals(EgressGate.Refusal.TEAM.text(), reasonOf(clearApproved(List.of("handbook.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a personal-library file is the user's own; another user's is not")
+        void userScope() {
+            assertEquals(null, gate.ownerRule(new OwnerRef(OwnerScope.USER, "space-1", USER), CONV, USER));
+            assertEquals(EgressGate.Refusal.OTHER_OWNER, gate.ownerRule(new OwnerRef(OwnerScope.USER, "space-2", STRANGER), CONV, USER));
+            assertEquals(EgressGate.Refusal.OTHER_OWNER, gate.ownerRule(null, CONV, USER));
+        }
+    }
+
+    @Nested
+    @DisplayName("limits — one refusal refuses the call")
+    class Limits {
+
+        @Test
+        @DisplayName("a type the peer does not take refuses the call, and no bytes are loaded")
+        void mimeType() throws Exception {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", "chart.png"),
+                    new EgressGate.Policy(true, Set.of("Application/PDF"), 5, 1_000_000));
+
+            assertFalse(outcome.cleared());
+            assertTrue(outcome.files().isEmpty());
+            assertEquals("chart.png", outcome.refused().get(0).requestedName());
+            assertEquals(EgressGate.Refusal.MIME_TYPE.text(), reasonOf(outcome));
+            verify(spyStore, never()).load(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("more files than the cap")
+        void tooMany() {
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", "chart.png"), new EgressGate.Policy(true, Set.of(), 1, 1_000_000));
+
+            assertEquals(EgressGate.Refusal.TOO_MANY.text(), reasonOf(outcome));
+        }
+
+        @Test
+        @DisplayName("more bytes than the cap, all files together")
+        void tooLarge() {
+            long justBelowBoth = PDF_BYTES.length + PNG_BYTES.length - 1;
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", "chart.png"),
+                    new EgressGate.Policy(true, Set.of(), 5, justBelowBoth));
+
+            assertEquals(EgressGate.Refusal.TOO_LARGE.text(), reasonOf(outcome));
+            assertTrue(clearApproved(List.of("report.pdf", "chart.png"), new EgressGate.Policy(true, Set.of(), 5, justBelowBoth + 1))
+                    .cleared());
+        }
+    }
+
+    @Nested
+    @DisplayName("audit")
+    class Audit {
+
+        @Test
+        @DisplayName("an egress is recorded with destination, types, sizes and approver — no names, refs or bytes")
+        void recorded() {
+            EgressGate.Outcome outcome = clearApproved(List.of("report.pdf"), OPEN);
+            approved(() -> {
+                gate.recordSent(memory, outcome, "a2a", "https://peer.example.com/a2a");
+                return null;
+            });
+
+            ArgumentCaptor<AuditEntry> captor = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(ledger).submit(captor.capture());
+            AuditEntry entry = captor.getValue();
+            assertEquals(EgressGate.AUDIT_TASK_ID, entry.taskId());
+            assertEquals(CONV, entry.conversationId());
+            Map<String, Object> output = entry.output();
+            assertEquals("https://peer.example.com/a2a", output.get("destination"));
+            assertEquals("approver-1", output.get("approvedBy"));
+            assertEquals("APPROVER", output.get("actingAs"));
+            String flat = String.valueOf(output);
+            assertFalse(flat.contains("report.pdf"), flat);
+            assertFalse(flat.contains(PDF), flat);
+        }
+
+        @Test
+        @DisplayName("nothing cleared, nothing recorded")
+        void nothingRecorded() {
+            gate.recordSent(memory, new EgressGate.Outcome(List.of(), List.of()), "a2a", "x");
+
+            verify(ledger, never()).submit(any());
+        }
+    }
+}

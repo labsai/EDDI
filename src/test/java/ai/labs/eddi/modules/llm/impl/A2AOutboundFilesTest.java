@@ -1,0 +1,198 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.attachments.ClearedFiles;
+import ai.labs.eddi.engine.attachments.EgressGate;
+import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
+import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteDialect;
+import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteEndpoint;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
+import ai.labs.eddi.secrets.SecretResolver;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+/**
+ * The wire side of A2A outbound files: inline bytes in the peer's dialect,
+ * never a URL; the pre-0.2 dialect refused; the per-peer byte cap only lowers
+ * the operator bound; and the strict argument parser both sides share.
+ */
+class A2AOutboundFilesTest {
+
+    private static final byte[] BYTES = "%PDF-1.7 body".getBytes(StandardCharsets.US_ASCII);
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static EgressGate.ClearedFile file() {
+        return ClearedFiles.of("report.pdf", "application/pdf", BYTES);
+    }
+
+    @Nested
+    @DisplayName("wire format")
+    class Wire {
+
+        @Test
+        @DisplayName("A2A 1.0: a flat file part with raw bytes, file name and media type")
+        @SuppressWarnings("unchecked")
+        void v1() {
+            Map<String, Object> request = A2AToolProviderManager.buildSendRequest(RemoteDialect.V1_0, "review this", List.of(file()));
+
+            var parts = (List<Map<String, Object>>) ((Map<String, Object>) ((Map<String, Object>) request.get("params")).get("message"))
+                    .get("parts");
+            assertEquals(2, parts.size());
+            assertEquals("review this", parts.get(0).get("text"));
+            Map<String, Object> filePart = parts.get(1);
+            assertEquals(Base64.getEncoder().encodeToString(BYTES), filePart.get("raw"));
+            assertEquals("report.pdf", filePart.get("filename"));
+            assertEquals("application/pdf", filePart.get("mediaType"));
+            assertEquals(Set.of("raw", "filename", "mediaType"), filePart.keySet(), "no url, ever");
+        }
+
+        @Test
+        @DisplayName("A2A 0.3: a nested file part with inline bytes")
+        @SuppressWarnings("unchecked")
+        void v03() {
+            Map<String, Object> request = A2AToolProviderManager.buildSendRequest(RemoteDialect.V0_3, "review this", List.of(file()));
+
+            var parts = (List<Map<String, Object>>) ((Map<String, Object>) ((Map<String, Object>) request.get("params")).get("message"))
+                    .get("parts");
+            Map<String, Object> filePart = parts.get(1);
+            assertEquals("file", filePart.get("kind"));
+            Map<String, Object> nested = (Map<String, Object>) filePart.get("file");
+            assertEquals(Set.of("name", "mimeType", "bytes"), nested.keySet(), "no uri, ever");
+            assertEquals(Base64.getEncoder().encodeToString(BYTES), nested.get("bytes"));
+        }
+
+        @Test
+        @DisplayName("no URL or URI key appears anywhere in a request with files")
+        void neverAUrl() throws Exception {
+            for (RemoteDialect dialect : List.of(RemoteDialect.V1_0, RemoteDialect.V0_3)) {
+                String json = JSON.writeValueAsString(A2AToolProviderManager.buildSendRequest(dialect, "x", List.of(file())));
+                assertFalse(json.contains("\"url\"") || json.contains("\"uri\""), json);
+            }
+        }
+
+        @Test
+        @DisplayName("the pre-0.2 dialect carries no files")
+        void legacyRefused() {
+            assertThrows(IllegalArgumentException.class,
+                    () -> A2AToolProviderManager.buildSendRequest(RemoteDialect.LEGACY, "x", List.of(file())));
+            // and without files it is unchanged
+            assertEquals("tasks/send", A2AToolProviderManager.buildSendRequest(RemoteDialect.LEGACY, "x", List.of()).get("method"));
+        }
+
+        @Test
+        @DisplayName("a pre-0.2 peer is refused before anything is sent")
+        void legacyNotSent() {
+            var manager = new A2AToolProviderManager(mock(GlobalVariableResolver.class), mock(SecretResolver.class), false);
+            var peer = new PeerBinding(new RemoteEndpoint("https://old.example.com/a2a", RemoteDialect.LEGACY), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager.executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertTrue(result.text().contains("pre-0.2"), result.text());
+        }
+    }
+
+    @Nested
+    @DisplayName("limits")
+    class Limits {
+
+        private A2AToolProviderManager manager() {
+            var manager = new A2AToolProviderManager(mock(GlobalVariableResolver.class), mock(SecretResolver.class), false);
+            manager.outboundMaxBytesPerCall = 1000;
+            manager.maxFilesPerCall = 3;
+            return manager;
+        }
+
+        private static A2AAgentConfig peer(Boolean allow, Long maxBytes, List<String> mimeTypes) {
+            var files = new A2AFilesConfig();
+            files.setAllow(allow);
+            files.setMaxBytesPerCall(maxBytes);
+            files.setMimeTypes(mimeTypes);
+            var config = new A2AAgentConfig();
+            config.setUrl("https://peer.example.com/a2a");
+            config.setFiles(files);
+            return config;
+        }
+
+        @Test
+        @DisplayName("no files block: not allowed, operator bounds")
+        void defaults() {
+            EgressGate.Policy policy = manager().filePolicy(new A2AAgentConfig());
+
+            assertFalse(policy.designerOptIn());
+            assertEquals(1000, policy.maxBytes());
+            assertEquals(3, policy.maxFiles());
+        }
+
+        @Test
+        @DisplayName("a lower peer value lowers the cap; a higher one is clamped to the bound")
+        void peerOnlyLowers() {
+            assertEquals(400, manager().filePolicy(peer(true, 400L, null)).maxBytes());
+            assertEquals(1000, manager().filePolicy(peer(true, 5000L, null)).maxBytes());
+        }
+
+        @Test
+        @DisplayName("media types are normalized")
+        void mimeTypes() {
+            EgressGate.Policy policy = manager().filePolicy(peer(true, null, List.of(" Application/PDF ")));
+
+            assertTrue(policy.designerOptIn());
+            assertEquals(Set.of("application/pdf"), policy.allowedMimeTypes());
+        }
+    }
+
+    @Nested
+    @DisplayName("argument parsing — one parse for the rule and the executor")
+    class Arguments {
+
+        @Test
+        void names() {
+            assertEquals(List.of("a.pdf", "b.png"), A2AFileArguments.names("{\"message\":\"x\",\"attachments\":[\"a.pdf\",\"b.png\"]}"));
+            assertEquals(List.of(), A2AFileArguments.names("{\"message\":\"x\"}"));
+            assertEquals(List.of(), A2AFileArguments.names("{\"attachments\":null}"));
+            assertEquals(List.of(), A2AFileArguments.names(null));
+        }
+
+        @Test
+        void strict() {
+            assertThrows(IllegalArgumentException.class, () -> A2AFileArguments.names("{\"attachments\":\"a.pdf\"}"));
+            assertThrows(IllegalArgumentException.class, () -> A2AFileArguments.names("{\"attachments\":[1]}"));
+            assertThrows(IllegalArgumentException.class, () -> A2AFileArguments.names("{\"attachments\":[],\"attachments\":[\"a\"]}"));
+            assertThrows(IllegalArgumentException.class, () -> A2AFileArguments.names("[\"a\"]"));
+            assertThrows(IllegalArgumentException.class, () -> A2AFileArguments.names("{"));
+        }
+
+        @Test
+        void carriesFiles() {
+            assertTrue(A2AFileArguments.carriesFiles("{\"attachments\":[\"a.pdf\"]}"));
+            assertTrue(A2AFileArguments.carriesFiles("{\"attachments\":\"a.pdf\"}"), "unreadable counts as carrying files");
+            assertFalse(A2AFileArguments.carriesFiles("{\"attachments\":[]}"));
+            assertFalse(A2AFileArguments.carriesFiles("{\"message\":\"hi\"}"));
+        }
+
+        @Test
+        void message() {
+            assertEquals("hi", A2AFileArguments.message("{\"message\":\"hi\",\"attachments\":[]}"));
+            assertEquals("", A2AFileArguments.message("{}"));
+        }
+    }
+}
