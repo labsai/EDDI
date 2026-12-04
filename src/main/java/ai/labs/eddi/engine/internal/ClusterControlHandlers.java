@@ -141,7 +141,14 @@ public class ClusterControlHandlers implements ClusterStartable {
         }
         int stopped = 0;
         List<String> failed = new ArrayList<>();
+        // Every step this node knows, run or failed (a failure is reported below): the
+        // erasing node compares the list with its own steps, so that a node of an
+        // older release, which lacks one, does not pass for a complete stop.
+        List<String> steps = new ArrayList<>();
         for (UserErasureParticipant participant : erasureParticipants) {
+            if (participant.erasureStepName() != null) {
+                steps.add(participant.erasureStepName());
+            }
             try {
                 stopped += participant.stopInFlightWorkByHash(userIdHash);
             } catch (RuntimeException e) {
@@ -156,6 +163,7 @@ public class ClusterControlHandlers implements ClusterStartable {
         Map<String, Object> reply = new LinkedHashMap<>();
         reply.put("stopped", stopped);
         reply.put("drained", drain.get("drained"));
+        reply.put(GdprComplianceService.STOP_STEPS, steps);
         List<String> errors = new ArrayList<>();
         if (!failed.isEmpty()) {
             errors.add("stop step(s) failed: " + String.join(", ", failed));

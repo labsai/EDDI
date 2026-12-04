@@ -165,7 +165,11 @@ each of their conversations, and every node drains its asynchronous writers — 
    that restarts during the hour (or was not running when the cluster stop went
    out) has no mark, so a log entry it writes for that user afterward reaches the
    database with the raw id. Re-run the erasure if a replica restarted within the
-   hour; the persisted-log sweep (step 13) pseudonymises what reached the database. On the erasing node the replacement is the same keyed pseudonym step 13
+   hour; the persisted-log sweep (step 13) pseudonymises what reached the database.
+   Every replica lists the stop steps it ran (`stopSteps`) in its `gdpr-stop`
+   reply; a reply that lacks one of the erasing node's steps — a replica of an
+   older release, which has no `logBuffer` step — fails `clusterStop`, even when it
+   is otherwise clean. Re-run such an erasure once every node is upgraded. On the erasing node the replacement is the same keyed pseudonym step 13
    writes; a replica that hears of the erasure by hash writes `gdpr-erased`.
 1. User memories — **permanently deleted**
 2. Binary attachments of the user's conversations — **permanently deleted**. This
@@ -389,7 +393,8 @@ How it holds:
    answering the cluster stop (`gdpr-stop`) and confirms it with `drained: true` — a
    node that does not answer, reports a timeout, or answers without that
    confirmation (a node of an older release during a rolling upgrade) fails
-   `clusterStop`.
+   `clusterStop`. So does a reply whose `stopSteps` lack one of the erasing node's
+   own stop steps.
 4. **Delete, then verify.** The writer's participant deletes the user's rows and then
    checks — on MongoDB again from the primary — that none is left and no pending
    removal of the user remains; otherwise its step fails (`alerts` for alert events,
@@ -539,8 +544,10 @@ consequence of a deployment condition the guarantee states it relies on:
    *writer* whose clock runs more than the skew ahead could still stamp content
    captured before the erasure as after it. Conversation tombstones have no time
    component and do not depend on clocks at all.
-4. **Rolling upgrades.** A node of an older release does not drain, and the erasing
-   node then reports `clusterStop` failed — a failure, re-run after the rollout. An
+4. **Rolling upgrades.** A node of an older release does not drain, or does not run
+   every stop step the erasing node runs (it does not list it in `stopSteps`), and
+   the erasing node then reports `clusterStop` failed — a failure, re-run after the
+   rollout. An
    erasure **coordinated** by an older node writes no tombstones at all, so the late
    writes of the new nodes are not guarded; the new nodes still stop and drain, but
    answer that `gdpr-stop` with an error (and a WARN), which the older coordinator

@@ -43,6 +43,7 @@ class ClusterControlHandlersErasureDrainTest {
         guard = mock(ErasureGuard.class);
         participant = mock(UserErasureParticipant.class);
         when(participant.stopInFlightWorkByHash("hash")).thenReturn(1);
+        when(participant.erasureStepName()).thenReturn("logBuffer");
         Instance<UserErasureParticipant> participants = mock(Instance.class);
         when(participants.iterator()).thenAnswer(inv -> List.of(participant).iterator());
         ClusterControlHandlers handlers = new ClusterControlHandlers(rpc, mock(ConversationService.class), mock(GroupConversationService.class),
@@ -66,10 +67,23 @@ class ClusterControlHandlersErasureDrainTest {
 
         assertEquals(1, reply.get("stopped"));
         assertEquals(true, reply.get("drained"));
+        assertEquals(List.of("logBuffer"), reply.get(GdprComplianceService.STOP_STEPS),
+                "the steps this node ran, so the erasing node can tell it from an older release");
         assertFalse(reply.containsKey("error"), String.valueOf(reply));
         InOrder order = inOrder(participant, guard);
         order.verify(participant).stopInFlightWorkByHash("hash");
         order.verify(guard).drainReply();
+    }
+
+    @Test
+    @DisplayName("gdpr-stop: a step that failed is still listed (it is reported as an error), so the reply is not mistaken for an older release")
+    void failedStepIsListedAndAnError() {
+        when(guard.drainReply()).thenReturn(Map.of("drained", true));
+        when(participant.stopInFlightWorkByHash("hash")).thenThrow(new IllegalStateException("boom"));
+        Map<String, Object> reply = handler(IClusterRpc.GDPR_STOP).apply(Map.of("userIdHash", "hash", GdprComplianceService.TOMBSTONED, true));
+
+        assertEquals(List.of("logBuffer"), reply.get(GdprComplianceService.STOP_STEPS));
+        assertTrue(String.valueOf(reply.get("error")).contains("logBuffer"), String.valueOf(reply));
     }
 
     @Test

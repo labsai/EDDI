@@ -618,6 +618,16 @@ public class GdprComplianceService {
                         recordFailure(failedSteps, "clusterStop", new IllegalStateException(
                                 "node " + reply.getKey() + " did not confirm that its async writers drained — retry the erasure"), pseudonym);
                     }
+                    // A clean reply from a node of an older release that lacks one of this
+                    // node's stop steps (the log buffer rewrite, say): it still holds or may
+                    // still persist the user's raw id there, so the stop is not complete.
+                    List<String> missingSteps = stopStepsMissingFrom(reply.getValue(), erasureParticipants);
+                    if (!missingSteps.isEmpty()) {
+                        recordFailure(failedSteps, "clusterStop", new IllegalStateException("node " + reply.getKey()
+                                + " did not confirm the stop step(s) " + missingSteps
+                                + " (a node of an older release, mid rolling upgrade) — re-run the erasure once every node is upgraded"),
+                                pseudonym);
+                    }
                 }
                 LOGGER.infof("[GDPR] Cluster stop answered by node(s) %s [%s]", replies.keySet(), pseudonym);
             } catch (RuntimeException e) {
@@ -1892,6 +1902,38 @@ public class GdprComplianceService {
      * tombstones before it.
      */
     public static final String TOMBSTONED = "tombstoned";
+
+    /**
+     * Key of the {@code gdpr-stop} reply listing the
+     * {@link UserErasureParticipant#erasureStepName stop steps} the answering node
+     * ran — or tried to: a step that failed is listed too, and reported in the
+     * reply's {@code error}. A node of an older release answers without one of this
+     * node's steps (without the key at all, before it existed); its reply is
+     * otherwise clean, so this list is how the erasing node tells it from a node
+     * that ran them.
+     */
+    public static final String STOP_STEPS = "stopSteps";
+
+    /**
+     * This node's stop steps that {@code reply} does not list as run on the
+     * answering node; empty when it ran all of them (or more, a newer release).
+     */
+    static List<String> stopStepsMissingFrom(Map<String, Object> reply, Iterable<UserErasureParticipant> local) {
+        Set<String> ran = new HashSet<>();
+        if (reply != null && reply.get(STOP_STEPS) instanceof Collection<?> listed) {
+            listed.forEach(step -> ran.add(String.valueOf(step)));
+        }
+        Set<String> missing = new TreeSet<>();
+        if (local != null) {
+            for (UserErasureParticipant participant : local) {
+                String step = participant.erasureStepName();
+                if (step != null && !ran.contains(step)) {
+                    missing.add(step);
+                }
+            }
+        }
+        return List.copyOf(missing);
+    }
 
     /**
      * Drop a cached restriction verdict. Null-safe because it is called from catch
