@@ -40,6 +40,7 @@
 - [Semantic Parser](semantic-parser.md)
 - [Passing Context Information](passing-context-information.md)
 - [Multimodal Attachments](attachments-guide.md)
+- [Document Handover — Chapters of a PDF](document-handover.md)
 
 ## Conversations & Orchestration
 

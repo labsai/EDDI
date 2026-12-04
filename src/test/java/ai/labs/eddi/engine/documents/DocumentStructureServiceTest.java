@@ -314,10 +314,11 @@ class DocumentStructureServiceTest {
     }
 
     @Test
-    void deploymentSplit_isTheBuiltInDefaultWhileNoSplitKeyIsLive() {
+    void deploymentSplit_followsTheOperatorDefaults_nowThatSplitKeysAreLive() {
         var settings = DocumentSettings.of(Map.of("split.pagesPerUnit", "3"), DocumentBounds.none());
         var s = new DocumentStructureService(store, extractor, settings);
 
-        assertEquals(SplitConfig.defaults(), s.deploymentSplit());
+        assertEquals(new SplitConfig(SplitStrategy.AUTO, 3, 12_000, 500, 60), s.deploymentSplit());
+        assertEquals(SplitConfig.defaults(), new DocumentStructureService(store, extractor, DocumentSettings.none()).deploymentSplit());
     }
 }

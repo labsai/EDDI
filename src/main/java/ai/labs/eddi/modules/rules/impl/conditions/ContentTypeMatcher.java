@@ -101,7 +101,10 @@ public class ContentTypeMatcher implements IRuleCondition {
         // Coerced, not cast: on a HITL resume the current step comes back from the
         // conversation store, where these are plain maps — a cast-only filter would
         // silently stop matching content-type rules on resumed turns.
+        // A part a tool recorded on this step (readDocumentUnit) is not an attachment
+        // of the input.
         long matchCount = AttachmentContextExtractor.attachmentsFrom(data.getResult()).stream()
+                .filter(att -> !AttachmentContextExtractor.isRecordedDerived(att))
                 .filter(att -> att.matchesMimeType(mimeType))
                 .count();
 

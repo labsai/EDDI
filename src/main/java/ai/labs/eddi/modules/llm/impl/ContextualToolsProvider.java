@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -388,8 +389,13 @@ class ContextualToolsProvider implements ToolSourceProvider {
         if (thisTurn == 0 && earlierTurns == 0) {
             return;
         }
-        var tool = new ReadAttachmentTool(attachmentStore, attachmentTextExtractor, memory.getConversationId(),
-                AttachmentContextExtractor.withheldStorageRefs(memory));
+        String conversationId = memory.getConversationId();
+        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory);
+        IAttachmentStore store = attachmentStore;
+        // Built per listAttachments call: a part readDocumentUnit records later in
+        // this turn is listed too.
+        var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,
+                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
         tools.add(tool);
         LOGGER.debugf(
                 "[ATTACHMENTS] ReadAttachmentTool enabled for conversation='%s' (%d this turn, %d from earlier turns)",

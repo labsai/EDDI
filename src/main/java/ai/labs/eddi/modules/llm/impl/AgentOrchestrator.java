@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
@@ -297,6 +298,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
 
     @Inject
     volatile DocumentSettings documentSettings;
+
+    /**
+     * The structure of stored PDFs, for {@code describeDocument} and
+     * {@code readDocumentUnit} ({@link DocumentToolsProvider}). Field-injected for
+     * the same reason as the stores above; null under direct construction, where
+     * the document tools are never assembled.
+     */
+    @Inject
+    volatile DocumentStructureService documentStructureService;
 
     /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
@@ -895,7 +905,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // Phase 1 — the object-producing sources, in the order collectAllBuiltInTools
         // adds its share of them: the nine plain beans, then user memory and
         // conversation recall, then the dynamic-agent block, then the group-task,
-        // team-handoff and artifact sources, then readAttachment (the optional
+        // team-handoff and artifact sources, then the document tools and readAttachment
+        // (the optional
         // agent-ops provider is appended after it). That late position is why
         // AttachmentToolsProvider exists separately from ContextualToolsProvider. Every
         // one is a provider now, so a single
@@ -905,7 +916,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
-                new AttachmentToolsProvider(contextual)));
+                documentToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
         }
@@ -1175,7 +1186,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // it is part of attachment support, added here and in
             // collectAllBuiltInTools whenever the conversation actually has files.
             // See the note there for why neither the switch nor the whitelist gates
-            // it.
+            // it. The document tools are part of the same support and come just
+            // before it, as in buildToolSetup.
+            documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
             addReadAttachmentToolIfEnabled(tools, memory);
             return tools;
         }
@@ -1262,6 +1275,10 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // 6.2.0, so every whitelist written before then omits it by construction;
         // honouring that omission would leave attachment recall broken for every
         // existing whitelisted agent.
+        //
+        // The document tools (documents.structure) are part of the same support and
+        // come just before it, as in buildToolSetup.
+        documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
         addReadAttachmentToolIfEnabled(tools, memory);
 
         return tools;
@@ -1320,6 +1337,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     private ContextualToolsProvider contextualToolsProvider() {
         return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService);
+    }
+
+    /**
+     * {@code describeDocument} / {@code readDocumentUnit}. Constructed per call for
+     * the same reason as {@link #contextualToolsProvider()}: its collaborators are
+     * field-injected.
+     */
+    private DocumentToolsProvider documentToolsProvider() {
+        return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings);
     }
 
     // Kept as declared delegators (not inlined) — each has two call sites in

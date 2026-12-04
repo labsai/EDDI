@@ -64,6 +64,22 @@ class ReadAttachmentToolTest {
     }
 
     @Test
+    void list_isNumbered_andANumberReadsThatFile() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r2", "notes.txt", "text/plain", 12),
+                att("r1", "a.txt", "text/plain", 5)));
+        when(store.load("r2", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+
+        String out = tool.listAttachments();
+
+        // Sorted by name, numbered as the name-taking tools count them.
+        assertTrue(out.contains("1. a.txt [text/plain, 5 bytes] ref=r1"), out);
+        assertTrue(out.contains("2. notes.txt [text/plain, 12 bytes] ref=r2"), out);
+        assertTrue(tool.readAttachment("2", 0).contains("the notes"));
+        assertTrue(tool.readAttachment("3", 0).startsWith("No attachment named"));
+    }
+
+    @Test
     void withheldFiles_areNeitherListedNorRead() throws Exception {
         var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, Set.of("r-blocked"));
         when(store.listAccessible(CONV)).thenReturn(List.of(

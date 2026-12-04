@@ -143,6 +143,46 @@ class AttachmentForwarderTest {
         }
 
         /**
+         * WP-2a.6: a part readDocumentUnit recorded on this step is not new input. A
+         * second LLM task (or a resumed tool loop) of the same step must neither send
+         * it nor lose the earlier-turns note because of it.
+         */
+        @Test
+        void partRecordedByAToolOnThisStep_isNotSent_andTheEarlierTurnsNoteStays() throws Exception {
+            Attachment recorded = storedPdf("ref-1", "Panera_Valuation.pdf — u3, p.7–9");
+            recorded.getMetadata().put("doc.derived", "true");
+            recorded.getMetadata().put("doc.pages", "7-9");
+            recorded.getMetadata().put("doc.root", "ref-1");
+            mockAttachments(recorded);
+            mockPreviousTurnAttachments(storedPdf("ref-1", "Panera_Valuation.pdf"));
+            List<ChatMessage> messages = messages(UserMessage.from("and chapter 3?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            UserMessage enhanced = (UserMessage) messages.get(0);
+            assertEquals(2, enhanced.contents().size());
+            String note = ((TextContent) enhanced.contents().get(1)).text();
+            assertTrue(note.startsWith("[Files shared earlier in this conversation"), note);
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        void partsRecordedOnEarlierTurns_areNotListedInTheNote() {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            Attachment part = storedPdf("ref-1", "Panera_Valuation.pdf — u3, p.7–9");
+            part.getMetadata().put("doc.derived", "true");
+            part.getMetadata().put("doc.pages", "7-9");
+            mockPreviousTurnAttachments(part, storedPdf("ref-1", "Panera_Valuation.pdf"));
+            List<ChatMessage> messages = messages(UserMessage.from("and now?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            String note = ((TextContent) ((UserMessage) messages.get(0)).contents().get(1)).text();
+            assertTrue(note.contains("Panera_Valuation.pdf (application/pdf)"), note);
+            assertFalse(note.contains("u3"), note);
+        }
+
+        /**
          * Images are the exception to note-only: there is no OCR, so a note plus
          * readAttachment dead-ends in "no readable content" — the exact reply that made
          * an operator user believe upload was broken. A vision model gets the recent
