@@ -166,15 +166,17 @@ class RestChannelIntegrationStoreEmailApprovalTest {
     }
 
     @Test
-    @DisplayName("replyReview never with a GROUP target passes the GROUP check")
+    @DisplayName("replyReview never with a GROUP target passes the GROUP check; any other mode on a GROUP target does not")
     void replyReviewNeverWithGroupTarget() {
-        var store = new RestChannelIntegrationStore(null, null, mock(ResourceAccessGuard.class));
-        try {
-            store.validateConfiguration(conversationMail(target(ChannelTarget.TargetType.GROUP), EmailControl.ReplyReview.NEVER));
-        } catch (BadRequestException e) {
-            assertFalse(e.getMessage().contains("replyReview"), e.getMessage());
-        } catch (RuntimeException e) {
-            // a later check that needs the deployment; the GROUP check passed
+        var group = target(ChannelTarget.TargetType.GROUP);
+        assertDoesNotThrow(() -> RestChannelIntegrationStore.validateReplyReviewTarget(group,
+                conversationMail(group, EmailControl.ReplyReview.NEVER), true));
+        assertDoesNotThrow(() -> RestChannelIntegrationStore.validateReplyReviewTarget(target(ChannelTarget.TargetType.AGENT),
+                conversationMail(target(ChannelTarget.TargetType.AGENT), EmailControl.ReplyReview.ALWAYS), true));
+        for (var mode : List.of(EmailControl.ReplyReview.ALWAYS, EmailControl.ReplyReview.FIRST_CONTACT, EmailControl.ReplyReview.EXTERNAL)) {
+            var ex = assertThrows(BadRequestException.class,
+                    () -> RestChannelIntegrationStore.validateReplyReviewTarget(group, conversationMail(group, mode), true));
+            assertTrue(ex.getMessage().contains("replyReview is not supported with GROUP"), ex.getMessage());
         }
     }
 }

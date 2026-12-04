@@ -632,7 +632,9 @@ anyway (written another way) sends a GROUP target's mail **no** reply and notes 
 `email_gate:reply_review_unsupported`. A stored value EDDI does not know reads as `always`. The settings are read
 again when a reply of a turn that was not armed is first queued: if they now ask for a review (`always`, or
 `external` and the recipient is outside the current `internalDomains`), that reply is recorded `SUPPRESSED` with
-`REVIEW_REQUIRED: …` and not sent — its turn is over and cannot be reviewed any more.
+`REVIEW_REQUIRED: …` and not sent — its turn is over and cannot be reviewed any more. Settings that cannot be read at
+that moment send nothing: the mail's row stays submitted and the stranded sweep queues the reply later, under the
+settings it reads then.
 
 **How it works.** The email channel decides per mail and arms only that mail's turn, with the reserved context key
 `emailReplyReview` (a client cannot set it). Once the turn's whole pipeline has run — and before the channel queues
@@ -646,7 +648,10 @@ with credential shapes redacted (its first 3,000 characters).
 - **The draft is the whole reply**: everything the mail is answered with (for the first mail of a conversation, what
   `CONVERSATION_START` said too). `pauseDetails.editableAnswer` serves it on every agent, whatever its own
   `hitlConfig.review.allowAnswerEdits` says.
-- **Approve** — the reply is sent as the turn wrote it. **Approve with `editedAnswer`** — the approver's text replaces
+- **Approve** — the reply is sent as the turn wrote it. The approval is bound to that text: it is recorded as the
+  conversation output `emailReplyText`, and only that text is ever sent for the mail, so a later rerun of the step
+  (which renders the step's output again but keeps the decision) cannot put text nobody reviewed into the reply.
+  **Approve with `editedAnswer`** — the approver's text replaces
   the whole reply: it is what is rendered with the reply template, S/MIME-signed when signing is on, and sent, on
   every attempt and after an S/MIME hold. The recipient and the subject cannot be changed. The edit is checked like
   any edit (not blank, at most `review.maxEditChars` — 16,000 by default, at least the draft plus 2,000 — no control
@@ -656,7 +661,8 @@ with credential shapes redacted (its first 3,000 characters).
   not the draft — a later, unreviewed reply (under `firstContact` or `external`) cannot repeat what the reviewer
   removed. The sent text is also the conversation output `emailReplyText`. The draft stays in the step's decision
   record (`emailGate:replyReviewDecision`, with digests and sizes); the HITL audit entry keeps digests and sizes only.
-  For a conversation's first mail the edit replaces what `CONVERSATION_START` said too, which stays in the start step.
+  For a conversation's first mail the draft included what `CONVERSATION_START` said, and the edit replaces that too:
+  the start step's `output` is removed, so the model's history holds only the sent text.
   **Output guardrails do not screen the edit yet**; when they ship they will have to
   ([guardrails-architecture.md](../planning/guardrails-architecture.md)).
 - **Reject, or let it expire** — nothing is sent, and the mail's ledger row notes `email_gate:reply_rejected` (not a
@@ -682,7 +688,8 @@ with credential shapes redacted (its first 3,000 characters).
 - Under `firstContact`, a sender becomes an answered contact only once a reply row was written: a refused, suppressed
   or throttled reply, or one with nothing to send, does not count. A turn that ran to its end without a reply notes
   its row `no_reply`; a mail whose review is still waiting is no contact either, and a later pause's notice does not
-  make a reviewed mail one.
+  make a reviewed mail one. The stranded sweep closes a turn whose callback never came with the same notes
+  (`turn_failed`, `awaiting_human`, `no_reply`; `recovered:done` only when its reply is pending or sent).
 - **A mail-started turn cannot decide a review**, its own or another's: `resume_conversation` and the resume and
   approval endpoints are refused for a turn tainted `origin=email` ([above](#a-mail-cannot-change-its-own-rules)).
 

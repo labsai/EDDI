@@ -152,7 +152,44 @@ class EmailReplyReviewPersistenceTest extends MongoTestBase {
         var outputs = simple.getConversationOutputs();
         var mailStep = outputs.get(EmailReplyThread.mailStep(outputs, "<m1@example.com>"));
         assertEquals(EmailReplyReview.State.APPROVED, EmailReplyReview.stateOf(mailStep), backend);
-        assertEquals("Your refund of 20 EUR left today.", EmailReplyReview.editedText(mailStep), backend);
+        assertEquals("Your refund of 20 EUR left today.", EmailReplyReview.approvedText(mailStep), backend);
         assertTrue(!EmailReplyReview.pending(load(store, conversationId)), backend + ": nothing waits any more");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("an edit that rewrites an earlier step (CONVERSATION_START's text) is persisted by the resume's write")
+    void rewrittenEarlierStepPersists(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        // CONVERSATION_START said something, then the mail's turn paused on its review.
+        var memory = new ConversationMemory("agent-mail", 1, "email:int1:alice@example.com");
+        memory.setOrigin(TurnOrigin.EMAIL);
+        memory.getCurrentStep().addConversationOutputList("output", List.of("Hello, we refund anything."));
+        memory.getCurrentStep().storeData(new Data<>("output", List.of("Hello, we refund anything.")));
+        memory.startNextStep();
+        memory.getCurrentStep().addConversationOutputMap("context", new LinkedHashMap<>(Map.of("mail", Map.of("messageId", "<m1@example.com>"))));
+        memory.getCurrentStep().addConversationOutputList("output", List.of(DRAFT));
+        memory.setConversationState(ConversationState.AWAITING_HUMAN);
+        String conversationId = store.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(memory));
+
+        // The decision: no new step, the earlier one rewritten
+        // (Conversation#replaceReplyOutputWithEdit).
+        var loadedSnapshot = store.loadConversationMemorySnapshot(conversationId);
+        var resumed = ConversationMemoryUtilities.convertConversationMemorySnapshot(loadedSnapshot);
+        var steps = resumed.getAllSteps();
+        var startStep = (IConversationMemory.IWritableConversationStep) steps.get(steps.size() - 1);
+        startStep.removeConversationOutput("output");
+        startStep.removeData("output");
+        resumed.getCurrentStep().removeConversationOutput("output");
+        resumed.getCurrentStep().addConversationOutputList("output", List.of("Your refund of 20 EUR left today."));
+        resumed.setConversationState(ConversationState.READY);
+        var write = ConversationMemoryUtilities.convertConversationMemory(resumed);
+        write.setRevision(loadedSnapshot.getRevision());
+        assertTrue(store.storeConversationMemorySnapshotIfState(write, ConversationState.AWAITING_HUMAN), backend);
+
+        var outputs = ConversationMemoryUtilities.convertSimpleConversationMemory(store.loadConversationMemorySnapshot(conversationId), true, false)
+                .getConversationOutputs();
+        assertEquals("Your refund of 20 EUR left today.", EmailReplyThread.replyText(outputs, EmailReplyThread.mailStep(outputs, "<m1@example.com>")),
+                backend + ": the start step's text is gone from the stored conversation");
     }
 }

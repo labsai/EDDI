@@ -108,8 +108,39 @@ A self-review of the branch, redone after its first fix commits were lost before
   a held, refused or suppressed reply) closed its row with no note — an answered contact, so the sender's next mail
   skipped a `firstContact` review or approval. It is noted `no_reply` (`EmailApprovalNotes.NO_REPLY`, in
   `NOT_A_CONTACT`); `EmailReplySender.answered` asks for a pending or sent reply row.
-- Not changed, predating this branch: the stranded sweep's `recovered:awaiting_human` and `recovered:failed` notes are
-  not in `NOT_A_CONTACT`, and its `recovered:done` does not tell a silent turn apart.
+
+### Third review round (2026-12-04)
+
+CodeRabbit's review of the second round.
+
+- **An approval is bound to the text approved.** A rerun of an approved step keeps its decision but renders the
+  step's output again, and a delayed retry of the REPLY row re-read that output: text nobody reviewed could be sent.
+  `Conversation.decideReplyReview` now records the approved text as `emailReplyText` for a plain approval too, and
+  `EmailReplySender.reviewedReplyText` sends only that text; an approval without it sends nothing.
+- **An edited first reply replaces what `CONVERSATION_START` said.** The draft joins every output since the previous
+  mail (`EmailReplyThread.replyStart`, shared with `replyText`); the edit now clears the `output` of the earlier ones
+  as well (`Conversation.replaceReplyOutputWithEdit`), so the model's history no longer keeps a commitment the
+  approver removed. The resume's write is a full replace, so the rewritten step is persisted
+  (`EmailReplyReviewPersistenceTest`). A worker of the base branch retrying such a reply rebuilds it from the outputs
+  and so sends the edited text, not the removed one.
+- **The review policy is read when the reply is queued.** `onTurnCompleted` used the settings the mail was polled
+  under, so `always` saved while a turn ran under `never` let its reply go unreviewed. It reads the integration again
+  and decides the policy and the recipient under that one read; a store that cannot be read throws, which leaves the
+  row to the stranded sweep. A group synthesis is decided the same way; it has no sweep, so when the read fails its
+  reply is not sent (metric outcome `settings_unreadable`, a WARN). A reply approved under the previous head of this
+  branch has no recorded text and is not sent (its retry ends `SUPPRESSED`).
+- **A second reply-review pause is recorded.** When an approved tool call led the turn to its review, nothing marked
+  the row `email_gate:awaiting_review`, so a missed decision was never settled. `onPauseCommitted` and the resume of
+  a turn whose review now waits record it, also over an earlier `email_gate:review_settled`.
+- **Contact notes.** An approved reply whose row already exists still clears `awaiting_human` (a retry after a failed
+  note update), reading the mail's row afresh; the turn callback writes no `awaiting_human` when the reply is already
+  queued and looks again after its own write, so the order of the two writers does not matter
+  (`EmailInboundProcessor.completionNote`). A GROUP target under reply review is noted
+  `email_gate:reply_review_unsupported` by the processor itself, so a discussion that ends before the row closes keeps
+  the note. The stranded sweep closes a conversation-mode turn with the notes its callback would have written
+  (`turn_failed`, `awaiting_human`, `no_reply`; `recovered:done` only for a turn whose reply is pending or sent).
+- `RestChannelIntegrationStore.validateReplyReviewTarget` is the GROUP check on its own, so its test proves `never`
+  passes it.
 
 ### Not done
 

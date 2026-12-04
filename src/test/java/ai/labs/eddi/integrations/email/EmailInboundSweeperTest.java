@@ -275,6 +275,36 @@ class EmailInboundSweeperTest {
     }
 
     @Test
+    @DisplayName("conversation mode: a recovered turn is noted as its own callback would have, so firstContact reads it the same")
+    void recoveredNotesInConversationMode() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+        Map<String, ConversationState> states = Map.of("silent", ConversationState.READY, "answered", ConversationState.READY, "failed",
+                ConversationState.ERROR, "paused", ConversationState.AWAITING_HUMAN);
+        for (var entry : states.entrySet()) {
+            String id = entry.getKey();
+            submitted(id, "c-" + id, now.minusSeconds(1));
+            when(conversations.getConversationState("c-" + id)).thenReturn(entry.getValue());
+            when(conversations.readConversation("c-" + id, true, false, List.of())).thenReturn(conversation("<" + id + "@x.com>"));
+        }
+        when(replies.answered(any(), any(), any())).thenAnswer(invocation -> "answered".equals(((LedgerEntry) invocation.getArgument(0)).id()));
+
+        sweeper.resolveStranded(now);
+
+        assertEquals(EmailApprovalNotes.NO_REPLY, ledger.findById("silent").orElseThrow().lastError(), "ran without a reply: no contact");
+        assertEquals("recovered:done", ledger.findById("answered").orElseThrow().lastError(), "its reply is on its way: a contact");
+        assertEquals("turn_failed", ledger.findById("failed").orElseThrow().lastError());
+        assertEquals("awaiting_human", ledger.findById("paused").orElseThrow().lastError(), "the note an approved reply clears");
+        for (String id : List.of("silent", "failed", "paused")) {
+            assertTrue(EmailApprovalNotes.NOT_A_CONTACT.contains(ledger.findById(id).orElseThrow().lastError()), id);
+        }
+    }
+
+    @Test
     @DisplayName("trigger mode: no reply is ever rebuilt")
     void triggerModeRebuildsNothing() throws Exception {
         submitted("answered", "c-answered", now.minusSeconds(1));

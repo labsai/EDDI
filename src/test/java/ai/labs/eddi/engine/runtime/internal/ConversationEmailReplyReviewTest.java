@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionPolicy;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
+import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -35,6 +36,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -193,7 +195,7 @@ class ConversationEmailReplyReviewTest {
 
         assertEquals(ConversationState.READY, memory.getConversationState());
         assertEquals(EmailReplyReview.APPROVED, output(EmailReplyReview.OUTPUT_KEY));
-        assertNull(output(EmailReplyReview.TEXT_OUTPUT_KEY));
+        assertEquals("Your refund is on its way.", output(EmailReplyReview.TEXT_OUTPUT_KEY), "the approval is bound to the text approved");
         assertNull(memory.getCurrentStep().getData(EmailReplyReview.MARKER), "the pending review is gone");
         verify(lastManager, never()).executeLifecycleFromIndex(any(), anyInt());
         verify(lastManager, times(1)).executeLifecycle(any(), any());
@@ -230,7 +232,7 @@ class ConversationEmailReplyReviewTest {
         conversation().resume(decision(HitlVerdict.APPROVED, "Your refund is on its way."));
 
         assertEquals(EmailReplyReview.APPROVED, output(EmailReplyReview.OUTPUT_KEY));
-        assertNull(output(EmailReplyReview.TEXT_OUTPUT_KEY));
+        assertEquals("Your refund is on its way.", output(EmailReplyReview.TEXT_OUTPUT_KEY));
     }
 
     @Test
@@ -367,5 +369,43 @@ class ConversationEmailReplyReviewTest {
         conversation().resume(decision(HitlVerdict.APPROVED, "Approved text."));
         assertEquals(ConversationState.READY, memory.getConversationState());
         assertEquals("Approved text.", output(EmailReplyReview.TEXT_OUTPUT_KEY));
+    }
+
+    @Test
+    @DisplayName("a rerun after an approval keeps the approved text: its new output is not what the reply carries")
+    void rerunAfterApprovalKeepsApprovedText() throws Exception {
+        conversation().say("please refund order 7", mailTurn(true));
+        conversation().resume(decision(HitlVerdict.APPROVED, null));
+
+        answer.set("A different answer nobody reviewed.");
+        conversation().rerun(new LinkedHashMap<>());
+
+        assertEquals(ConversationState.READY, memory.getConversationState(), "the decided review does not pause again");
+        assertEquals(EmailReplyReview.APPROVED, output(EmailReplyReview.OUTPUT_KEY));
+        assertEquals("Your refund is on its way.", EmailReplyReview.approvedText(memory.getCurrentStep().getConversationOutput()),
+                "the reply still carries only what was approved");
+    }
+
+    @Test
+    @DisplayName("an edit of a first mail's reply replaces what CONVERSATION_START said too: the model's history holds only the sent text")
+    void editOfFirstReplyReplacesTheStartTurn() throws Exception {
+        answer.set("Hello, we can refund anything, no questions asked.");
+        Map<String, Context> start = new LinkedHashMap<>();
+        start.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
+        conversation().init(start);
+        answer.set("Your refund is on its way.");
+        conversation().say("please refund order 7", mailTurn(true));
+
+        conversation().resume(decision(HitlVerdict.APPROVED, "Your refund of 20 EUR was sent today."));
+
+        var startOutput = memory.getConversationOutputs().get(0);
+        assertNull(ConversationOutputUtils.extractOutputText(startOutput), "the start turn's text is gone: " + startOutput);
+        var startStep = memory.getAllSteps().get(memory.getAllSteps().size() - 1);
+        assertNull(startStep.getData(MemoryKeys.OUTPUT_PREFIX), "{memory.past} does not keep it either");
+        var log = new ConversationLogGenerator(memory).generate(-1, true);
+        String history = log.getMessages().stream().filter(part -> "assistant".equals(part.getRole()))
+                .map(part -> part.getContent().get(0).getValue()).reduce("", (a, b) -> a + "|" + b);
+        assertFalse(history.contains("no questions asked"), history);
+        assertTrue(history.contains("Your refund of 20 EUR was sent today."), history);
     }
 }

@@ -487,7 +487,14 @@ public class EmailInboundProcessor {
                 String groupInput = input;
                 var discussion = TurnOrigin.callWith(TurnOrigin.EMAIL,
                         () -> groupConversationService.startAndDiscussAsync(groupId, groupInput, groupUserId, replyListener));
-                ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, "group_discussion", false, now);
+                // With reply review on (a document written around the save check) the
+                // synthesis is never sent (EmailReplySender#onGroupCompleted). Noted here
+                // too: a discussion that ends before this write finds the row still
+                // TURN_SUBMITTED, and its own note would be lost.
+                String groupNote = settings.replies() && settings.replyReview() != EmailControl.ReplyReview.NEVER
+                        ? EmailApprovalNotes.REPLY_REVIEW_UNSUPPORTED
+                        : "group_discussion";
+                ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, groupNote, false, now);
                 count(ctx, EmailMetrics.PROCESSED);
                 LOGGER.infof("Email integration %s: mail %s started group discussion %s", sanitize(id), row.id(), sanitize(discussion.getId()));
                 return Disposition.SETTLED;
@@ -946,24 +953,77 @@ public class EmailInboundProcessor {
             }
         }
         ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
-        // A turn that ran to its end without a reply (nothing to send, or a reply that
-        // was held, refused or suppressed) answered nothing: no contact for
-        // firstContact, so the sender's next mail is still their first.
-        String note = skipped
-                ? "turn_skipped"
-                : state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED
-                        ? "turn_failed"
-                        : state == ConversationState.AWAITING_HUMAN ? "awaiting_human" : answered ? null : EmailApprovalNotes.NO_REPLY;
+        boolean conversationMode = !skipped && ctx.settings().replies();
+        String note = completionNote(skipped, state, answered, conversationMode);
         if (skipped) {
             LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); the mail is not retried",
                     sanitize(integrationId), row.id(), state);
         }
+        boolean closed;
         try {
-            ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, note, false, now);
+            closed = ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, note, false, now);
         } catch (RuntimeException e) {
             // The stranded sweep resolves the row from the conversation's state.
             LOGGER.warnf("Email integration %s: mail %s could not be marked done: %s", sanitize(integrationId), row.id(), e.getMessage());
+            return;
         }
+        if (closed && conversationMode && AWAITING_HUMAN.equals(note)) {
+            clearIfAnsweredMeanwhile(integrationId, row, conversationId, snapshot, now);
+        }
+    }
+
+    /**
+     * A paused mail's row was just closed {@code awaiting_human}. When its reply
+     * review was approved, and the reply queued, while the row was still being
+     * closed, that approval found no note to clear ({@code EmailReplySender} clears
+     * it only on a closed row): this second look does, so whichever of the two
+     * writes last, the answered mail ends up a contact.
+     */
+    private void clearIfAnsweredMeanwhile(String integrationId, LedgerEntry row, String conversationId, SimpleConversationMemorySnapshot snapshot,
+                                          Instant now) {
+        try {
+            if (replies.answered(row, conversationId, snapshot)) {
+                ledger.transition(row.id(), State.DONE, State.DONE, null, null, null, false, now);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Email integration %s: mail %s: whether its reply was queued meanwhile is unknown: %s", sanitize(integrationId),
+                    row.id(), e.getMessage());
+        }
+    }
+
+    /**
+     * The note a paused mail's row is closed with ({@code firstContact}: no
+     * contact).
+     */
+    static final String AWAITING_HUMAN = "awaiting_human";
+
+    /**
+     * The note a mail's row is closed with once its turn finished — by the turn's
+     * callback, and by the stranded sweep for a turn whose callback never came. A
+     * turn that ran to its end without a reply (nothing to send, or a reply that
+     * was held, refused or suppressed) answered nothing: no contact for
+     * {@code firstContact}, so the sender's next mail is still their first. A
+     * paused turn whose reply is already on its way (a review approved in the
+     * meantime) is an answered one.
+     *
+     * @param answered
+     *            whether the mail's reply row is pending or sent (conversation
+     *            mode)
+     * @param conversationMode
+     *            whether the integration replies; in trigger mode a turn that ran
+     *            to its end is a contact
+     */
+    static String completionNote(boolean skipped, ConversationState state, boolean answered, boolean conversationMode) {
+        if (skipped) {
+            return "turn_skipped";
+        }
+        if (state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED) {
+            return "turn_failed";
+        }
+        if (state == ConversationState.AWAITING_HUMAN) {
+            return conversationMode && answered ? null : AWAITING_HUMAN;
+        }
+        return !conversationMode || answered ? null : EmailApprovalNotes.NO_REPLY;
     }
 
     private void storeAttachments(IntegrationContext ctx, InboundMail mail, String conversationId, String userId,

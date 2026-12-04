@@ -250,7 +250,7 @@ public class EmailInboundSweeper {
                 case AWAITING_HUMAN -> "awaiting_human";
                 default -> "done";
             };
-            if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, "recovered:" + outcome, false, now)) {
+            if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, recoveredNote(row, state, snapshot, outcome), false, now)) {
                 resolved++;
                 metrics.stranded(outcome);
             }
@@ -405,6 +405,38 @@ public class EmailInboundSweeper {
             return false;
         }
         return true;
+    }
+
+    /**
+     * The note a stranded turn's row is closed with. In conversation mode it is the
+     * note the turn's own callback would have written
+     * ({@link EmailInboundProcessor#completionNote}), so {@code firstContact} reads
+     * a recovered turn as it reads any other: a failed turn, a paused one whose
+     * reply is not on its way and one that ran without a reply are no contact, and
+     * the paused one's {@code awaiting_human} is the note an approved reply clears.
+     * Only a turn whose reply is pending or sent keeps {@code recovered:done}. In
+     * trigger mode, where a turn that ran is a contact,
+     * {@code recovered:<outcome>}. When the mode cannot be read it is taken to be
+     * conversation mode: the reply then has to be found to count.
+     */
+    private String recoveredNote(LedgerEntry row, ConversationState state, SimpleConversationMemorySnapshot snapshot, String outcome) {
+        boolean conversationMode;
+        try {
+            conversationMode = replies != null && directory.find(row.integrationId()).map(i -> i.settings().replies()).orElse(false);
+        } catch (RuntimeException e) {
+            conversationMode = replies != null;
+        }
+        if (!conversationMode) {
+            return "recovered:" + outcome;
+        }
+        boolean answered;
+        try {
+            answered = snapshot != null && replies.answered(row, row.conversationId(), snapshot);
+        } catch (RuntimeException e) {
+            answered = false;
+        }
+        String note = EmailInboundProcessor.completionNote(false, state, answered, true);
+        return note == null ? "recovered:" + outcome : note;
     }
 
     /** How many sweeps failed to rebuild the reply of {@code row} so far. */

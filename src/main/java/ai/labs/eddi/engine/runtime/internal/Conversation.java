@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlRevisionPolicy;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
 import ai.labs.eddi.engine.memory.*;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationProperties;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
@@ -1562,40 +1563,74 @@ public class Conversation implements IConversation {
     }
 
     /**
-     * The decision of a reply review: nothing of the pipeline runs again. An
-     * approval records {@link EmailReplyReview#APPROVED}, or with a changed
-     * {@code editedAnswer} {@link EmailReplyReview#EDITED} and the text the email
-     * channel then sends; a rejection (an expiry too) records
-     * {@link EmailReplyReview#REJECTED}, and nothing is sent. The edit is data:
-     * never a template, a property or a model message; the step keeps digests and
-     * sizes of both texts, the draft stays in the turn's own output.
+     * What later turns read of an edited reply is what was sent. The draft was
+     * every output the reply joins ({@link EmailReplyThread#replyText}: for a
+     * conversation's first mail, what {@code CONVERSATION_START} said too), and the
+     * edit replaces all of it: the mail step's output becomes the approver's text —
+     * the conversation output {@code output} (what the model's history and the
+     * conversation log are built from) and the {@code output} datum
+     * ({@code {memory.last.output}}) — and the earlier outputs of that range lose
+     * theirs, as does every {@code output:text:*} item. Otherwise the model, or a
+     * later unreviewed reply (under {@code firstContact} or {@code external}),
+     * could repeat what the reviewer removed.
      */
-    /**
-     * What later turns read of an edited reply's step is what was sent: its output
-     * becomes the approver's text — the conversation output {@code output} (what
-     * the model's history and the conversation log are built from) and the
-     * {@code output} datum ({@code {memory.last.output}}) — and its
-     * {@code output:text:*} items are dropped. Otherwise a later, unreviewed reply
-     * (under {@code firstContact} or {@code external}) could repeat what the
-     * reviewer removed. For a conversation's first mail the edit also covers what
-     * {@code CONVERSATION_START} said, which stays in the start step.
-     */
-    private static void replaceTurnOutputWithEdit(IWritableConversationStep step, String edited) {
-        var conversationOutput = step.getConversationOutput();
-        if (conversationOutput != null) {
-            for (String key : new ArrayList<>(conversationOutput.keySet())) {
-                if (key != null && key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:")) {
-                    step.removeConversationOutput(key);
-                }
-            }
-        }
-        step.removeConversationOutput(MemoryKeys.OUTPUT_PREFIX);
+    private void replaceReplyOutputWithEdit(IWritableConversationStep step, String edited) {
+        clearOutput(step);
         step.addConversationOutputList(MemoryKeys.OUTPUT_PREFIX, List.of(edited));
         var outputData = new Data<>(MemoryKeys.OUTPUT_PREFIX, List.of(edited));
         outputData.setPublic(true);
         step.storeData(outputData);
+        var steps = conversationMemory.getAllSteps();
+        int count = steps.size();
+        if (count < 2 || steps.get(0) != step) {
+            return;
+        }
+        // Forward order (0 = oldest), the same outputs replyText reads.
+        List<IConversationMemory.IConversationStep> forward = new ArrayList<>(count);
+        List<ConversationOutput> outputs = new ArrayList<>(count);
+        for (int i = count - 1; i >= 0; i--) {
+            forward.add(steps.get(i));
+            outputs.add(steps.get(i).getConversationOutput());
+        }
+        for (int i = EmailReplyThread.replyStart(outputs, count - 1); i < count - 1; i++) {
+            if (forward.get(i) instanceof IWritableConversationStep earlier) {
+                clearOutput(earlier);
+            }
+        }
     }
 
+    /**
+     * Drops what a step said: its {@code output} and {@code output:text:*}
+     * conversation outputs and data.
+     */
+    private static void clearOutput(IWritableConversationStep step) {
+        var conversationOutput = step.getConversationOutput();
+        if (conversationOutput != null) {
+            for (String key : new ArrayList<>(conversationOutput.keySet())) {
+                if (key != null && (key.equals(MemoryKeys.OUTPUT_PREFIX) || key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:"))) {
+                    step.removeConversationOutput(key);
+                }
+            }
+        }
+        for (String key : new ArrayList<>(step.getAllKeys())) {
+            if (key != null && (key.equals(MemoryKeys.OUTPUT_PREFIX) || key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:"))) {
+                step.removeData(key);
+            }
+        }
+    }
+
+    /**
+     * The decision of a reply review: nothing of the pipeline runs again. An
+     * approval records {@link EmailReplyReview#APPROVED}, or with a changed
+     * {@code editedAnswer} {@link EmailReplyReview#EDITED}; either way the text
+     * approved is recorded as {@link EmailReplyReview#TEXT_OUTPUT_KEY}, which is
+     * the only text the email channel then sends — the approval is bound to it, so
+     * a later rerun of the step, which re-renders its output but keeps the
+     * decision, cannot put unreviewed text into the reply. A rejection (an expiry
+     * too) records {@link EmailReplyReview#REJECTED}, and nothing is sent. The edit
+     * is data: never a template, a property or a model message; the step keeps
+     * digests and sizes of both texts.
+     */
     private void decideReplyReview(HitlDecision decision, IWritableConversationStep step, IData<Object> marker) {
         String draft = EmailReplyReview.draftOf(marker.getResult());
         step.removeData(EmailReplyReview.MARKER);
@@ -1609,7 +1644,7 @@ public class Conversation implements IConversation {
             if (edited != null && !edited.equals(draft)) {
                 outcome = EmailReplyReview.EDITED;
                 step.addConversationOutputString(EmailReplyReview.TEXT_OUTPUT_KEY, edited);
-                replaceTurnOutputWithEdit(step, edited);
+                replaceReplyOutputWithEdit(step, edited);
                 // The draft stays in the step's own decision record (never in the audit
                 // ledger, which keeps digests): what the model wrote, for the reviewer.
                 record.put("draft", draft);
@@ -1619,6 +1654,11 @@ public class Conversation implements IConversation {
                 record.put("editedChars", edited.codePointCount(0, edited.length()));
             } else {
                 outcome = EmailReplyReview.APPROVED;
+                if (draft != null && !draft.isBlank()) {
+                    // The approval is bound to the text approved: a rerun keeps the decision
+                    // but renders the step's output again, which nobody approved.
+                    step.addConversationOutputString(EmailReplyReview.TEXT_OUTPUT_KEY, draft);
+                }
             }
         } else {
             outcome = EmailReplyReview.REJECTED;

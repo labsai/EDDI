@@ -59,8 +59,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 
 /**
@@ -115,6 +117,9 @@ class EmailReplySenderReplyReviewTest {
         }
         if (editedText != null) {
             step.put(EmailReplyReview.TEXT_OUTPUT_KEY, editedText);
+        } else if (EmailReplyReview.APPROVED.equals(decision)) {
+            // What Conversation#decideReplyReview records for an approval as drafted.
+            step.put(EmailReplyReview.TEXT_OUTPUT_KEY, DRAFT);
         }
         return step;
     }
@@ -271,7 +276,7 @@ class EmailReplySenderReplyReviewTest {
         conversation(ConversationState.READY, output(DRAFT, mail()));
         var snapshot = conversations.readConversation(CONVERSATION, true, false, List.of());
 
-        assertTrue(sender.onTurnCompleted(INTEGRATION, reviewSettings(EmailControl.ReplyReview.EXTERNAL, "contoso.com"), inbound(), CONVERSATION,
+        assertTrue(sender.onTurnCompleted(INTEGRATION, currentReview(EmailControl.ReplyReview.EXTERNAL, "contoso.com"), inbound(), CONVERSATION,
                 snapshot, NOW).isEmpty());
         assertTrue(transport.messages.isEmpty(), "the recipient is external now");
         var rows = ledger.findByRecipient(SENDER).stream().filter(r -> r.kind() == Kind.REPLY).toList();
@@ -423,7 +428,7 @@ class EmailReplySenderReplyReviewTest {
 
         conversation(ConversationState.READY, output(DRAFT, mail()));
         var held = conversations.readConversation(CONVERSATION, true, false, List.of());
-        sender.onTurnCompleted(INTEGRATION, reviewSettings(EmailControl.ReplyReview.ALWAYS), inbound(), CONVERSATION, held, NOW);
+        sender.onTurnCompleted(INTEGRATION, currentReview(EmailControl.ReplyReview.ALWAYS), inbound(), CONVERSATION, held, NOW);
         assertFalse(sender.answered(inbound(), CONVERSATION, held), "a reply held for review answered nothing");
     }
 
@@ -434,6 +439,18 @@ class EmailReplySenderReplyReviewTest {
         var snapshot = conversations.readConversation(CONVERSATION, true, false, List.of());
         assertTrue(sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION, snapshot, NOW).isPresent());
         assertTrue(sender.answered(inbound(), CONVERSATION, snapshot));
+    }
+
+    /** The integration's current settings, as the directory reads them now. */
+    private EmailChannelSettings currentReview(EmailControl.ReplyReview mode, String... internalDomains) {
+        var configuration = new ChannelIntegrationConfiguration();
+        configuration.setName("Orders");
+        configuration.setChannelType("email");
+        configuration.setPlatformConfig(new HashMap<>(conversationConfig(Map.of())));
+        configuration.setEmailControl(new EmailControl(null, mode, internalDomains.length == 0 ? null : List.of(internalDomains)));
+        var current = EmailChannelSettings.from(configuration);
+        when(directory.find(INTEGRATION)).thenReturn(Optional.of(new EmailIntegration(INTEGRATION, configuration, current)));
+        return current;
     }
 
     private EmailChannelSettings reviewSettings(EmailControl.ReplyReview mode, String... internalDomains) {
@@ -473,5 +490,108 @@ class EmailReplySenderReplyReviewTest {
 
     private static EmailChannelSettings settings() {
         return EmailChannelSettings.from(new HashMap<>(conversationConfig(Map.of())));
+    }
+
+    @Test
+    @DisplayName("the review policy is read again when the reply is queued: a mail polled under 'never' is held once 'always' was saved")
+    void currentPolicyDecidesUnarmedReply() throws Exception {
+        conversation(ConversationState.READY, output(DRAFT, mail()));
+        var snapshot = conversations.readConversation(CONVERSATION, true, false, List.of());
+        currentReview(EmailControl.ReplyReview.ALWAYS);
+
+        assertTrue(sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION, snapshot, NOW).isEmpty(),
+                "the settings the mail was polled under said never");
+
+        assertTrue(transport.messages.isEmpty());
+        var rows = ledger.findByRecipient(SENDER).stream().filter(r -> r.kind() == Kind.REPLY).toList();
+        assertEquals(1, rows.size());
+        assertEquals(State.SUPPRESSED, rows.get(0).state());
+        assertTrue(rows.get(0).lastError().startsWith(EmailReplySender.REVIEW_REQUIRED), rows.get(0).lastError());
+    }
+
+    @Test
+    @DisplayName("settings that cannot be read leave the reply to the stranded sweep; an integration that no longer replies sends none")
+    void unreadableOrGoneSettingsSendNothing() throws Exception {
+        conversation(ConversationState.READY, output(DRAFT, mail()));
+        var snapshot = conversations.readConversation(CONVERSATION, true, false, List.of());
+
+        when(directory.find(INTEGRATION)).thenThrow(new EmailIntegrationDirectory.StoreUnavailableException("db down", null));
+        assertThrows(IllegalStateException.class, () -> sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION, snapshot, NOW),
+                "the callback leaves the row TURN_SUBMITTED");
+        reset(directory);
+        when(directory.find(INTEGRATION)).thenReturn(Optional.empty());
+        assertTrue(sender.onTurnCompleted(INTEGRATION, settings(), inbound(), CONVERSATION, snapshot, NOW).isEmpty());
+
+        assertTrue(transport.messages.isEmpty());
+        assertTrue(ledger.findByRecipient(SENDER).stream().noneMatch(r -> r.kind() == Kind.REPLY), "no row either");
+    }
+
+    @Test
+    @DisplayName("an approval is bound to the text approved: a rerun's new output is never sent, and an approval without its text sends nothing")
+    void approvalBoundToApprovedText() throws Exception {
+        ConversationOutput rerun = reviewed(EmailReplyReview.APPROVED, null);
+        rerun.put("output", List.of("A rerun's answer nobody approved."));
+        conversation(ConversationState.READY, rerun);
+
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+
+        String text = sentText(0);
+        assertTrue(text.contains(DRAFT), text);
+        assertFalse(text.contains("nobody approved"), text);
+
+        ConversationOutput noText = reviewed(EmailReplyReview.APPROVED, null);
+        noText.remove(EmailReplyReview.TEXT_OUTPUT_KEY);
+        assertNull(EmailReplySender.reviewedReplyText(List.of(noText), 0));
+    }
+
+    @Test
+    @DisplayName("a reply review reached after an earlier pause was approved is recorded on the mail's row, also after an earlier settlement")
+    void laterReviewPauseIsRecorded() throws Exception {
+        LedgerEntry base = inbound();
+        ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
+                base.sourceRef(), base.idempotencyKey(), base.recipient(), base.state(), base.attempts(), null, null, null, base.lastError(),
+                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.REVIEW_SETTLED, null));
+        conversation(ConversationState.AWAITING_HUMAN, reviewed(EmailReplyReview.PENDING, null));
+
+        assertTrue(sender.onPauseCommitted(CONVERSATION, "1762077600000", NOW).isEmpty(), "no notice while the review waits");
+
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, inbound().approvalState());
+        assertTrue(ledger.findByApprovalState(EmailApprovalNotes.AWAITING_REVIEW, NOW.plusSeconds(1), 10).stream()
+                .anyMatch(r -> r.id().equals(base.id())), "what the stranded sweep's settleReviews reads");
+        assertTrue(transport.messages.isEmpty());
+    }
+
+    @Test
+    @DisplayName("an approved reply whose row exists already still makes the mail an answered contact (a retry after a failed note update)")
+    void existingApprovedReplyClearsNote() throws Exception {
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null));
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+        // The note update of that call was lost.
+        LedgerEntry base = inbound();
+        ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
+                base.sourceRef(), base.idempotencyKey(), base.recipient(), base.state(), base.attempts(), null, null, null, "awaiting_human",
+                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.AWAITING_REVIEW, null));
+
+        assertTrue(sender.settleReview(inbound(), conversations.readConversation(CONVERSATION, true, false, List.of()), NOW));
+
+        assertNull(inbound().lastError(), "the existing reply row answers the mail");
+        assertEquals(1, transport.messages.size(), "no second reply");
+    }
+
+    @Test
+    @DisplayName("a group synthesis is decided under the current settings: review switched on since the mail arrived, or unreadable settings, send nothing")
+    void groupSynthesisUsesCurrentSettings() throws Exception {
+        currentReview(EmailControl.ReplyReview.ALWAYS);
+        assertTrue(sender.onGroupCompleted(INTEGRATION, settings(), inbound(), "group-conv-1", EmailUserIdentity.perSender(INTEGRATION, SENDER),
+                mail(), "The group's answer.", NOW).isEmpty(), "polled under never, always now");
+        assertEquals(EmailApprovalNotes.REPLY_REVIEW_UNSUPPORTED, inbound().lastError());
+
+        reset(directory);
+        when(directory.find(INTEGRATION)).thenThrow(new EmailIntegrationDirectory.StoreUnavailableException("db down", null));
+        assertTrue(sender.onGroupCompleted(INTEGRATION, settings(), inbound(), "group-conv-2", EmailUserIdentity.perSender(INTEGRATION, SENDER),
+                mail(), "The group's answer.", NOW).isEmpty(), "unreadable settings");
+
+        assertTrue(transport.messages.isEmpty());
+        assertTrue(ledger.findByRecipient(SENDER).stream().noneMatch(r -> r.kind() == Kind.REPLY));
     }
 }

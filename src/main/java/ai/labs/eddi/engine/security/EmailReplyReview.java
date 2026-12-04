@@ -38,9 +38,12 @@ import java.util.Map;
  * <p>
  * <b>The decision</b> is written to the mail's step as the conversation output
  * {@link #OUTPUT_KEY} ({@link #APPROVED}, {@link #EDITED}, {@link #REJECTED})
- * and, for an edit, {@link #TEXT_OUTPUT_KEY} — the text the email channel then
- * sends, signs and records, on every attempt. A rejection, an expiry and a turn
- * that ended undecided send nothing.
+ * and, for an approval, {@link #TEXT_OUTPUT_KEY}: the text approved — the
+ * approver's when they edited it, else the draft — which is the only text the
+ * email channel then sends, signs and records, on every attempt. An approval
+ * without it sends nothing, so a rerun of the step, which renders its output
+ * again but keeps the decision, cannot put unreviewed text into the reply. A
+ * rejection, an expiry and a turn that ended undecided send nothing.
  */
 public final class EmailReplyReview {
 
@@ -61,7 +64,10 @@ public final class EmailReplyReview {
 
     /** Conversation output of the decided review on the mail's step. */
     public static final String OUTPUT_KEY = "emailReplyReview";
-    /** Conversation output with the approver's text, when they edited the reply. */
+    /**
+     * Conversation output with the approved text: the approver's when they edited
+     * the reply, else the draft they approved.
+     */
     public static final String TEXT_OUTPUT_KEY = "emailReplyText";
 
     /** {@link #OUTPUT_KEY}: approved as drafted. */
@@ -284,8 +290,11 @@ public final class EmailReplyReview {
         return output.get("context") instanceof Map<?, ?> context && context.containsKey(CONTEXT_KEY) ? State.UNDECIDED : State.NOT_ARMED;
     }
 
-    /** The approver's text on the mail's step output, or null when not edited. */
-    public static String editedText(Map<String, Object> output) {
+    /**
+     * The approved text on the mail's step output ({@link #TEXT_OUTPUT_KEY}), or
+     * null when none was recorded.
+     */
+    public static String approvedText(Map<String, Object> output) {
         return output != null && output.get(TEXT_OUTPUT_KEY) instanceof String text && !text.isBlank() ? text : null;
     }
 
