@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
@@ -16,6 +17,7 @@ import org.jboss.logging.Logger;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Built-in LLM tool for reading the current conversation's uploaded attachments
@@ -43,6 +45,7 @@ public class ReadAttachmentTool {
     private final AttachmentTextExtractor textExtractor;
     private final String conversationId;
     private final Set<String> withheldRefs;
+    private final Supplier<ConversationListing> listing;
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
@@ -56,10 +59,28 @@ public class ReadAttachmentTool {
      */
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId, Set<String> withheldRefs) {
+        this(attachmentStore, textExtractor, conversationId, withheldRefs, null);
+    }
+
+    /**
+     * @param withheldRefs
+     *            storage references never listed nor read — the files of turns an
+     *            input guardrail refused
+     * @param listing
+     *            builds the conversation's {@link ConversationListing} on each
+     *            {@code listAttachments} call, so that parts recorded earlier in
+     *            the turn ({@code readDocumentUnit}) are listed; {@code null} lists
+     *            the roots only
+     */
+    public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
+            String conversationId, Set<String> withheldRefs, Supplier<ConversationListing> listing) {
         this.attachmentStore = attachmentStore;
         this.textExtractor = textExtractor;
         this.conversationId = conversationId;
         this.withheldRefs = withheldRefs != null ? Set.copyOf(withheldRefs) : Set.of();
+        this.listing = listing != null
+                ? listing
+                : () -> ConversationListing.of(this.conversationId, this.attachmentStore, this.withheldRefs, List.of());
     }
 
     /** The conversation's attachments, minus the withheld ones. */
@@ -74,15 +95,26 @@ public class ReadAttachmentTool {
     @Tool("Lists the files attached to this conversation. Returns each attachment's name, type and size. "
             + "Use this to discover what is available before calling readAttachment.")
     public String listAttachments() {
-        List<Attachment> attachments = accessible();
-        if (attachments.isEmpty()) {
+        // The conversation's listing: its files (owned or granted, minus withheld
+        // ones) and the parts of them recorded on its steps, numbered as every tool
+        // that takes a file name or number counts them.
+        List<ConversationListing.Entry> entries = listing.get().entries();
+        if (entries.isEmpty()) {
             return "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
-        for (Attachment a : attachments) {
-            sb.append("- ").append(a.filename() != null ? a.filename() : "(unnamed)")
-                    .append(" [").append(a.mimeType()).append(", ").append(a.sizeBytes()).append(" bytes]")
-                    .append(" ref=").append(a.storageRef()).append("\n");
+        int number = 0;
+        for (ConversationListing.Entry e : entries) {
+            sb.append(++number).append(". ").append(e.displayName());
+            if (e.derived()) {
+                // A recorded part: its label and pages are in its name. No reference: it
+                // is the source file's, which has its own line.
+                sb.append(" [part of a file of this conversation (").append(e.mimeType())
+                        .append("); read it with readDocumentUnit, or hand it to another agent by this name]\n");
+            } else {
+                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
+                        .append(" ref=").append(e.selector().storageRef()).append("\n");
+            }
         }
         return sb.toString();
     }

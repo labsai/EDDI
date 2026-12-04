@@ -1470,7 +1470,7 @@ These tools are assembled from the conversation or the group rather than from th
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
 | `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
 
-An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md).
+An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument` and `readDocumentUnit`, which exist only with `documents.structure: ON_DEMAND` and a stored PDF in the conversation; see [Document Handover](document-handover.md).
 
 ### Tool response limits
 
@@ -1798,7 +1798,7 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Only the delegation-sharing keys are available so far** ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), and `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1838,6 +1838,11 @@ The full shape, with every key at its default:
 | Key | Available since |
 |---|---|
 | `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
+| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
+
+### Document tools (`structure: ON_DEMAND`)
+
+With `structure: ON_DEMAND`, and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
 
 ### Handing files to a delegated agent
 
@@ -1870,7 +1875,7 @@ The rules the tool follows:
 
 A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent: if the delegate's turn does not run — the conversation is busy, or paused for an approval — the delegate keeps the grant but receives the file only on a later call that names it again.
 
-A PDF can also be handed on in part: `book.pdf#u3` (a chapter) or `book.pdf#p4-9` (pages). The part is resolved to pages once, in the calling conversation, and the delegate receives those pages with the file (`pages`, `unit` and `split` on its `attachment_<n>`); it never re-derives them from the chapter id. The grant is still on the whole file. A part that does not resolve is refused, never sent whole — see [Sending part of a file](attachments-guide.md#sending-part-of-a-file). Until rendering by pages arrives, the delegate's model still receives the whole PDF.
+A PDF can also be handed on in part: `book.pdf#u3` (a chapter) or `book.pdf#p4-9` (pages). The part is resolved to pages once, in the calling conversation, and the delegate receives those pages with the file (`pages`, `unit` and `split` on its `attachment_<n>`); it never re-derives them from the chapter id. A chapter id is read under the calling task's own `split` — the numbering its `describeDocument` shows — and a part a `readDocumentUnit` call recorded can be named as that tool reported it (`book.pdf — u3, p.7–9`). The grant is still on the whole file. A part that does not resolve is refused, never sent whole — see [Sending part of a file](attachments-guide.md#sending-part-of-a-file). The delegate's model receives only those pages ([What the model receives](attachments-guide.md#what-the-model-receives)).
 
 ## Conversation Window Management
 

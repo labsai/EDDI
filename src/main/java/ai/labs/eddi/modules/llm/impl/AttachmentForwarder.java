@@ -792,7 +792,11 @@ public class AttachmentForwarder {
         // Coerced, not cast: a HITL resume re-enters the same step of a conversation
         // reloaded from the store, where these are plain maps. Casting alone dropped
         // every attachment on a resumed turn.
-        return AttachmentContextExtractor.attachmentsFrom(data.getResult());
+        // A selector a tool recorded on this step (readDocumentUnit) is not new input:
+        // a second LLM task, a cascade step or a resumed tool loop of the same step
+        // must neither send it nor drop the earlier-turns note because of it.
+        return AttachmentContextExtractor.attachmentsFrom(data.getResult()).stream()
+                .filter(attachment -> !AttachmentContextExtractor.isRecordedDerived(attachment)).toList();
     }
 
     private static int lastUserMessageIndex(List<ChatMessage> messages) {

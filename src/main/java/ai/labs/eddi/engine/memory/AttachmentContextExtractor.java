@@ -628,13 +628,25 @@ public final class AttachmentContextExtractor {
             }
             for (Object value : data.getResult()) {
                 Attachment attachment = asAttachment(value);
-                if (attachment != null && attachment.getStorageRef() != null && attachment.getMetadata() != null
-                        && "true".equals(attachment.getMetadata().get(AttachmentSelector.META_DERIVED))) {
+                if (attachment != null && attachment.getStorageRef() != null && isRecordedDerived(attachment)) {
                     unique.putIfAbsent(identity(attachment), attachment);
                 }
             }
         }
         return List.copyOf(unique.values());
+    }
+
+    /**
+     * Whether an {@link MemoryKeys#ATTACHMENTS} entry is a selector a tool recorded
+     * ({@link AttachmentSelector#META_DERIVED}) — a part the agent read, a view it
+     * extracted — rather than a file that arrived with the turn's input. Such an
+     * entry makes the part nameable later (the listing, a share); it is not new
+     * input of the step it was recorded on, so it is never forwarded or matched as
+     * one there.
+     */
+    public static boolean isRecordedDerived(Attachment attachment) {
+        return attachment != null && attachment.getMetadata() != null
+                && "true".equals(attachment.getMetadata().get(AttachmentSelector.META_DERIVED));
     }
 
     /** Non-blank string field from a map of unknown key/value types. */
