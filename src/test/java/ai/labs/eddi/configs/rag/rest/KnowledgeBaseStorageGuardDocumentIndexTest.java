@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -64,6 +65,9 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
         IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
         when(current.getVersion()).thenReturn(4);
         when(ragStore.getCurrentResourceId(SELF)).thenReturn(current);
+        IResourceStore.IResourceId otherCurrent = mock(IResourceStore.IResourceId.class);
+        when(otherCurrent.getVersion()).thenReturn(2);
+        when(ragStore.getCurrentResourceId(OTHER)).thenReturn(otherCurrent);
         when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean())).thenReturn(List.of());
         guard = new KnowledgeBaseStorageGuard(ragStore, descriptorStore, accessGuard);
         guard.useWorkflowStore(() -> workflowStore);
@@ -123,6 +127,44 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
             otherKnowledgeBaseUsesTable("index_chunks", true);
             assertThrows(BadRequestException.class, () -> guard.prepareNew(kb(null, Map.of("table", "index_chunks")), true));
         }
+
+        @Test
+        @DisplayName("an index's location is judged by its current version, not by a descriptor left at an older one")
+        void staleDescriptorDoesNotHideAnIndex() throws Exception {
+            // The descriptor still names version 1, an ordinary knowledge base; version
+            // 2, the current one, is a document index at the same table.
+            var descriptor = new DocumentDescriptor();
+            descriptor.setResource(URI.create("eddi://ai.labs.rag/ragstore/rags/" + OTHER + "?version=1"));
+            when(descriptorStore.readDescriptors(eq("ai.labs.rag"), isNull(), eq(0), anyInt(), anyBoolean())).thenReturn(List.of(descriptor));
+            when(ragStore.read(OTHER, 1)).thenReturn(kb(null, Map.of("table", "index_chunks")));
+            when(ragStore.read(OTHER, 2)).thenReturn(kb(true, Map.of("table", "index_chunks")));
+
+            assertThrows(BadRequestException.class, () -> guard.prepareNew(kb(null, Map.of("table", "index_chunks")), true));
+        }
+
+        @Test
+        @DisplayName("an index's server parameters may not be ${vars:...} references, which an editor could repoint later")
+        void serverParameterVariablesAreRefused() {
+            var refused = assertThrows(BadRequestException.class,
+                    () -> guard.prepareNew(kb(true, Map.of("host", "${vars:pg-host}")), true));
+            assertTrue(refused.getMessage().contains("storeParameters.host"), refused.getMessage());
+
+            var atlas = kb(true, Map.of("connectionString", "mongodb+srv://${vars:atlas-cluster}/", "collectionName", "doc_chunks"));
+            atlas.setStoreType("mongodb-atlas");
+            assertThrows(BadRequestException.class, () -> guard.prepareNew(atlas, true));
+            // A variable hidden inside a vault reference's key is still a variable.
+            assertThrows(BadRequestException.class, () -> guard.prepareNew(kb(true, Map.of("host", "${vault:${vars:key}}")), true));
+        }
+
+        @Test
+        @DisplayName("an index may use vault references and literals for its server; an ordinary knowledge base may use variables")
+        void vaultReferencesAndOrdinaryVariablesAreAccepted() {
+            var atlas = kb(true, Map.of("connectionString", "${vault:atlas-uri}", "collectionName", "doc_chunks"));
+            atlas.setStoreType("mongodb-atlas");
+            assertDoesNotThrow(() -> guard.prepareNew(atlas, true));
+            assertDoesNotThrow(() -> guard.prepareNew(kb(true, Map.of("host", "db.internal", "port", "5433")), true));
+            assertDoesNotThrow(() -> guard.prepareNew(kb(null, Map.of("host", "${vars:pg-host}")), true));
+        }
     }
 
     @Nested
@@ -177,9 +219,49 @@ class KnowledgeBaseStorageGuardDocumentIndexTest {
             descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=1"));
             when(workflowStore.getWorkflowDescriptorsContainingResource("eddi://ai.labs.rag/ragstore/rags/" + SELF + "?version=4", true))
                     .thenReturn(List.of(descriptor));
+            when(accessGuard.canAccess(descriptor, AccessLevel.VIEW)).thenReturn(true);
 
             var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
             assertTrue(refused.getMessage().contains("support workflow"), refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("turned on while a workflow uses it without naming a version: refused too")
+        void unversionedWorkflowReferenceIsFound() throws Exception {
+            var descriptor = new DocumentDescriptor();
+            descriptor.setName("latest-version workflow");
+            descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=3"));
+            when(workflowStore.getWorkflowDescriptorsContainingUnversionedResource("eddi://ai.labs.rag/ragstore/rags/" + SELF))
+                    .thenReturn(List.of(descriptor));
+            when(accessGuard.canAccess(descriptor, AccessLevel.VIEW)).thenReturn(true);
+
+            var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
+            assertTrue(refused.getMessage().contains("latest-version workflow"), refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("a workflow the caller cannot view still refuses the flag, but is counted rather than named")
+        void hiddenWorkflowIsCountedNotNamed() throws Exception {
+            var descriptor = new DocumentDescriptor();
+            descriptor.setName("someone else's workflow");
+            descriptor.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW + "?version=1"));
+            when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean())).thenReturn(List.of(descriptor));
+            when(workflowStore.getWorkflowDescriptorsContainingUnversionedResource(anyString())).thenReturn(List.of(descriptor));
+
+            var refused = assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, null), kb(true, null)));
+            assertFalse(refused.getMessage().contains("someone else's workflow"), refused.getMessage());
+            assertFalse(refused.getMessage().contains(WORKFLOW), refused.getMessage());
+            // Found by both lookups, counted once.
+            assertTrue(refused.getMessage().contains("1 workflow you cannot view"), refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("turned on with a ${vars:...} server parameter: refused")
+        void turningOnRefusesServerVariables() {
+            var withVariable = Map.of("host", "${vars:pg-host}");
+            assertThrows(BadRequestException.class, () -> guard.prepareUpdate(SELF, kb(null, withVariable), kb(true, withVariable)));
+            // An ordinary knowledge base keeps its variable.
+            assertDoesNotThrow(() -> guard.prepareUpdate(SELF, kb(null, withVariable), kb(null, withVariable)));
         }
 
         @Test

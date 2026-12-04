@@ -144,6 +144,8 @@ class RestRagStoreWriteValidationTest {
     void updateNormalizesLegacyChunkStrategy() throws Exception {
         var config = new RagConfiguration();
         config.setChunkStrategy("sentence");
+        // The update is judged against the version it replaces, which must be readable.
+        when(ragStore.read(RAG_ID, 1)).thenReturn(new RagConfiguration());
 
         var response = restRagStore.updateRag(RAG_ID, 1, config);
 
@@ -151,6 +153,20 @@ class RestRagStoreWriteValidationTest {
         ArgumentCaptor<RagConfiguration> stored = ArgumentCaptor.forClass(RagConfiguration.class);
         verify(ragStore).update(anyString(), anyInt(), stored.capture());
         assertEquals("recursive", stored.getValue().getChunkStrategy());
+    }
+
+    @Test
+    @DisplayName("an update whose previous version cannot be read is refused before anything is written")
+    void unreadablePreviousVersionFailsTheUpdate() throws Exception {
+        // Judged as "no previous version", a document index could be switched off or
+        // moved past both refusals.
+        // Unchecked: the failures the quiet read used to swallow.
+        when(ragStore.read(RAG_ID, 1)).thenThrow(new IllegalStateException("connection reset"));
+        var switchedOff = new RagConfiguration();
+        switchedOff.setDocumentIndex(false);
+
+        assertThrows(Exception.class, () -> restRagStore.updateRag(RAG_ID, 1, switchedOff));
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
     }
 
     @Test

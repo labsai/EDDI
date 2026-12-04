@@ -28,7 +28,8 @@ import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingStore;
-import dev.langchain4j.store.embedding.EmbeddingStoreIngestor;
+import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.store.embedding.IngestionResult;
 import dev.langchain4j.store.embedding.filter.Filter;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -676,15 +677,28 @@ public class RagIngestionService {
 
         DocumentSplitter splitter = DocumentSplitters.recursive(ragConfig.chunkSizeOrDefault(), ragConfig.chunkOverlapOrDefault());
         EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT);
-        EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
-        EmbeddingStoreIngestor ingestor = EmbeddingStoreIngestor.builder().documentSplitter(splitter).embeddingModel(model).embeddingStore(store)
-                .build();
 
         // The document's lock and cluster lease, keyed by the doclib: tag and the
         // document id: exactly the scope the cleanup below deletes by.
         return underDocumentLease(kbId, documentId, replaceLeaseWait, lease -> {
-            requireHeld(lease, documentId, "storing its chunks");
-            IngestionResult result = ingestor.ingest(documents);
+            // Looked up only once the lease is held: for an in-memory store built
+            // under another embedding configuration this replaces it, discarding the
+            // index's other documents (nothing re-embeds them), which an ingestion
+            // that is then refused the lease must not have done.
+            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
+            // Split, embed and store as separate steps, as storeAndReplace does, so the
+            // lease is checked after the slow part and before the write: a lease known
+            // to be lost by then stops the write instead of restoring chunks that a
+            // delete on another instance has removed meanwhile.
+            List<TextSegment> textSegments = splitter.splitAll(documents);
+            TokenUsage tokenUsage = null;
+            if (!textSegments.isEmpty()) {
+                Response<List<Embedding>> embedded = model.embedAll(textSegments);
+                tokenUsage = embedded.tokenUsage();
+                requireHeld(lease, documentId, "storing its chunks");
+                store.addAll(embedded.content(), textSegments);
+            }
+            IngestionResult result = new IngestionResult(tokenUsage);
             requireHeld(lease, documentId, "removing its previous chunks");
             try {
                 store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));

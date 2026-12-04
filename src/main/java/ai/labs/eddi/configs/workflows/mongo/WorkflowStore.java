@@ -159,31 +159,55 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         int version = lookup.startVersion();
 
         do {
-            for (IResourceStore.IResourceId workflowId : referrersOf(lookup.uriWithoutVersion() + version)) {
-                if (isStaleReference(workflowId.getId(), workflowId.getVersion())) {
-                    continue;
-                }
-
-                boolean alreadyContainsResource = ret.stream().anyMatch(resource -> {
-                    var id = RestUtilities.extractResourceId(resource.getResource()).getId();
-                    return id.equals(workflowId.getId());
-                });
-                if (alreadyContainsResource) {
-                    continue;
-                }
-
-                try {
-                    var packageDescriptor = documentDescriptorStore.readDescriptor(workflowId.getId(), workflowId.getVersion());
-                    ret.add(packageDescriptor);
-                } catch (ResourceNotFoundException e) {
-                    // skip, as this resource is not available anymore due to deletion
-                }
-            }
-
+            addCurrentReferrers(referrersOf(lookup.uriWithoutVersion() + version), ret);
             version--;
         } while (includePreviousVersions && version >= 1);
 
         return ret;
+    }
+
+    @Override
+    public List<DocumentDescriptor> getWorkflowDescriptorsContainingUnversionedResource(String resourceURI)
+            throws IResourceStore.ResourceStoreException {
+        URI parsed = parseResourceUri(resourceURI);
+        if (parsed == null || parsed.getHost() == null || parsed.getRawQuery() != null || parsed.getRawFragment() != null) {
+            throw new IResourceStore.ResourceStoreException(
+                    "Unversioned reverse lookup requires a resource URI without a query, got: " + resourceURI);
+        }
+        // Stored as submitted, so matched in both forms a step resolves to the
+        // current version: no query at all, and ?version=0.
+        List<DocumentDescriptor> ret = new LinkedList<>();
+        addCurrentReferrers(referrersOf(resourceURI), ret);
+        addCurrentReferrers(referrersOf(resourceURI + VERSION_QUERY_PARAM + 0), ret);
+        return ret;
+    }
+
+    /**
+     * Adds the descriptor of each referrer that is its workflow's current version,
+     * once per workflow; deleted workflows are skipped.
+     */
+    private void addCurrentReferrers(List<IResourceStore.IResourceId> referrers, List<DocumentDescriptor> ret)
+            throws IResourceStore.ResourceStoreException {
+        for (IResourceStore.IResourceId workflowId : referrers) {
+            if (isStaleReference(workflowId.getId(), workflowId.getVersion())) {
+                continue;
+            }
+
+            boolean alreadyContainsResource = ret.stream().anyMatch(resource -> {
+                var id = RestUtilities.extractResourceId(resource.getResource()).getId();
+                return id.equals(workflowId.getId());
+            });
+            if (alreadyContainsResource) {
+                continue;
+            }
+
+            try {
+                var packageDescriptor = documentDescriptorStore.readDescriptor(workflowId.getId(), workflowId.getVersion());
+                ret.add(packageDescriptor);
+            } catch (ResourceNotFoundException e) {
+                // skip, as this resource is not available anymore due to deletion
+            }
+        }
     }
 
     @Override

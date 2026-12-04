@@ -18,6 +18,19 @@ public interface IWorkflowStore extends IResourceStore<WorkflowConfiguration> {
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
 
     /**
+     * The workflows whose CURRENT version references {@code resourceURI} without
+     * naming a version — the bare URI, or {@code ?version=0} — which a step
+     * resolves to whatever version is current.
+     * {@link #getWorkflowDescriptorsContainingResource} matches only versioned
+     * references, so it misses these.
+     *
+     * @param resourceURI
+     *            the resource URI without a query ({@code eddi://host/path/<id>})
+     */
+    List<DocumentDescriptor> getWorkflowDescriptorsContainingUnversionedResource(String resourceURI)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
      * Every workflow version — current or historical — that references
      * {@code resourceURI} at its version or any earlier one.
      * <p>

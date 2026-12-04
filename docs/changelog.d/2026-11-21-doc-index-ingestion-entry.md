@@ -24,6 +24,14 @@ A RAG configuration can now be flagged as a **document index**: the store of use
 - **`documents.index.rag` / `default-rag` hold an id or an `eddi://ai.labs.rag/ragstore/rags/<id>` URI** (version optional: the current one).
 - **`LlmStore` is not edited** (WP-0.1 owns it): the static validator reaches the RAG store through `DocumentIndexLookup.fromContainer()`, only when `index.rag` is set; without a container the save is refused, never passed.
 
+### Review fixes (2026-12-04, CodeRabbit on `dbab124`)
+
+- **`RestRagStore.updateRag` reads the previous version strictly.** It used `readQuietly`, which turned a failed read into `null`, and the guard judged `null` as an ordinary knowledge base — so an update could switch `documentIndex` off or move an index past both refusals. A failed read now fails the update before anything is written.
+- **A document index's server parameters may not be `${vars:…}` references** (`KnowledgeBaseStorageGuard.requireLiteralServerParameters`, keys from the new `KnowledgeBaseStorage.serverParameterNames`). Global variables are writable by any editor, so a variable changed after the save would move the index to another server with no stored change — the move refusal compares stored text. Checked when a configuration is saved as an index or becomes one; literals and `${vault:…}` references (admin-only) are accepted.
+- **Turning `documentIndex` on also finds workflows that reference the configuration without a version** (bare URI or `?version=0`, which `WorkflowStore` stores as submitted). New `IWorkflowStore.getWorkflowDescriptorsContainingUnversionedResource`; the versioned walk is unchanged. The refusal names only the workflows the caller may view and counts the rest.
+- **The explicit-location collision scan reads each occupant's current version from the RAG store**, not the version its descriptor names: an update stores the new version before the descriptor follows, and a stale descriptor reported an index as an ordinary knowledge base whose location could be shared.
+- **`ingestPrepared` looks up the store only once the document's lease is held** (a refused lease no longer replaces an in-memory index built under another embedding configuration), and **splits, embeds and stores as separate steps**, checking the lease after embedding and before the write, as `storeAndReplace` does — a lease lost during a slow embedding no longer restores chunks a delete on another instance has just removed.
+
 ### Docs
 
 - [RAG → Document index](../rag.md#document-index): the flag, eligibility, every refusal, the chunk tags.

@@ -128,7 +128,16 @@ public class RestRagStore implements IRestRagStore {
         prepareForWrite(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
-        RagConfiguration previous = readQuietly(id, version);
+        // Not quietly: the document-index rules judge the update against this
+        // version, and a read that failed would look like an ordinary knowledge base
+        // — letting an update switch documentIndex off, or move the index's storage,
+        // past both refusals. A failed read fails the update before anything is
+        // written; one the store would refuse anyway (a missing or stale version)
+        // fails it the same way.
+        RagConfiguration previous = restVersionInfo.read(id, version);
+        if (previous == null) {
+            throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
+        }
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
         Set<String> previousSourceIds = sourceIdsOf(previous);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
