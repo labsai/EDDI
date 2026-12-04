@@ -255,6 +255,35 @@ public final class MemoryKeys {
     public static final String AUDIT_DISCARDED_COST = "audit:discarded_cost";
 
     /**
+     * The {@code Idempotency-Key} a settled turn recorded on its step
+     * ({@code TurnIdempotencyService.STEP_KEY}).
+     */
+    public static final String IDEMPOTENCY_KEY = "idempotency:key";
+
+    /**
+     * The prefix of a scheduled occurrence's {@code Idempotency-Key}
+     * ({@code ScheduleFireExecutor},
+     * {@code TurnIdempotencyService.SCHEDULE_KEY_PREFIX}). Such a key names one
+     * unit of work for good and is never reused.
+     */
+    public static final String OCCURRENCE_KEY_PREFIX = "schedule:";
+
+    /**
+     * The occurrence keys ({@code List<String>}, see
+     * {@link #OCCURRENCE_KEY_PREFIX}) of turns an undo moved off the history, kept
+     * on the step that became current
+     * ({@code ConversationMemory.carrySettledOccurrences}). An undo edits the
+     * transcript, not the world: the turn's tool calls happened, so a retry of the
+     * occurrence must still find it done — also after a new message discards the
+     * redo cache that holds the undone step. Read by
+     * {@code TurnIdempotencyService#isRecordedAtAnyTime}.
+     * <p>
+     * Deliberately NOT {@code "idempotency:key:..."}: step lookups by key are
+     * prefix matches (see {@link #AUDIT_METERED_COST}).
+     */
+    public static final String SETTLED_OCCURRENCE_KEYS = "idempotency:settled";
+
+    /**
      * How the step's model spend was priced: {@code {calls, unpricedCalls, sources,
      * cacheReadTokens, cacheWriteTokens}}. Deliberately not prefixed
      * {@code audit:cost} — step lookups prefix-match. Copied into the audit entry's
@@ -449,6 +478,17 @@ public final class MemoryKeys {
      * @since 6.7.0
      */
     public static final MemoryKey<List<Map<String, String>>> ATTACHMENTS_SHARED = MemoryKey.of("attachments:shared");
+
+    /**
+     * Conversations {@code converseWithAgent} started from this conversation on
+     * this step, by id. Server-written, so it is what proves a model-supplied
+     * {@code conversationId} is one this conversation created: only such a
+     * conversation may receive this conversation's files. Written only when the
+     * agent's {@code documents.sharing.delegation} is on. Non-public.
+     *
+     * @since 6.7.0
+     */
+    public static final MemoryKey<List<String>> DELEGATIONS_STARTED = MemoryKey.of("delegation:started");
 
     // ---- Dynamic agents ----
 
