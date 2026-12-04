@@ -7,6 +7,7 @@ Follow-ups of #1467 (`fix/schedule-and-alert-defects`) that were committed local
 ### What changed and why
 
 - **Deleting or resetting an agent check-back never ends the user's conversation.** A check-back booked with `schedule_followup` (default target `conversation`) stores the booker's own conversation as its `persistentConversationId`; deleting it through REST, the Manager or MCP queued that live chat's end. `ScheduleFireExecutor.endPersistentConversation` now leaves alone the conversation a check-back was booked into (`FollowUpTools.continuesBookersConversation`: metadata `followupType: agent_followup` and the id still equal to the booked `conversationId`, or no booked id recorded), and `POST …/reset-conversation` answers `409` for such a schedule instead of detaching it. A check-back the fire path has since moved to a conversation of its own (a rollover) is treated like any other schedule. Tests in `ScheduleFireExecutorTest` and `RestScheduleStoreTest`; [`scheduling.md`](../scheduling.md) says so.
+- **An update keeps a check-back's markers.** A `PUT` whose body brings its own `metadata` used to replace the stored markers, so an edit could strip `followupType`, `bookedByAgentId` and `conversationId`: the check-back then vanished from `list_followups` / `cancel_followup` and a later delete ended the user's chat again. `RestScheduleStore.carryOverNonEditableFields` now keeps the stored check-back markers (`FollowUpTools.carryCheckBackMarkers`) while the rest of the edit applies. Test in `RestScheduleStoreTest`.
 
 ### Design decisions
 

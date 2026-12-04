@@ -964,6 +964,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         if (!schedule.hasMetadata()) {
             schedule.setMetadata(stored.getMetadata());
         }
+        FollowUpTools.carryCheckBackMarkers(stored, schedule);
         if (schedule.getTenantId() == null) {
             schedule.setTenantId(stored.getTenantId());
         }

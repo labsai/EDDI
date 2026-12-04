@@ -86,6 +86,29 @@ public class FollowUpTools {
         return booked == null || current.equals(String.valueOf(booked));
     }
 
+    /**
+     * Keeps a stored check-back's markers on an update whose body brings its own
+     * metadata: {@link #continuesBookersConversation} decides from them whether a
+     * delete or reset may end the conversation, and the conversation id an update
+     * cannot change ({@code persistentConversationId} is carried over) must not
+     * lose the marker that says whose it is.
+     */
+    public static void carryCheckBackMarkers(ScheduleConfiguration stored, ScheduleConfiguration updated) {
+        Map<String, Object> storedMetadata = stored != null ? stored.getMetadata() : null;
+        if (updated == null || storedMetadata == null || !METADATA_TYPE_VALUE.equals(storedMetadata.get(METADATA_TYPE_KEY))) {
+            return;
+        }
+        Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
+        for (String key : List.of(METADATA_TYPE_KEY, METADATA_BOOKED_BY, METADATA_CONVERSATION)) {
+            if (storedMetadata.containsKey(key)) {
+                metadata.put(key, storedMetadata.get(key));
+            } else {
+                metadata.remove(key);
+            }
+        }
+        updated.setMetadata(metadata);
+    }
+
     static final int MIN_LEAD_SECONDS = 60;
     static final int MAX_MESSAGE_CHARS = 2000;
     static final int SCAN_LIMIT = 500;

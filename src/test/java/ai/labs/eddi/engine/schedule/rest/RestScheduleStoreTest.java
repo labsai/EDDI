@@ -2363,6 +2363,28 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void update_ofACheckBack_keepsItsMarkers_soALaterDeleteStillSparesTheUsersConversation() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cb");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cb")).thenReturn(stored);
+        var body = makeCronSchedule("u-cb");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("note", "edited")));
+
+        assertEquals(200, rest.updateSchedule("u-cb", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cb"), written.capture());
+        assertEquals("agent_followup", written.getValue().getMetadata().get("followupType"));
+        assertEquals("user-chat", written.getValue().getMetadata().get("conversationId"));
+        assertEquals("edited", written.getValue().getMetadata().get("note"), "the edit itself still applies");
+    }
+
+    @Test
     void resetConversation_withoutAPersistentConversation_changesNothing() throws Exception {
         asEditor("editor-1");
         var stored = makeCronSchedule("r-2");
