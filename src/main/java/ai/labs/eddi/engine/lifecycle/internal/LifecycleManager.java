@@ -577,12 +577,16 @@ public class LifecycleManager implements ILifecycleManager {
                         .description("Pipeline task execution errors")
                         .register(Metrics.globalRegistry)).increment();
 
-                // Emit SSE task_failed event for real-time admin monitoring
+                // Emit the SSE task_failed event. It reaches every client of the stream, end
+                // users included, so it carries what the REST error carries: the
+                // classifier's failure class and the redacted digest — never the audit
+                // summary above, whose audience is privileged (URLs and class names kept).
+                // A cancelled turn reports its cancel, not the failure the cancel caused.
                 var eventSinkRef = conversationMemory.getEventSink();
-                if (eventSinkRef != null) {
+                if (eventSinkRef != null && !conversationMemory.isCancelled()) {
                     try {
                         eventSinkRef.onTaskFailed(task.getId(), task.getType(),
-                                failDurationMs, errorType, errorSummary);
+                                failDurationMs, LlmFailureClassifier.classify(e).cls().name(), clientFailureDigest(task, e, scrubberFor(e)));
                     } catch (Exception sseEx) {
                         LOGGER.warnf(sseEx, "SSE task_failed emission failed for conversation '%s', task '%s'",
                                 sanitize(conversationMemory.getConversationId()), errTaskId);
@@ -1171,9 +1175,25 @@ public class LifecycleManager implements ILifecycleManager {
         }
     }
 
+    /**
+     * The sentence a client is told about a failed task — on the stream's
+     * {@code task_failed} event and in the turn's {@code error.message} alike.
+     */
+    static String clientFailureDigest(ILifecycleTask task, Throwable exception) {
+        return clientFailureDigest(task, exception, UnaryOperator.identity());
+    }
+
+    /**
+     * {@link #clientFailureDigest(ILifecycleTask, Throwable)} with the by-value
+     * credential {@code scrubber} applied to the summary.
+     */
+    static String clientFailureDigest(ILifecycleTask task, Throwable exception, UnaryOperator<String> scrubber) {
+        return String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception, scrubber));
+    }
+
     private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, Exception exception) {
-        String summary = summarizeException(exception, scrubberFor(exception));
-        String digestText = String.format("Task '%s' failed: %s", task.getId(), summary);
+        UnaryOperator<String> scrubber = scrubberFor(exception);
+        String digestText = clientFailureDigest(task, exception, scrubber);
         var errorOutput = new LinkedHashMap<String, Object>();
         errorOutput.put("type", "errorDigest");
         errorOutput.put("taskId", task.getId().name());
@@ -1185,7 +1205,7 @@ public class LifecycleManager implements ILifecycleManager {
         // The machine-readable half, for the caller's `error` object. The message is
         // the same redacted digest the text carries, never the raw exception.
         LlmFailure failure = LlmFailureClassifier.classify(exception);
-        TurnError turnError = TurnError.of(failure, summary);
+        TurnError turnError = TurnError.of(failure, summarizeException(exception, scrubber));
         errorOutput.put(TurnError.KEY_CODE, turnError.code());
         errorOutput.put(TurnError.KEY_RETRYABLE, turnError.retryable());
         if (turnError.retryAfterMs() != null) {

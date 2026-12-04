@@ -387,6 +387,14 @@ public class A2ATaskHandler {
         }
     }
 
+    /**
+     * {@code eddi.a2a.max-concurrent-requests}: how many A2A turns may run at once,
+     * and how many A2A streams a node holds open between them.
+     */
+    int maxConcurrentTasks() {
+        return limiter.capacity();
+    }
+
     private Permit acquireSlot() {
         Permit permit = limiter.tryAcquire((long) taskTimeoutSeconds + SLOT_LEASE_GRACE_SECONDS);
         if (permit == null) {
