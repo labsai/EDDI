@@ -40,6 +40,17 @@ announces its pauses, and every committed pause gets the same card.
   resolved text). A resume fills that `pauseId` with the pause it settled, read from the stored bookmark, not with the
   decision's own `pauseId`, which a REST or MCP caller may omit. Cards from the Slack thread path
   (`SlackEventHandler.notifyApprovers`) store their `ts` too; older ones carry none and behave as before.
+- **Resolution, tightened** (review round of 2026-12-04). A resume event now finalizes only the card of the pause it
+  decided and leaves every other card (and a cancel's, whose event names no pause) to the sweep, so a late event can no
+  longer put neutral text on another ended pause's card and erase that pause's own verdict. The sweep keeps a
+  conversation's card while the conversation is `IN_PROGRESS` (a resume that fails restores the pause, which needs the
+  card). A group card says "Rejected"/"cancelled" only when the transcript did not grow after its pause — the pause the
+  discussion stopped at; an earlier, approved pause shows as decided. `finalizeCard` counts `resolved` only when Slack
+  confirms the edit (`ok:true`), and keeps the record on a retryable `SlackDeliveryException` so the next sweep retries
+  (the sweep's offset steps past kept records, so a page of them cannot hide a later card). Documented limits: a failed
+  group resume restores its pause without a card, and a reservation left by an interrupted post (or an unstored `ts`)
+  suppresses re-announcement until it expires. Manager: the review dialog shows the pending-HITL note whenever an
+  unsavable value is pending, and "Switch to latest" is disabled while edits are pending, like the version picker.
 - **The owner needs USE on the named integration** (review finding, 2026-12-02). Naming an integration lends its bot
   token and approval channel to the pauses, so with workspaces enforced the owner of the agent or group must be able to
   use it. [`SlackNotifyAccess`](../../src/main/java/ai/labs/eddi/integrations/slack/SlackNotifyAccess.java) checks it at

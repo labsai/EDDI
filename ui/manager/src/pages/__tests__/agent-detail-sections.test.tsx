@@ -360,4 +360,28 @@ describe("Agent Detail — Config Sections (Phase 15.4)", () => {
     expect(within(dialog).queryAllByTestId("diff-line")).toHaveLength(0);
     expect(within(dialog).getByTestId("diff-identical")).toBeInTheDocument();
   });
+
+  it("Review changes still notes a pending unsavable HITL value when the draft holds other edits", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/agentstore/agents/:id", () =>
+        HttpResponse.json({
+          description: "Test agent",
+          identity: {},
+          hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", notify: { slack: { integration: "ops-slack" } } },
+        }),
+      ),
+    );
+    renderPage("agent-hitl");
+
+    const field = await screen.findByTestId("hitl-notify-slack-integration");
+    await user.clear(field);
+    await user.type(field, "ops-slack2"); // a valid edit: the draft now differs
+    await user.clear(field);
+    await user.type(field, "ops|slack"); // the unsavable one is not in the draft
+    await user.click(await screen.findByTestId("review-changes-btn"));
+
+    const dialog = await screen.findByTestId("review-changes-dialog");
+    expect(within(dialog).getByTestId("review-pending-hitl-note")).toBeInTheDocument();
+  });
 });

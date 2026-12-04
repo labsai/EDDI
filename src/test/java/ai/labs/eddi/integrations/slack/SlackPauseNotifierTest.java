@@ -61,6 +61,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -116,6 +118,7 @@ class SlackPauseNotifierTest {
         when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.of(integration));
         when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString())).thenReturn(TS);
         when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString(), eq(false))).thenReturn(TS);
+        when(slackApi.updateMessage(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(true); // ok:true
     }
 
     /**
@@ -723,7 +726,7 @@ class SlackPauseNotifierTest {
             notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, HitlDecision.pauseIdOf(later)));
             assertEquals(2, records.size());
 
-            notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, HitlVerdict.APPROVED, "admin", resumed()));
+            notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, HitlVerdict.APPROVED, "admin", resumed(), PAUSE_ID));
 
             verify(slackApi, times(1)).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
             assertNull(records.get(INT, CONV, PAUSE_ID), "the ended pause's card is finalized");
@@ -733,6 +736,8 @@ class SlackPauseNotifierTest {
         @Test
         @DisplayName("a late event never puts one pause's outcome on the card of another pause that also ended")
         void lateResumeKeepsOutcomeOfItsOwnPause() throws Exception {
+            String laterTs = "1763194200.000200";
+            when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString())).thenReturn(TS, laterTs);
             var notifier = notifier();
             notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
             Instant later = PAUSED_AT.plusSeconds(600);
@@ -744,25 +749,128 @@ class SlackPauseNotifierTest {
 
             notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, HitlVerdict.APPROVED, "admin", resumed(), PAUSE_ID));
 
+            // the event finalizes its own pause's card, and only that one
             ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-            verify(slackApi, times(2)).updateMessage(anyString(), anyString(), anyString(), text.capture(), any());
-            assertEquals(1, text.getAllValues().stream().filter(x -> x.startsWith("✅")).count(), text.getAllValues().toString());
-            assertEquals(1, text.getAllValues().stream().filter(SlackPauseNotifier.RESOLVED_TEXT::equals).count(),
-                    text.getAllValues().toString());
+            verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), text.capture(), any());
+            assertTrue(text.getValue().startsWith("✅"), text.getValue());
+            verify(slackApi, never()).updateMessage(anyString(), anyString(), eq(laterTs), anyString(), any());
+            assertNotNull(records.get(INT, CONV, laterId), "the later pause's card waits for its own event or the sweep");
+
+            // the later pause's own event shows its own verdict on its own card
+            notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, HitlVerdict.REJECTED, "admin", resumed(), laterId));
+
+            ArgumentCaptor<String> laterText = ArgumentCaptor.forClass(String.class);
+            verify(slackApi).updateMessage(anyString(), anyString(), eq(laterTs), laterText.capture(), any());
+            assertTrue(laterText.getValue().startsWith("⛔"), laterText.getValue());
+            verify(slackApi, times(2)).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
             assertEquals(0, records.size());
         }
 
         @Test
-        @DisplayName("an event that names no pause puts no decision on any card")
+        @DisplayName("an event that names no pause leaves the card to the sweep, which puts neutral text on it")
         void resumeWithoutPauseIdIsNeutral() {
             var notifier = notifier();
             notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
             when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.READY);
 
             notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, HitlVerdict.APPROVED, "admin", resumed()));
+            verify(slackApi, never()).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
+            assertEquals(1, records.size());
 
+            notifier.sweepOnce();
             verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), eq(SlackPauseNotifier.RESOLVED_TEXT), any());
             assertEquals(0, records.size());
+        }
+
+        @Test
+        @DisplayName("the sweep keeps the card while the conversation runs: a failing resume restores the pause, which still needs it")
+        void sweepKeepsCardWhileResumeRuns() {
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.IN_PROGRESS); // the resume runs
+            notifier.sweepOnce();
+            verify(slackApi, never()).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
+            assertEquals(1, records.size());
+
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.AWAITING_HUMAN); // it failed: pause restored
+            notifier.sweepOnce();
+            verify(slackApi, never()).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
+            assertEquals(1, records.size(), "the restored pause keeps its card");
+
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.READY); // decided after all
+            notifier.sweepOnce();
+            verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), eq(SlackPauseNotifier.RESOLVED_TEXT), any());
+            assertEquals(0, records.size());
+        }
+
+        @Test
+        @DisplayName("the resume event finalizes its card even when the conversation already runs again")
+        void resumeEventFinalizesWhileRunning() {
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.IN_PROGRESS); // a continuation
+
+            notifier.onResumeCompleted(new HitlResumeCompletedEvent(CONV, HitlVerdict.APPROVED, "admin", resumed(), PAUSE_ID));
+
+            verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), anyString(), any());
+            assertEquals(0, records.size());
+        }
+
+        @Test
+        @DisplayName("a card Slack refused to update (ok:false) is not counted as resolved; its record still goes")
+        void refusedUpdateNotCounted() {
+            when(slackApi.updateMessage(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(false);
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.ENDED);
+
+            notifier.sweepOnce();
+
+            verify(slackApi).updateMessage(anyString(), anyString(), eq(TS), anyString(), any());
+            assertEquals(0.0, count("resolved"));
+            assertEquals(0, records.size(), "no retry changes a refusal");
+        }
+
+        @Test
+        @DisplayName("a card update Slack could not take (retryable) keeps the record, and the next sweep retries it")
+        void retryableUpdateKeepsRecord() {
+            when(slackApi.updateMessage(anyString(), anyString(), anyString(), anyString(), any()))
+                    .thenThrow(new SlackDeliveryException("HTTP 503"))
+                    .thenReturn(true);
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.ENDED);
+
+            notifier.sweepOnce();
+            assertEquals(1, records.size(), "kept for a retry");
+            assertEquals(0.0, count("resolved"));
+
+            notifier.sweepOnce();
+            verify(slackApi, times(2)).updateMessage(anyString(), anyString(), eq(TS), anyString(), any());
+            assertEquals(0, records.size());
+            assertEquals(1.0, count("resolved"));
+        }
+
+        @Test
+        @DisplayName("a page of cards kept for a retry does not hide a later card from the sweep")
+        void sweepWalksPastKeptRecords() {
+            when(memoryStore.getConversationState(anyString())).thenReturn(ConversationState.ENDED);
+            doThrow(new SlackDeliveryException("HTTP 429")).when(slackApi).updateMessage(anyString(), anyString(), anyString(), anyString(),
+                    any());
+            doReturn(true).when(slackApi).updateMessage(anyString(), anyString(), eq("ts-done"), anyString(), any());
+            Instant base = Instant.parse("2026-11-15T09:00:00Z");
+            for (int i = 0; i < SlackPauseNotifier.SWEEP_BATCH; i++) {
+                records.add(new SlackApprovalRecord(INT, "stuck-" + i, PAUSE_ID, "card-" + i, "C_APPROVALS", base.plusSeconds(i),
+                        Instant.now().plus(Duration.ofDays(30)), "ts-" + i));
+            }
+            records.add(new SlackApprovalRecord(INT, "done", PAUSE_ID, "card-done", "C_APPROVALS", base.plusSeconds(1000),
+                    Instant.now().plus(Duration.ofDays(30)), "ts-done"));
+
+            notifier().sweepOnce();
+
+            verify(slackApi).updateMessage(eq("Bearer xoxb-ops"), eq("C_APPROVALS"), eq("ts-done"), anyString(), any());
+            assertEquals(SlackPauseNotifier.SWEEP_BATCH, records.size(), "the cards Slack could not take are kept");
         }
 
         @Test
@@ -873,6 +981,31 @@ class SlackPauseNotifierTest {
             gc.setState(GroupConversationState.IN_PROGRESS);
             assertEquals(SlackPauseNotifier.GROUP_DECIDED_TEXT,
                     notifier.resolutionText(new SlackApprovalRecord(INT, GROUP_SUBJECT, PAUSE_ID, "c", "C", PAUSED_AT, PAUSED_AT, TS)));
+        }
+
+        @Test
+        @DisplayName("group cards: a later pause's rejection or cancel is not put on an earlier pause the discussion moved on from")
+        void sweepGroupOutcomeBoundToItsPause() throws Exception {
+            var gc = groupPaused(PAUSED_AT);
+            Instant later = PAUSED_AT.plusSeconds(600);
+            String laterId = HitlDecision.pauseIdOf(later);
+            // the first pause was approved: the discussion went on (a turn after it),
+            // paused
+            // again, and that second pause was rejected (which clears the pause)
+            gc.getTranscript().add(new GroupConversation.TranscriptEntry("agent-a", "Writer", "Draft v2", 2, "Revise",
+                    GroupConversation.TranscriptEntryType.REVISION, PAUSED_AT.plusSeconds(120), null, null));
+            gc.setState(GroupConversationState.REJECTED);
+            gc.setPausedAt(null);
+            var notifier = notifier();
+            var earlier = new SlackApprovalRecord(INT, GROUP_SUBJECT, PAUSE_ID, "c1", "C", PAUSED_AT, PAUSED_AT, TS);
+            var rejected = new SlackApprovalRecord(INT, GROUP_SUBJECT, laterId, "c2", "C", later, later, "ts-2");
+
+            assertEquals(SlackPauseNotifier.GROUP_DECIDED_TEXT, notifier.resolutionText(earlier));
+            assertEquals(SlackPauseNotifier.GROUP_REJECTED_TEXT, notifier.resolutionText(rejected));
+
+            gc.setState(GroupConversationState.CANCELLED);
+            assertEquals(SlackPauseNotifier.GROUP_DECIDED_TEXT, notifier.resolutionText(earlier));
+            assertEquals(SlackPauseNotifier.GROUP_CANCELLED_TEXT, notifier.resolutionText(rejected));
         }
 
         @Test

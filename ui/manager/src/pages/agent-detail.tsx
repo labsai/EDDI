@@ -984,11 +984,15 @@ export function AgentDetailPage() {
           <p className="flex-1 text-sm text-foreground">
             {t("agentDetail.viewingOldVersion", "You are viewing version {{current}}. Latest is version {{latest}}.", { current: resolvedVersion, latest: latestVersion })}
           </p>
+          {/* Disabled like the version picker: switching remounts the sections and
+              would drop pending edits, an unsavable HITL value outside the draft included. */}
           <Button
             variant="warning"
             size="sm"
             onClick={() => handleVersionChange(latestVersion)}
+            disabled={isDirty || isSaving}
             className="shrink-0"
+            data-testid="switch-to-latest"
           >
             {t("agentDetail.switchToLatest", "Switch to latest")}
           </Button>
@@ -1351,7 +1355,7 @@ export function AgentDetailPage() {
         testId="review-changes-dialog"
       >
         <div className="space-y-4 p-5">
-          {!draft && hitlNotifyInvalid && (
+          {hitlNotifyInvalid && (
             <p className="rounded-md border border-warn-300 bg-warn-50 px-3 py-2 text-xs text-warn-800" data-testid="review-pending-hitl-note">
               {t(
                 "agentDetail.reviewPendingHitl",

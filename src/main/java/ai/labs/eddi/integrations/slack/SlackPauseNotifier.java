@@ -76,9 +76,22 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Resolution.</b> The card's {@code ts} is kept on the record. When the
  * pause ends anywhere — a button, the Manager, REST or MCP, a timeout, a cancel
  * — the card's buttons are replaced by the outcome: at once for a conversation
- * ({@link HitlResumeCompletedEvent}), and by {@link #sweep()} for everything
- * that event does not cover (group discussions, a pause replaced by a new one,
- * a deleted subject). The record is then removed.
+ * ({@link HitlResumeCompletedEvent}, on the card of the pause it decided only),
+ * and by {@link #sweep()} for everything that event does not cover (group
+ * discussions, a cancel, a pause replaced by a new one, a deleted subject). The
+ * record is then removed, unless Slack could not be reached, in which case the
+ * next sweep retries. The sweep leaves a conversation's card alone while the
+ * conversation is {@code IN_PROGRESS}, since that may be a resume of the card's
+ * own pause that fails and restores it.
+ * <p>
+ * <b>Known limits.</b> A group discussion stays {@code IN_PROGRESS} for the
+ * rest of its run after an approval and has no resume event, so its card is
+ * retired as soon as the sweep sees the discussion running; a group resume that
+ * then fails restores the pause without a card (resolve it in the Manager, REST
+ * or MCP). And the record is written before the card is posted: if the post is
+ * interrupted, or Slack accepts it but its {@code ts} cannot be stored, the
+ * record still marks the pause as announced until it expires, so the pause gets
+ * no second card and the sweep cannot retire the first.
  * <p>
  * Best-effort throughout: a failure here never affects the pause.
  *
@@ -184,23 +197,26 @@ public class SlackPauseNotifier {
             if (integrationName == null) {
                 return;
             }
+            if (event.pauseId() == null) {
+                // The event cannot say which pause it ended (a cancel, an abort): the
+                // sweep retires the card, with neutral text.
+                return;
+            }
             String text = SlackHitlResumeObserver.decisionSummary(event.verdict(), event.decidedBy(), snapshot);
             // The event is observed asynchronously: by now the conversation may be in a
-            // NEWER pause (whose card must stay live) or may even have left that one too.
-            // Only cards whose own pause has ended are finalized, and the decision's
-            // outcome is shown only on the card of the pause it decided (neutral text when
-            // the
-            // event names no pause).
-            List<SlackApprovalRecord> ended = new ArrayList<>();
+            // NEWER pause (whose card must stay live), and that one may have ended too.
+            // An event finalizes only the card of the pause it decided; every other card
+            // waits for its own event or for the sweep, so no card is labelled with
+            // another pause's outcome, nor retired before its own outcome arrives.
+            List<SlackApprovalRecord> decided = new ArrayList<>();
             for (SlackApprovalRecord record : approvalRecords.findBySubject(integrationName, event.conversationId())) {
-                if (record.messageTs() != null && resolutionText(record) != null) {
-                    ended.add(record);
+                if (record.messageTs() != null && event.pauseId().equals(record.pauseEpoch())
+                        && conversationResolution(record, false) != null) {
+                    decided.add(record);
                 }
             }
-            for (SlackApprovalRecord record : ended) {
-                // Without a pause id the event cannot say which pause it decided: neutral text.
-                boolean itsDecision = event.pauseId() != null && event.pauseId().equals(record.pauseEpoch());
-                finalizeCard(record, itsDecision ? text : RESOLVED_TEXT);
+            for (SlackApprovalRecord record : decided) {
+                finalizeCard(record, text);
             }
         } catch (RuntimeException e) {
             LOGGER.debugf("Slack approval card for conversation %s not updated on resume (the sweep will): %s",
@@ -570,8 +586,8 @@ public class SlackPauseNotifier {
                 try {
                     String text = resolutionText(record);
                     if (text != null) {
-                        finalizeCard(record, text);
-                        finalized = true;
+                        // false: the record was kept for a retry and still holds its place
+                        finalized = finalizeCard(record, text);
                     }
                 } catch (RuntimeException e) {
                     LOGGER.debugf("Slack approval card for %s not checked: %s", sanitize(record.subject()), e.getMessage());
@@ -611,13 +627,64 @@ public class SlackPauseNotifier {
                 return null;
             }
             return switch (gc.getState()) {
-                case REJECTED -> GROUP_REJECTED_TEXT;
-                case CANCELLED -> GROUP_CANCELLED_TEXT;
+                // A rejection or a cancel clears the pause, so the group no longer says
+                // WHICH pause it ended. A discussion that moved on after this card's pause
+                // was approved there; only the pause it stopped at gets the terminal label.
+                case REJECTED -> movedOnSince(gc, record) ? GROUP_DECIDED_TEXT : GROUP_REJECTED_TEXT;
+                case CANCELLED -> movedOnSince(gc, record) ? GROUP_DECIDED_TEXT : GROUP_CANCELLED_TEXT;
                 default -> GROUP_DECIDED_TEXT;
             };
         }
+        return conversationResolution(record, true);
+    }
+
+    /**
+     * Whether the discussion went on after the card's pause: a transcript entry
+     * written after the pause began. A rejection and a cancel append none, while an
+     * approval resumes the discussion, whose next turns do. A card whose pause
+     * cannot be parsed counts as moved on, so it never claims a terminal outcome.
+     */
+    private static boolean movedOnSince(GroupConversation gc, SlackApprovalRecord record) {
+        long pauseEpoch;
+        try {
+            pauseEpoch = Long.parseLong(record.pauseEpoch());
+        } catch (NumberFormatException e) {
+            return true;
+        }
+        List<GroupConversation.TranscriptEntry> transcript = gc.getTranscript();
+        if (transcript == null) {
+            return false;
+        }
+        synchronized (transcript) {
+            for (GroupConversation.TranscriptEntry entry : transcript) {
+                if (entry != null && entry.timestamp() != null && entry.timestamp().toEpochMilli() > pauseEpoch) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A conversation card's resolution text, or {@code null} while its pause is
+     * still the conversation's current one (or cannot be read).
+     *
+     * @param keepWhileRunning
+     *            {@code true} for the sweep: a conversation {@code IN_PROGRESS} may
+     *            be a resume of this very pause that has not committed yet, and a
+     *            resume that fails restores the pause — which then needs its card.
+     *            The card is kept until the conversation settles; a resume that
+     *            succeeds finalizes it at once through
+     *            {@link HitlResumeCompletedEvent}. The event itself passes
+     *            {@code false}: it proves its pause was settled.
+     */
+    private String conversationResolution(SlackApprovalRecord record, boolean keepWhileRunning) {
+        String subject = record.subject();
         try {
             ConversationState state = conversationMemoryStore.getConversationState(subject);
+            if (keepWhileRunning && state == ConversationState.IN_PROGRESS) {
+                return null;
+            }
             if (state == ConversationState.AWAITING_HUMAN) {
                 ConversationMemorySnapshot snapshot = conversationMemoryStore.loadConversationMemorySnapshot(subject);
                 if (snapshot != null && record.matchesPause(snapshot.getHitlPausedAt())) {
@@ -633,23 +700,37 @@ public class SlackPauseNotifier {
     }
 
     /**
-     * Replaces the card's buttons with {@code text} and drops its record. The
-     * record goes even when the update fails: the card's pause is over either way,
-     * and a click on it is refused for want of a record.
+     * Replaces the card's buttons with {@code text} and drops its record.
+     * <p>
+     * The record is kept only when Slack could not be reached (a retryable
+     * {@link SlackDeliveryException}), so the next sweep tries the update again
+     * until the record expires; a click on the kept card is still refused, since
+     * its pause is no longer the subject's current one. Otherwise the record goes —
+     * after the update, after Slack refused it ({@code ok:false}, which no retry
+     * changes), and when the integration has no token or channel to update with.
+     *
+     * @return {@code true} if the record was removed, {@code false} if it was kept
+     *         for a retry
      */
-    void finalizeCard(SlackApprovalRecord record, String text) {
+    boolean finalizeCard(SlackApprovalRecord record, String text) {
         try {
             var integration = channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, record.integrationName());
             String botToken = integration.map(ChannelIntegrationConfiguration::getPlatformConfig).map(c -> c.get("botToken")).orElse(null);
             if (botToken != null && !botToken.isBlank() && record.approvalChannelId() != null) {
-                slackApi.updateMessage("Bearer " + botToken, record.approvalChannelId(), record.messageTs(), text,
-                        SlackHitlSupport.buildResolvedBlocks(text));
-                count("resolved");
+                if (slackApi.updateMessage("Bearer " + botToken, record.approvalChannelId(), record.messageTs(), text,
+                        SlackHitlSupport.buildResolvedBlocks(text))) {
+                    count("resolved");
+                } else {
+                    LOGGER.warnf("Slack refused to update the resolved approval card for %s — it keeps its buttons, and a click on it "
+                            + "is refused", sanitize(record.subject()));
+                }
             }
         } catch (SlackDeliveryException e) {
-            LOGGER.warnf("Could not update the resolved Slack approval card for %s: %s", sanitize(record.subject()), e.getMessage());
-        } finally {
-            forget(record.integrationName(), record.subject(), record.pauseEpoch());
+            LOGGER.warnf("Could not update the resolved Slack approval card for %s (the next sweep retries): %s",
+                    sanitize(record.subject()), e.getMessage());
+            return false;
         }
+        forget(record.integrationName(), record.subject(), record.pauseEpoch());
+        return true;
     }
 }
