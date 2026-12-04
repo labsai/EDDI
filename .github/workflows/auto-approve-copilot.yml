@@ -197,6 +197,13 @@ jobs:
               'src/main/java/ai/labs/eddi/engine/internal/ConversationHitlService.java',
               'src/main/java/ai/labs/eddi/modules/templating/**',
               'src/main/java/ai/labs/eddi/engine/api/**',
+              // The REST surface lives in every package, not only engine/api: each
+              // store's IRest* interface carries its @Path and @RolesAllowed, and
+              // its Rest* implementation runs the per-resource access checks
+              // (configs/*/rest/, engine/gdpr, engine/audit, ui/...). Dropping a
+              // role or an ownership check there stays green on every job.
+              'src/main/java/**/IRest*.java', 'src/main/java/**/Rest*.java',
+              'src/main/java/**/rest/**',
               'src/main/java/ai/labs/eddi/engine/mcp/**',
               'src/main/java/ai/labs/eddi/backup/**',
               'src/main/resources/**',

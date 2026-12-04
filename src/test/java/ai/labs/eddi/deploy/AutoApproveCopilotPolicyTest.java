@@ -194,6 +194,12 @@ class AutoApproveCopilotPolicyTest {
                 "src/main/java/ai/labs/eddi/engine/api/IRestAgentEngine.java",
                 "src/main/java/ai/labs/eddi/engine/mcp/McpAgentTools.java",
                 "src/main/java/ai/labs/eddi/backup/IRestImportService.java",
+                // The REST surface outside engine/api: store interfaces, their
+                // implementations and the rest/ packages.
+                "src/main/java/ai/labs/eddi/configs/agents/IRestAgentStore.java",
+                "src/main/java/ai/labs/eddi/configs/agents/rest/RestAgentStore.java",
+                "src/main/java/ai/labs/eddi/configs/rag/rest/RestRagIngestion.java",
+                "src/main/java/ai/labs/eddi/ui/IRestManagerResource.java",
                 "src/main/resources/application-test.properties", "src/main/resources/META-INF/resources/index.html",
                 "src/test/java/ai/labs/eddi/FooTest.java",
                 "src/test/java/ai/labs/eddi/engine/security/CallerIdentityResolverTest.java",
@@ -229,6 +235,39 @@ class AutoApproveCopilotPolicyTest {
             assertEquals(shouldBeProtected, !results.get(i).isNull(),
                     "protectedGlobFor(" + inputs.get(i) + ") returned " + results.get(i)
                             + (shouldBeProtected ? ", so a PR changing it could be auto-approved" : ", so ordinary source needs a human"));
+        }
+    }
+
+    /**
+     * "Never auto-approve a change to the REST surface" holds for every resource,
+     * not a hand-picked sample: every source file that declares a JAX-RS path or
+     * implements an {@code IRest*} interface must hit a protected glob. A new
+     * resource in a new package fails here until the globs cover it.
+     * {@code CurrentVersionRouting} is exempt: its {@code @Path} sits on a
+     * client-side proxy interface with no class-level path, so the server never
+     * serves it.
+     */
+    @Test
+    @DisplayName("every REST interface and resource is protected")
+    void everyRestResourceIsProtected() throws Exception {
+        Path sources = Path.of("src", "main", "java");
+        Pattern restMarker = Pattern.compile("(?m)^\\s*@Path\\(|\\bimplements\\b[^{]*\\bIRest\\w*");
+        List<String> restFiles = new ArrayList<>();
+        try (var files = Files.walk(sources)) {
+            for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".java"))::iterator) {
+                if (file.getFileName().toString().equals("CurrentVersionRouting.java")) {
+                    continue;
+                }
+                if (restMarker.matcher(Files.readString(file, StandardCharsets.UTF_8)).find()) {
+                    restFiles.add(file.toString().replace(File.separatorChar, '/'));
+                }
+            }
+        }
+        assertTrue(restFiles.size() > 50, "found only " + restFiles.size() + " REST files under " + sources);
+        JsonNode results = runPolicy("protected-paths", "protectedGlobFor", restFiles);
+        for (int i = 0; i < restFiles.size(); i++) {
+            assertTrue(!results.get(i).isNull(),
+                    "protectedGlobFor(" + restFiles.get(i) + ") returned null, so a PR changing this REST resource could be auto-approved");
         }
     }
 
