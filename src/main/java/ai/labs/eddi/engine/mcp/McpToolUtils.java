@@ -350,7 +350,7 @@ final class McpToolUtils {
         }
         if (isCallerFacing(e)) {
             log.debugf("%s rejected: %s", tool, describe(e));
-            return errorJson(tool + " failed: " + describe(e));
+            return errorJson(tool + " failed: " + describe(e), clientErrorCode(e), null);
         }
         return internalFailure(log, tool, tool + " failed", e);
     }
@@ -367,9 +367,31 @@ final class McpToolUtils {
         }
         if (isCallerFacing(e)) {
             log.debugf("%s rejected: %s", tool, describe(e));
-            return errorJson(what + ": " + describe(e));
+            return errorJson(what + ": " + describe(e), clientErrorCode(e), null);
         }
         return internalFailure(log, tool, what, e);
+    }
+
+    /**
+     * The {@code errorCode} of a caller-facing failure whose HTTP status says more
+     * than "bad request": a JAX-RS 403, 404 or 409 (an in-process REST store's
+     * {@code NotFoundException} for a missing resource, say) keeps its status as
+     * {@code FORBIDDEN}, {@code NOT_FOUND} or {@code CONFLICT}, so the caller can
+     * branch on it and {@link McpAuditInterceptor#statusOf} records that status
+     * rather than 400. Any other failure carries no code, as before — mapping, for
+     * instance, a 422 to {@code INTERNAL} would record the caller's mistake as a
+     * server error.
+     */
+    static String clientErrorCode(Throwable e) {
+        if (!(e instanceof ClientErrorException clientError) || clientError.getResponse() == null) {
+            return null;
+        }
+        return switch (clientError.getResponse().getStatus()) {
+            case 403 -> "FORBIDDEN";
+            case 404 -> "NOT_FOUND";
+            case 409 -> "CONFLICT";
+            default -> null;
+        };
     }
 
     /**

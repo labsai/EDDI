@@ -7,7 +7,10 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.DisplayName;
@@ -85,6 +88,24 @@ class McpToolUtilsDescribeTest {
         assertTrue(json.contains("\"errorCode\":\"INTERNAL\""), json);
         assertTrue(json.contains("reference"), json);
         assertFalse(json.contains("db-7.internal"), json);
+    }
+
+    @Test
+    @DisplayName("toolFailure keeps a REST 403, 404 or 409 as its errorCode and leaves any other 4xx uncoded")
+    void toolFailureKeepsTheStatusOfACallerFacingClientError() {
+        Logger log = Logger.getLogger(McpToolUtilsDescribeTest.class);
+        var notFound = new NotFoundException("Schedule not found: s1");
+        var conflict = new ClientErrorException("Version 3 is not the current version", 409);
+
+        String missing = McpToolUtils.toolFailure(log, "read_schedule", "Failed to read schedule", notFound);
+        assertTrue(missing.contains("\"errorCode\":\"NOT_FOUND\""), missing);
+        assertTrue(missing.contains("Schedule not found: s1"), missing);
+        assertTrue(McpToolUtils.toolFailure(log, "delete_schedule", conflict).contains("\"errorCode\":\"CONFLICT\""));
+        assertTrue(McpToolUtils.toolFailure(log, "x", "Failed", new ForbiddenException("no")).contains("\"errorCode\":\"FORBIDDEN\""));
+
+        String unprocessable = McpToolUtils.toolFailure(log, "x", "Failed", new ClientErrorException("bad shape", 422));
+        assertFalse(unprocessable.contains("errorCode"), unprocessable);
+        assertFalse(McpToolUtils.toolFailure(log, "x", new BadRequestException("bad")).contains("errorCode"));
     }
     @Test
     @DisplayName("an agent mismatch is described without the agent id stored with the conversation")

@@ -55,8 +55,9 @@ client-settable switch was added; one mechanism for all stores is being settled 
   (also of an anonymous caller, who exists only where authentication is off). `list_team_cadences` and
   `get_visible_memories` are recorded too (they write as a side effect), and the spend-control tools now also leave an
   admin-action entry for a refusal.
-- **Paging is stable:** `list_user_memories` orders by last update, then id; a new index on that order is created at
-  startup on both datastores (`idx_user_updated_id` on MongoDB, `idx_um_user_updated_id` on PostgreSQL).
+- **Paging is stable:** `list_user_memories` orders by last update, then id. MongoDB gets an index of that order
+  (`idx_user_updated_id`); PostgreSQL reads it from its existing `idx_um_user_updated` and sorts only the ties, because
+  its schema setup runs on first use and a new index there is a write-blocking build on an existing table.
 - `fire_schedule_now` and `read_schedule` reduce a fire's thrown-failure text to its exception type.
 
 ### O1 — credentials never cross provider types in a cascade
@@ -205,3 +206,19 @@ the caller-facing `create_api_agent` refusal (an admin-only tool; the URL is the
 [`McpToolUtils.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpToolUtils.java),
 [`OpenAiCompatibleConfigValidator.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/OpenAiCompatibleConfigValidator.java),
 [`model-pricing.md`](../model-pricing.md), [`model-cascade.md`](../model-cascade.md)
+
+### Review round on 45d19a2e93
+
+- **A REST 403, 404 or 409 keeps its status.** `McpToolUtils.toolFailure` described a caller-facing JAX-RS failure but
+  dropped its status, so a tool that caught a store's `NotFoundException` answered without an `errorCode` and the
+  admin-action entry recorded 400. Those three statuses now carry `FORBIDDEN`, `NOT_FOUND` or `CONFLICT`
+  (`clientErrorCode`), which the caller can branch on and `McpAuditInterceptor.statusOf` records as 403, 404 or 409.
+  Any other 4xx stays uncoded and recorded as 400; mapping it the way `responseJson` does would record a 422 as 500.
+- **No new PostgreSQL index for paging.** `idx_um_user_updated_id` is no longer created. `ensureSchema` runs its DDL on
+  the first memory request, and a plain `CREATE INDEX` there would have blocked writes to `usermemories` on an existing
+  deployment while it built, for callers that never page. The existing `(user_id, updated_at DESC)` index serves the
+  paged query. The MongoDB index stays: its build does not block writes.
+
+**Files:** [`McpToolUtils.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpToolUtils.java),
+[`PostgresUserMemoryStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresUserMemoryStore.java),
+[`mcp-server.md`](../mcp-server.md)

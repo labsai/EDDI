@@ -11,6 +11,9 @@ import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.UnauthorizedException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.interceptor.InvocationContext;
+import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.NotFoundException;
+import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -107,6 +110,24 @@ class McpAuditInterceptorTest {
         assertEquals("ok", interceptor.audit(context));
 
         verify(recorder, never()).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(200));
+    }
+
+    @Test
+    @DisplayName("a store's 404 or 409 that a tool answers through toolFailure is recorded as 404 or 409, another 4xx as 400")
+    void toolFailureOfAClientErrorIsRecordedWithItsStatus() throws Exception {
+        Logger log = Logger.getLogger(McpAuditInterceptorTest.class);
+        var context = context("erase", "g", "user-1", "i");
+        when(context.proceed()).thenReturn(McpToolUtils.toolFailure(log, "erase_things", "Failed", new NotFoundException("gone")),
+                McpToolUtils.toolFailure(log, "erase_things", new ClientErrorException("stale", 409)),
+                McpToolUtils.toolFailure(log, "erase_things", "Failed", new ClientErrorException("bad shape", 422)));
+
+        interceptor.audit(context);
+        interceptor.audit(context);
+        interceptor.audit(context);
+
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(404));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(409));
+        verify(recorder).recordToolCall(anyString(), anyString(), anyList(), anyString(), eq(400));
     }
 
     @Test
