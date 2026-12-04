@@ -292,6 +292,64 @@ other two are redone here:
   the workflow's own matcher over each, so a resource in a new package fails the
   build until the globs cover it.
 
+### Merge-gate review (2026-12-04)
+
+- **The SSRF switch's documented scope was wrong.** `.env.example`, `helm/eddi/values.yaml`,
+  the chart's ConfigMap comment, `k8s/overlays/production` and `docs/security.md` said
+  `eddi.security.ssrf-protection.enabled` covers httpcalls and A2A peers. It is one global
+  switch: `ApiCallExecutor` (httpcalls), `OutboundTargetPolicy` (every LLM builder's base URL,
+  `EmbeddingModelFactory`, `EmbeddingStoreFactory` for pgvector, Qdrant, MongoDB,
+  Elasticsearch and Chroma hosts, `OpenApiSpecFetcher`, the setup wizard),
+  `McpToolProviderManager` and `A2AToolProviderManager` all read it. All five places, and
+  [`docs/kubernetes.md`](../kubernetes.md), now name the full scope, and
+  [`docs/security.md`](../security.md#ssrf-protection--urlvalidationutils) has a table of
+  which targets `allowed-hosts` can admit: httpcalls and the `OutboundTargetPolicy`
+  targets can be listed; **MCP server and A2A peer URLs ignore the list**
+  (`McpToolProviderManager.validateServerUrl` and A2A's `SsrfPolicy.STRICT` have no
+  allow-list), so with protection on an in-cluster MCP server or A2A peer is refused
+  whatever the list says.
+- **Upgrade-breaking for some Helm installs.** Chart 2.15.0 turns protection on for an
+  install with `ingress.enabled` or `eddi.oidc.enabled`. After `helm upgrade`, such an
+  install that calls an in-cluster Ollama (`http://ollama.<ns>.svc:11434`), uses the
+  chart's PostgreSQL (or any private host) as a pgvector store, an internal httpcall API
+  or an internal OpenAPI spec has those calls refused as private addresses. Remedy: add
+  the hosts to `eddi.security.ssrfProtection.allowedHosts` before upgrading. An install
+  that uses an in-cluster MCP server or A2A peer has no allow-list remedy: set
+  `eddi.security.ssrfProtection.enabled=false` (or give that server a public address).
+  Applying `k8s/overlays/production` to a running install has the same effect.
+- **NetworkPolicy upgrade note.** [`docs/kubernetes.md`](../kubernetes.md) now warns that
+  re-applying `k8s/base`, the quickstart or the `ingress` component on an enforcing CNI
+  cuts off every client outside EDDI's namespace that is not ingress-nginx (another
+  Ingress controller, a Prometheus in a monitoring namespace, clients in other
+  namespaces), and how to admit them.
+- **`eddi update` explains how to recover.** An empty `docker-compose.override.yml` listed
+  in `COMPOSE_FILES` used to fall through to a download that can only 404; it now stops
+  with its own message (restore the file, or delete it and drop it from the
+  `COMPOSE_FILES` line of `.eddi-config`). An empty `docker-compose.local.yml` is still
+  fetched, because the repository has one. A failed download, in `install.sh` and in
+  `eddi.cmd`, now also says that an entry GitHub does not have (a renamed file) must be
+  corrected in `COMPOSE_FILES`. Tested by
+  `InstallerReleaseRefTest.cliUpdateExplainsAnEmptyOverride`.
+- **The GCP provisioner no longer falls back to `main`.** When the newest-release lookup
+  fails, `create` stops before creating anything; `--eddi-version=<tag>` pins a release
+  and `--eddi-branch=main` installs `main` on purpose.
+  `InstallerReleaseRefTest.provisionerRefusesAFailedReleaseLookup` runs the real function.
+- **A file missing from a signed `SHA256SUMS` still installs with a warning.** Not changed:
+  making it fatal would refuse every signed release whose list predates a file the
+  current installer fetches (the list gained `install.sh` only in this PR), and the
+  release job lists every file the installers download today.
+- **GCP re-run, CodeRabbit review of 72f586938.** The re-rendered nginx site is written to
+  `sites-available/eddi.eddi-next` and moved over the enabled file only when it goes live,
+  so a run that stops because the Keycloak client cannot be rechecked leaves the enabled
+  file exactly as before (a later reload or reboot no longer loads the unconfirmed
+  render). A run without HTTPS that withdraws an earlier site now stops nginx when it
+  cannot reload without it, instead of reporting the site disabled while workers may
+  still serve it, and says that the Keycloak client, issuer and hostname still name the
+  public domain, so sign-in over an SSH tunnel needs HTTPS back or a manual change.
+- `DeploymentHardeningTest`'s six `@Nested` classes stay inner classes: the
+  "could be static" code-quality findings do not apply, since JUnit 5 runs only
+  non-static `@Nested` classes and a static one would silently drop its tests.
+
 ### Not changed
 
 `io.opentelemetry:opentelemetry-api` resolves to 1.62.0 through the Quarkus platform

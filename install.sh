@@ -2982,6 +2982,16 @@ case "${1:-help}" in
           if [[ -s "$f" ]]; then
             echo "  Keeping ${local_name} (generated locally, not a release file)"
             continue
+          fi
+          # An empty docker-compose.local.yml is fetched (and verified) below: the
+          # repository has one. The override exists only on this machine, so
+          # downloading it can only fail: say how to get out instead.
+          if [[ "$local_name" == docker-compose.override.yml ]]; then
+            echo "  ${local_name}: ❌ empty or missing" >&2
+            for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
+            echo "Aborting: ${f} is listed in COMPOSE_FILES but is empty or missing. It is generated on this machine, not a release file, so it cannot be downloaded. Nothing was changed." >&2
+            echo "To recover: restore its content (re-run the tool that wrote it, e.g. the GCP provisioner's startup script), or delete the file and remove it from the COMPOSE_FILES line of ${CONFIG_FILE}; then run eddi update again." >&2
+            exit 1
           fi ;;
       esac
       tmp_file="${f}${stage_ext}"
@@ -3004,6 +3014,7 @@ case "${1:-help}" in
         rm -f "$tmp_file"
         for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
         echo "Aborting: ${local_name} could not be downloaded from ${EDDI_BRANCH}. Nothing was changed (no file, version or ref was replaced or recorded). Retry once GitHub is reachable." >&2
+        echo "If GitHub is reachable, ${local_name} is not a file of ${EDDI_BRANCH} (renamed by hand, or a local file): every entry of the COMPOSE_FILES line in ${CONFIG_FILE} must be a compose file of the release, docker-compose.local.yml or docker-compose.override.yml. Put the release file name back (or remove the entry), then run eddi update again." >&2
         exit 1
       fi
     done

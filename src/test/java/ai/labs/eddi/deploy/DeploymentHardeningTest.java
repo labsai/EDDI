@@ -709,7 +709,24 @@ class DeploymentHardeningTest {
             assertTrue(between(sh, "public_site_answers() {", "\n  }\n").contains("--resolve \"\\${EDDI_DOMAIN}:443:127.0.0.1\""));
             // A re-run puts the previous working site back instead of going ACME-only.
             assertBefore(sh, "cp -f /etc/nginx/sites-available/eddi /etc/nginx/sites-available/eddi.eddi-prev",
-                    "/tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi", "the working site is kept before it is re-rendered");
+                    "/tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi.eddi-next", "the working site is kept before it is re-rendered");
+            // The new site is rendered beside the enabled file and moved over it only when
+            // it goes live: a run that stops at the Keycloak recheck leaves the enabled
+            // file
+            // as the earlier run left it.
+            assertFalse(sh.contains("/tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi\n"), "never render over the enabled site");
+            assertBefore(sh, "could not recheck the eddi-frontend Keycloak client",
+                    "mv -f /etc/nginx/sites-available/eddi.eddi-next /etc/nginx/sites-available/eddi",
+                    "the unconfirmed exit must come before the new site replaces the enabled one");
+            assertTrue(sh.contains("mv -f /etc/nginx/sites-available/eddi.eddi-next /etc/nginx/sites-available/eddi\n  " + enableSite),
+                    "the new site is moved into place right before it is enabled");
+            // A run without HTTPS that withdraws an earlier site stops nginx when it cannot
+            // reload, and does not report the site gone while workers may still serve it.
+            String skip = between(sh, "Skipping HTTPS config", "=== Install complete at");
+            assertFalse(skip.contains("{ nginx -t && systemctl reload nginx; } || true"), "a failed withdrawal reload must not be silent");
+            assertBefore(skip, "if nginx -t && systemctl reload nginx; then", "systemctl stop nginx || true",
+                    "stop nginx when it cannot drop the site");
+            assertTrue(skip.contains("Browser sign-in over an SSH tunnel will not work"), "say what the withdrawal does not undo");
             assertBefore(failed, "cp -f /etc/nginx/sites-available/eddi.eddi-prev /etc/nginx/sites-available/eddi",
                     "rm -f /etc/nginx/sites-enabled/eddi\n", "a re-run restores the previous site before withdrawing anything");
             // The site is withdrawn (or nginx stopped) before the client gets its localhost

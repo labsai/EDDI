@@ -386,7 +386,9 @@ data:
   {{- fail "ingress.enabled=true with eddi.oidc.enabled=true and no ingress.tls would serve bearer tokens, secret values and vault master keys over plain HTTP. Add a tls entry (ingress.tls=[{secretName: eddi-tls, hosts: [eddi.example.com]}]), or — if TLS is terminated in front of the Ingress (a cloud load balancer, a service mesh) or the network is trusted — acknowledge it explicitly with --set ingress.allowPlainHttp=true." }}
   {{- end }}
   {{- /*
-    SSRF protection for httpcalls and A2A peer fetch. EDDI's own default is off
+    SSRF protection for every configured outbound target (httpcalls, LLM and
+    embedding endpoints, vector stores, MCP servers, A2A peers, OpenAPI specs;
+    values.yaml has the details). EDDI's own default is off
     (internal APIs in self-hosted installs); the chart turns it on whenever the
     install is reachable by others (OIDC on or an Ingress), unless the operator
     chose explicitly. allowedHosts keeps the Platform Operator's self-call

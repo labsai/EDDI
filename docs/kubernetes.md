@@ -636,6 +636,18 @@ The one-file quickstart MongoDB stays unauthenticated: the authenticated pattern
 `overlays/mongodb` needs a separately created Secret, an init container and a second
 config file, which does not fit a single `kubectl apply -f`.
 
+> ⚠️ **Upgrading a Kustomize or quickstart install: check who still reaches EDDI.**
+> Re-applying `k8s/base`, `k8s/quickstart.yaml` or the `ingress` component adds these
+> policies to a running install. On a CNI that enforces NetworkPolicy, every client
+> outside EDDI's namespace that is not ingress-nginx in the `ingress-nginx` namespace
+> loses access to port 7070 at that moment: another Ingress controller (Traefik,
+> HAProxy, a cloud controller), a Prometheus scraping `/q/metrics` from a monitoring
+> namespace, an application or MCP client in another namespace. Before you re-apply,
+> list them in an extra `from` entry of `eddi-ingress-controller` (a namespace and
+> pod selector each, as the ingress-nginx entry shows), or edit that entry's
+> namespace and labels if your controller is not ingress-nginx. Each pod admitted
+> that way is an administrator while authentication is off.
+
 > ⚠️ **Upgrading a Kustomize install whose MongoDB ran without authentication.**
 > The mongo image creates the root user only when it initialises an **empty** data
 > directory, but it switches `--auth` on every time. So create the user in the
@@ -778,8 +790,8 @@ helm install eddi ./helm/eddi \
 | Value | Default | In cluster mode |
 |---|---|---|
 | `eddi.replicas` | `1` | Any number; omitted while `autoscaling.enabled=true` |
-| `eddi.security.ssrfProtection.enabled` | `""` | `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`. Empty follows the install: `true` when `eddi.oidc.enabled` or `ingress.enabled` is true, otherwise `false` (chart 2.15.0). Set `true`/`false` to override. With it on, an httpCall to an in-cluster Service is refused unless listed below |
-| `eddi.security.ssrfProtection.allowedHosts` | `["127.0.0.1:7070", "localhost:7070"]` | Internal `host` or `host:port` entries that stay reachable with protection on (a list or one comma-separated string), compared as exact host text. The default keeps the Platform Operator's calls to EDDI's own API (`127.0.0.1:7070`) and the shipped rule-based reference agent, whose httpCalls target `http://localhost:7070`; the cloud-metadata check still applies. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `eddi.security.ssrfProtection.enabled` | `""` | `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`. Empty follows the install: `true` when `eddi.oidc.enabled` or `ingress.enabled` is true, otherwise `false` (chart 2.15.0). Set `true`/`false` to override. One switch for every configured outbound target: httpCalls, LLM and embedding endpoints, vector-store hosts, MCP servers, A2A peers and OpenAPI spec locations. With it on, an in-cluster Service is refused unless listed below — an httpCall's API, an Ollama, the chart's PostgreSQL as a pgvector store — and an in-cluster MCP server or A2A peer is refused even when listed. **Upgrading an install with `ingress.enabled` or `eddi.oidc.enabled` turns it on**: list those hosts first, or set `false` if the install uses an in-cluster MCP server or A2A peer. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
+| `eddi.security.ssrfProtection.allowedHosts` | `["127.0.0.1:7070", "localhost:7070"]` | Internal `host` or `host:port` entries that stay reachable with protection on (a list or one comma-separated string), compared as exact host text. Honoured by httpCalls, LLM and embedding endpoints, vector-store hosts and OpenAPI spec locations; MCP server and A2A peer URLs ignore it. The default keeps the Platform Operator's calls to EDDI's own API (`127.0.0.1:7070`) and the shipped rule-based reference agent, whose httpCalls target `http://localhost:7070`; the cloud-metadata check still applies. [security.md → SSRF Protection](security.md#ssrf-protection--urlvalidationutils) |
 | `ingress.allowPlainHttp` | `false` | With `ingress.enabled` and `eddi.oidc.enabled` the chart refuses to render an Ingress with no `ingress.tls` entry, because bearer tokens, secret values and vault master keys would cross it in cleartext. `true` acknowledges that TLS is terminated in front of the Ingress (chart 2.15.0) |
 | `autoscaling.enabled` | `false` | Renders an HPA (`minReplicas` 2, `maxReplicas` 6, CPU 70 %). `targetMemoryUtilizationPercentage` is `null` since chart 2.14.0: a JVM keeps the heap it grew to, so a memory target ratcheted the HPA up to `maxReplicas` |
 | `autoscaling.extraMetrics` / `autoscaling.behavior` | `[]` / `{}` | Further `autoscaling/v2` metrics and scaling behavior, as given. CPU is a weak signal for a node that mostly waits on LLMs; scale on in-flight turns instead — see [Clustering → Autoscaling](clustering.md#autoscaling). A target set to `null` drops that metric |

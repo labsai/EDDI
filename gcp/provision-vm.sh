@@ -52,8 +52,8 @@ DEFAULT_IMAGE_FAMILY="ubuntu-2204-lts"
 DEFAULT_IMAGE_PROJECT="ubuntu-os-cloud"
 DEFAULT_EDDI_PORT="7070"
 DEFAULT_EDDI_HTTPS_PORT="7443"
-# Empty = the newest stable release tag, looked up at create time (resolve_eddi_branch),
-# falling back to main with a warning. It used to be `main`, so a VM ran whatever
+# Empty = the newest stable release tag, looked up at create time (resolve_eddi_branch);
+# a failed lookup stops `create` (main only when asked for). It used to be `main`, so a VM ran whatever
 # install.sh and compose files main held at that moment, as root.
 DEFAULT_EDDI_BRANCH=""
 DEFAULT_EDDI_VERSION="latest"
@@ -794,7 +794,10 @@ NGINX_TMPL
 
   # Substitute placeholders with runtime values
   # A re-run rewrites the site an earlier run enabled: keep the working copy, so a
-  # rejected rewrite puts it back instead of taking HTTPS down (below).
+  # rejected rewrite puts it back instead of taking HTTPS down (below). The new site
+  # is rendered BESIDE the enabled file and moved over it only when it goes live, so
+  # a run that stops before that (the Keycloak client cannot be rechecked) leaves the
+  # enabled file exactly as the earlier run left it, for a reload or a reboot too.
   rm -f /etc/nginx/sites-available/eddi.eddi-prev
   if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && -s /etc/nginx/sites-available/eddi ]]; then
     cp -f /etc/nginx/sites-available/eddi /etc/nginx/sites-available/eddi.eddi-prev
@@ -805,7 +808,7 @@ NGINX_TMPL
     -e "s|__CERT_DIR__|\${CERT_DIR}|g" \\
     -e "s|__EDDI_PORT__|${p_port}|g" \\
     -e "s|__KC_PORT__|\${KC_PORT}|g" \\
-    /tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi
+    /tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi.eddi-next
 
   # On a first run the public site (443) is NOT enabled here. It goes live only after the
   # eddi-frontend Keycloak client has lost its loopback redirects and "+" web origin
@@ -1019,6 +1022,7 @@ NGINX_TMPL
   }
 
   rm -f /etc/nginx/sites-enabled/eddi-acme
+  mv -f /etc/nginx/sites-available/eddi.eddi-next /etc/nginx/sites-available/eddi
   ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
   if ! { nginx -t && systemctl reload nginx && public_site_answers; }; then
     if [[ -s /etc/nginx/sites-available/eddi.eddi-prev ]]; then
@@ -1146,8 +1150,25 @@ else
     echo "         left as it was. Re-run the startup script (sudo google_metadata_script_runner startup)." >&2
   elif [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
     rm -f /etc/nginx/sites-enabled/eddi
-    { nginx -t && systemctl reload nginx; } || true
-    echo "Disabled the public nginx site an earlier run had enabled."
+    # Removing the link changes nothing until nginx reloads: if it cannot, stop it
+    # rather than report a site disabled that its running workers still serve.
+    if nginx -t && systemctl reload nginx; then
+      echo "Disabled the public nginx site an earlier run had enabled."
+    else
+      systemctl stop nginx || true
+      if systemctl is-active --quiet nginx; then
+        echo "ERROR: the public nginx site an earlier run had enabled could not be dropped and nginx" >&2
+        echo "       could NOT be stopped: it may still serve it. Stop it by hand (systemctl stop nginx)." >&2
+      else
+        echo "WARNING: nginx could not reload without the public site an earlier run had enabled," >&2
+        echo "         so it was stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+      fi
+    fi
+    # Withdrawing the site does not undo what the HTTPS run set up around it.
+    echo "NOTE: the eddi-frontend Keycloak client still accepts only the public origin, and the" >&2
+    echo "      token issuer and Keycloak hostname (docker-compose.override.yml) still name the public" >&2
+    echo "      domain. Browser sign-in over an SSH tunnel will not work until HTTPS is set up again" >&2
+    echo "      (re-run with --https) or the client and the override are changed by hand." >&2
   fi
 fi
 
@@ -1459,8 +1480,9 @@ resolve_eddi_branch() {
   if [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     EDDI_BRANCH="$tag"
   else
-    EDDI_BRANCH="main"
-    warn "Could not look up the newest EDDI release; the VM will install from 'main'. Pass --eddi-branch=<tag> to pin it."
+    # Fail closed, as `eddi update` does: falling back to main would run main's
+    # install.sh as root with TLS as the only check, which nobody asked for.
+    fail "Could not look up the newest EDDI release (GitHub API unreachable or rate-limited). Nothing was created. Retry, pin a release with --eddi-version=<tag>, or pass --eddi-branch=main to install the unreleased main branch (verified by TLS only)."
   fi
 }
 

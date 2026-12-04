@@ -404,6 +404,60 @@ class InstallerReleaseRefTest {
     }
 
     @Test
+    @DisplayName("eddi update stops on an empty docker-compose.override.yml and says how to recover")
+    void cliUpdateExplainsAnEmptyOverride() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.override.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        Run run = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_FAIL_URL", "docker-compose.override.yml"), false,
+                home -> Files.writeString(home.resolve("docker-compose.override.yml"), "", StandardCharsets.UTF_8));
+        assertNotEquals(0, run.exit(), run.toString());
+        assertTrue(run.output().contains("docker-compose.override.yml is listed in COMPOSE_FILES but is empty or missing"),
+                "an empty override is not a download failure: " + run);
+        assertTrue(run.output().contains("remove it from the COMPOSE_FILES line of"), "the error must say how to recover: " + run);
+        assertFalse(run.output().contains("Fetching docker-compose.override.yml"), "the override must not be fetched: " + run);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "nothing may be replaced: " + run);
+        assertTrue(run.config().contains("EDDI_BRANCH=main"), "nothing may be recorded: " + run);
+    }
+
+    /**
+     * gcp/provision-vm.sh looks the newest release up when no ref is given. A
+     * failed lookup used to fall back to {@code main}, whose install.sh the VM then
+     * ran as root with TLS as the only check; it now stops before anything is
+     * created.
+     */
+    @Test
+    @DisplayName("the GCP provisioner refuses to fall back to main when the release lookup fails")
+    void provisionerRefusesAFailedReleaseLookup() throws Exception {
+        Path bash = locateBash();
+        assumeTrue(bash != null, "no non-WSL bash available; CI's ubuntu-latest runner has one");
+        Path dir = sandbox("provisioner-ref");
+        Files.writeString(dir.resolve("driver.sh"), """
+                set -u
+                warn() { echo "WARN: $*"; }
+                fail() { echo "FAIL: $*"; exit 1; }
+                require_eddi_ref_exists() { :; }
+                eval "$(sed -n '/^resolve_eddi_branch() {$/,/^}$/p' "$PROVISIONER")"
+                curl() { if [[ "$STUB_API" == fail ]]; then return 22; fi; echo '{"tag_name": "9.8.7"}'; }
+                EDDI_BRANCH="" EDDI_VERSION=latest
+                resolve_eddi_branch
+                echo "RESOLVED=$EDDI_BRANCH"
+                """, StandardCharsets.US_ASCII);
+        String base = "cd \"" + slashed(dir) + "\" && PROVISIONER=\"" + slashed(Path.of("gcp", "provision-vm.sh").toAbsolutePath()) + "\" ";
+
+        Run ok = execute(bash, base + "STUB_API=ok bash driver.sh", dir, null);
+        assertEquals(0, ok.exit(), ok.output());
+        assertTrue(ok.output().contains("RESOLVED=" + STUB_TAG), ok.output());
+
+        Run offline = execute(bash, base + "STUB_API=fail bash driver.sh", dir, null);
+        assertNotEquals(0, offline.exit(), "a failed lookup must stop the provisioner: " + offline.output());
+        assertFalse(offline.output().contains("RESOLVED=main"), "no silent fallback to main: " + offline.output());
+        assertTrue(offline.output().contains("FAIL: Could not look up the newest EDDI release")
+                && offline.output().contains("--eddi-branch=main"), offline.output());
+    }
+
+    @Test
     @DisplayName("eddi update replaces an empty directory at an asset path but never one with files in it")
     void cliUpdateRemovesOnlyAnEmptyAssetDirectory() throws Exception {
         String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.monitoring.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";

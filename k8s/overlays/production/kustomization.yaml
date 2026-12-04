@@ -29,14 +29,20 @@ resources:
   - network-policy.yaml
 
 patches:
-  # SSRF protection for agent-configured outbound calls (httpcalls, A2A peer
-  # fetch). EDDI's own default is off so a self-hosted install can reach internal
-  # APIs; a production deployment should not leave an agent config able to point
-  # at loopback, the pod network or the node's metadata service. The allow-list
-  # keeps the Platform Operator's calls to EDDI's own API (127.0.0.1:7070) and the
-  # reference agent's (localhost:7070, matched as exact host text) working; add the
-  # internal hosts your httpcalls need (host or host:port, comma-separated), or
-  # set the flag to "false" if every agent author is as trusted as you are.
+  # SSRF protection for every outbound target that comes from configuration:
+  # httpcalls, LLM provider and embedding endpoints, vector-store hosts (pgvector,
+  # Qdrant, MongoDB, Elasticsearch, Chroma), MCP servers, A2A peers and OpenAPI
+  # spec locations. EDDI's own default is off so a self-hosted install can reach
+  # internal hosts; a production deployment should not leave an agent config able
+  # to point at loopback, the pod network or the node's metadata service. The
+  # allow-list keeps the Platform Operator's calls to EDDI's own API
+  # (127.0.0.1:7070) and the reference agent's (localhost:7070, matched as exact
+  # host text) working; add the in-cluster hosts your httpcalls, LLM, embedding,
+  # vector-store and spec targets need (host or host:port, comma-separated) — an
+  # Ollama Service, a pgvector PostgreSQL — before applying this component to a
+  # running install. MCP server and A2A peer URLs ignore the list: an in-cluster
+  # MCP server or A2A peer is refused while this is on, so set the flag to "false"
+  # for such an install, or if every agent author is as trusted as you are.
   # See docs/security.md, "SSRF Protection".
   - target:
       kind: ConfigMap

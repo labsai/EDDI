@@ -2184,6 +2184,11 @@ echo Aborting before restart. The files listed above could not be downloaded
 echo ^(compose files and the monitoring files they bind-mount are all required^).
 echo Nothing was replaced or recorded and the running stack was left untouched.
 echo Re-run once GitHub is reachable, or re-run the install script.
+echo If GitHub is reachable, a compose file listed above is not a file of this release ^(renamed
+echo by hand, or a docker-compose.override.yml that no longer exists^): every entry of the
+echo COMPOSE_FILES line in %CONFIG_FILE% must be a compose file of the release,
+echo docker-compose.local.yml or an existing docker-compose.override.yml. Correct that line
+echo ^(put the release file name back, or remove the entry^), then run eddi update again.
 exit /b 1
 
 :update_backup_present

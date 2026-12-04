@@ -634,8 +634,8 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > The validation described in this section is unconditional for **tool** URLs,
 > because those are chosen by the LLM and therefore attacker-influenceable. It is
 > **not** applied by default to outbound calls whose target comes from *your own
-> configuration* — httpCalls, MCP servers and A2A peers — because those routinely
-> and legitimately address internal hosts (`http://billing.internal/api`), which
+> configuration*, because those routinely and legitimately address internal hosts
+> (`http://billing.internal/api`, a local Ollama, an in-cluster pgvector), which
 > the validator would reject.
 >
 > Turn it on with:
@@ -643,6 +643,23 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > ```properties
 > eddi.security.ssrf-protection.enabled=true   # default: false
 > ```
+>
+> **What the switch covers.** It is one global switch for every configured outbound
+> target, not for httpCalls alone:
+>
+> | Target | Checked by | `allowed-hosts` admits an internal host |
+> |---|---|---|
+> | httpCalls | `ApiCallExecutor` | Yes |
+> | LLM provider `baseUrl`/`endpoint`/`apiEndpoint` (every builder), embedding endpoints | `OutboundTargetPolicy` | Yes; so does this deployment's own origin (`eddi.self.base-url`) |
+> | Vector-store hosts: pgvector, Qdrant, every host of a MongoDB connection string, Elasticsearch, Chroma | `OutboundTargetPolicy` (`EmbeddingStoreFactory`) | Yes |
+> | OpenAPI spec location (endpoint discovery, MCP API tools) and the setup wizard's `llmBaseUrl` | `OutboundTargetPolicy` | Yes; so does EDDI's own origin |
+> | MCP servers | `McpToolProviderManager` | **No**: an internal MCP server is refused while protection is on |
+> | A2A peers | `A2AToolProviderManager` | **No**: an internal A2A peer is refused while protection is on |
+>
+> So turning it on for an existing deployment that reaches an Ollama, a pgvector
+> database, an MCP server or an A2A peer on a private address breaks those calls:
+> list the hosts the table allows in `allowed-hosts` first, and keep protection off
+> (or give the server a public address) for an internal MCP server or A2A peer.
 >
 > When enabled, `ApiCallExecutor`, `McpToolProviderManager` and
 > `A2AToolProviderManager` validate the **fully resolved** target — after
@@ -675,8 +692,8 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > with no wildcards; a bare host matches any port. An httpCall to a listed host
 > skips the private-address check but never the cloud-metadata check, and
 > redirects stay off. A templated host can then only resolve to a listed host or
-> a public one. The allow-list applies to httpCalls; MCP servers and A2A peers
-> are validated as before. httpCalls have **no self exception**: an httpCall to
+> a public one. The allow-list applies to httpCalls and to the configured
+> endpoints of the table above; MCP servers and A2A peers ignore it. httpCalls have **no self exception**: an httpCall to
 > EDDI's own address (`127.0.0.1:7070`, or whatever `eddi.self.base-url` names —
 > the Platform Operator's tools, for one) must be on this list unless that
 > address resolves publicly.
@@ -718,9 +735,15 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > `127.0.0.1` does not admit `localhost`, and the Platform Operator calls
 > `127.0.0.1:7070` while the shipped rule-based reference agent's httpCalls target
 > `http://localhost:7070`. Both entries keep those working — add your internal
-> API hosts to the list, because with protection on an httpCall to an in-cluster
-> Service name is refused. The `k8s/overlays/production` component sets the same
-> two properties. Docker Compose keeps the application default (service names are
+> hosts to the list, because with protection on an in-cluster Service name is
+> refused: an httpCall's API, an Ollama at `http://ollama.<ns>.svc:11434`, the
+> chart's PostgreSQL used as a pgvector store. **Upgrading a chart install that has
+> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 2.15.0), so
+> those calls start failing after the upgrade unless their hosts are listed first.
+> An in-cluster MCP server or A2A peer cannot be listed (see the table above):
+> such an install needs `eddi.security.ssrfProtection.enabled=false`. The
+> `k8s/overlays/production` component sets the same two properties, with the same
+> effect on a running install it is applied to. Docker Compose keeps the application default (service names are
 > its internal APIs). The compose files pass `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
 > (default `false`) and `EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS` (default
 > `127.0.0.1:7070,localhost:7070`) to the container, so setting them in `.env`
@@ -1315,8 +1338,8 @@ command clears the variable, which otherwise stays set for that cmd session) or 
 (PowerShell; restores the previous value, and assigning `$null` removes the variable when it was unset). A required file that cannot be downloaded also
 refuses the update: nothing is replaced, and the recorded version and ref stay as they were. The GCP provisioner
 (`gcp/provision-vm.sh`) defaults `--eddi-branch` to `--eddi-version`'s tag or the
-newest stable release instead of `main`, falling back to `main` with a warning when the
-lookup fails; on the VM it downloads `install.sh` to a file and, for a release tag, compares
+newest stable release instead of `main`, and stops before creating anything when that
+lookup fails (`--eddi-branch=main` installs `main` on purpose); on the VM it downloads `install.sh` to a file and, for a release tag, compares
 it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
 release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
 (fail closed; reboot the VM to retry a failed download). For an old release that never
