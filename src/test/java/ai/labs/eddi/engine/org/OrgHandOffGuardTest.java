@@ -39,7 +39,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <li>a class that stops using raw async APIs must leave the list.</li>
  * </ul>
  * It sees only that a class mentions {@code OrgPropagation}, not that every
- * hand-off in it is wrapped; review covers that.
+ * hand-off in it is wrapped; review covers that. It also does not see a
+ * non-async continuation ({@code whenComplete}, {@code thenApply}) on a future
+ * that another thread completes: the {@code orTimeout} and
+ * {@code completeOnTimeout} that arm such a future are what it matches.
+ * <p>
+ * Open, and invisible to the class-level check because the class mentions
+ * {@code OrgCapturedTask}: {@code ClusterConversationCoordinator}'s dead-letter
+ * forwarder (the periodic pass, the reconnect callback and the retry scheduler)
+ * runs {@code forwardLocalDeadLetters()} on the NATS scheduler with no binding,
+ * and reads per-conversation erasure and existence state. It belongs to package
+ * 5b: platform scope for the job plus a per-entry org bind, once dead letters
+ * carry their org.
  */
 class OrgHandOffGuardTest {
 
@@ -52,7 +63,8 @@ class OrgHandOffGuardTest {
      */
     private static final Pattern RAW_ASYNC = Pattern.compile("Executors\\.new|newVirtualThread|ManagedExecutor|supplyAsync\\(|runAsync\\("
             + "|then(Apply|Accept|Compose|Run|Combine)Async|(whenComplete|handle|exceptionally)Async|emitOn\\(|runSubscriptionOn\\("
-            + "|Thread\\.ofVirtual|new Thread\\(|ForkJoinPool|parallelStream\\(|executeBlocking\\("
+            + "|Thread\\.ofVirtual|Thread\\.ofPlatform|Thread\\.startVirtualThread|new Thread\\(|ForkJoinPool|parallelStream\\(|executeBlocking\\("
+            + "|\\.orTimeout\\(|completeOnTimeout\\(|delayedExecutor\\("
             + "|(?i:executor|scheduler|pool)\\w*(\\(\\))?\\.(execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay)\\("
             + "|\\.schedule(AtFixedRate|WithFixedDelay)\\(|\\.execute\\(\\(\\) ->|\\.submit\\(\\(\\) ->|\\bStreamingOutput\\b|\\bSseEventSink\\b");
     /**
@@ -73,17 +85,17 @@ class OrgHandOffGuardTest {
      */
     private static final Set<String> NOT_YET_PROPAGATING = Set.of(
             "A2AInFlightLimiter", "AlertDispatcher", "ApiCallsTask", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader",
-            "BoundedFanOut", "BoundedHostResolver", "BoundedLogStore", "ClusterActivityLog", "ClusterAdminService",
-            "ClusterHitlRecovery", "ClusterPresence", "ClusterWatcher", "EmailReplyComposer", "EmailReplySender",
-            "GroupApprovedResultActions", "GuardrailModelClient", "HitlCrashRecoveryObserver", "HttpCallToolsProvider",
-            "HttpClientModule", "JetStreamEventBus", "KvLeaseManager", "LlmConfiguration", "LlmTask", "MetricsScrapeRoute",
-            "NatsClusterRpc", "NatsConnectionManager", "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel",
-            "OffloadingScheduler", "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PostgresAuditStore",
-            "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger", "RagSourceIngestionService",
-            "RestA2AEndpoint", "RestAgentEngineStreaming", "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload",
-            "RestClusterAdmin", "RestConversationRatingAdmin", "RestCoordinatorAdmin", "RestLogAdmin", "RestRagIngestion",
-            "RestUserEvents", "RetryConfiguration", "SampledAuditRecorder", "ServiceConvergenceJudge", "SseUserEventSink",
-            "ToolLoopRunner", "UnrestrictedSecretsCheck", "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
+            "BoundedFanOut", "BoundedHostResolver", "BoundedLogStore", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
+            "ClusterPresence", "ClusterWatcher", "DeploymentListener", "EmailReplyComposer", "EmailReplySender",
+            "GroupApprovedResultActions", "GuardrailModelClient", "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule",
+            "JetStreamEventBus", "KvLeaseManager", "LlmConfiguration", "LlmTask", "MetricsScrapeRoute", "NatsClusterRpc",
+            "NatsConnectionManager", "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler",
+            "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PostgresAuditStore", "PostgresFieldIndexSwaps",
+            "PostgresSubstringSearchIndexes", "ProgressLogger", "RagSourceIngestionService", "RestA2AEndpoint", "RestAgentEngineStreaming",
+            "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload", "RestClusterAdmin", "RestConversationRatingAdmin",
+            "RestCoordinatorAdmin", "RestLogAdmin", "RestRagIngestion", "RestUserEvents", "RetryConfiguration", "SampledAuditRecorder",
+            "ServiceConvergenceJudge", "SseUserEventSink", "ToolLoopRunner", "TurnIdempotencyService", "UnrestrictedSecretsCheck",
+            "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
 
     private record Source(String name, String text) {
     }
