@@ -170,7 +170,7 @@ class TeamsActivityHandlerTest {
         integration("dm", APP, null, "agent-dm");
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
         verify(threads).open(eq("agent-dm"), eq("teams:" + TENANT + ":" + USER), anyString());
-        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"), eq(false), eq(false));
         verify(references).upsert(any());
     }
 
@@ -307,7 +307,7 @@ class TeamsActivityHandlerTest {
             return null;
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
-        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("fresh answer"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("fresh answer"), anyBoolean(), anyBoolean());
         assertEquals(List.of(1_005_000L, 1_005_000L), deadlines, "the replacement must not get a fresh budget");
     }
 
@@ -366,6 +366,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, message("a:personal-1", "personal", FOREIGN_TENANT, "hello"));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
         verify(references, never()).upsert(any());
     }
 
@@ -378,6 +379,7 @@ class TeamsActivityHandlerTest {
         ((ObjectNode) activity.get("conversation")).remove("tenantId");
         handler.handle(APP, activity);
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -396,6 +398,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -459,6 +462,7 @@ class TeamsActivityHandlerTest {
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
         // Ignored, not processed without a reply: no conversation reference is written.
         verify(references, never()).upsert(any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -492,6 +496,7 @@ class TeamsActivityHandlerTest {
         ((ObjectNode) activity.get("conversation")).put("tenantId", FOREIGN_TENANT);
         handler.handle(APP, activity);
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
         verify(references, never()).upsert(any());
     }
 
@@ -504,6 +509,7 @@ class TeamsActivityHandlerTest {
         handler.handle(APP, activity);
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -521,6 +527,42 @@ class TeamsActivityHandlerTest {
         verify(references).delete(APP, CHANNEL);
         verify(references, never()).upsert(any());
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        verify(connector, never()).sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("an answer is posted with the feedback options, and the posted message is remembered for its conversation and owner")
+    void answerWithFeedback() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        TeamsFeedback feedback = mock(TeamsFeedback.class);
+        var options = new TeamsFeedback.ReplyOptions(true, true, 24, 2);
+        when(feedback.optionsFor(any(), eq("conv-1"), any())).thenReturn(options);
+        when(connector.sendText(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean())).thenReturn("msg-9");
+        handler.feedback = feedback;
+
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("agent says hi"), eq(true), eq(true));
+        verify(feedback).remember(eq(APP), any(), eq("msg-9"), eq("conv-1"), eq("teams:" + TENANT + ":" + USER), eq(options));
+    }
+
+    @Test
+    @DisplayName("a feedback invoke goes to the feedback handler, after the same tenant and identity checks as a message")
+    void feedbackInvoke() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        TeamsFeedback feedback = mock(TeamsFeedback.class);
+        handler.feedback = feedback;
+        Map<String, Object> invoke = new HashMap<>(MAPPER.convertValue(message("a:personal-1", "personal", TENANT, ""), Map.class));
+        invoke.put("type", "invoke");
+        invoke.put("name", "message/submitAction");
+
+        handler.handle(APP, MAPPER.valueToTree(invoke));
+        verify(feedback).handleFeedback(eq(APP), eq(TENANT), any());
+
+        invoke.put("conversation", Map.of("id", "a:personal-1", "conversationType", "personal", "tenantId", FOREIGN_TENANT));
+        invoke.put("channelData", Map.of("tenant", Map.of("id", FOREIGN_TENANT)));
+        handler.handle(APP, MAPPER.valueToTree(invoke));
+        verify(feedback, times(1)).handleFeedback(any(), any(), any());
     }
 
     @Test

@@ -1,0 +1,68 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.teams.feedback;
+
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
+import ai.labs.eddi.integrations.teams.TeamsUserIdentity;
+import io.quarkus.scheduler.Scheduled;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.util.List;
+
+/**
+ * The retention sweep of {@link ITeamsReplyStore}, and its part in GDPR erasure
+ * and export: a row names the conversation owner. Only {@code teams:…} user ids
+ * have rows.
+ * <p>
+ * The sweep is retention, not enforcement — {@code find} already ignores an
+ * expired row — so a failure is a log line.
+ *
+ * @since 6.7.0
+ */
+@ApplicationScoped
+public class TeamsReplyMaintenance implements IGdprParticipant {
+
+    private static final Logger LOGGER = Logger.getLogger(TeamsReplyMaintenance.class);
+
+    private final ITeamsReplyStore store;
+
+    @Inject
+    public TeamsReplyMaintenance(ITeamsReplyStore store) {
+        this.store = store;
+    }
+
+    @Scheduled(every = "1h", delayed = "10m", identity = "teams-reply-retention")
+    void sweepExpired() {
+        try {
+            long deleted = store.deleteExpired();
+            if (deleted > 0) {
+                LOGGER.debugf("Deleted %d expired Teams reply row(s)", deleted);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Failed to sweep expired Teams reply rows; the next sweep retries");
+        }
+    }
+
+    @Override
+    public String name() {
+        return "teamsReplies";
+    }
+
+    @Override
+    public long erase(String userId) {
+        return TeamsUserIdentity.isTeamsPrincipal(userId) ? store.deleteByUser(userId) : 0;
+    }
+
+    @Override
+    public Object export(String userId) {
+        if (!TeamsUserIdentity.isTeamsPrincipal(userId)) {
+            return null;
+        }
+        List<ITeamsReplyStore.TeamsReply> replies = store.findByUser(userId);
+        return replies.isEmpty() ? null : replies;
+    }
+}

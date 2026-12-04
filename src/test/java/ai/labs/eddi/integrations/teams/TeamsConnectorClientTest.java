@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
+import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,6 +109,35 @@ class TeamsConnectorClientTest {
         }
         assertEquals(1, sleeps.size());
         assertTrue(sleeps.get(0) <= 1_001);
+    }
+
+    @Test
+    @DisplayName("an answer carries the AI label on every message and the feedback buttons on the last only")
+    void labelAndFeedback() throws Exception {
+        respond(200);
+        client.sendText(integration, SERVICE_URL, "a:1", null, "x".repeat(TeamsConnectorClient.MAX_CHUNK_CHARS + 10), true, true);
+        ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http, times(2)).send(request.capture(), any());
+        ObjectMapper mapper = new ObjectMapper();
+        var first = mapper.readTree(((RequestBody.StringBody) request.getAllValues().get(0).body()).content());
+        var last = mapper.readTree(((RequestBody.StringBody) request.getAllValues().get(1).body()).content());
+        assertEquals("AIGeneratedContent", first.path("entities").path(0).path("additionalType").path(0).asText());
+        assertEquals("https://schema.org/Message", first.path("entities").path(0).path("type").asText());
+        assertEquals("AIGeneratedContent", last.path("entities").path(0).path("additionalType").path(0).asText());
+        assertTrue(first.path("channelData").isMissingNode(), "no buttons on the first part");
+        assertEquals("default", last.path("channelData").path("feedbackLoop").path("type").asText());
+    }
+
+    @Test
+    @DisplayName("a plain message carries neither label nor buttons")
+    void plain() throws Exception {
+        respond(200);
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
+        verify(http).send(request.capture(), any());
+        var body = new ObjectMapper().readTree(((RequestBody.StringBody) request.getValue().body()).content());
+        assertTrue(body.path("entities").isMissingNode());
+        assertTrue(body.path("channelData").isMissingNode());
     }
 
     @Test

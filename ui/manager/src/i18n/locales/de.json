@@ -6703,6 +6703,8 @@
     "saveBeforeDownload": "Speichern Sie den Kanal als Teams-Integration, um sein App-Paket herunterzuladen.",
     "packageVersion": "Paketversion",
     "packageVersionHint": "Erhöhen Sie sie bei jedem Update einer installierten App: Teams lehnt ein Update ab, dessen Version nicht gestiegen ist. Drei Zahlen, z. B. 1.0.1.",
+    "aiLabel": "Antworten als KI-generiert kennzeichnen",
+    "aiLabelHint": "Teams zeigt bei den Antworten des Agenten die Kennzeichnung „KI-generiert“. Daumen-hoch/runter-Schaltflächen erscheinen, wenn die Version des Agenten Antwortbewertungen annimmt.",
     "endpointHint": "Fügen Sie diese URL im Azure Bot unter Konfiguration → Messaging-Endpunkt ein. Alle Teams-Integrationen nutzen sie gemeinsam.",
     "appPackageHint": "Laden Sie das App-Paket in Teams hoch (Apps → Apps verwalten → App hochladen) oder im Teams Admin Center.",
     "downloadAppPackage": "App-Paket herunterladen"

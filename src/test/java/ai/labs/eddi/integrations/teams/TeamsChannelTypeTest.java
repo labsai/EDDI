@@ -96,6 +96,21 @@ class TeamsChannelTypeTest {
     }
 
     @Test
+    @DisplayName("aiLabel is on unless set to false, and only true or false are accepted")
+    void aiLabel() {
+        var pc = config();
+        assertTrue(TeamsChannelType.aiLabel(pc));
+        pc.put("aiLabel", "FALSE");
+        assertFalse(TeamsChannelType.aiLabel(pc));
+        assertEquals(List.of(), type.validate(pc));
+        pc.put("aiLabel", "true");
+        assertTrue(TeamsChannelType.aiLabel(pc));
+        assertEquals(List.of(), ChannelTypeRegistry.validatePlatformConfig(type, pc));
+        pc.put("aiLabel", "no");
+        assertEquals(1, type.validate(pc).size());
+    }
+
+    @Test
     void listsAndConversationIdsAreValidated() {
         var pc = config();
         pc.put("allowedTenantIds", OTHER_TENANT + ", nope");

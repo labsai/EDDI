@@ -45,6 +45,26 @@ export function TeamsPlatformFields({ platformConfig, onChange }: TeamsPlatformF
         t("teamsChannel.allowedTenantIdsHint", "Optional, comma-separated. Empty means the bot's own tenant only."), "")}
       {field("conversationId", t("teamsChannel.conversationId", "Channel or group chat ID"),
         t("teamsChannel.conversationIdHint", "Optional. A 19:… conversation this integration answers in. Leave empty to serve personal chats."), "19:…@thread.tacv2")}
+      <div className="space-y-1.5">
+        <label className="flex items-center gap-2 text-sm font-medium text-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            data-testid="teams-aiLabel"
+            checked={platformConfig.aiLabel !== "false"}
+            onChange={(e) => {
+              const next = { ...platformConfig };
+              if (e.target.checked) delete next.aiLabel;
+              else next.aiLabel = "false";
+              onChange(next);
+            }}
+            className="accent-primary"
+          />
+          {t("teamsChannel.aiLabel", "Label answers as AI-generated")}
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {t("teamsChannel.aiLabelHint", "Teams shows an \"AI generated\" label on the agent's answers. Thumbs-up/down buttons appear when the agent's version takes reply ratings.")}
+        </p>
+      </div>
     </>
   );
 }

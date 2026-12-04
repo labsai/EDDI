@@ -271,8 +271,12 @@ activated before this change get the reads with the upgrade the Manager offers.
   the user's ratings and forgets them as the reviewer of ratings they triaged; the
   export lists their ratings without the reviewer's identity. Processing
   restriction blocks new ratings.
-- Group conversations, the `/v1` API and channel reactions (Slack, Teams) do not
-  capture ratings yet; a `/v1` client can call the REST endpoints directly.
+- **Teams** captures reply ratings through its feedback buttons, shown when the
+  agent version takes reply ratings; a click is stored with `channel: "teams"` and
+  passes the same checks as this endpoint, and only the conversation's owner's click
+  counts — see [Microsoft Teams Integration](teams-integration.md#ai-label-and-feedback-buttons).
+- Group conversations, the `/v1` API and Slack reactions do not capture ratings yet;
+  a `/v1` client can call the REST endpoints directly.
 
 ## Known limitations
 

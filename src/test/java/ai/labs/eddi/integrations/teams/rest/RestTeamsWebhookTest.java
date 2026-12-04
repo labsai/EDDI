@@ -96,6 +96,39 @@ class RestTeamsWebhookTest {
     }
 
     @Test
+    @DisplayName("a feedback invoke is answered with an empty object at once and handed on, every time it comes")
+    void feedbackInvoke() {
+        byte[] invoke = ("{\"type\":\"invoke\",\"name\":\"message/submitAction\",\"id\":\"i1\",\"channelId\":\"msteams\","
+                + "\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\",\"conversation\":{\"id\":\"a:1\"}}").getBytes(StandardCharsets.UTF_8);
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        var response = webhook.messages("Bearer x", invoke);
+        assertEquals(200, response.getStatus());
+        assertEquals(Map.of(), response.getEntity());
+        webhook.messages("Bearer x", invoke);
+        verify(handler, times(2)).handleAsync(eq(APP), any());
+    }
+
+    @Test
+    @DisplayName("a feedback click nothing could take is answered 503, not 500")
+    void busyFeedbackInvoke() {
+        byte[] invoke = ("{\"type\":\"invoke\",\"name\":\"message/submitAction\",\"id\":\"i1\",\"channelId\":\"msteams\","
+                + "\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\",\"conversation\":{\"id\":\"a:1\"}}").getBytes(StandardCharsets.UTF_8);
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        doThrow(new RejectedExecutionException("busy")).when(handler).handleAsync(any(), any());
+        assertEquals(503, webhook.messages("Bearer x", invoke).getStatus());
+    }
+
+    @Test
+    @DisplayName("any other invoke is acknowledged and not handled")
+    void otherInvoke() {
+        byte[] invoke = ("{\"type\":\"invoke\",\"name\":\"adaptiveCard/action\",\"id\":\"i1\",\"channelId\":\"msteams\","
+                + "\"serviceUrl\":\"https://smba.trafficmanager.net/emea/\",\"conversation\":{\"id\":\"a:1\"}}").getBytes(StandardCharsets.UTF_8);
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        assertEquals(200, webhook.messages("Bearer x", invoke).getStatus());
+        verify(handler, never()).handleAsync(any(), any());
+    }
+
+    @Test
     @DisplayName("an oversized body is refused before verification")
     void oversized() {
         assertEquals(413, webhook.messages("Bearer x", new byte[2048]).getStatus());

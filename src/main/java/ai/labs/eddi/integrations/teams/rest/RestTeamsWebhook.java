@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
+import ai.labs.eddi.integrations.teams.TeamsFeedback;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.Map;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -143,6 +145,23 @@ public class RestTeamsWebhook {
         }
         if (activity == null || !activity.isObject()) {
             return Response.status(400).build();
+        }
+        if ("invoke".equals(text(activity, "type"))) {
+            // An invoke expects its answer in this response. A feedback click needs
+            // none beyond an empty object; it is filed in the background, and filing
+            // it twice is harmless (a rating replaces the earlier one).
+            if (TeamsFeedback.INVOKE_NAME.equals(text(activity, "name"))) {
+                try {
+                    handler.handleAsync(verification.appId(), activity);
+                } catch (RuntimeException e) {
+                    // Every processing slot is busy or the node is shutting down: Teams
+                    // tells the user the click did not go through, rather than a 500.
+                    LOGGER.debugf("Teams feedback click refused: %s", e.getMessage());
+                    return Response.status(503).build();
+                }
+                return Response.ok(Map.of(), MediaType.APPLICATION_JSON).build();
+            }
+            return Response.ok().build();
         }
         String activityId = text(activity, "id");
         String conversationId = text(activity.path("conversation"), "id");

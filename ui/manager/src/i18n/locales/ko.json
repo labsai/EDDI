@@ -6703,6 +6703,8 @@
     "saveBeforeDownload": "앱 패키지를 다운로드하려면 채널을 Teams 통합으로 저장하세요.",
     "packageVersion": "패키지 버전",
     "packageVersionHint": "설치된 앱을 업데이트할 때마다 올리세요. 버전이 올라가지 않은 업데이트는 Teams가 거부합니다. 숫자 세 개(예: 1.0.1).",
+    "aiLabel": "답변을 AI 생성으로 표시",
+    "aiLabelHint": "Teams는 에이전트의 답변에 \"AI 생성\" 레이블을 표시합니다. 에이전트 버전이 답변 평가를 받는 경우 좋아요/싫어요 버튼이 나타납니다.",
     "endpointHint": "이 URL을 Azure Bot의 구성 → 메시징 엔드포인트 필드에 붙여 넣으세요. 모든 Teams 통합이 공유합니다.",
     "appPackageHint": "Teams(앱 → 앱 관리 → 앱 업로드) 또는 Teams 관리 센터에서 앱 패키지를 업로드하세요.",
     "downloadAppPackage": "앱 패키지 다운로드"

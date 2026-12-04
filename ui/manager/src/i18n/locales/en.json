@@ -6703,6 +6703,8 @@
     "saveBeforeDownload": "Save the channel as a Teams integration to download its app package.",
     "packageVersion": "Package version",
     "packageVersionHint": "Raise it for every update of an installed app: Teams refuses an update whose version did not increase. Three numbers, e.g. 1.0.1.",
+    "aiLabel": "Label answers as AI-generated",
+    "aiLabelHint": "Teams shows an \"AI generated\" label on the agent's answers. Thumbs-up/down buttons appear when the agent's version takes reply ratings.",
     "endpointHint": "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.",
     "appPackageHint": "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.",
     "downloadAppPackage": "Download app package"
