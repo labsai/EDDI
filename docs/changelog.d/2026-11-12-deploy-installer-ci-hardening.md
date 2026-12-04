@@ -253,7 +253,9 @@ Seventh round (CodeRabbit on `13bac660`):
     site counts as live only once nginx answers on 443 (`public_site_answers`), and
     readiness after the HTTPS restart is probed through nginx; a re-run keeps the previous
     site (`eddi.eddi-prev`) and restores it when the re-rendered one is rejected; a first
-    run withdraws the site, or stops nginx, before it restores the client; a client update
+    run withdraws the site, or stops nginx, and waits up to about 30s for 443 to stop
+    answering (`public_site_withdrawn`) before it restores the client, leaving the client
+    restricted if the site still answers; a client update
     without a 204 is read back and accepted when it was applied.
   - `docs/security.md` Known limits: a `latest` retry can pick a newer release, and a lost
     acknowledgement with an unreadable client leaves the `localhost` sign-in broken until a

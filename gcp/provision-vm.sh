@@ -1005,6 +1005,19 @@ NGINX_TMPL
     return 1
   }
 
+  # The reverse: a reload returns before the old workers exit, so a withdrawn site can
+  # still answer on 443 for a while. Wait (about 30s at most) until it no longer does.
+  public_site_withdrawn() {
+    local n code
+    for n in \$(seq 1 15); do
+      code=\$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 --max-time 2 \
+        --resolve "\${EDDI_DOMAIN}:443:127.0.0.1" "https://\${EDDI_DOMAIN}/" 2>/dev/null) || code="000"
+      if [[ ! "\${code}" =~ ^[1-5][0-9][0-9]\$ ]]; then return 0; fi
+      sleep 2
+    done
+    return 1
+  }
+
   rm -f /etc/nginx/sites-enabled/eddi-acme
   ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
   if ! { nginx -t && systemctl reload nginx && public_site_answers; }; then
@@ -1035,6 +1048,11 @@ NGINX_TMPL
       fi
       echo "ERROR: nginx rejected the HTTPS site, and reloading the ACME-only site afterwards FAILED" >&2
       echo "       too, so nginx was stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+    fi
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" != "true" ]] && ! public_site_withdrawn; then
+      echo "ERROR: nginx rejected the HTTPS site, and https://\${EDDI_DOMAIN}/ still answers after it was" >&2
+      echo "       withdrawn. The eddi-frontend client was left restricted. Check nginx, then: nginx -t" >&2
+      exit 1
     fi
     if [[ "\${PUBLIC_SITE_WAS_LIVE}" != "true" ]]; then
       kc_restore_client

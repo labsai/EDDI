@@ -715,6 +715,13 @@ class DeploymentHardeningTest {
             // The site is withdrawn (or nginx stopped) before the client gets its localhost
             // redirects back, and that happens on a first run only.
             assertBefore(failed, "systemctl stop nginx", "kc_restore_client\n", "withdraw nginx before restoring the client");
+            // A reload returns before the old workers exit: the client is restored
+            // only once 443 stops answering, and not at all if it keeps answering.
+            assertTrue(between(sh, "public_site_withdrawn() {", "\n  }\n").contains("--resolve \"\\${EDDI_DOMAIN}:443:127.0.0.1\""));
+            assertBefore(failed, "&& ! public_site_withdrawn; then", "kc_restore_client\n",
+                    "wait for the withdrawn site to stop answering before restoring the client");
+            assertTrue(between(failed, "&& ! public_site_withdrawn; then", "\n    fi\n").contains("exit 1"),
+                    "a site that still answers must not get the client restored");
             assertTrue(failed.contains("if [[ \"\\${PUBLIC_SITE_WAS_LIVE}\" != \"true\" ]]; then\n      kc_restore_client\n"),
                     "only a first run restores the client");
             // A confirmed takedown that nginx cannot reload stops nginx.
