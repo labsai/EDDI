@@ -94,9 +94,12 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
 
     /**
      * Indexes added after ledgers already held rows: built {@code CONCURRENTLY} in
-     * the background ({@link PostgresLateIndexes}), so an upgrade never blocks
+     * the background ({@link PostgresLateIndexes}), so the build never blocks
      * ledger writes — and with them mail processing — for the length of a plain
-     * {@code CREATE INDEX}. Until one exists its query scans.
+     * {@code CREATE INDEX}. Until one exists its query scans. A node of an earlier
+     * version still runs its DDL unconditionally on first use, which waits for the
+     * build and queues writes behind it: docs/email-integration.md (Operations)
+     * says not to overlap that with a build.
      */
     static final List<String[]> LATE_INDEXES = List.<String[]>of(
             new String[]{"idx_email_ledger_integration_created", "email_message_ledger (integration_id, created_at DESC, id COLLATE \"C\" DESC)"});
@@ -532,11 +535,13 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             sql.append(" AND state = ?");
             parameters.add(query.state().name());
         }
-        if (query.reasonPrefix() != null) {
+        if (query.reasonCategory() != null) {
+            // The whole category (LedgerQuery#inCategory), never a prefix of the text.
             // starts_with, not LIKE: reasons contain '_', which LIKE reads as a wildcard
             // (and not LEFT(n), which counts characters where Java counts UTF-16 units).
-            sql.append(" AND starts_with(last_error, ?)");
-            parameters.add(query.reasonPrefix());
+            sql.append(" AND (last_error = ? OR starts_with(last_error, ?))");
+            parameters.add(query.reasonCategory());
+            parameters.add(query.reasonCategory() + ":");
         }
         if (query.since() != null) {
             sql.append(" AND created_at >= ?");

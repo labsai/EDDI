@@ -109,7 +109,7 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "The mail log of an email integration, newest first: every mail it received or sent in the ledger's retention "
             + "(30 days by default), its state and, for a mail it did not act on, the reason (e.g. blocked:not_allowlisted). No subjects or "
-            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE), state, reason (a prefix such as 'blocked'), "
+            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
             + "since/until (ISO-8601), limit (default 50, clamped to 1-200); pass nextCursor as 'after' for the next page. Needs edit access.")
     EmailLogView.Page readEmailLog(@PathParam("id") String id,
                                    @QueryParam("direction") String direction,

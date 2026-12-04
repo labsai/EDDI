@@ -35,7 +35,7 @@ export interface EmailLogPage {
 export interface EmailLogFilters {
   direction?: "" | "IN" | "OUT";
   state?: string;
-  /** A reason prefix, usually a category such as `blocked`. */
+  /** A reason category such as `blocked` (the part before the first `:`); the backend accepts nothing finer. */
   reason?: string;
 }
 

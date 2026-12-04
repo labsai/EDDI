@@ -81,3 +81,28 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   (same-id bare link, Back during a pending lookup) were removed: `useResolvedVersion` defines those rules and has its
   own tests; the others now expect its `channel-version-error` state. The duplicate `getChannelCurrentVersion` both
   sides added is kept once.
+
+### CodeRabbit round on ebdff9252d (2026-12-04)
+
+- The mail log's `reason` filter takes a whole reason category only (`blocked`, `loop`, `SEND`: letters, digits and
+  `_`), and a row matches when its reason is the category or starts with the category and `:`, the same rule as
+  `reasonCategory`. Anything finer, `loop:own_address` included, is a 400. The rows show a reason redacted, but the
+  old prefix filter selected on the stored text, so an editor could recover a credential quoted in a relay's error
+  one guessed character at a time from whether a row came back. A category is shown unredacted in every row, so
+  filtering by it reveals nothing the listing does not. `LedgerQuery.reasonPrefix` is now `reasonCategory`; MongoDB,
+  PostgreSQL and the in-memory fake match the same way (`LedgerQuery.inCategory`). `EmailLedgerLogContract` shows that
+  a probe into the hidden text matches nothing; the REST test shows that such a probe is refused before the ledger is
+  read. The operator prompt says so (revision 86 kept, fingerprint and lineage refreshed).
+- `EmailInboundProcessor` runs the loop guard before the temporary-authentication deferral. An automated mail that
+  arrived during a DNS failure was recorded as `deferred:auth_temporary`, which the digest counts, so a digest that
+  reached a polled mailbox could make the next day's digest send itself. It is now refused as `loop:*` at once; the
+  guard reads only headers that can make it refuse, so it needs no final verdict. Ordinary mail with a temporary
+  verdict is still deferred, and the delivery report of a bounce is still applied before the loop refusal.
+- The inbound sweep reads the integration directory once and hands that list to both the poll-schedule check and the
+  digest phase, which used to scan it a second time on every sweep; with no integration opted in, the digest phase
+  reads nothing more. The digest is still sent synchronously, last in the tick, which the docs now say.
+- `docs/email-integration.md` no longer says the PostgreSQL upgrade never blocks mail processing. A node of an earlier
+  version runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` unconditionally on first use;
+  issued during the concurrent build, they wait for it and every ledger write queues behind them. The new rollout note
+  says not to start earlier-version nodes while the build runs, to wait for a running build before a rollback, and how
+  to tell that it has finished.

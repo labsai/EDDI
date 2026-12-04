@@ -55,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -517,18 +518,28 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * The reason prefix, trimmed. A NUL is a 400: PostgreSQL refuses it in a text
-     * parameter, which would otherwise surface as a 500.
+     * A reason category such as {@code blocked}, the part of a reason before its
+     * first {@code :}: letters, digits and {@code _}, at most 64. Anything else is
+     * a 400 (a NUL included, which PostgreSQL would refuse as a 500). The filter
+     * selects on the stored text while the rows show it redacted
+     * ({@link #logView}), so it must not accept a prefix of that text: a caller
+     * could otherwise find out, a character at a time, what the redaction hides (a
+     * credential quoted in a relay's error). A whole category reveals nothing,
+     * since every row shows its {@code reasonCategory} unredacted.
      */
-    private static String reasonParam(String reason) {
-        if (reason == null) {
+    static String reasonParam(String reason) {
+        if (reason == null || reason.isBlank()) {
             return null;
         }
-        if (reason.indexOf('\0') >= 0) {
-            throw new BadRequestException("'reason' must not contain a NUL character.");
+        String category = reason.trim();
+        if (!REASON_CATEGORY.matcher(category).matches()) {
+            throw new BadRequestException("'reason' must be a reason category such as 'blocked' or 'loop' (letters, digits and '_', "
+                    + "no ':'); a row's category is its reasonCategory.");
         }
-        return reason.trim();
+        return category;
     }
+
+    private static final Pattern REASON_CATEGORY = Pattern.compile("[A-Za-z0-9_]{1,64}");
 
     /** Blank and absent are the same (Quarkus hands {@code ?x=} over as null). */
     private static <E extends Enum<E>> E enumParam(String name, String value, Class<E> type) {

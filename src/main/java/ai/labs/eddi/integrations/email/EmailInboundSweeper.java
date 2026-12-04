@@ -148,13 +148,29 @@ public class EmailInboundSweeper {
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (stranded turns) failed: %s", e.getMessage());
         }
+        // One read of the directory serves both phases below: the digest phase used
+        // to scan it a second time on every sweep, opted in or not. A fresh read,
+        // never the directory's last-good fallback: a stale list could still name an
+        // owner an editor removed. A failed read skips both this tick (the next one
+        // retries; nothing was claimed).
+        List<EmailIntegration> integrations;
         try {
-            ensureSchedules();
+            integrations = directory.scan();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email inbound sweep (integration directory) failed: %s", e.getMessage());
+            return;
+        }
+        try {
+            ensureSchedules(integrations);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (poll schedules) failed: %s", e.getMessage());
         }
+        // Last in the tick, so a slow digest send (the system mailer is synchronous)
+        // never delays this tick's stranded-turn recovery or schedule repair. With
+        // concurrentExecution SKIP it can still make the next tick skip, at most once
+        // a day per node (each digest is claimed once cluster-wide).
         try {
-            sendDigests(clock);
+            sendDigests(integrations, clock);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (owner digests) failed: %s", e.getMessage());
         }
@@ -172,12 +188,11 @@ public class EmailInboundSweeper {
      */
     Supplier<Instant> clock = Instant::now;
 
-    int sendDigests(Supplier<Instant> clock) {
+    int sendDigests(List<EmailIntegration> integrations, Supplier<Instant> clock) {
         int sent = 0;
-        // A fresh read, never the directory's last-good fallback: a stale list could
-        // still name an owner an editor removed. A failed read sends nothing this
-        // tick (the next one retries; nothing was claimed).
-        for (EmailIntegration listed : directory.scan()) {
+        // integrations: the sweep's fresh directory read (see sweep()). Nothing else
+        // is read for an integration that did not opt in.
+        for (EmailIntegration listed : integrations) {
             if (listed.settings() == null || !listed.settings().dailyOwnerDigest()) {
                 continue;
             }
@@ -371,9 +386,9 @@ public class EmailInboundSweeper {
     /**
      * Creates the poll schedule of every email integration that lacks one.
      */
-    int ensureSchedules() {
+    int ensureSchedules(List<EmailIntegration> integrations) {
         int created = 0;
-        for (EmailIntegration integration : directory.scan()) {
+        for (EmailIntegration integration : integrations) {
             EmailChannelSettings settings = integration.settings();
             if (settings.mode() == null
                     || !EmailChannelSettings.validate(integration.configuration()).isEmpty()) {

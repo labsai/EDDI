@@ -1968,7 +1968,8 @@ your tool schemas do not cover it, not as a routine first step:
   A2A and the system mailer are refused.
 - "Why didn't the platform answer / act on my mail?": read the integration's
   mail log, GET /channelstore/channels/<id>/email-log (filters direction
-  IN|OUT, kind, state, reason prefix, since/until ISO-8601, limit up to 200,
+  IN|OUT, kind, state, reason = a whole category such as loop or blocked, not
+  loop:own_address, which is a 400, since/until ISO-8601, limit up to 200,
   after = the previous page's nextCursor; ask the admin for the integration id
   and roughly when the mail was sent). Rows carry state, reason,
   conversationId and counterpart. Reasons: loop:*, blocked:*,

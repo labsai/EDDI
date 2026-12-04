@@ -479,9 +479,15 @@ public interface IEmailMessageLedger {
      *            what the rows are for
      * @param state
      *            their state
-     * @param reasonPrefix
-     *            {@code lastError} starts with it (a category such as
-     *            {@code blocked}, or a full reason)
+     * @param reasonCategory
+     *            the {@link IEmailMessageLedger#reasonCategory reason category}
+     *            equals it: {@code lastError} is the category itself or starts with
+     *            it followed by {@code :}. Whole categories only, never a prefix of
+     *            the text: the mail log shows a reason redacted, and a filter
+     *            matching the stored text would let a caller find out, one
+     *            character at a time, what the redaction hides. The category itself
+     *            is shown unredacted in every row, so selecting by it reveals
+     *            nothing the listing does not
      * @param since
      *            created at or after
      * @param until
@@ -493,13 +499,13 @@ public interface IEmailMessageLedger {
      * @param includeMarkers
      *            also list signature marker rows ({@link #MARKER_REASON})
      */
-    record LedgerQuery(Direction direction, Kind kind, State state, String reasonPrefix, Instant since, Instant until, int limit, Cursor after,
+    record LedgerQuery(Direction direction, Kind kind, State state, String reasonCategory, Instant since, Instant until, int limit, Cursor after,
             boolean includeMarkers) {
 
         public LedgerQuery {
             limit = Math.max(1, Math.min(limit, MAX_PAGE));
-            if (reasonPrefix != null && reasonPrefix.isBlank()) {
-                reasonPrefix = null;
+            if (reasonCategory != null && reasonCategory.isBlank()) {
+                reasonCategory = null;
             }
         }
 
@@ -508,11 +514,20 @@ public interface IEmailMessageLedger {
             return new LedgerQuery(null, null, null, null, null, null, limit, null, false);
         }
 
+        /**
+         * Whether {@code lastError} is of {@code category}: the category itself, or the
+         * category followed by {@code :} — {@link IEmailMessageLedger#reasonCategory}
+         * read backwards, and what both stores evaluate.
+         */
+        public static boolean inCategory(String lastError, String category) {
+            return lastError != null && (lastError.equals(category) || lastError.startsWith(category + ":"));
+        }
+
         /** Whether {@code row} passes this filter (cursor and integration aside). */
         public boolean matches(LedgerEntry row) {
             return (direction == null || row.direction() == direction) && (kind == null || row.kind() == kind)
                     && (state == null || row.state() == state)
-                    && (reasonPrefix == null || (row.lastError() != null && row.lastError().startsWith(reasonPrefix)))
+                    && (reasonCategory == null || inCategory(row.lastError(), reasonCategory))
                     && (since == null || !row.createdAt().isBefore(since)) && (until == null || row.createdAt().isBefore(until))
                     && (includeMarkers || !MARKER_REASON.equals(row.lastError()));
         }

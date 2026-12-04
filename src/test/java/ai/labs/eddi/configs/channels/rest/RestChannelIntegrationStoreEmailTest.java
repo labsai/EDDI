@@ -230,7 +230,7 @@ class RestChannelIntegrationStoreEmailTest {
         assertEquals(IEmailMessageLedger.Direction.IN, q.direction());
         assertEquals(IEmailMessageLedger.Kind.TRIGGER, q.kind());
         assertEquals(IEmailMessageLedger.State.REFUSED, q.state());
-        assertEquals("blocked", q.reasonPrefix());
+        assertEquals("blocked", q.reasonCategory());
         assertEquals(Instant.parse("2026-11-17T00:00:00Z"), q.since());
         assertNull(q.until());
         assertEquals(IEmailMessageLedger.MAX_PAGE, q.limit(), "the limit is clamped");
@@ -249,7 +249,7 @@ class RestChannelIntegrationStoreEmailTest {
         var q = query.getValue();
         assertNull(q.direction());
         assertNull(q.state());
-        assertNull(q.reasonPrefix());
+        assertNull(q.reasonCategory());
         assertNull(q.after());
         assertEquals(50, q.limit());
 
@@ -267,6 +267,28 @@ class RestChannelIntegrationStoreEmailTest {
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, "abc", null));
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, null, "bm8tYmFy"));
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, "blocked" + (char) 0 + "x", null, null, null, null));
+    }
+
+    @Test
+    @DisplayName("mail log: the reason filter takes a whole category only, so it cannot probe a reason the rows show redacted")
+    void mailLogReasonFilterCannotProbeHiddenText() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        ArgumentCaptor<IEmailMessageLedger.LedgerQuery> query = ArgumentCaptor.forClass(IEmailMessageLedger.LedgerQuery.class);
+        when(support.mailLog(eq(ID), query.capture())).thenReturn(new IEmailMessageLedger.LedgerPage(List.of(), null));
+
+        // A stored "SEND: relay answered 401 for Authorization: Bearer hunter2…" is
+        // shown redacted; a prefix of it as filter would say whether the guess is
+        // right.
+        for (String probe : List.of("SEND: relay answered 401 for Authorization: Bearer h", "SEND:", "blocked:not_allowlisted",
+                "loop:own_address", "SEND relay", "a".repeat(65))) {
+            assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, probe, null, null, null, null), probe);
+        }
+        verify(support, never()).mailLog(any(), any());
+
+        sut.readEmailLog(ID, null, null, null, " SEND ", null, null, null, null);
+        assertEquals("SEND", query.getValue().reasonCategory());
+        sut.readEmailLog(ID, null, null, null, "auth_temporary", null, null, null, null);
+        assertEquals("auth_temporary", query.getValue().reasonCategory());
     }
 
     @Test

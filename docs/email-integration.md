@@ -372,7 +372,8 @@ waiting for an approval waits in the mailbox and is retried.
    delivered twice runs once.
 2. **Sender authentication** (DKIM + DMARC alignment) as of the server's delivery time (`INTERNALDATE`). A temporary
    result (DNS trouble) leaves the mail unmarked for a later poll, for at most a day — it is not treated as
-   unauthenticated.
+   unauthenticated. Automated mail is not held back this way: the loop guard (step 3) needs no verdict, so such a
+   mail is refused as a loop at once.
 3. **Loop guard**: auto-replies and automated mail (`Auto-Submitted`, `X-Autoreply`, `X-Autorespond`, `Precedence:
    bulk|junk|list`, `List-Id`, `List-Unsubscribe`), bounces and delivery reports, null or daemon return paths, mail
    from the integration's own address or from another email integration's, mail EDDI itself sent, and replies to mail
@@ -488,7 +489,9 @@ is shown with credentials and connection-string passwords redacted):
   ```
 
   Filters: `direction` (`IN`, `OUT`), `kind` (`TRIGGER` = an inbound mail in either mode, `REPLY`, `NOTIFY`,
-  `NOTICE`), `state`, `reason` (a prefix such as `blocked` or `loop:own_address`), and `since`/`until` (ISO-8601
+  `NOTICE`), `state`, `reason` (a whole reason category such as `blocked` or `loop`, a row's `reasonCategory`:
+  `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
+  stored text would tell, one guessed character at a time, what the redaction hides), and `since`/`until` (ISO-8601
   instants; `until` is exclusive). `limit` defaults to 50 and is clamped to 1–200. An unknown or malformed value, or a
   malformed cursor, is a 400. A cursor is a position (time and row id), not a credential: the listing stays limited to
   the integration in the path whatever cursor is sent.
@@ -507,7 +510,10 @@ is shown with credentials and connection-string passwords redacted):
   so for complete counts keep the retention above 24 hours plus the longest delay you expect between UTC midnight
   and the digest (it is due from 00:05 UTC and goes out with the next inbound sweep, `eddi.email.inbound.sweep-interval`,
   or later if no node runs one) — two days is a comfortable floor. It needs the [system mailer](hitl.md#email-notifications),
-  and the inbound sweep sends it, so no extra schedule is involved. It is sent at most once: one node claims the day
+  and the inbound sweep sends it, so no extra schedule is involved. It is sent synchronously, last in the sweep and
+  from the same read of the integrations as the poll-schedule check, so a slow relay never delays that sweep's
+  stranded-turn recovery or schedule repair; at worst the node's next sweep is skipped once. It is sent at most
+  once: one node claims the day
   before counting, so a count or relay failure loses that day's digest rather than risking two. With no owner address
   inside the allowed domains nothing is claimed, so the digest still goes out once one is added that day.
 
@@ -542,11 +548,22 @@ folders are not) or have arrived before the integration existed. Check the mailb
 ## Operations
 
 **Upgrading on PostgreSQL.** The mail log's index (`idx_email_ledger_integration_created`) is built in the background
-with `CREATE INDEX CONCURRENTLY` the first time the ledger is used, so an upgrade never blocks mail processing on a
-large ledger. Until it exists, listing an integration's mail log scans the table. A failed build is retried after
+with `CREATE INDEX CONCURRENTLY` the first time the ledger is used, so the build itself does not block mail
+processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
+missing). Until it exists, listing an integration's mail log scans the table. A failed build is retried after
 30 seconds, 2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart; an index an
 interrupted build left invalid is dropped and rebuilt. To build it ahead of an upgrade instead:
 `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);`
+
+**Rolling upgrades and rollbacks.** A node of an **earlier** version behaves differently: on its first use of the
+ledger it runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` unconditionally, and both
+take a table lock before they check whether there is anything to do. Issued while the concurrent build runs, that DDL
+waits for the build, and every ledger write queues behind it, which stalls mail processing on all nodes until the
+build ends. So do not start or restart an earlier-version node while the build runs. Upgrade every node, then let the
+build finish: it is done once `SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_email_ledger_integration_created'::regclass`
+returns `true` (`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build
+to finish first. Or build the index ahead of the upgrade with the statement above, which leaves nothing to build in the
+background.
 
 | Property | Default | |
 |---|---|---|

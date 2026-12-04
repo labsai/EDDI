@@ -300,8 +300,10 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         if (query.state() != null) {
             filters.add(Filters.eq(F_STATE, query.state().name()));
         }
-        if (query.reasonPrefix() != null) {
-            filters.add(Filters.regex(F_ERROR, "^" + Pattern.quote(query.reasonPrefix())));
+        if (query.reasonCategory() != null) {
+            // The whole category (LedgerQuery#inCategory), never a prefix of the text.
+            filters.add(Filters.or(Filters.eq(F_ERROR, query.reasonCategory()),
+                    Filters.regex(F_ERROR, "^" + Pattern.quote(query.reasonCategory() + ":"))));
         }
         if (query.since() != null) {
             filters.add(Filters.gte(F_CREATED, ceilToMillis(query.since())));

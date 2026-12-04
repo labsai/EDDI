@@ -108,7 +108,7 @@ interface EmailLedgerLogContract {
     }
 
     @Test
-    @DisplayName("mail log: filters by direction, kind, state, reason prefix and time window")
+    @DisplayName("mail log: filters by direction, kind, state, reason category and time window")
     default void filters() {
         LedgerEntry refusedBlocked = inbound("int-1", State.REFUSED, "blocked:not_allowlisted", T0.minusSeconds(30));
         LedgerEntry refusedLoop = inbound("int-1", State.REFUSED, "loop:own_address", T0.minusSeconds(20));
@@ -124,13 +124,15 @@ interface EmailLedgerLogContract {
         assertEquals(Set.of(refusedBlocked.id(), refusedLoop.id(), unauthenticated.id()),
                 ids(ledger().findByIntegration("int-1", query(Direction.IN, null, State.REFUSED, null, null, null))));
         assertEquals(Set.of(refusedBlocked.id()), ids(ledger().findByIntegration("int-1", query(null, null, null, "blocked", null, null))));
-        assertEquals(Set.of(refusedLoop.id()), ids(ledger().findByIntegration("int-1", query(null, null, null, "loop:own_address", null, null))));
+        assertEquals(Set.of(refusedLoop.id()), ids(ledger().findByIntegration("int-1", query(null, null, null, "loop", null, null))));
+        assertEquals(Set.of(), ids(ledger().findByIntegration("int-1", query(null, null, null, "loo", null, null))),
+                "a whole category, never a prefix of one");
         assertEquals(Set.of(), ids(ledger().findByIntegration("int-1", query(null, null, null, "loop_", null, null))),
-                "the prefix is literal, '_' is no wildcard");
-        assertEquals(Set.of(), ids(ledger().findByIntegration("int-1", query(null, null, null, "loop.", null, null))),
-                "the prefix is literal, '.' is no regex wildcard");
+                "the category is literal, '_' is no wildcard");
+        assertEquals(Set.of(), ids(ledger().findByIntegration("int-1", query(null, null, null, "loo.", null, null))),
+                "the category is literal, '.' is no regex wildcard");
         assertEquals(Set.of(), ids(ledger().findByIntegration("int-1", query(null, null, null, "l%", null, null))),
-                "the prefix is literal, '%' is no wildcard");
+                "the category is literal, '%' is no wildcard");
         assertEquals(Set.of(refusedLoop.id(), unauthenticated.id()),
                 ids(ledger().findByIntegration("int-1", query(null, null, null, null, T0.minusSeconds(20), T0))), "since inclusive, until exclusive");
         // 1 ns: a value the driver would round DOWN onto the row (500 ns it rounds up
@@ -143,14 +145,25 @@ interface EmailLedgerLogContract {
     }
 
     @Test
-    @DisplayName("mail log: a reason prefix outside the BMP matches exactly as Java's startsWith does")
-    default void supplementaryPrefix() {
-        LedgerEntry relay = inbound("int-1", State.REFUSED, "relay:\uD83D\uDCE7 rejected", T0);
-        ledger().insertIfAbsent(relay);
-        ledger().insertIfAbsent(inbound("int-1", State.REFUSED, "relay:x", T0.minusSeconds(1)));
+    @DisplayName("mail log: the reason filter selects whole categories only, so it cannot probe text the log shows redacted")
+    default void reasonFilterRevealsNoHiddenText() {
+        // A send failure quoting a relay's answer: the mail log shows the reason
+        // redacted, so a filter must not tell which stored text a row carries.
+        LedgerEntry failed = row("int-1", Direction.OUT, Kind.REPLY, State.FAILED, "SEND: MailSendException: token=abc123", T0);
+        LedgerEntry bare = row("int-1", Direction.OUT, Kind.REPLY, State.FAILED, "SEND", T0.minusSeconds(1));
+        LedgerEntry other = row("int-1", Direction.OUT, Kind.REPLY, State.FAILED, "SENDER: x", T0.minusSeconds(2));
+        for (LedgerEntry r : List.of(failed, bare, other)) {
+            ledger().insertIfAbsent(r);
+        }
 
-        assertEquals(Set.of(relay.id()), ids(ledger().findByIntegration("int-1", query(null, null, null, "relay:\uD83D\uDCE7", null, null))));
-        assertEquals(Set.of(relay.id()), ids(ledger().findByIntegration("int-1", query(null, null, null, "relay:\uD83D\uDCE7 ", null, null))));
+        assertEquals(Set.of(failed.id(), bare.id()), ids(ledger().findByIntegration("int-1", query(null, null, null, "SEND", null, null))),
+                "the category itself, or the category and ':'");
+        // (The whole stored text would equal itself: the REST layer accepts only a
+        // bare category token, see RestChannelIntegrationStore#reasonParam.)
+        for (String probe : List.of("SEND: MailSendException: token=a", "SEND: MailSendException: token=", "SEND: ", "SEND:", "SEN")) {
+            assertEquals(Set.of(), ids(ledger().findByIntegration("int-1", query(null, null, null, probe, null, null))),
+                    "a probe into the hidden text matches nothing: " + probe);
+        }
     }
 
     @Test
