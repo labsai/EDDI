@@ -110,17 +110,25 @@ replay and self-continuation.
   amendment validation, the approval-status view, the Slack/email card and the Slack edit modal share.
   It only ever widens the flag. The plan hash still reads the stored flag, so committed hashes do not
   move. (CodeRabbit review of `7e08a24`, first item.)
-- A continuation chain no person started — its first turn ran with no signed-in caller bound (a
-  schedule fire, a channel message such as Slack or email) — is no longer re-checked against the
-  conversation's owner at each fire. That turn was never admitted by a `USE` check on the owner (the
-  turn check runs on the REST and MCP turn endpoints; a schedule fire is checked against its creator),
-  so re-checking the owner stopped chains the first turn was allowed to start,
-  for instance under a shared or administrator-created schedule whose owner principal holds no grant.
+- A continuation chain no person started in a conversation an inbound channel owns — its first turn
+  ran with no signed-in caller bound, and the conversation's owner is the user id a Slack, email or
+  webhook channel minted for its sender (`slack:…`, `email:…`, `email-anon:…`, `webhook:…`) — is no
+  longer re-checked against that owner at each fire. That id is no signed-in user and is not what
+  admitted the turn (the integration's creator passed a `USE` check on its targets when it was
+  configured), so the re-check stopped every channel chain on its first link.
   `ConversationContinuations.recordBookingCaller` records `continuation:startedByNoPerson` on such a
   turn and the armed schedule then carries no `bookedByAdmin`, as a chain booked before the marker
-  existed. A continuation turn, which runs without a caller by design, keeps its chain's marker, and a
-  step that recorded nothing at all (any path that does not call it) still counts as an ordinary
-  booking and is re-checked.
+  existed. A continuation turn, which runs without a caller by design, keeps its chain's marker.
+- The first cut of that change keyed on the missing caller alone, and an independent review found it
+  too wide: `ScheduleFireExecutor` calls `say` with no caller bound in the conversation of the person
+  the schedule runs as, and its creator check covers that one fire, not the chain it arms — so a person
+  whose access to the agent was revoked kept the rest of such a chain running. Keying on every
+  reserved principal instead would still have exempted `system:scheduler`, which any non-admin may
+  create a schedule to run as. The marker is now written only for a channel user
+  (`ConversationContinuations.isChannelUser`), and read only while the owner is one, so a stray marker
+  never exempts anybody else's conversation. A chain started by an unbound turn anywhere else is
+  re-checked against its owner, as on `main`; a shared schedule's chain (owner `system:scheduler`)
+  therefore still stops at its first link, as it does on `main`.
 
 ### Still open
 

@@ -1294,8 +1294,9 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     /**
      * Records, while the turn's caller is still bound, whether an administrator
-     * acting in their own conversation drove it, or no person did — what a
-     * continuation this turn arms carries as {@code bookedByAdmin}
+     * acting in their own conversation drove it, or no person did in a conversation
+     * no person owns — what a continuation this turn arms carries as
+     * {@code bookedByAdmin}
      * ({@code ConversationContinuations#recordBookingCaller}). Runs inside the
      * identity-bound execution: the arm itself runs from the completion callback,
      * where the binding has already been restored. Never throws.

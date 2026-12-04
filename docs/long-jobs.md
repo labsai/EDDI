@@ -145,10 +145,13 @@ which cannot be decided without the owner's teams, so that fire is left alone. L
 `creatorAdmin`, the continuation schedule records whether the chain was booked by an administrator in
 their own conversation (`bookedByAdmin`, taken from the live caller and handed on from link to link),
 and such a chain keeps running. A chain booked before this marker existed carries none and is not
-re-checked, and neither is a chain no person started — one whose first turn ran with no signed-in
-caller (a schedule fire, a channel message such as Slack or email): that turn was never admitted by a
-`USE` check on the owner (the turn check runs on the REST and MCP turn endpoints, and a schedule fire
-is checked against its creator instead), so the owner's access does not govern the chain it started.
+re-checked, and neither is a chain no person started in a conversation an inbound channel owns — one
+whose first turn ran with no signed-in caller in a conversation owned by the user id a Slack, email or
+webhook channel minted for its sender: that id is no signed-in user, and the integration's creator
+passed a `USE` check on its targets when it was configured, so a re-check of the owner would only stop
+every channel chain on its first link. A chain started by a turn with no caller in any other
+conversation — a schedule fire, including one that runs as `system:scheduler` — is re-checked against
+its owner like any other.
 
 ### Once only
 

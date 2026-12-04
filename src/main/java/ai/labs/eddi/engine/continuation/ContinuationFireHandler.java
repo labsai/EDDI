@@ -218,9 +218,12 @@ public class ContinuationFireHandler {
      * ({@link ConversationContinuations#METADATA_BOOKED_BY_ADMIN_KEY}). A chain
      * booked before that marker existed carries none and is not re-checked —
      * stopping it would break long jobs already running. Neither is a chain no
-     * person started (a schedule fire, a channel message): its first turn was never
-     * admitted by a {@code USE} check on the owner, so it records no marker either
-     * ({@link ConversationContinuations#STEP_STARTED_BY_NO_PERSON}).
+     * person started in a conversation a channel minted an owner for (a Slack,
+     * email or webhook sender): that owner is no signed-in user, and the
+     * integration's creator was checked when it was configured, so it records no
+     * marker either ({@link ConversationContinuations#STEP_STARTED_BY_NO_PERSON}).
+     * A chain a schedule fire or any other unbound turn started in anybody else's
+     * conversation — {@code system:scheduler}'s included — is re-checked.
      */
     private Result refusalForAccess(String conversationId, ConversationMemorySnapshot snapshot, Boolean bookedByAdmin) {
         String owner = snapshot.getUserId();

@@ -228,8 +228,21 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
-        @DisplayName("a turn no person drove (no caller bound, e.g. a schedule fire) books a chain without the marker")
+        @DisplayName("a turn with no caller in a person's conversation (e.g. a schedule fire) books an ordinary, re-checked chain")
+        void noCallerInAPersonsConversationRecordsFalse() throws Exception {
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertEquals(Boolean.FALSE, armedSchedule().getMetadata().get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+            assertNull(stepValue(persistedSnapshot(), ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+        }
+
+        @Test
+        @DisplayName("a turn no person drove in a channel user's conversation books a chain without the marker")
         void noPersonBookingRecordsNoMarker() throws Exception {
+            var channelOwned = snapshot(1);
+            channelOwned.setUserId("slack:T1:U2");
+            doReturn(channelOwned).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             say(new InputData("start the job", new HashMap<>()));
             runQueuedTurns(1);
 

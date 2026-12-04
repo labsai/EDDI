@@ -61,7 +61,12 @@ class ConversationContinuationsTest {
 
     /** A settled turn on the current step that emitted the given actions. */
     private static ConversationMemory memoryWith(ContinuationPolicy policy, String... actions) {
-        var memory = new ConversationMemory(CONVERSATION_ID, "agent-1", 1, "user-1");
+        return memoryOf("user-1", policy, actions);
+    }
+
+    /** {@link #memoryWith} in a conversation {@code owner} owns. */
+    private static ConversationMemory memoryOf(String owner, ContinuationPolicy policy, String... actions) {
+        var memory = new ConversationMemory(CONVERSATION_ID, "agent-1", 1, owner);
         memory.setContinuationPolicy(policy);
         memory.setConversationState(ConversationState.READY);
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(List.of(actions))));
@@ -287,16 +292,55 @@ class ConversationContinuationsTest {
         }
 
         @Test
-        @DisplayName("a chain no person started (no caller bound) carries no marker, so it is not re-checked against the owner")
-        void noPersonBookingCarriesNoMarker() throws Exception {
-            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+        @DisplayName("a chain no person started in a channel user's conversation carries no marker, so it is not re-checked")
+        void noPersonBookingInAReservedOwnersConversationCarriesNoMarker() throws Exception {
+            var memory = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             ConversationContinuations.recordBookingCaller(memory, null, false);
             assertEquals("absent", bookedMarker(memory));
+        }
 
-            reset(scheduleStore);
-            // A bound identity is a person even without a principal name: nothing is
-            // recorded, so the chain stays re-checked.
-            var tokenOnly = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+        @Test
+        @DisplayName("a turn with no caller in a person's conversation (a schedule fire, a HITL resume) stays re-checked against them")
+        void noCallerInAPersonsConversationIsAnOrdinaryBooking() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertNull(memory.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a schedule running as system:scheduler (any non-admin may create one) stays re-checked, reserved or not")
+        void schedulerOwnedConversationIsAnOrdinaryBooking() throws Exception {
+            var memory = memoryOf("system:scheduler", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertNull(memory.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("every inbound channel's minted user is a channel user; people, the scheduler and other reserved ids are not")
+        void channelUsers() {
+            for (String channel : List.of("slack:T1:U2", "email:int-1:a@b.c", "email-anon:abc", "webhook:int-1", "Slack:T1:U2")) {
+                assertTrue(ConversationContinuations.isChannelUser(channel), channel);
+            }
+            for (String other : new String[]{null, "user-1", "system:scheduler", "openwebui:alice", "a2a:peer", "anonymous-1", "U123"}) {
+                assertFalse(ConversationContinuations.isChannelUser(other), String.valueOf(other));
+            }
+        }
+
+        @Test
+        @DisplayName("a no-person marker in a person's conversation is ignored: it never exempts the chain")
+        void strayNoPersonMarkerInAPersonsConversationIsIgnored() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var stray = new Data<Object>(ConversationContinuations.STEP_STARTED_BY_NO_PERSON, Boolean.TRUE);
+            memory.getCurrentStep().storeData(stray);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a bound identity is a person even without a principal name: the chain stays re-checked")
+        void tokenOnlyCallerIsAPerson() throws Exception {
+            var tokenOnly = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             ConversationContinuations.recordBookingCaller(tokenOnly, new CallerIdentity("token", null, null, Map.of(), false), false);
             assertEquals(Boolean.FALSE, bookedMarker(tokenOnly));
         }
@@ -313,7 +357,7 @@ class ConversationContinuationsTest {
             assertEquals(Boolean.FALSE, bookedMarker(memory));
 
             reset(scheduleStore);
-            var bare = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var bare = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             ConversationContinuations.recordBookingCaller(bare, null, true);
             assertNull(bare.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
         }
