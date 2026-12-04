@@ -86,6 +86,12 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
      * </p>
      */
     public static class Task {
+        /**
+         * The {@code conversationHistoryLimit} a task gets when its config does not set
+         * one.
+         */
+        public static final int DEFAULT_CONVERSATION_HISTORY_LIMIT = 10;
+
         // === Core Configuration (Required) ===
 
         /** Actions that trigger this task */
@@ -216,9 +222,9 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         /**
          * Maximum conversation turns to include in context. -1 = unlimited, 0 = none,
-         * default = 10
+         * default = {@link #DEFAULT_CONVERSATION_HISTORY_LIMIT}
          */
-        private Integer conversationHistoryLimit = 10;
+        private Integer conversationHistoryLimit = DEFAULT_CONVERSATION_HISTORY_LIMIT;
 
         // === Conversation Window Management (Strategy 1: Token-Aware Window) ===
 

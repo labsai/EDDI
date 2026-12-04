@@ -465,6 +465,36 @@ public class EmbeddingStoreFactory {
     }
 
     /**
+     * {@link #getOrCreateForIngestion} for a write that must not cost the store its
+     * other documents — a document index, whose chunks are prepared text that
+     * nothing re-embeds. An in-memory store built under a different embedding
+     * configuration is not replaced but refused: replacing it would discard every
+     * other document in the index. The store is left as it is. The same as
+     * {@link #getOrCreate} for an external store.
+     *
+     * @throws IllegalStateException
+     *             when the in-memory store holds vectors of another embedding
+     *             configuration
+     */
+    public EmbeddingStore<TextSegment> getOrCreateKeepingDocuments(String ragConfigId, RagConfiguration config) {
+        requireId(ragConfigId);
+        if (!isInMemory(config)) {
+            return getOrCreate(ragConfigId, config);
+        }
+        String signature = signatureOf(config);
+        return inMemoryStores.compute(inMemoryKey(ragConfigId, config), (key, existing) -> {
+            if (existing == null) {
+                return newInMemoryStore(config, key);
+            }
+            if (!existing.embeddingSignature().equals(signature)) {
+                throw new IllegalStateException("Knowledge base " + sanitize(ragConfigId) + " holds vectors of another embedding "
+                        + "configuration; writing under this one would discard its other documents, so the write is refused");
+            }
+            return existing;
+        }).store();
+    }
+
+    /**
      * What ingestion records about the store a write to this knowledge base lands
      * in now, so that a later run can tell whether that store is still the one its
      * state describes.

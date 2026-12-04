@@ -21,7 +21,6 @@ import ai.labs.eddi.configs.workflows.model.ExtensionDescriptor;
 import ai.labs.eddi.engine.health.model.HealthFailure;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
-import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -533,9 +532,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // null (gate inert), byte-identical to the pre-HITL path.
         ToolApprovalsConfig effectiveToolApprovals = null;
         if (toolHitlEnabled) {
-            effectiveToolApprovals = TaskToolApprovalsResolver.resolve(
-                    memory.getAgentToolApprovalsConfig(), task.getToolApprovals());
-            effectiveToolApprovals = AutonomyOverlayService.applyTo(autonomyOverlay, memory, effectiveToolApprovals);
+            effectiveToolApprovals = AutonomyOverlayService.resolveEffective(autonomyOverlay, memory, task.getToolApprovals());
         }
 
         var processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
@@ -543,10 +540,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Parse history parameters
         String systemMessage = processedParams.getOrDefault(KEY_SYSTEM_MESSAGE, "");
 
-        int logSizeLimit = task.getConversationHistoryLimit() != null ? task.getConversationHistoryLimit() : -1;
-        if (!isNullOrEmpty(processedParams.get(KEY_LOG_SIZE_LIMIT))) {
-            logSizeLimit = Integer.parseInt(processedParams.get(KEY_LOG_SIZE_LIMIT));
-        }
+        int logSizeLimit = resolveLogSizeLimit(processedParams.get(KEY_LOG_SIZE_LIMIT), task.getConversationHistoryLimit(), memory);
         boolean includeFirstAgentMessage = isNullOrEmpty(processedParams.get(KEY_INCLUDE_FIRST_AGENT_MESSAGE))
                 || Boolean.parseBoolean(processedParams.get(KEY_INCLUDE_FIRST_AGENT_MESSAGE));
 
@@ -1550,6 +1544,43 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         note.put("reasks", outcome.reasks());
         note.put("unresolved", outcome.unresolved() != null ? outcome.unresolved().label() : null);
         currentStep.storeData(dataFactory.createData(KEY_RETRY + (task.getId() != null ? task.getId() : "default"), note));
+    }
+
+    /**
+     * The {@code logSizeLimit} parameter (already templated) as a step count.
+     * {@code -1} (unlimited) and {@code 0} keep their meaning. When it is absent or
+     * empty, the task's {@code conversationHistoryLimit} applies, and {@code -1}
+     * (unlimited) when that is not set either, as before. When it is not an integer
+     * (whitespace only included: it used to fail the turn, as any other non-number)
+     * or below {@code -1}, the task's {@code conversationHistoryLimit} applies, and
+     * {@link LlmConfiguration.Task#DEFAULT_CONVERSATION_HISTORY_LIMIT} when that is
+     * not set: a broken value must not widen the history to unlimited. A bad value
+     * used to reach {@code Integer.parseInt} unguarded, so a typo in the config
+     * failed every turn of the agent with a {@code NumberFormatException}.
+     * <p>
+     * The WARN names the kind of problem and the value's length, never the value:
+     * it is the rendered template, so it can carry conversation or user data.
+     */
+    static int resolveLogSizeLimit(String rawValue, Integer configuredLimit, IConversationMemory memory) {
+        if (rawValue == null || rawValue.isEmpty()) {
+            return configuredLimit != null ? configuredLimit : -1;
+        }
+        int fallback = configuredLimit != null ? configuredLimit : LlmConfiguration.Task.DEFAULT_CONVERSATION_HISTORY_LIMIT;
+        String value = rawValue.trim();
+        String problem;
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed >= -1) {
+                return parsed;
+            }
+            problem = "below -1";
+        } catch (NumberFormatException notAnInteger) {
+            problem = "not an integer";
+        }
+        LOGGER.warnf("Ignoring invalid logSizeLimit (%s, %d characters; expected an integer >= -1) for agent %s, conversation %s — using %d",
+                problem, value.length(), memory != null ? sanitize(memory.getAgentId()) : null,
+                memory != null ? sanitize(memory.getConversationId()) : null, fallback);
+        return fallback;
     }
 
     /**
