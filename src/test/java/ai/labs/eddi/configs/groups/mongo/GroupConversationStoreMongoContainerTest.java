@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.ApprovedActionRecord;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.ApprovedActionStatus;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import com.mongodb.client.model.Filters;
@@ -22,12 +23,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link GroupConversationStore#updateIfStateAndPause} against a real MongoDB:
@@ -188,5 +191,27 @@ class GroupConversationStoreMongoContainerTest extends MongoTestBase {
         GroupConversation after = store.read(gc.getId());
         assertEquals(GroupConversationState.CANCELLED, after.getState());
         assertEquals(ApprovedActionStatus.NOT_SENT, after.getTaskList().getApprovedActions().get("t-1").status());
+    }
+
+    @Test
+    @DisplayName("a task's file parts survive the store; a task without them reads an empty list")
+    void taskFileParts_roundTrip() throws Exception {
+        GroupConversation gc = new GroupConversation();
+        gc.setGroupId("g-1");
+        gc.setState(GroupConversationState.IN_PROGRESS);
+        var list = new SharedTaskList();
+        var part = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
+        list.addTask(new SharedTaskList.TaskItem("Chapter 2", "summarize", 0).withAttachments(List.of(part)));
+        list.addTask(new SharedTaskList.TaskItem("Plain", "no file", 1));
+        list.setConfiguredTasksMaterialized(true);
+        gc.setTaskList(list);
+        store.create(gc);
+
+        GroupConversation after = store.read(gc.getId());
+
+        var tasks = after.getTaskList().getTasks();
+        assertEquals(List.of(part), tasks.stream().filter(t -> t.subject().equals("Chapter 2")).findFirst().orElseThrow().attachments());
+        assertEquals(List.of(), tasks.stream().filter(t -> t.subject().equals("Plain")).findFirst().orElseThrow().attachments());
+        assertTrue(after.getTaskList().isConfiguredTasksMaterialized());
     }
 }

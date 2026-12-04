@@ -264,7 +264,7 @@ public class TeamHandoffIntake {
                         other = new TaskItem(other.id(), other.subject(), other.description(), other.status(), other.assignedAgentId(),
                                 other.assignedDisplayName(), deps, other.result(), other.verificationNote(), other.verified(), other.priority(),
                                 other.createdAt(),
-                                other.completedAt(), other.createdByAgentId(), other.bet());
+                                other.completedAt(), other.createdByAgentId(), other.bet(), other.attachments());
                     }
                     remaining.add(other);
                 }

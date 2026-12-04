@@ -22,6 +22,8 @@ import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.documents.SelectorException;
+import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.utils.LogSanitizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -280,6 +282,61 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
             problems.addAll(ServiceJudgeValidation.problems("phases[" + i + "].convergence", convergence, config.getName()));
         }
         problems.addAll(presetRoleProblems(config));
+        problems.addAll(taskAttachmentProblems(config));
+        return problems;
+    }
+
+    /**
+     * Ceiling on a task's file parts at save time; the deployment cap applies at
+     * run time.
+     */
+    static final int MAX_TASK_ATTACHMENTS = 20;
+
+    /**
+     * A configured task's file parts (WP 3.1): an attachment index of 0 or more, a
+     * page range written {@code first-last}, a chapter id written {@code u3} or
+     * {@code u3.1}. Whether the index names a stored PDF, the chapter exists or the
+     * pages lie inside the document can only be known when a discussion has its
+     * files; a task whose parts fail then fails with the reason, before it runs. A
+     * unit and pages given together are checked against each other at that point
+     * too: they must name the same pages.
+     */
+    static List<String> taskAttachmentProblems(AgentGroupConfiguration config) {
+        List<String> problems = new ArrayList<>();
+        List<AgentGroupConfiguration.TaskDefinition> tasks = config.getTasks() != null ? config.getTasks() : List.of();
+        for (int t = 0; t < tasks.size(); t++) {
+            var task = tasks.get(t);
+            if (task == null) {
+                continue;
+            }
+            var refs = task.attachments();
+            if (refs.size() > MAX_TASK_ATTACHMENTS) {
+                problems.add("tasks[" + t + "].attachments may name at most " + MAX_TASK_ATTACHMENTS + " file parts, got " + refs.size());
+            }
+            for (int a = 0; a < refs.size(); a++) {
+                String path = "tasks[" + t + "].attachments[" + a + "]";
+                var ref = refs.get(a);
+                if (ref == null) {
+                    problems.add(path + " is null");
+                    continue;
+                }
+                if (ref.attachmentIndex() == null) {
+                    problems.add(path + ".attachmentIndex is required (the 0-based position of the file among the discussion's attachments)");
+                } else if (ref.attachmentIndex() < 0) {
+                    problems.add(path + ".attachmentIndex must be 0 or more, got " + ref.attachmentIndex());
+                }
+                if (ref.pages() != null && !ref.pages().isBlank()) {
+                    try {
+                        SelectorResolver.parsePages(ref.pages());
+                    } catch (SelectorException e) {
+                        problems.add(path + ".pages: " + e.getMessage());
+                    }
+                }
+                if (ref.unit() != null && !ref.unit().isBlank() && !SelectorResolver.isUnitLabel(ref.unit().strip())) {
+                    problems.add(path + ".unit must be a chapter id such as u3 or u3.1");
+                }
+            }
+        }
         return problems;
     }
 

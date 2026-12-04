@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.annotation.JsonCreator;
 
@@ -1769,6 +1770,16 @@ public class AgentGroupConfiguration {
      *            subjects of tasks that must complete first
      * @param priority
      *            0 = highest
+     * @param assignmentMode
+     *            how the task finds its agent; {@code null} falls back to the group
+     *            default
+     * @param attachments
+     *            the parts of the discussion's files this task works on — each a
+     *            {@link TaskAttachmentRef}. Empty (the default, and what a stored
+     *            configuration without the key reads as): the task's member is
+     *            handed the discussion's files on its first turn, as before. Not
+     *            empty: the member's turn for this task carries exactly these parts
+     *            and not the discussion-wide set
      * @param createdByAgentId
      *            the agent whose text the task is, for a standing team's backlog
      *            task an agent filed (a handoff), or {@code null}. Set by the
@@ -1783,10 +1794,19 @@ public class AgentGroupConfiguration {
             List<String> dependsOn,
             int priority,
             AssignmentMode assignmentMode,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskAttachmentRef> attachments,
             @JsonIgnore String createdByAgentId) {
 
         public TaskDefinition(String subject, String description) {
             this(subject, description, "ALL", List.of(), 0);
+        }
+
+        /**
+         * The form that predates {@code attachments}: the task carries no file parts.
+         */
+        public TaskDefinition(String subject, String description, String assignToRole, List<String> dependsOn, int priority,
+                AssignmentMode assignmentMode, String createdByAgentId) {
+            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, List.of(), createdByAgentId);
         }
 
         /** Backward-compatible constructor without {@code assignmentMode} (I18). */
@@ -1797,7 +1817,7 @@ public class AgentGroupConfiguration {
         /** A task of the configuration: no agent wrote it. */
         public TaskDefinition(String subject, String description, String assignToRole, List<String> dependsOn, int priority,
                 AssignmentMode assignmentMode) {
-            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, null);
+            this(subject, description, assignToRole, dependsOn, priority, assignmentMode, List.of(), null);
         }
 
         public TaskDefinition {
@@ -1809,7 +1829,44 @@ public class AgentGroupConfiguration {
             if (assignToRole == null) {
                 assignToRole = "ALL";
             }
+            // Copied, not List.copyOf: a null entry is kept for the save-time
+            // validation to name, instead of failing deserialization with an NPE.
+            attachments = attachments == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(attachments));
         }
+    }
+
+    /**
+     * One part of the discussion's files that a pre-configured task works on (WP
+     * 3.1). The designer-facing form of a selector: a designer cannot know a
+     * storage reference, so the file is named by its position among the
+     * discussion's attachments and the engine resolves it when the task is created.
+     * <ul>
+     * <li><b>{@code attachmentIndex}</b> — required, 0-based: the position of the
+     * file among the attachments the discussion was started with, in the order they
+     * were sent. It must be a stored file (an uploaded or inline one); a hosted
+     * {@code url} attachment cannot be sent in parts.</li>
+     * <li><b>{@code pages}</b> — {@code "<from>-<to>"}, 1-based and inclusive, for
+     * example {@code "12-19"}. Authoritative.</li>
+     * <li><b>{@code unit}</b> — a chapter id such as {@code u3}, as the document's
+     * structure numbers it under the group's split (today: the deployment's default
+     * split). Resolved to pages when the task is created; the task keeps the
+     * pages.</li>
+     * </ul>
+     * Neither {@code unit} nor {@code pages}: the whole file. Both: they must name
+     * the same pages, or the task fails. A part of a file that is not a PDF, an
+     * index past the last attachment, an unknown unit or a page range outside the
+     * document fails the task with the reason, before any member turn — never a
+     * fallback to the whole file.
+     *
+     * @param attachmentIndex
+     *            0-based position among the discussion's attachments
+     * @param unit
+     *            chapter id ({@code u3}, {@code u3.1}), or {@code null}
+     * @param pages
+     *            page range {@code "<from>-<to>"}, or {@code null}
+     * @since 6.7.0
+     */
+    public record TaskAttachmentRef(Integer attachmentIndex, String unit, String pages) {
     }
 
     /**

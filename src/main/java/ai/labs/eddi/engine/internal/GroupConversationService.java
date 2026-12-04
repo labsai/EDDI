@@ -47,8 +47,10 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetContext;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
@@ -77,6 +79,7 @@ import ai.labs.eddi.engine.internal.groups.PhaseExecutionEngine;
 import ai.labs.eddi.engine.internal.groups.PhaseOutcome;
 import ai.labs.eddi.engine.internal.groups.RunningDiscussionWrites;
 import ai.labs.eddi.engine.internal.groups.ServiceConvergenceJudge;
+import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
 import ai.labs.eddi.engine.internal.groups.TaskForceEngine;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
@@ -315,6 +318,22 @@ public class GroupConversationService implements IGroupConversationService, User
     @ConfigProperty(name = "eddi.hitl.plan-hash.strict", defaultValue = "false")
     boolean planHashStrict = false;
 
+    /**
+     * Resolves a configured task's file parts (WP 3.1). Same field-injection
+     * pattern as {@link #approvalContextRenderer}: unresolvable in
+     * direct-construction unit tests, where a task that names file parts fails
+     * before it runs.
+     */
+    @Inject
+    Instance<DocumentStructureService> documentStructureService;
+
+    /**
+     * How many attachments a member turn takes; a task's file parts count against
+     * it. Field-injected with its default, like {@link #planHashStrict}.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
+    int attachmentsMaxPerTurn = 5;
+
     /** Whether every human group decision must carry the pause's plan hash. */
     public boolean planHashStrict() {
         return planHashStrict;
@@ -442,6 +461,10 @@ public class GroupConversationService implements IGroupConversationService, User
         this.taskForceEngine = new TaskForceEngine(memberTurnExecutor, templatingEngine, jsonSerialization, executorService, callerIdentityContext,
                 discussionControls, DEFAULT_AGENT_TIMEOUT_SECONDS, MEMBER_TURN_CANCEL_DRAIN_SECONDS);
         this.taskForceEngine.setSigningGuard(signingGuard);
+        // Lazily: both are field-injected, after this constructor.
+        this.taskForceEngine.setTaskAttachmentResolver(new TaskAttachmentResolver(
+                () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null,
+                () -> attachmentsMaxPerTurn));
         // Constructed last, same reasoning as memberTurnExecutor above: needs `this`
         // for the executeDiscussion/resolvePhases/cleanupEphemeralAgents callbacks
         // resumeDiscussion and cleanupAfterTerminalState make back into the facade.
@@ -835,6 +858,16 @@ public class GroupConversationService implements IGroupConversationService, User
      */
     public void grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context) {
         attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context);
+    }
+
+    /**
+     * Grant and inject only a task's file parts (WP 3.1). Delegates to
+     * {@link GroupAttachmentBinder#grantAndInjectAttachments(GroupConversation, String, Map, List)};
+     * public for the same reason as the overload above.
+     */
+    public void grantAndInjectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context,
+                                          List<AttachmentSelector> only) {
+        attachmentBinder().grantAndInjectAttachments(gc, memberConvId, context, only);
     }
 
     private GroupAttachmentBinder attachmentBinder() {

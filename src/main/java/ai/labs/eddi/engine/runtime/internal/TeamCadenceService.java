@@ -527,7 +527,7 @@ public class TeamCadenceService {
                         backlogTask.description(), TaskStatus.VERIFIED, outcome.assignedAgentId(),
                         outcome.assignedDisplayName(), backlogTask.dependsOnIds(), outcome.result(),
                         outcome.verificationNote(), true, backlogTask.priority(), backlogTask.createdAt(),
-                        Instant.now(), backlogTask.createdByAgentId(), backlogTask.bet()));
+                        Instant.now(), backlogTask.createdByAgentId(), backlogTask.bet(), backlogTask.attachments()));
                 workspace.retainBacklogFeedback(taskId -> !taskId.equals(backlogTask.id()));
                 workspace.getMetrics().setTasksVerified(workspace.getMetrics().getTasksVerified() + 1);
                 if (outcome.assignedAgentId() != null) {
@@ -541,7 +541,7 @@ public class TeamCadenceService {
                         backlogTask.description(), TaskStatus.COMPLETED, outcome.assignedAgentId(),
                         outcome.assignedDisplayName(), backlogTask.dependsOnIds(), outcome.result(),
                         outcome.verificationNote(), false, backlogTask.priority(), backlogTask.createdAt(),
-                        Instant.now(), backlogTask.createdByAgentId(), backlogTask.bet()));
+                        Instant.now(), backlogTask.createdByAgentId(), backlogTask.bet(), backlogTask.attachments()));
                 workspace.retainBacklogFeedback(taskId -> !taskId.equals(backlogTask.id()));
                 workspace.getMetrics().setTasksApproved(workspace.getMetrics().getTasksApproved() + 1);
                 if (outcome.assignedAgentId() != null) {
@@ -563,7 +563,7 @@ public class TeamCadenceService {
                         backlogTask.description(),
                         TaskStatus.PENDING, null, null, backlogTask.dependsOnIds(), null, null, false,
                         backlogTask.priority(), backlogTask.createdAt(), null, backlogTask.createdByAgentId(),
-                        backlogTask.bet()));
+                        backlogTask.bet(), backlogTask.attachments()));
                 if (outcome != null && outcome.assignedAgentId() != null) {
                     memberStats(workspace, outcome.assignedAgentId()).setTasksFailed(
                             memberStats(workspace, outcome.assignedAgentId()).getTasksFailed() + 1);
@@ -754,7 +754,8 @@ public class TeamCadenceService {
     private static TaskItem withStatus(TaskItem task, TaskStatus status) {
         return new TaskItem(task.id(), task.subject(), task.description(), status, task.assignedAgentId(),
                 task.assignedDisplayName(), task.dependsOnIds(), task.result(), task.verificationNote(),
-                task.verified(), task.priority(), task.createdAt(), task.completedAt(), task.createdByAgentId(), task.bet());
+                task.verified(), task.priority(), task.createdAt(), task.completedAt(), task.createdByAgentId(), task.bet(),
+                task.attachments());
     }
 
     /**
