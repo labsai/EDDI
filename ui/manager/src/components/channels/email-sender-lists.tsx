@@ -262,6 +262,7 @@ export function EmailSenderListsEditor({
           <Input
             id={`${uid}-reason`}
             data-testid="email-senders-reason"
+            disabled={applying}
             value={reason}
             maxLength={500}
             onChange={(e) => setReason(e.target.value)}
@@ -269,7 +270,7 @@ export function EmailSenderListsEditor({
           />
           {emptiesAllowlist && (
             <label className="flex items-start gap-2 text-xs" data-testid="email-senders-confirm-open">
-              <input type="checkbox" checked={confirmOpen} onChange={(e) => setConfirmOpen(e.target.checked)} />
+              <input type="checkbox" disabled={applying} checked={confirmOpen} onChange={(e) => setConfirmOpen(e.target.checked)} />
               <span className="flex items-start gap-1">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
                 {t("emailSenders.confirmOpen", "I understand: with an empty allowlist every sender can make the agent run.")}
