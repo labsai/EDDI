@@ -304,10 +304,12 @@ public class RagContextProvider {
     }
 
     /**
-     * The current version of the RAG configuration a workflow step binds, when the
-     * step pins an older one; {@code pinned} itself when the step pins none (it was
-     * read at the current version) or pins the current one, which costs one lookup
-     * of the current version and no second read.
+     * The current version of the RAG configuration a workflow step binds;
+     * {@code pinned} itself when the step pins exactly the current version, which
+     * costs one lookup of the current version and no second read. A step that pins
+     * no version is read again at the current one: {@code pinned} comes from
+     * WorkflowTraversal's cache, which does not expire, so it may be a version from
+     * before a promotion.
      *
      * @throws IllegalStateException
      *             when the step's URI names no configuration, or its current
@@ -324,14 +326,11 @@ public class RagContextProvider {
         if (pinnedId == null || pinnedId.getId() == null) {
             throw new IllegalStateException("the workflow step's knowledge base URI names no id");
         }
-        if (pinnedId.getVersion() == null || pinnedId.getVersion() < 1) {
-            return pinned;
-        }
         IResourceStore.IResourceId current = resourceClientLibrary.getCurrentResourceId(stepUri);
         if (current == null || current.getVersion() == null) {
             throw new IllegalStateException("its current version cannot be determined");
         }
-        if (pinnedId.getVersion().equals(current.getVersion())) {
+        if (current.getVersion().equals(pinnedId.getVersion())) {
             return pinned;
         }
         URI currentUri = new URI(stepUri.getScheme(), stepUri.getAuthority(), stepUri.getPath(), "version=" + current.getVersion(), null);

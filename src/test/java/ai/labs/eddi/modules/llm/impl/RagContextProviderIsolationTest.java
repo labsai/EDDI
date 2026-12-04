@@ -62,6 +62,7 @@ class RagContextProviderIsolationTest {
     private static final String BETA_ID = "65f0aa11bb22cc33dd44ee66";
 
     private IResourceClientLibrary resourceClientLibrary;
+    private IWorkflowStore workflowStore;
     private EmbeddingStoreFactory embeddingStoreFactory;
     private RagContextProvider provider;
     private IConversationMemory memory;
@@ -71,7 +72,7 @@ class RagContextProviderIsolationTest {
     void setUp() throws Exception {
         WorkflowTraversal.clearCache();
         var agentStore = mock(IAgentStore.class);
-        var workflowStore = mock(IWorkflowStore.class);
+        workflowStore = mock(IWorkflowStore.class);
         resourceClientLibrary = mock(IResourceClientLibrary.class);
         // The version a step pins is the current one unless a test says otherwise.
         lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
@@ -220,6 +221,30 @@ class RagContextProviderIsolationTest {
                 .thenReturn(RestUtilities.extractResourceId(URI.create("eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID + "?version=2")));
         when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class)))
                 .thenAnswer(invocation -> String.valueOf(invocation.getArgument(0, URI.class)).endsWith("version=2") ? promoted : legacy);
+        var task = new LlmConfiguration.Task();
+        task.setEnableWorkflowRag(true);
+
+        assertNull(provider.retrieveContext(memory, task, "apples"));
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a step without a version is judged on the current version, read afresh, not on the traversal's copy")
+    void unversionedStepIsJudgedOnTheCurrentVersion() throws Exception {
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.rag"));
+        step.setConfig(Map.of("uri", "eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+        when(workflowStore.read("wf-iso", 1)).thenReturn(workflow);
+        var cachedBeforePromotion = alpha(null);
+        var promoted = alpha("id");
+        promoted.setDocumentIndex(true);
+        when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenReturn(RestUtilities.extractResourceId(URI.create("eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID + "?version=2")));
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class)))
+                .thenAnswer(
+                        invocation -> String.valueOf(invocation.getArgument(0, URI.class)).endsWith("version=2") ? promoted : cachedBeforePromotion);
         var task = new LlmConfiguration.Task();
         task.setEnableWorkflowRag(true);
 
