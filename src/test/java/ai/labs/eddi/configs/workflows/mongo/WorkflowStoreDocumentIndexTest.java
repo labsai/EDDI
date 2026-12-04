@@ -208,6 +208,43 @@ class WorkflowStoreDocumentIndexTest {
         assertTrue(users.get(0).getResource().toString().contains(WORKFLOW));
     }
 
+    @Test
+    @DisplayName("an id is matched whatever its case, as both stores read it")
+    void idCaseDoesNotMatter() throws Exception {
+        storedWorkflows(Map.of(WORKFLOW, workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + INDEX.toUpperCase() + "?version=1")));
+        assertEquals(1, store.getWorkflowDescriptorsWithRagStep(INDEX).size());
+
+        storedWorkflows(Map.of(WORKFLOW, workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + INDEX + "?version=1")));
+        assertEquals(1, store.getWorkflowDescriptorsWithRagStep(INDEX.toUpperCase()).size());
+    }
+
+    @Test
+    @DisplayName("a workflow updated after it was listed is read at its new version, not skipped")
+    void workflowUpdatedDuringTheScanIsReadAgain() throws Exception {
+        storedWorkflows(Map.of(WORKFLOW, workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + ORDINARY)));
+        // Listed at version 1; by the time it is read, version 2 is current and uses
+        // the index.
+        when(resourceStorage.read(WORKFLOW, 1)).thenReturn(null);
+        when(resourceStorage.getCurrentVersion(WORKFLOW)).thenReturn(2);
+        IResourceStorage.IResource<WorkflowConfiguration> v2 = mock(IResourceStorage.IResource.class);
+        when(v2.getData()).thenReturn(workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + INDEX));
+        when(resourceStorage.read(WORKFLOW, 2)).thenReturn(v2);
+
+        List<DocumentDescriptor> users = store.getWorkflowDescriptorsWithRagStep(INDEX);
+
+        assertEquals(1, users.size());
+        assertTrue(users.get(0).getResource().toString().endsWith(WORKFLOW + "?version=2"), users.get(0).getResource().toString());
+    }
+
+    @Test
+    @DisplayName("a workflow deleted after it was listed is left out, not an error")
+    void workflowDeletedDuringTheScanIsLeftOut() throws Exception {
+        storedWorkflows(Map.of(WORKFLOW, workflowWithRagStep("eddi://ai.labs.rag/ragstore/rags/" + INDEX)));
+        when(resourceStorage.read(WORKFLOW, 1)).thenReturn(null);
+        when(resourceStorage.getCurrentVersion(WORKFLOW)).thenReturn(-1);
+
+        assertEquals(List.of(), store.getWorkflowDescriptorsWithRagStep(INDEX));
+    }
     private static IResourceStore.IResourceId workflowId(String id, int version) {
         IResourceStore.IResourceId resourceId = mock(IResourceStore.IResourceId.class);
         when(resourceId.getId()).thenReturn(id);

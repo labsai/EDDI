@@ -187,25 +187,41 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         }
         List<DocumentDescriptor> ret = new ArrayList<>();
         for (IResourceStore.IResourceId workflowId : current) {
+            String id = workflowId.getId();
+            int version = workflowId.getVersion();
             WorkflowConfiguration workflow;
             try {
-                IResourceStorage.IResource<WorkflowConfiguration> resource = resourceStorage.read(workflowId.getId(), workflowId.getVersion());
+                IResourceStorage.IResource<WorkflowConfiguration> resource = resourceStorage.read(id, version);
                 if (resource == null) {
-                    continue; // deleted or superseded since it was listed
+                    // Updated since it was listed: its new version may use the configuration
+                    // too, so it is read again rather than skipped. Only a workflow that no
+                    // longer exists is left out.
+                    Integer now = resourceStorage.getCurrentVersion(id);
+                    if (now == null || now < 1) {
+                        continue;
+                    }
+                    resource = resourceStorage.read(id, now);
+                    if (resource == null) {
+                        throw new IResourceStore.ResourceStoreException("Workflow " + id + " changed while it was being checked");
+                    }
+                    version = now;
                 }
                 workflow = resource.getData();
             } catch (IOException | RuntimeException e) {
                 // Fail closed: the workflow that cannot be read may be the one that uses it.
-                throw new IResourceStore.ResourceStoreException("Could not read workflow " + workflowId.getId() + ": " + e.getMessage(), e);
+                throw new IResourceStore.ResourceStoreException("Could not read workflow " + id + ": " + e.getMessage(), e);
             }
             if (workflow == null || workflow.getWorkflowSteps() == null) {
                 continue;
             }
+            // Case-insensitive: both backends read an id regardless of case (an ObjectId,
+            // a ::uuid cast), so a step naming it in another case uses the same
+            // configuration — and the id the RAG side asks with comes from a REST path.
             boolean uses = workflow.getWorkflowSteps().stream()
                     .map(step -> DocumentIndexEligibility.ragStepReference(ragStepUri(step)))
-                    .anyMatch(reference -> reference != null && ragConfigId.equals(reference.id()));
+                    .anyMatch(reference -> reference != null && ragConfigId.equalsIgnoreCase(reference.id()));
             if (uses) {
-                ret.add(descriptorOf(workflowId));
+                ret.add(descriptorOf(id, version));
             }
         }
         return ret;
@@ -220,14 +236,18 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
      * The workflow's descriptor; one that is missing still counts, under the
      * workflow's resource URI, so a workflow without a descriptor is not left out.
      */
-    private DocumentDescriptor descriptorOf(IResourceStore.IResourceId workflowId) throws IResourceStore.ResourceStoreException {
+    private DocumentDescriptor descriptorOf(String id, int version) throws IResourceStore.ResourceStoreException {
         try {
-            return documentDescriptorStore.readDescriptor(workflowId.getId(), workflowId.getVersion());
+            DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, version);
+            if (descriptor != null) {
+                return descriptor;
+            }
         } catch (ResourceNotFoundException e) {
-            DocumentDescriptor bare = new DocumentDescriptor();
-            bare.setResource(URI.create(IRestWorkflowStore.resourceURI + workflowId.getId() + VERSION_QUERY_PARAM + workflowId.getVersion()));
-            return bare;
+            // counted below, under its resource URI
         }
+        DocumentDescriptor bare = new DocumentDescriptor();
+        bare.setResource(URI.create(IRestWorkflowStore.resourceURI + id + VERSION_QUERY_PARAM + version));
+        return bare;
     }
 
     /**
