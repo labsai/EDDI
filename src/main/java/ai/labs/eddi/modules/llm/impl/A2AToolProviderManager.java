@@ -236,7 +236,7 @@ public class A2AToolProviderManager {
      * reached, and the URL again once the response is in. No redirect is followed:
      * a peer's 3xx is a failed call, never a replayed credential.
      */
-    private OutboundRequest.Builder a2aRequest(String url, A2AAgentConfig config) {
+    OutboundRequest.Builder a2aRequest(String url, A2AAgentConfig config) {
         return OutboundRequest.builder(Profile.DEFAULT, URI.create(url))
                 .ssrf(ssrfProtectionEnabled && !isAllowListed(url) ? SsrfPolicy.STRICT : SsrfPolicy.METADATA_ONLY)
                 .redirects(RedirectPolicy.NEVER)

@@ -6,6 +6,9 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
+import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
+import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
+import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -177,6 +180,56 @@ class A2AToolProviderManagerAllowListTest {
         @DisplayName("without an injected policy the allow-list is empty")
         void noPolicyMeansNoAllowList() {
             assertThrows(IllegalArgumentException.class, () -> manager.validatePeerUrl("http://10.0.0.5:8080/a2a"));
+        }
+    }
+
+    /**
+     * The policy each request is sent under — what the facade enforces on the URL
+     * and on the address the connection reaches. Only a listed peer may go out
+     * under {@code METADATA_ONLY} with protection on; every other one stays
+     * {@code STRICT}, so the facade's connected-peer check still guards it.
+     */
+    @Nested
+    @DisplayName("the request's facade policy")
+    class FacadePolicy {
+
+        private OutboundRequest request(A2AToolProviderManager target, String url) {
+            var config = new A2AAgentConfig();
+            config.setTimeoutMs(5000L);
+            return target.a2aRequest(url, config).method("GET").build();
+        }
+
+        @Test
+        @DisplayName("a listed host:port goes out under METADATA_ONLY, never following a redirect")
+        void listedIsMetadataOnly() {
+            allow("10.0.0.5:8080");
+            var request = request(manager, "http://10.0.0.5:8080/a2a");
+            assertEquals(SsrfPolicy.METADATA_ONLY, request.ssrfOverride());
+            assertEquals(RedirectPolicy.NEVER, request.redirectOverride());
+        }
+
+        @Test
+        @DisplayName("an unlisted host, or a listed host on another port, stays STRICT")
+        void unlistedIsStrict() {
+            allow("10.0.0.5:8080");
+            assertEquals(SsrfPolicy.STRICT, request(manager, "http://10.0.0.6:8080/a2a").ssrfOverride());
+            assertEquals(SsrfPolicy.STRICT, request(manager, "http://10.0.0.5:9090/a2a").ssrfOverride());
+            assertEquals(RedirectPolicy.NEVER, request(manager, "http://10.0.0.6:8080/a2a").redirectOverride());
+        }
+
+        @Test
+        @DisplayName("without an injected policy every request stays STRICT")
+        void noPolicyIsStrict() {
+            assertEquals(SsrfPolicy.STRICT, request(manager, "http://10.0.0.5:8080/a2a").ssrfOverride());
+        }
+
+        @Test
+        @DisplayName("with protection off every request goes out under METADATA_ONLY, as before")
+        void protectionOffIsMetadataOnly() {
+            var unprotected = new A2AToolProviderManager(mock(GlobalVariableResolver.class), mock(SecretResolver.class), false);
+            var request = request(unprotected, "http://10.0.0.6:8080/a2a");
+            assertEquals(SsrfPolicy.METADATA_ONLY, request.ssrfOverride());
+            assertEquals(RedirectPolicy.NEVER, request.redirectOverride());
         }
     }
 
