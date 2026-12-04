@@ -5,9 +5,18 @@
 package ai.labs.eddi.engine.internal.groups;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import java.util.Base64;
 import org.junit.jupiter.api.Test;
 
@@ -325,5 +334,117 @@ class GroupAttachmentBinderTest {
         var gc = gc("gc-1");
         binder.rehydrateAttachmentsFromStore(gc);
         assertNull(gc.getAttachments());
+    }
+
+    // =================================================================
+    // WP 3.1 — a task turn's file parts
+    // =================================================================
+
+    private static final String GC_ID = "64b7f0c2a1d3e4f5a6b7c8d9";
+    private static final String MEMBER_CONV = "64b7f0c2a1d3e4f5a6b7c8da";
+    private static final String PDF_REF = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String OTHER_REF = "6560a1b2c3d4e5f6a7b8c9d1";
+    private static final String FOREIGN_REF = "6560a1b2c3d4e5f6a7b8c9d4";
+    private static final String STRANGER = "64b7f0c2a1d3e4f5a6b7c8db";
+
+    private GroupConversation gcWithTwoFiles(byte[] pdf) {
+        var gc = gc(GC_ID);
+        gc.setAttachments(List.of(new Attachment("application/pdf", "report.pdf", pdf.length, PDF_REF),
+                new Attachment("application/pdf", "appendix.pdf", pdf.length, OTHER_REF)));
+        return gc;
+    }
+
+    @Test
+    void taskParts_injectOnlyThoseParts_withTheirPages_andGrantTheMember() throws Exception {
+        byte[] pdf = PdfFixtures.chapters(3, 4, 5);
+        var store = new InMemoryAttachmentStore().put(PDF_REF, "report.pdf", "application/pdf", pdf, GC_ID)
+                .put(OTHER_REF, "appendix.pdf", "application/pdf", pdf, GC_ID);
+        var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
+        var gc = gcWithTwoFiles(pdf);
+        Map<String, Context> context = new LinkedHashMap<>();
+
+        binder.grantAndInjectAttachments(gc, MEMBER_CONV, context,
+                List.of(new AttachmentSelector(PDF_REF, "4-7", "u2", "0123456789abcdef")));
+
+        assertEquals(List.of("attachment_0"), List.copyOf(context.keySet()), "only the task's part, not the discussion's two files");
+        @SuppressWarnings("unchecked")
+        var value = (Map<String, Object>) context.get("attachment_0").getValue();
+        assertEquals(PDF_REF, value.get("storageRef"));
+        assertEquals("report.pdf", value.get("fileName"));
+        assertEquals("4-7", value.get(AttachmentContextExtractor.FIELD_PAGES));
+        assertEquals("u2", value.get(AttachmentContextExtractor.FIELD_UNIT));
+        assertEquals("0123456789abcdef", value.get(AttachmentContextExtractor.FIELD_SPLIT));
+        assertTrue(store.isGranted(PDF_REF, MEMBER_CONV));
+        assertFalse(store.isGranted(OTHER_REF, MEMBER_CONV), "the discussion's other file is not granted on a task turn");
+    }
+
+    /**
+     * The member's own agent cuts the same file differently: the task's pages still
+     * reach it, because the pages travel and are authoritative.
+     */
+    @Test
+    void taskParts_aMemberWithADifferentSplit_stillReceivesTheTasksPages() throws Exception {
+        byte[] pdf = PdfFixtures.chapters(3, 4, 5);
+        var store = new InMemoryAttachmentStore().put(PDF_REF, "report.pdf", "application/pdf", pdf, GC_ID);
+        var structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        // The task's part, resolved under the group's split.
+        var gc = gc(GC_ID);
+        gc.setAttachments(List.of(new Attachment("application/pdf", "report.pdf", pdf.length, PDF_REF)));
+        AttachmentSelector part = structure.resolve(PDF_REF, GC_ID, "u2", null, structure.deploymentSplit());
+        var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
+        Map<String, Context> context = new LinkedHashMap<>();
+        binder.grantAndInjectAttachments(gc, MEMBER_CONV, context, List.of(part));
+
+        // The member's turn intake, under its own split: two-page windows, in which
+        // "u2" would be pages 3-4.
+        var membersSplit = new SplitConfig(SplitStrategy.PAGES, 2, 12_000, 0, 60);
+        var received = AttachmentContextExtractor.resolveAndGuard(AttachmentContextExtractor.extractAttachments(context), store,
+                MEMBER_CONV, 5, structure.partResolver(membersSplit));
+
+        assertTrue(received.errors().isEmpty(), received.errors().toString());
+        assertEquals(1, received.attachments().size());
+        assertEquals("4-7", received.attachments().getFirst().getMetadata().get(AttachmentSelector.META_PAGES));
+    }
+
+    @Test
+    void taskParts_aFileTheDiscussionCannotRead_isNeitherGrantedNorInjected() throws Exception {
+        byte[] pdf = PdfFixtures.chapters(3, 4, 5);
+        var store = new InMemoryAttachmentStore().put(FOREIGN_REF, "other.pdf", "application/pdf", pdf, STRANGER);
+        var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
+        var gc = gc(GC_ID);
+        Map<String, Context> context = new LinkedHashMap<>();
+
+        binder.grantAndInjectAttachments(gc, MEMBER_CONV, context, List.of(new AttachmentSelector(FOREIGN_REF, "1-3", null, null)));
+
+        assertTrue(context.isEmpty());
+        assertFalse(store.isGranted(FOREIGN_REF, MEMBER_CONV));
+    }
+
+    @Test
+    void taskParts_aFailedGrant_leavesThePartOut() throws Exception {
+        var store = mock(IAttachmentStore.class);
+        when(store.getMetadata(PDF_REF, GC_ID)).thenReturn(new IAttachmentStore.Attachment(PDF_REF, "report.pdf", "application/pdf", 1, GC_ID));
+        doThrow(new IAttachmentStore.AttachmentStoreException("nope")).when(store).grantAccess(PDF_REF, MEMBER_CONV);
+        var binder = new GroupAttachmentBinder(store, DEFAULT_TENANT);
+        Map<String, Context> context = new LinkedHashMap<>();
+
+        binder.grantAndInjectAttachments(gc(GC_ID), MEMBER_CONV, context, List.of(new AttachmentSelector(PDF_REF, "1-3", null, null)));
+
+        assertTrue(context.isEmpty());
+    }
+
+    @Test
+    void taskParts_noneOrNoStore_injectNothing() {
+        var store = mock(IAttachmentStore.class);
+        Map<String, Context> context = new LinkedHashMap<>();
+        var gc = gc(GC_ID);
+        gc.setAttachments(List.of(new Attachment("application/pdf", "report.pdf", 1, PDF_REF)));
+
+        new GroupAttachmentBinder(store, DEFAULT_TENANT).grantAndInjectAttachments(gc, MEMBER_CONV, context, List.of());
+        new GroupAttachmentBinder(null, DEFAULT_TENANT).grantAndInjectAttachments(gc, MEMBER_CONV, context,
+                List.of(new AttachmentSelector(PDF_REF, "1-3", null, null)));
+
+        assertTrue(context.isEmpty());
+        verifyNoInteractions(store);
     }
 }

@@ -91,6 +91,7 @@ public class TaskForceEngine {
     private final int defaultAgentTimeoutSeconds;
     private final int memberTurnCancelDrainSeconds;
     private GroupSigningGuard signingGuard;
+    private TaskAttachmentResolver taskAttachmentResolver;
 
     public TaskForceEngine(MemberTurnExecutor memberTurnExecutor, ITemplatingEngine templatingEngine,
             IJsonSerialization jsonSerialization, ExecutorService executorService, CallerIdentityContext callerIdentityContext,
@@ -111,6 +112,15 @@ public class TaskForceEngine {
      */
     public void setSigningGuard(GroupSigningGuard signingGuard) {
         this.signingGuard = signingGuard;
+    }
+
+    /**
+     * Wires what turns a configured task's file parts into selectors (WP 3.1).
+     * Without it a configured task that names file parts fails before it runs;
+     * tasks without parts are unaffected.
+     */
+    public void setTaskAttachmentResolver(TaskAttachmentResolver taskAttachmentResolver) {
+        this.taskAttachmentResolver = taskAttachmentResolver;
     }
 
     /**
@@ -151,15 +161,37 @@ public class TaskForceEngine {
      * <p>
      * Shared by the PLAN phase and by an EXECUTE phase that runs with no plan
      * before it — see {@link #executeTaskExecutionPhase}.
+     * <p>
+     * Not idempotent by itself, deliberately: each PLAN phase files the configured
+     * tasks — a continuation round re-runs them against its new question. An
+     * EXECUTE phase calls this only while the task list is empty, so an EXECUTE
+     * after a PLAN never files them twice.
+     * <p>
+     * A task with {@link TaskDefinition#attachments()} gets its file parts resolved
+     * here ({@link TaskAttachmentResolver}) and stored on the task, so a resumed
+     * discussion sends the same pages. A task whose parts cannot be resolved is
+     * created FAILED with the reason and never assigned — it does not run with the
+     * whole file instead.
      */
     void materializeConfiguredTasks(GroupConversation gc, AgentGroupConfiguration config, int phaseIdx, DiscussionPhase phase) {
         if (gc.getTaskList() == null) {
             gc.setTaskList(new SharedTaskList());
         }
-        // First pass: create all TaskItems
+        // First pass: create all TaskItems, with their file parts resolved
         List<TaskItem> createdItems = new ArrayList<>();
+        Map<String, String> unresolvable = new LinkedHashMap<>();
         for (TaskDefinition td : config.getTasks()) {
             TaskItem task = new TaskItem(td.subject(), td.description(), td.priority()).filedBy(td.createdByAgentId());
+            if (!td.attachments().isEmpty()) {
+                TaskAttachmentResolver.Resolution resolution = taskAttachmentResolver != null
+                        ? taskAttachmentResolver.resolve(gc, td.attachments())
+                        : TaskAttachmentResolver.unavailable(td.attachments());
+                if (resolution.failed()) {
+                    unresolvable.put(task.id(), "Not run: " + resolution.failure());
+                } else {
+                    task = task.withAttachments(resolution.selectors());
+                }
+            }
             gc.getTaskList().addTask(task);
             createdItems.add(task);
         }
@@ -183,7 +215,7 @@ public class TaskForceEngine {
                             original.status(), original.assignedAgentId(), original.assignedDisplayName(),
                             resolvedDepIds, original.result(), original.verificationNote(),
                             original.verified(), original.priority(), original.createdAt(), original.completedAt(),
-                            original.createdByAgentId(), original.bet());
+                            original.createdByAgentId(), original.bet(), original.attachments());
                     gc.getTaskList().updateTask(withDeps); // replace with dependency-aware version
                 }
             }
@@ -193,6 +225,18 @@ public class TaskForceEngine {
         for (int i = 0; i < createdItems.size(); i++) {
             TaskItem task = createdItems.get(i);
             TaskDefinition td = config.getTasks().get(i);
+            String failure = unresolvable.get(task.id());
+            if (failure != null) {
+                // Failed before it runs, and never assigned: a task whose file parts
+                // cannot be sent does not run with the whole file instead. Its
+                // dependents wait on it, as on any failed task.
+                gc.getTaskList().failTask(task.id(), failure);
+                LOGGER.warnf("Configured task '%s' of group conversation '%s' fails before it runs: %s",
+                        LogSanitizer.sanitize(task.subject()), LogSanitizer.sanitize(gc.getId()), failure);
+                gc.getTranscript().add(new TranscriptEntry("system", "System", null, phaseIdx, phase.name(), TranscriptEntryType.ERROR,
+                        Instant.now(), "Task '" + task.subject() + "' — " + failure, null));
+                continue;
+            }
             // I18: BID-mode tasks are deliberately left unassigned — the
             // EXECUTE wave announces them and awards by bid; assigning here
             // would preempt the auction with the planner's guess.
@@ -502,9 +546,15 @@ public class TaskForceEngine {
 
                             // Build task-specific input from the records as the member may
                             // see them.
-                            TranscriptEntry entry = memberTurnExecutor.executeAgentTurn(member, gc,
-                                    buildTaskExecutionInput(task, question, phase, gc, records), protocol, phaseIdx, phase, null, listener,
-                                    cancellation);
+                            // A task with file parts sends exactly those parts on its turn
+                            // (and not the discussion-wide set); one without keeps today's
+                            // call.
+                            String taskInput = buildTaskExecutionInput(task, question, phase, gc, records);
+                            TranscriptEntry entry = task.attachments().isEmpty()
+                                    ? memberTurnExecutor.executeAgentTurn(member, gc, taskInput, protocol, phaseIdx, phase, null, listener,
+                                            cancellation)
+                                    : memberTurnExecutor.executeTaskTurn(member, gc, taskInput, protocol, phaseIdx, phase, listener,
+                                            cancellation, task.attachments());
 
                             // The orchestrator owns the group document from the moment it
                             // cancels this wave: publish the result only if the wave is
@@ -1146,7 +1196,30 @@ public class TaskForceEngine {
         if (task.verificationNote() != null && !task.verificationNote().isBlank()) {
             input += "\n\nReviewer feedback on the previous attempt (address this): " + task.verificationNote();
         }
+        // A member's task turn carries the task's file parts as attachments; the text
+        // only says which pages they are. Server-resolved values, nothing from the
+        // file.
+        String parts = describeParts(storedTask);
+        if (parts != null) {
+            input += "\n\nThis task covers " + parts + " of the discussion's file(s).";
+        }
         return input;
+    }
+
+    /**
+     * "pages 12-19 (u3), the whole file" — what a task's file parts are, or
+     * {@code null} when it has none.
+     */
+    static String describeParts(TaskItem task) {
+        if (task == null || task.attachments().isEmpty()) {
+            return null;
+        }
+        return task.attachments().stream().map(s -> {
+            if (s.pages() == null) {
+                return "the whole file";
+            }
+            return "pages " + s.pages() + (s.unit() != null ? " (" + s.unit() + ")" : "");
+        }).collect(Collectors.joining(", "));
     }
 
     /**

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.groups.model;
 
+import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -974,5 +976,48 @@ class SharedTaskListTest {
         var restored = mapper.readValue(mapper.writeValueAsString(list), SharedTaskList.class);
 
         assertEquals(1, restored.getAgentFiledTaskCount(), "a resumed discussion keeps what its members filed");
+    }
+
+    // --- WP 3.1: a task's file parts survive every transition ---
+
+    private static final AttachmentSelector PART = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
+
+    @Test
+    void fileParts_surviveEveryTransition() {
+        var task = list.addTask(new TaskItem("Chapter 2", "summarize", 0).withAttachments(List.of(PART)));
+        String id = task.id();
+        List<AttachmentSelector> parts = List.of(PART);
+
+        assertEquals(parts, list.assignTask(id, "a", "A").attachments(), "assign");
+        assertEquals(parts, list.startTask(id).attachments(), "start");
+        assertEquals(parts, list.resetToAssigned(id).attachments(), "resetToAssigned");
+        list.startTask(id);
+        assertEquals(parts, list.submitForApproval(id, "draft").attachments(), "submitForApproval");
+        assertEquals(parts, list.rejectTask(id, "no").attachments(), "reject");
+        assertEquals(parts, list.reworkTask(id, "again").attachments(), "rework");
+        list.startTask(id);
+        assertEquals(parts, list.submitForApproval(id, "draft").attachments());
+        assertEquals(parts, list.approveTaskWithEditedResult(id, "edited", null).attachments(), "approveWithEdit");
+        assertEquals(parts, list.verifyTask(id, false, "wrong").attachments(), "verify");
+        assertEquals(parts, list.resetFromAnyToAssigned(id, "retry").attachments(), "resetFromAny");
+        list.startTask(id);
+        assertEquals(parts, list.completeTask(id, "done").attachments(), "complete");
+
+        var other = list.addTask(new TaskItem("Other", "x", 0).withAttachments(List.of(PART)));
+        list.assignTask(other.id(), "a", "A");
+        list.startTask(other.id());
+        list.submitForApproval(other.id(), "r");
+        assertEquals(parts, list.approveTask(other.id()).attachments(), "approve");
+        var third = list.addTask(new TaskItem("Third", "x", 0).withAttachments(List.of(PART)));
+        assertEquals(parts, list.failTask(third.id(), "boom").attachments(), "fail");
+        assertEquals(parts, third.filedBy("a").attachments(), "filedBy");
+        assertEquals(parts, third.withBet(null).attachments(), "withBet");
+    }
+
+    @Test
+    void aTaskWithoutFileParts_hasAnEmptyList_neverNull() {
+        assertEquals(List.of(), new TaskItem("s", "d", 0).attachments());
+        assertEquals(List.of(), new TaskItem("id", "s", "d", SharedTaskList.TaskStatus.PENDING, null, null, List.of(), null, null, false, 0,
+                Instant.now(), null, null, null, null).attachments());
     }
 }
