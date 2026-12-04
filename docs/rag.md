@@ -409,13 +409,14 @@ knowledge base (`sources[]` on the RAG configuration), because the vector store 
 knowledge base — a source that named its target by string could, and in an earlier draft did, write to
 one table while retrieval read another.
 
-There are three kinds, set by `type`:
+There are four kinds, set by `type`:
 
 | `type` | Where documents come from | Config block |
 | --- | --- | --- |
 | `web` (default) | A crawl of a website | `web` |
 | `upload` | Files an operator uploaded, held by EDDI | `upload` (optional) |
 | `sitemap` | Exactly the pages a site's sitemaps list, no link followed ([below](#sitemap-only-type-sitemap)) | `sitemap` |
+| `microsoft365Files` | A SharePoint document library, through Microsoft Graph ([below](#sharepoint-document-library-type-microsoft365files)) | `microsoft365Files` |
 
 Everything that is not about *fetching* is the same for all of them: `settings`, `cron`, run history,
 preview, purge, and the deletion rules below.
@@ -507,7 +508,7 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `maxCostPerMonthUsd` | unset | The most this source may spend on embedding in one calendar month (UTC). Checked before each document is embedded; a run that would cross it stops with stop reason `BUDGET_EXHAUSTED`, and the remaining documents wait for a later run. Purging the source does not reset it. It needs a price (`costPerMillionTokens` or a catalog entry for the model): with none, it cannot be applied and a warning is logged once per run. The check uses an estimate of four characters to a token and the charge uses the provider's count when it reports one, so a single document can overshoot it by the difference |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
-| `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Ignored by `web` and `upload`, which list in full every run |
+| `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Used by `microsoft365Files`; ignored by `web`, `sitemap` and `upload`, which list in full every run |
 
 `enabled` (default `true`) is on the source itself: a disabled source keeps its configuration and its
 history, loses its schedule, and is **refused** by a manual run with a 409 — rather than accepted and
@@ -885,6 +886,108 @@ documents are ingested into it.
 outlived its budget would eventually be treated as abandoned, and the next fire would start a second
 worker embedding into the same store — each deleting the other's fresh chunks, because replacement
 filters on the run id.
+
+### SharePoint document library (`type: "microsoft365Files"`)
+
+A `microsoft365Files` source reads one SharePoint document library through Microsoft Graph, with an
+app registration's own (app-only) credential. The first run lists the whole library. Later runs
+resume from Graph's change feed and read only what changed.
+
+```json
+{
+  "name": "hr-policies",
+  "type": "microsoft365Files",
+  "microsoft365Files": {
+    "connection": "graph-app",
+    "site": "contoso.sharepoint.com:/sites/HR",
+    "driveName": "Documents"
+  },
+  "settings": { "timeBudgetMinutes": 30, "fullResyncEveryDays": 7 },
+  "cron": "0 3 * * *"
+}
+```
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `connection` | — | Required. A `SERVICE`-bound `OAUTH2_CLIENT_CREDENTIALS` connection to Entra: token URL `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`, scope `https://graph.microsoft.com/.default`, `baseUrlAllowlist` `["https://graph.microsoft.com"]`. A certificate (`private_key_jwt`, see [connections](connections.md)) is preferred over a client secret |
+| `site` | — | `host:/server/relative/path` (`contoso.sharepoint.com:/sites/HR`), or a bare host for the root site. Give `site` or `driveId`, not both |
+| `driveName` | `Documents` | The library on `site`, matched case-insensitively. Looked up on every run, so a renamed library is found again and a deleted one fails the run. The default library's name is localized (`Dokumente`, `Documentos`, …), so name it in a tenant that is not in English |
+| `driveId` | — | The library's drive id (`b!…`) instead of `site`. Needed when the grant does not reach the site (below) |
+| `startFromLatest` | `false` | A source that has never ingested anything starts from Graph's `token=latest`, so only files changed from then on are ingested. Once it holds documents, a missing cursor (a reset, an expired link, a resync) always lists the library in full, so no change is skipped |
+| `maxFiles` | `2000` | Files one run downloads at most; files unchanged since the last run do not count. A larger library is read over several runs, each resuming where the last stopped |
+| `maxFileBytes` | `25 MB` | A larger file is skipped without being downloaded. At most 50 MB |
+| `captureAcl` | — | Refused when `true`: per-document access control is not built yet (below) |
+
+**Least privilege.** Grant the app one of the *Selected* permissions as an **application**
+permission, then grant it `read` on exactly what the knowledge base should hold. The consent alone
+grants nothing.
+
+- **`Sites.Selected`, per site.** An administrator posts a `read` permission for the app to
+  `/sites/{site-id}/permissions`. Use `site` plus `driveName`.
+- **`Lists.SelectedOperations.Selected`, per library.** This is narrower, and it fits one knowledge base
+  per library. An administrator posts a `read` permission for the app to
+  `/sites/{site-id}/lists/{list-id}/permissions`. The app cannot read the site itself under this grant,
+  so give the library's `driveId` (`GET /sites/{site-id}/lists/{list-id}/drive` returns it) rather
+  than `site`. A grant below site level breaks permission inheritance on that library.
+
+See Microsoft's
+[overview of selected permissions](https://learn.microsoft.com/en-us/graph/permissions-selected-overview).
+This source is documented for these scopes only. A refused call is reported as an access error that
+names both grants.
+
+**How it reads.**
+
+- **Discovery is Graph's `delta` on the library's root.** The first call pages through every item;
+  each page's `@odata.nextLink` is stored as a checkpoint once its files are recorded, and the final
+  `@odata.deltaLink` is where the next run resumes. See
+  [how the framework treats a cursor](#source-connectors-for-contributors).
+  - An expired link (`410`, `resyncRequired`) lists the library again in the same run.
+  - Every `fullResyncEveryDays` a run lists the library in full, which is the run that removes files
+    the change feed failed to report.
+- **What is ingested.**
+  - Files whose extension is one of the [readable formats](#what-can-be-read), keyed by Graph's item
+    id, which survives renames and moves.
+  - A file is re-read only when its `cTag` changes, which happens with the content. A rename changes
+    the `eTag` only, so it costs nothing.
+  - A `deleted` item removes the document's chunks at once.
+  - Folders, other formats and files over `maxFileBytes` are skipped. A file the knowledge base holds
+    that turns into one of those (renamed to another format, or grown past the limit) has its chunks
+    removed.
+- **Content.** `/content` answers with a redirect to a pre-authenticated download URL on another
+  host. EDDI follows that one hop without the Graph token, over https only, under the same outbound
+  SSRF policy and size cap.
+- **Citations** link to the file's `webUrl`. Each chunk also carries the library path, when Graph
+  reports it, the last editor, and the modification time.
+- **Every call** carries the decorated `User-Agent` (`ISV|<company>|EDDI/<version>`), because
+  SharePoint deprioritises undecorated traffic.
+- **Throttling.**
+  - On Graph's own calls, `429` and `503` are retried after `Retry-After` within a capped budget.
+    Throttling that outlasts the budget during listing ends the run, with the cursor at its last
+    checkpoint.
+  - A throttled download is not retried. That document fails for this run and the cursor holds
+    before it, so the next run tries it again.
+  - A download may take 30 seconds plus one second per 256 KB of `maxFileBytes`.
+
+**Not in this version.**
+
+- **Folder scope.** The whole library is read. On SharePoint, `delta` is offered on a library's root
+  only and does not report item paths, so scoping needs a folder index.
+- **Per-user OneDrive.** This needs per-user grants, which phase A adds.
+- **A Manager form.** Configure the source in the knowledge base's JSON.
+- **`captureAcl`.** Retrieval does not yet respect each file's sharing. Seeing sharing changes in the
+  change feed needs a far broader permission than the Selected scopes (Microsoft's `delta` page lists
+  `Sites.FullControl.All` for it). Before per-document access control is built, choose between
+  re-reading `/permissions` for every item the feed reports as changed (works under the Selected
+  scopes, but misses changes to permissions alone) and that broader permission as an explicit,
+  documented opt-in.
+
+**Not verified against a live tenant.** These are tested against recorded Graph responses only:
+- delta and `/content` under `Sites.Selected` and `Lists.SelectedOperations.Selected`;
+- the CDN host of the download redirect passing the outbound policy;
+- site and drive ids sent unencoded in paths;
+- the size of a real library's delta pages;
+- that the narrower grant breaks permission inheritance on the library, as Microsoft's selected
+  permissions page says.
 
 ### Ingestion source endpoints
 

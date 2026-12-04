@@ -86,6 +86,21 @@ public interface DiscoveryContext {
     }
 
     /**
+     * Whether the knowledge base holds anything this source ingested before,
+     * tombstoned documents included.
+     *
+     * <p>
+     * For a connector that can start a change feed "from now" instead of listing
+     * (Graph's {@code token=latest}). That is only safe for a source that never
+     * ingested anything. Once it has, a missing cursor means a reset, an expired
+     * token or a full resync, and starting from now would silently skip every
+     * change since the last good cursor.
+     */
+    default boolean hasIngestedDocuments() {
+        return true;
+    }
+
+    /**
      * Whether the framework wants discovery to stop: the run was cancelled or
      * superseded, or a budget was spent. Checked between documents; a connector
      * that sees true returns with {@link StopReason#CANCELLED} and

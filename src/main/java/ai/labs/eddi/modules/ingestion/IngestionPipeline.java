@@ -1266,6 +1266,14 @@ public class IngestionPipeline {
         }
 
         @Override
+        public boolean hasIngestedDocuments() {
+            // The sweep marker is written by this run itself when the source has no
+            // state; it is not a document.
+            return stateStore.listDocuments(context.sourceKey(), 2).stream()
+                    .anyMatch(state -> !SWEEP_MARKER.equals(state.documentId()));
+        }
+
+        @Override
         public Instant deadline() {
             return deadline;
         }

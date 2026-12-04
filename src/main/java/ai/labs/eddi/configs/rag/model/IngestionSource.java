@@ -9,6 +9,8 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Where a knowledge base gets its documents from, and on what terms.
@@ -57,6 +59,12 @@ public class IngestionSource {
      */
     public static final String TYPE_SITEMAP = "sitemap";
 
+    /**
+     * Documents are files of a SharePoint document library (or a OneDrive), read
+     * through Microsoft Graph with an app-only {@code SERVICE} connection.
+     */
+    public static final String TYPE_MICROSOFT_365_FILES = "microsoft365Files";
+
     /** Stable identity within the knowledge base; generated when absent. */
     private String id;
 
@@ -79,6 +87,9 @@ public class IngestionSource {
 
     /** Populated when {@link #type} is {@link #TYPE_SITEMAP}. */
     private SitemapSource sitemap;
+
+    /** Populated when {@link #type} is {@link #TYPE_MICROSOFT_365_FILES}. */
+    private Microsoft365FilesSource microsoft365Files;
 
     private IngestionSettings settings;
 
@@ -111,9 +122,17 @@ public class IngestionSource {
                 }
                 sitemap.validate(name);
             }
+            case TYPE_MICROSOFT_365_FILES -> {
+                if (microsoft365Files == null) {
+                    throw new IllegalArgumentException("Microsoft 365 files ingestion source '" + name
+                            + "' needs a 'microsoft365Files' block");
+                }
+                microsoft365Files.validate(name);
+            }
             default -> throw new IllegalArgumentException(
                     "Unsupported ingestion source type '" + type + "' on source '" + name
-                            + "'. Supported: " + TYPE_WEB + ", " + TYPE_UPLOAD + ", " + TYPE_SITEMAP);
+                            + "'. Supported: " + TYPE_WEB + ", " + TYPE_UPLOAD + ", " + TYPE_SITEMAP + ", "
+                            + TYPE_MICROSOFT_365_FILES);
         }
         settings().validate(name);
     }
@@ -140,6 +159,20 @@ public class IngestionSource {
     /** Whether this source's documents come from uploaded files. */
     public boolean isUpload() {
         return TYPE_UPLOAD.equals(type);
+    }
+
+    /**
+     * Whether two configurations of one source read the same kind of thing, so that
+     * what the first ingested still belongs to the second. A change of type — a
+     * website replaced by a Drive folder under the same id — is a different source,
+     * and what the old one put into the knowledge base has to go.
+     */
+    public boolean sameTypeAs(IngestionSource other) {
+        return other != null && Objects.equals(typeOrDefault(), other.typeOrDefault());
+    }
+
+    public String typeOrDefault() {
+        return type == null || type.isBlank() ? TYPE_WEB : type;
     }
 
     // --- Getters and Setters ---
@@ -198,6 +231,14 @@ public class IngestionSource {
 
     public void setSitemap(SitemapSource sitemap) {
         this.sitemap = sitemap;
+    }
+
+    public Microsoft365FilesSource getMicrosoft365Files() {
+        return microsoft365Files;
+    }
+
+    public void setMicrosoft365Files(Microsoft365FilesSource microsoft365Files) {
+        this.microsoft365Files = microsoft365Files;
     }
 
     public IngestionSettings getSettings() {
@@ -693,6 +734,214 @@ public class IngestionSource {
 
         public void setRespectRobots(boolean respectRobots) {
             this.respectRobots = respectRobots;
+        }
+    }
+
+    /**
+     * One SharePoint document library, or one OneDrive, read through Microsoft
+     * Graph for a {@link #TYPE_MICROSOFT_365_FILES} source.
+     *
+     * <pre>
+     * "microsoft365Files": {
+     *   "connection": "graph-app",
+     *   "site": "contoso.sharepoint.com:/sites/HR",
+     *   "driveName": "Documents"
+     * }
+     * </pre>
+     *
+     * The library is named either by {@link #driveId} or by {@link #site} plus
+     * {@link #driveName}. The whole library is read: one knowledge base per library
+     * matches the narrowest grant Graph offers
+     * ({@code Lists.SelectedOperations.Selected} on that library). Folder scope
+     * needs a folder index, because Graph's {@code delta} is offered only on a
+     * SharePoint library's root and does not report item paths, and is not built.
+     */
+    public static class Microsoft365FilesSource {
+
+        /** The connection-name rule of the connections framework. */
+        private static final Pattern CONNECTION_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
+
+        /**
+         * What a Graph drive id looks like ({@code b!…}). Spliced into a path, so
+         * anything else is refused rather than escaped.
+         */
+        public static final Pattern DRIVE_ID = Pattern.compile("^(?!\\.+$)[A-Za-z0-9!_.,-]{1,200}$");
+
+        /**
+         * {@code host:/server/relative/path}, or a bare host for the root site. Spliced
+         * into {@code /sites/{host}:{path}}, so the characters are restricted.
+         */
+        public static final Pattern SITE = Pattern
+                .compile("^[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63}){1,10}"
+                        + "(:/([\\p{L}\\p{N}._~ '(),&-][\\p{L}\\p{N}._~/ '(),&-]{0,399})?)?$");
+
+        static final int DEFAULT_MAX_FILES = 2_000;
+        public static final long DEFAULT_MAX_FILE_BYTES = 25L * 1024 * 1024;
+        private static final long MAX_FILE_BYTES_CEILING = 50L * 1024 * 1024;
+
+        /**
+         * Name of a {@code SERVICE}-bound {@code OAUTH2_CLIENT_CREDENTIALS} connection
+         * to Entra, whose {@code baseUrlAllowlist} lists
+         * {@code https://graph.microsoft.com}.
+         */
+        private String connection;
+
+        /** {@code contoso.sharepoint.com:/sites/HR}; with {@link #driveName}. */
+        private String site;
+
+        /** The library's name on {@link #site}; {@code Documents} when absent. */
+        private String driveName;
+
+        /**
+         * The library's drive id, instead of {@link #site} and {@link #driveName} —
+         * needed when the grant does not reach the site
+         * ({@code Lists.SelectedOperations.Selected}).
+         */
+        private String driveId;
+
+        /**
+         * Start from now: the first run takes Graph's {@code token=latest} and ingests
+         * only what changes afterwards. Off by default.
+         */
+        private boolean startFromLatest;
+
+        /**
+         * Files one run hands over at most; a larger library is read over several runs,
+         * resuming from its cursor.
+         */
+        private Integer maxFiles;
+
+        /** Bytes one file may be; a larger file is skipped without being downloaded. */
+        private Long maxFileBytes;
+
+        /**
+         * Reserved for per-document access control ({@code DOCUMENT_ACL}), which is not
+         * built. {@code true} is refused rather than ignored: an operator who asks for
+         * it believes retrieval respects each file's sharing, and it does not.
+         */
+        private Boolean captureAcl;
+
+        void validate(String sourceName) {
+            String prefix = "microsoft365Files";
+            if (connection == null || connection.isBlank()) {
+                throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
+                        + "' is required: name a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS connection to Entra");
+            }
+            if (!CONNECTION_NAME.matcher(connection).matches()) {
+                throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
+                        + "' is not a connection name (letters, digits, '.', '_' and '-', at most 64): " + connection);
+            }
+            boolean hasDrive = driveId != null && !driveId.isBlank();
+            boolean hasSite = site != null && !site.isBlank();
+            if (hasDrive == hasSite) {
+                throw new IllegalArgumentException(prefix + " of ingestion source '" + sourceName
+                        + "' needs exactly one of 'driveId', or 'site' (with an optional 'driveName')");
+            }
+            if (hasDrive && !DRIVE_ID.matcher(driveId).matches()) {
+                throw new IllegalArgumentException(prefix + ".driveId of ingestion source '" + sourceName
+                        + "' is not a Graph drive id: " + driveId);
+            }
+            if (hasSite && (!SITE.matcher(site).matches() || site.contains(".."))) {
+                throw new IllegalArgumentException(prefix + ".site of ingestion source '" + sourceName
+                        + "' must look like contoso.sharepoint.com:/sites/HR (or a bare host for the root site): " + site);
+            }
+            if (driveName != null && (driveName.isBlank() || driveName.length() > 255)) {
+                throw new IllegalArgumentException(prefix + ".driveName of ingestion source '" + sourceName
+                        + "' must be the library's name, 1 to 255 characters");
+            }
+            if (hasDrive && driveName != null) {
+                throw new IllegalArgumentException(prefix + ".driveName of ingestion source '" + sourceName
+                        + "' names a library on 'site'; with 'driveId' it means nothing");
+            }
+            if (maxFiles != null && (maxFiles < 1 || maxFiles > 100_000)) {
+                throw new IllegalArgumentException(prefix + ".maxFiles of ingestion source '" + sourceName
+                        + "' must be between 1 and 100000");
+            }
+            if (maxFileBytes != null && (maxFileBytes < 1 || maxFileBytes > MAX_FILE_BYTES_CEILING)) {
+                throw new IllegalArgumentException(prefix + ".maxFileBytes of ingestion source '" + sourceName
+                        + "' must be between 1 and " + MAX_FILE_BYTES_CEILING);
+            }
+            if (Boolean.TRUE.equals(captureAcl)) {
+                throw new IllegalArgumentException(prefix + ".captureAcl of ingestion source '" + sourceName
+                        + "' is not supported yet: per-document access control is not built, so every reader of "
+                        + "the knowledge base would see every file. Leave it out.");
+            }
+        }
+
+        public String driveNameOrDefault() {
+            return driveName == null ? "Documents" : driveName;
+        }
+
+        public int maxFilesOrDefault() {
+            return maxFiles == null ? DEFAULT_MAX_FILES : maxFiles;
+        }
+
+        public long maxFileBytesOrDefault() {
+            return maxFileBytes == null ? DEFAULT_MAX_FILE_BYTES : maxFileBytes;
+        }
+
+        public String getConnection() {
+            return connection;
+        }
+
+        public void setConnection(String connection) {
+            this.connection = connection;
+        }
+
+        public String getSite() {
+            return site;
+        }
+
+        public void setSite(String site) {
+            this.site = site;
+        }
+
+        public String getDriveName() {
+            return driveName;
+        }
+
+        public void setDriveName(String driveName) {
+            this.driveName = driveName;
+        }
+
+        public String getDriveId() {
+            return driveId;
+        }
+
+        public void setDriveId(String driveId) {
+            this.driveId = driveId;
+        }
+
+        public boolean isStartFromLatest() {
+            return startFromLatest;
+        }
+
+        public void setStartFromLatest(boolean startFromLatest) {
+            this.startFromLatest = startFromLatest;
+        }
+
+        public Integer getMaxFiles() {
+            return maxFiles;
+        }
+
+        public void setMaxFiles(Integer maxFiles) {
+            this.maxFiles = maxFiles;
+        }
+
+        public Long getMaxFileBytes() {
+            return maxFileBytes;
+        }
+
+        public void setMaxFileBytes(Long maxFileBytes) {
+            this.maxFileBytes = maxFileBytes;
+        }
+
+        public Boolean getCaptureAcl() {
+            return captureAcl;
+        }
+
+        public void setCaptureAcl(Boolean captureAcl) {
+            this.captureAcl = captureAcl;
         }
     }
 
