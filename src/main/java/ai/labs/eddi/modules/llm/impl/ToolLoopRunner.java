@@ -2064,8 +2064,18 @@ class ToolLoopRunner {
         // truncator is reduced by the envelope's worst case. Otherwise a configured
         // ceiling is exceeded by every single result — small individually, kilobytes
         // across a long tool loop, and exactly the drift the ceiling exists to stop.
+        //
+        // The envelope also rewrites delimiter-shaped text in the body ("[" becomes
+        // "[quoted: "), eight more characters per fragment and as many fragments as
+        // the tool returned, which no fixed reserve covers. So the body is rewritten
+        // HERE, before the cut, and the ceiling applies to the text the model will
+        // receive; mark() rewrites it again, a no-op on text already rewritten.
+        String governed = screened.result();
+        if (governed != null && willWrap(task)) {
+            governed = ToolResultProvenance.neutralizeDelimiters(governed);
+        }
         toolResult = toolResponseTruncator.truncateIfNeeded(conversationId,
-                toolRequest.name(), screened.result(), reserveEnvelopeBudget(task.getToolResponseLimits(), task),
+                toolRequest.name(), governed, reserveEnvelopeBudget(task.getToolResponseLimits(), task),
                 task.getType(), task.getParameters(), summarizerSpend(memory, task, conversationId, chargeTracker, runSpend));
 
         // A summary is new text, written by a model from third-party content, and a
@@ -2074,7 +2084,7 @@ class ToolLoopRunner {
         // and the truncation summarize falls back to, only remove text, and their
         // output is not scanned twice. The equality check keeps a result that merely
         // starts like a summary, and was not cut, from being screened again.
-        if (ToolResponseTruncator.isSummary(toolResult) && !toolResult.equals(screened.result())) {
+        if (ToolResponseTruncator.isSummary(toolResult) && !toolResult.equals(governed)) {
             var summary = toolResultGuardrail.screen(toolRequest.name(), source, toolResult, guardrails);
             toolResult = summary.result();
             if (!ToolResultGuardrail.ACTION_ALLOW.equals(summary.action())) {
@@ -2159,10 +2169,7 @@ class ToolLoopRunner {
      */
     private static LlmConfiguration.ToolResponseLimits reserveEnvelopeBudget(LlmConfiguration.ToolResponseLimits limits,
                                                                              LlmConfiguration.Task task) {
-        var guardrails = task.getToolResultGuardrails();
-        boolean willWrap = guardrails == null
-                || (!Boolean.FALSE.equals(guardrails.getEnabled()) && !Boolean.FALSE.equals(guardrails.getMarkProvenance()));
-        if (!willWrap) {
+        if (!willWrap(task)) {
             return limits;
         }
         // No limits configured means the built-in defaults (as in the truncator), and
@@ -2186,6 +2193,16 @@ class ToolLoopRunner {
             reserved.setPerToolLimits(perTool);
         }
         return reserved;
+    }
+
+    /**
+     * Whether the result of a call by this task reaches the model in the provenance
+     * envelope: the same test {@code ToolResultGuardrail.mark} applies.
+     */
+    private static boolean willWrap(LlmConfiguration.Task task) {
+        var guardrails = task.getToolResultGuardrails();
+        return guardrails == null
+                || (!Boolean.FALSE.equals(guardrails.getEnabled()) && !Boolean.FALSE.equals(guardrails.getMarkProvenance()));
     }
 
     /**

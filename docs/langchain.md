@@ -116,7 +116,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
 | `prompt`                   | string  | Override user input (if not set, uses actual input)   | ""                |
 | **Context Control**        |         |                                                       |                   |
-| `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none) | falls back to `conversationHistoryLimit` (default 10) |
+| `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none). Read after templating, surrounding whitespace ignored; an empty value means unset and the fallback applies without a warning, while a non-integer (a whitespace-only value included) or a number below `-1` is ignored with a WARN and the fallback applies — except that with `conversationHistoryLimit` set to `null` an invalid value falls back to `10`, never to unlimited | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
 | `emptyInputPrompt`         | string  | The user turn EDDI adds to a model request that would otherwise hold no user or assistant message. Unset (or blank): `(The conversation has just started. Greet the user.)` at the opening of the conversation (the greeting that runs at conversation start with empty input), `(Continue the conversation.)` afterward. A default, not a switch: a request that already has content is never changed. The turn is English, so an agent that answers in the user's language should set this in that language, or as a template such as `Greet the user in {context.language}.` — the parameter is templated like every other, except when a paused human-approval turn cannot restore its transcript: that degraded rebuild uses the raw text, as it does for `systemMessage` and `prompt`. Request-only: never stored in the conversation | see description |
 | **Output Control**         |         |                                                       |                   |
@@ -964,7 +964,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `ragDefaults`              | object   | `maxResults` / `minScore` applied under `enableWorkflowRag`; falls back to each KB's own defaults | (KB defaults) |
 | `httpCallRag`              | string   | Name of an httpCall to execute as a search, injecting its response as `## Search Results:`. Needs no vector store and no workflow step, but calls an **external** search API — it cannot query an EDDI knowledge base | (none) |
 | `maxRagContextChars`       | int      | Ceiling on the assembled RAG context, in characters, per retrieval block (vector-store RAG and `httpCallRag` are capped independently). `-1` or `0` disables it and restores the older unbounded behaviour | 20000 |
-| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context — source '…' …]` … `[end of retrieved context]` envelope that marks it as data, not instructions, before it joins the system prompt. The envelope adds about 200 characters on top of `maxRagContextChars` | true |
+| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 random hex characters drawn afresh for every block, and the header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
 | **Prompt & History Limits** |         |                                                  |                        |
 | `maxSystemPromptChars`     | int      | Hard ceiling on the whole assembled system prompt, applied after RAG context, counterweight, identity masking and response-format blocks are appended. `-1` leaves it untouched | -1 |
 | `conversationSummary`      | object   | Rolling conversation summary — see [Rolling Conversation Summary](#rolling-conversation-summary) | (none) |
@@ -1417,7 +1417,7 @@ All three are checked at deploy time: a missing parameter, a bad issue code or a
 
 ### Where guardrails run
 
-- **Input** guardrails screen the user's message **before retrieval**: a blocked message issues no RAG query and no `httpCallRag` call, and a redacted one is what the retrieval query sees (the `userInput` value of an `httpCallRag` call; a call template that reads `memory.current.input` itself still gets the text as stored). After the prompt is assembled (RAG context, counterweight, identity masking, history window, attachments), and before the model is built, `preRequest` runs or the circuit breaker is consulted, the **text the user typed** is checked again only if it differs from what the first pass saw (a `prompt` template); otherwise the first result is reused, so a finding is recorded once and a redaction lands on the text the model sees. **Text added for this turn's attachments** (extracts, notes about earlier files) follows the typed text in the same message; each such part is screened as this turn's input too — recorded, able to block, redacted in place. The history builder merges the question of a turn answered by a fallback into the next user message, so text parts *before* the typed text are earlier turns, and are history. The **earlier user messages** in the history window are screened again, silently, by every type except the `classifier`: conversation memory keeps every message as the user sent it, and a message that would be blocked is replaced by `[earlier message withheld by a guardrail]`. A message that *was* blocked on its own turn — by any type — is already withheld by the history builder before this runs (see [A refused message never reaches a model on a later turn](#actions)). The [`classifier`](#the-classifier-type-a-safety-classifier-model) does not re-screen history (one model call per history message on every turn would multiply its cost by the window size), so a classifier added later, or a message it let through, is not caught on a later turn. The same re-screening applies to the earlier turns that reach a model **outside** the window: the turns the [rolling summary](#rolling-conversation-summary) condenses are screened before they are sent to the summarizer (a [`citeSources`](#traceable-summaries-citesources) retry re-sends that same screened content, and the citation check reads it too), and the turns the recall tool returns before they are returned — so a `pii-redaction` that rewrote a message for its own turn's model call also applies to the summarizer (possibly another vendor) and to the summary that every later system prompt carries. The summary itself is placed in the system prompt inside the same provenance envelope as retrieved context (`[retrieved context — source 'conversation-summary' …]`, switched off with `markRagProvenance: false`): it is a model's condensation of user and tool text, not the designer's instructions.
+- **Input** guardrails screen the user's message **before retrieval**: a blocked message issues no RAG query and no `httpCallRag` call, and a redacted one is what the retrieval query sees (the `userInput` value of an `httpCallRag` call; a call template that reads `memory.current.input` itself still gets the text as stored). After the prompt is assembled (RAG context, counterweight, identity masking, history window, attachments), and before the model is built, `preRequest` runs or the circuit breaker is consulted, the **text the user typed** is checked again only if it differs from what the first pass saw (a `prompt` template); otherwise the first result is reused, so a finding is recorded once and a redaction lands on the text the model sees. **Text added for this turn's attachments** (extracts, notes about earlier files) follows the typed text in the same message; each such part is screened as this turn's input too — recorded, able to block, redacted in place. The history builder merges the question of a turn answered by a fallback into the next user message, so text parts *before* the typed text are earlier turns, and are history. The **earlier user messages** in the history window are screened again, silently, by every type except the `classifier`: conversation memory keeps every message as the user sent it, and a message that would be blocked is replaced by `[earlier message withheld by a guardrail]`. A message that *was* blocked on its own turn — by any type — is already withheld by the history builder before this runs (see [A refused message never reaches a model on a later turn](#actions)). The [`classifier`](#the-classifier-type-a-safety-classifier-model) does not re-screen history (one model call per history message on every turn would multiply its cost by the window size), so a classifier added later, or a message it let through, is not caught on a later turn. The same re-screening applies to the earlier turns that reach a model **outside** the window: the turns the [rolling summary](#rolling-conversation-summary) condenses are screened before they are sent to the summarizer (a [`citeSources`](#traceable-summaries-citesources) retry re-sends that same screened content, and the citation check reads it too), and the turns the recall tool returns before they are returned — so a `pii-redaction` that rewrote a message for its own turn's model call also applies to the summarizer (possibly another vendor) and to the summary that every later system prompt carries. The summary itself is placed in the system prompt inside the same provenance envelope as retrieved context (`[retrieved context <id> — source 'conversation-summary' …]`, switched off with `markRagProvenance: false`): it is a model's condensation of user and tool text, not the designer's instructions.
 - **Output** guardrails run on the answer after [`responseValidation`](#recovery-policies-retry-where-it-helps), in every execution mode — plain chat, streaming, the tool loop, the model cascade and a HITL-resumed tool loop. A reprompt never re-runs a tool: in the tool loop only the final model call is re-asked, over the transcript that already holds the tool results; under the cascade the step whose answer was accepted is re-asked. Each reprompt asks the spend gate and that model's [circuit breaker](#circuit-breaker-skip-a-model-that-keeps-failing) first, like the primary call, and settles its own outcome; a reached spend limit or an open circuit stops the reprompts and the answer is blocked. (A HITL-resumed turn neither consults nor settles a circuit, so neither do its reprompts.) A reprompted answer is screened by the output guardrails again from the first one, but it is **not** run through `responseValidation` a second time — a guardrail that must enforce the answer's shape belongs in `outputGuardrails` (`json-object`) itself.
 - **Tool-call arguments** are screened by a separate list, [`toolCallGuardrails`](tool-call-guardrails.md): the same types and actions, run on the arguments of each tool call the model asks for — before the approval gate, and again, block-only, on an approved or edited call.
 - An `onError` fallback is the author's own text and is not screened.
@@ -1473,7 +1473,7 @@ These tools are assembled from the conversation or the group rather than from th
 | `group_tasks` | Group task list and bids | The group's `taskListConfig` is set with `allowAgentTaskCreation: true` |
 | `team_handoff` | `handoff_to_team` | The task's `teamHandoff` (or the group's handoff policy) names at least one target; see [Cross-Team Handoff](team-handoff.md) |
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
-| `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted |
+| `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
 
 An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md).
 
@@ -1819,10 +1819,10 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Nothing in the block is available yet.** The block exists in the configuration model so that the shape is stable, but every key is refused when the configuration is saved:
+**Only the delegation-sharing keys are available so far** ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
-langchain.task[0].documents.sharing.delegation is not available in this version
+langchain.task[0].documents.sharing.handoff is not available in this version
 ```
 
 An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
@@ -1858,7 +1858,38 @@ The full shape, with every key at its default:
 
 | Key | Available since |
 |---|---|
-| *(none yet)* | — |
+| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
+
+### Handing files to a delegated agent
+
+With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional argument, `attachments`: names of files of the calling conversation to hand to the agent it talks to. The delegate receives them exactly as if its own user had attached them — its forwarder sends a PDF natively to a model that reads PDFs and extracts its text for one that does not, and it gets `readAttachment` for later turns.
+
+```json
+"documents": {
+  "sharing": { "delegation": true, "maxFilesPerShare": 3, "maxSharesPerTurn": 6, "maxDepth": 2 }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files on. Off: the tool keeps its three arguments |
+| `sharing.maxFilesPerShare` | `5` | Most files one call shares; never more than `eddi.attachments.max-per-turn`, since the delegate's turn takes no more |
+| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn |
+| `sharing.maxDepth` | `3` | How many hops a file may travel: with 3, A→B→C→D works and D cannot pass the file on. A delegate applies the stricter of its own value and the one the file arrived with, so A's 1 stops B even when B sets 3 |
+
+The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
+
+The rules the tool follows:
+
+- **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
+- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it refused the input), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
+- **Only to a conversation this one started.** Files go to the conversation the call starts, or to one this conversation started earlier with `converse_with_agent` (recorded on its own steps under `delegation:started` while `sharing.delegation` is on). Continuing any other conversation — even one of the same user — delivers the message but no file, and the result says why.
+- **The result says what happened**: which files were shared, which were refused and why, then the delegate's answer.
+- **Depth travels with the files** in the reserved context key `attachmentShareDepth`, and the hop limit with it in `attachmentShareDepthMax` (the sharing agent's effective `maxDepth`; the receiver takes the stricter of it and its own, and the strictest a conversation ever received), which clients cannot set ([reserved context keys](passing-context-information.md#reserved-context-keys)). An operator who lists it in `eddi.conversation.client-context.permitted-reserved-keys` lets clients reset it — the warning on that property applies.
+
+- **A continued conversation must still run the named agent.** If `agentId` is not the agent of the `conversationId` given, no file is shared.
+
+A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent. A continued conversation that cannot take the turn now — busy, paused for an approval, ended — gets no file, and the result says so; name the files again once it can. If it turns busy in the moment between that check and the message, the delegate keeps the grant without the turn: it can read the file with `readAttachment`, and its own shares count hops from its memory, which did not see this one. Parts of a file (a chapter, a page range) cannot be handed on yet.
 
 ## Conversation Window Management
 
@@ -2832,6 +2863,14 @@ call: before this rule, a second identical order placed within the TTL was answe
 from the cache and never placed. Naming a tool in `toolCacheScopes`
 (`{"lookupCustomer": "user"}`) is the explicit statement that repeating the call is
 safe to skip; do it only for read-only tools.
+
+**How much is cached.** The cache is bounded by the characters it holds, not only by
+entry count: `eddi.tools.cache.max-total-chars` (default 64 Mi characters, keys included)
+per node, with every entry charged at least a ten-thousandth of that, so it still holds at
+most 10,000 small results. A result longer than `eddi.tools.cache.max-entry-chars`
+(default 262,144) is not cached at all and the next identical call runs the tool again —
+before this, ten thousand web-scraper pages of up to 5 MB each could sit in the heap for
+their TTL.
 
 Cached tool results are partitioned by identity, by the tool's source and by the
 agent. The cache key is `scopeTag|src:<source>|agent:<agentId>|toolName:arguments`

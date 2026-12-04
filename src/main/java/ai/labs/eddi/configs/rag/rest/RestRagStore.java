@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -27,6 +28,7 @@ import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -73,6 +75,16 @@ public class RestRagStore implements IRestRagStore {
         this.storageGuard = new KnowledgeBaseStorageGuard(ragStore, documentDescriptorStore, resourceAccessGuard);
     }
 
+    /**
+     * Hands the guard the workflow lookup that decides whether
+     * {@code documentIndex} may be turned on. A provider: workflows reach back to
+     * RAG configurations.
+     */
+    @Inject
+    void useWorkflowStore(Provider<IWorkflowStore> workflowStore) {
+        storageGuard.useWorkflowStore(workflowStore);
+    }
+
     @Override
     public Response readJsonSchema() {
         try {
@@ -115,14 +127,24 @@ public class RestRagStore implements IRestRagStore {
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
         prepareForWrite(ragConfiguration);
-        // Resolved once (version 0 means "current"): the version the restricted-
-        // provider check and the schedule cleanup read is the version updated. A
-        // version saved in between makes the write a stale-version 409 rather than
-        // replacing a document the check never saw.
-        version = restVersionInfo.validateParameters(id, version);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
-        RagConfiguration previous = readQuietly(id, version);
+        // Not quietly: the document-index rules judge the update against this
+        // version, and a read that failed would look like an ordinary knowledge base
+        // — letting an update switch documentIndex off, or move the index's storage,
+        // past both refusals. A failed read fails the update before anything is
+        // written; one the store would refuse anyway (a missing or stale version)
+        // fails it the same way.
+        // Version 0 ("current") is resolved once, here, and the read and the write
+        // both use the result: resolved twice, a promotion to a document index in
+        // between would be judged against the version before it and then written
+        // over. Pinned, the write of a superseded version is refused (409). The
+        // restricted-provider check reads the same version.
+        version = restVersionInfo.validateParameters(id, version);
+        RagConfiguration previous = restVersionInfo.read(id, version);
+        if (previous == null) {
+            throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
+        }
         requireMayAuthorProvider(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
         Set<String> previousSourceIds = sourceIdsOf(previous);

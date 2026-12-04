@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 
+import java.net.InetAddress;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,6 +104,75 @@ class McpToolProviderManagerGovernanceTest {
             var manager = withSsrfProtection(false);
             assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://169.254.169.254/latest/meta-data/"));
             assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://metadata.google.internal/mcp"));
+        }
+    }
+
+    /**
+     * {@code eddi.security.ssrf-protection.allowed-hosts} admits an internal MCP
+     * server with protection on, matched as httpcalls match it, and lifts nothing
+     * else. IP literals throughout, so no test needs DNS.
+     */
+    @Nested
+    @DisplayName("SSRF allow-list")
+    class AllowList {
+
+        private McpToolProviderManager protectedWith(String allowedHosts) {
+            var manager = withSsrfProtection(true);
+            manager.outboundTargetPolicy = new OutboundTargetPolicy(true, null, InetAddress::getAllByName,
+                    OutboundTargetPolicy.parseAllowedHosts(allowedHosts));
+            return manager;
+        }
+
+        @Test
+        @DisplayName("a listed in-cluster host:port passes with protection on")
+        void listedHostPortPasses() {
+            protectedWith("10.0.0.5:8080").validateServerUrl("http://10.0.0.5:8080/mcp");
+        }
+
+        @Test
+        @DisplayName("a bare host entry matches that host on any port")
+        void bareHostMatchesAnyPort() {
+            var manager = protectedWith(" 127.0.0.1 ");
+            manager.validateServerUrl("http://127.0.0.1:7070/mcp");
+            manager.validateServerUrl("http://127.0.0.1:9000/mcp");
+        }
+
+        @Test
+        @DisplayName("a host:port entry does not admit the same host on another port")
+        void hostPortEntryIsExact() {
+            var manager = protectedWith("10.0.0.5:8080");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://10.0.0.5:9090/mcp"));
+        }
+
+        @Test
+        @DisplayName("an unlisted private host is still refused while others are listed")
+        void unlistedPrivateHostRefused() {
+            var manager = protectedWith("10.0.0.5:8080");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://10.0.0.6:8080/mcp"));
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://127.0.0.1:8080/mcp"));
+        }
+
+        @Test
+        @DisplayName("the cloud metadata service is refused even when it is listed")
+        void metadataRefusedEvenWhenListed() {
+            var manager = protectedWith("169.254.169.254,metadata.google.internal,169.254.169.254:80");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://169.254.169.254/latest/meta-data/"));
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://metadata.google.internal/mcp"));
+        }
+
+        @Test
+        @DisplayName("a listed host is still held to http(s)")
+        void listedHostStillNeedsHttp() {
+            var manager = protectedWith("10.0.0.5:8080");
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("ftp://10.0.0.5:8080/mcp"));
+        }
+
+        @Test
+        @DisplayName("without an injected policy the allow-list is empty: a private host stays refused")
+        void noPolicyMeansNoAllowList() {
+            var manager = withSsrfProtection(true);
+            assertNull(manager.outboundTargetPolicy);
+            assertThrows(IllegalArgumentException.class, () -> manager.validateServerUrl("http://10.0.0.5:8080/mcp"));
         }
     }
 
