@@ -44,12 +44,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -341,6 +347,14 @@ class RagSourceTypeChangeCleanupTest {
     @Test
     @DisplayName("when the save could not remove the source, the cleanup removes all of it")
     void aFailedSaveIsRetried() {
+        // An earlier completed run's chunk: removing only oldRun's would leave it.
+        String earlierRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(earlierRun, "https://example.com/earlier");
+        stateStore.recordIngested(key(), "https://example.com/earlier", "he", null, null, earlierRun);
+        stateStore.finishRun(new IngestionRun(earlierRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        // Older than oldRun however coarse the clock: the history is read newest first.
+        stateStore.backdateRun(earlierRun, Instant.now().minus(Duration.ofHours(1)));
         String oldRun = stateStore.startRun(key()).orElseThrow();
         chunkWrittenBy(oldRun, "https://example.com/before");
         stateStore.recordIngested(key(), "https://example.com/before", "h0", null, null, oldRun);
@@ -370,6 +384,49 @@ class RagSourceTypeChangeCleanupTest {
         service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
 
         assertTrue(stateStore.activeRun(key()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a run-scoped delete that fails while another run holds the source is reported as an error, not a cleanup")
+    void aFailedRunScopedDeleteIsNotReportedAsDone() {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(RagSourceIngestionService.class.getName());
+        Level previousLevel = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+        List<String> seen = records.stream().map(record -> record.getLevel() + " " + record.getMessage()).toList();
+
+        assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "the delete failed");
+        assertTrue(records.stream().noneMatch(record -> String.valueOf(record.getMessage()).contains("removed only")),
+                "no record claims the cleanup happened: " + seen);
+        assertTrue(records.stream().anyMatch(record -> record.getLevel().intValue() >= Level.SEVERE.intValue()
+                && String.valueOf(record.getMessage()).contains("could NOT be removed")), String.valueOf(seen));
+        assertTrue(stateStore.activeRun(key()).isEmpty(), "the claim is still released");
     }
 
     private static IResourceStore.IResourceId resourceId(int version) {

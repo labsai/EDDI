@@ -385,10 +385,21 @@ public class RagSourceIngestionService {
                 }
                 return;
             }
-            LOGGER.warnf("Source '%s' of knowledge base %s has been run again since it changed; removed only what "
-                    + "run %s wrote, and its documents will be embedded again",
-                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
-                    LogSanitizer.sanitize(runId));
+            if (removed) {
+                LOGGER.warnf("Source '%s' of knowledge base %s has been run again since it changed; removed only what "
+                        + "run %s wrote, and its documents will be embedded again",
+                        LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                        LogSanitizer.sanitize(runId));
+            } else {
+                // Nothing records the delete as owed: the source belongs to the newer
+                // run now, and the orphan sweep only reaches these chunks if a later run
+                // starts from cleared state. Say so, rather than report a cleanup.
+                LOGGER.errorf("Source '%s' of knowledge base %s has been run again since it changed, and what run %s "
+                        + "wrote could NOT be removed: those chunks stay retrievable until the source's state is purged "
+                        + "(DELETE /ragstore/rags/{id}/sources/{sourceId}/documents) and later complete runs sweep "
+                        + "them", LogSanitizer.sanitize(source.getName()),
+                        LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
+            }
             stateStore.invalidateContent(sourceKey);
         } finally {
             // Skipped once a purge took the claim's row with it: releasing a row that is
