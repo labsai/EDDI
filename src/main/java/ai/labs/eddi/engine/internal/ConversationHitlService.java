@@ -79,6 +79,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -2042,21 +2044,89 @@ class ConversationHitlService {
      */
     void restorePauseAfterFailedResume(String conversationId, IConversationMemory memory, boolean rearmSchedule) {
         try {
-            boolean restored = conversationMemoryStore.compareAndSetState(conversationId,
-                    ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
-            if (restored) {
-                conversationService.cacheConversationState(conversationId, ConversationState.AWAITING_HUMAN);
-                if (rearmSchedule && memory != null) {
-                    scheduleHitlTimeout(conversationId, memory);
-                } else {
-                    LOGGER.warnf("Pause restored for %s without re-arming the timeout schedule — "
-                            + "a finite policy resumes after the next restart (crash recovery) or a manual decision",
-                            sanitize(conversationId));
-                }
-                LOGGER.warnf("Resume of conversation %s failed — pause restored (AWAITING_HUMAN)", sanitize(conversationId));
-            }
+            restorePause(conversationId, memory, rearmSchedule);
         } catch (Exception e) {
             LOGGER.errorf(e, "Failed to restore pause after failed resume: %s", sanitize(conversationId));
+            deferPauseRestore(conversationId, memory, rearmSchedule, 0);
+        }
+    }
+
+    /**
+     * How long after a failed restore each further attempt waits. The compensating
+     * write failed, so the conversation sits IN_PROGRESS with no runner, refusing
+     * every decision until something moves it; on a single node crash recovery did
+     * that only at the next restart. Bounded: after the last one the pause is left
+     * to crash recovery, as before.
+     */
+    static final long[] PAUSE_RESTORE_RETRY_DELAYS_MILLIS = {1_000L, 5_000L, 30_000L, 120_000L, 600_000L};
+
+    private void restorePause(String conversationId, IConversationMemory memory, boolean rearmSchedule) throws ResourceStoreException {
+        boolean restored = conversationMemoryStore.compareAndSetState(conversationId,
+                ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        if (restored) {
+            conversationService.cacheConversationState(conversationId, ConversationState.AWAITING_HUMAN);
+            if (rearmSchedule && memory != null) {
+                scheduleHitlTimeout(conversationId, memory);
+            } else {
+                LOGGER.warnf("Pause restored for %s without re-arming the timeout schedule — "
+                        + "a finite policy resumes after the next restart (crash recovery) or a manual decision",
+                        sanitize(conversationId));
+            }
+            LOGGER.warnf("Resume of conversation %s failed — pause restored (AWAITING_HUMAN)", sanitize(conversationId));
+        }
+    }
+
+    /**
+     * Tries the failed restore again later, on a single node only.
+     * <p>
+     * Fenced twice: the compare-and-set still expects IN_PROGRESS, and an attempt
+     * is dropped while a turn of this conversation is in flight on this node —
+     * every caller removed the failed resume's own entry before restoring, so an
+     * entry means a turn now owns the conversation and the restore must not pull
+     * the state from under it. A new resume cannot slip in between its claim and
+     * its registration: it claims from AWAITING_HUMAN, which only a successful
+     * restore produces, and that ends the retries. In a cluster another node could
+     * own it without this one knowing, so nothing is deferred: the leader's
+     * recovery sweep ({@code ClusterHitlRecovery}) restores a pause no lease holds
+     * once it has stood unchanged for {@code eddi.cluster.hitl-recovery.min-age}.
+     */
+    private void deferPauseRestore(String conversationId, IConversationMemory memory, boolean rearmSchedule, int attempt) {
+        if (conversationService.leaseManager != null && conversationService.leaseManager.isClustered()) {
+            LOGGER.warnf("Pause of conversation %s left IN_PROGRESS — the cluster's HITL recovery sweep restores it",
+                    sanitize(conversationId));
+            return;
+        }
+        if (attempt >= PAUSE_RESTORE_RETRY_DELAYS_MILLIS.length) {
+            LOGGER.errorf("Gave up restoring the pause of conversation %s — crash recovery restores it at the next restart",
+                    sanitize(conversationId));
+            return;
+        }
+        ScheduledExecutorService scheduler = runtime != null ? runtime.getScheduledExecutorService() : null;
+        if (scheduler == null) {
+            LOGGER.errorf("Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
+                    sanitize(conversationId));
+            return;
+        }
+        try {
+            scheduler.schedule(() -> retryPauseRestore(conversationId, memory, rearmSchedule, attempt),
+                    PAUSE_RESTORE_RETRY_DELAYS_MILLIS[attempt], TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
+                    sanitize(conversationId));
+        }
+    }
+
+    private void retryPauseRestore(String conversationId, IConversationMemory memory, boolean rearmSchedule, int attempt) {
+        if (inFlightConversations.containsKey(conversationId)) {
+            LOGGER.infof("Not restoring the pause of conversation %s: a turn of it is running on this node", sanitize(conversationId));
+            return;
+        }
+        try {
+            restorePause(conversationId, memory, rearmSchedule);
+        } catch (Exception e) {
+            LOGGER.warnf("Retry %d of restoring the pause of conversation %s failed: %s", attempt + 1, sanitize(conversationId),
+                    e.getMessage());
+            deferPauseRestore(conversationId, memory, rearmSchedule, attempt + 1);
         }
     }
 

@@ -129,6 +129,18 @@ replay and self-continuation.
   never exempts anybody else's conversation. A chain started by an unbound turn anywhere else is
   re-checked against its owner, as on `main`; a shared schedule's chain (owner `system:scheduler`)
   therefore still stops at its first link, as it does on `main`.
+- A resume refused after its compare-and-set moved the pause to `IN_PROGRESS` restores it with a second
+  compare-and-set; when that write failed too, the failure was only logged and the conversation stayed
+  `IN_PROGRESS` with no runner, refusing every further decision until crash recovery, which on a single
+  node runs only at the next restart. `ConversationHitlService` now retries the restore on the runtime's
+  scheduler (after 1 s, 5 s, 30 s, 2 min and 10 min), fenced twice: the compare-and-set still expects
+  `IN_PROGRESS`, and an attempt is dropped while any turn of the conversation is in flight on the node
+  (a new resume claims only from `AWAITING_HUMAN`, which only a successful restore produces). After the
+  last attempt a single node is left to crash recovery at the next restart, as before. In a cluster
+  nothing is deferred, because
+  another node may own the conversation; the leader's HITL recovery sweep already restores a pause no
+  lease holds after `eddi.cluster.hitl-recovery.min-age`. (CodeRabbit reviews of `9a0a869` and
+  `7e08a24`, the restore item.)
 
 ### Still open
 
