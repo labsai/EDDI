@@ -1091,6 +1091,73 @@ public final class PdfFixtures {
         return out.toByteArray();
     }
 
+    // --- WP-2b.2b: figures among text, logos, rules, icons, captions
+
+    /**
+     * {@code pages} US Letter pages of figures among text. Every page draws, in
+     * this order:
+     * <ul>
+     * <li>a 120 × 60 "logo" (one XObject, the same on every page) at the top
+     * left;</li>
+     * <li>page 1 only: the caption line "Fig. 7 A photo" at x 300, its baseline 92
+     * below the top, then the RGB JPEG {@link #photoJpeg()} at x 300, 128 × 96, its
+     * top 96 below the page's top — just under its caption;</li>
+     * <li>the line "Intro text on page p" (baseline 152 below the top);</li>
+     * <li>that page's own figure, 100 × 80 pixels of noise, at x 100, 200 × 160,
+     * its top 232 below the page's top, then the caption line "Figure p: Revenue by
+     * region" just under it (baseline 412 below the top);</li>
+     * <li>the line "After the figure on page p" (baseline 492 below the top);</li>
+     * <li>a rule: 1000 × 48 pixels, drawn 500 × 24;</li>
+     * <li>an icon: 10 × 10 pixels;</li>
+     * <li>page 2 only: its figure a second time, at x 300, 100 × 80, its top 612
+     * below the page's top, with no caption near it.</li>
+     * </ul>
+     * Image ids: page 1 {@code i-1-1} logo, {@code i-1-2} photo, {@code i-1-3}
+     * figure, {@code i-1-4} rule, {@code i-1-5} icon; page 2 {@code i-2-1} logo,
+     * {@code i-2-2} figure, {@code i-2-3} rule, {@code i-2-4} icon, {@code i-2-5}
+     * the figure again; later pages as page 2 without the last.
+     */
+    public static byte[] figures(int pages) {
+        return build(document -> {
+            COSStream logo = imageXObject(document, 120, 60, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(120 * 60 * 3, (byte) 0x30)));
+            COSStream photo = imageXObject(document, PHOTO_WIDTH, PHOTO_HEIGHT, 8, COSName.DEVICERGB,
+                    COSName.DCT_DECODE, photoJpeg());
+            COSStream rule = imageXObject(document, 1000, 48, 8, COSName.DEVICEGRAY, COSName.FLATE_DECODE,
+                    zlib(solid(1000 * 48, (byte) 0)));
+            COSStream icon = imageXObject(document, 10, 10, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                    zlib(solid(300, (byte) 0x70)));
+            for (int p = 1; p <= pages; p++) {
+                COSStream figure = imageXObject(document, 100, 80, 8, COSName.DEVICERGB, COSName.FLATE_DECODE,
+                        zlib(noise(100 * 80 * 3, p)));
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                var xObjects = new LinkedHashMap<String, COSStream>();
+                xObjects.put("Logo", logo);
+                xObjects.put("Figure", figure);
+                xObjects.put("Rule", rule);
+                xObjects.put("Icon", icon);
+                var content = new StringBuilder("q 120 0 0 60 40 712 cm /Logo Do Q\n");
+                if (p == 1) {
+                    xObjects.put("Photo", photo);
+                    content.append("BT /F1 10 Tf 300 700 Td (Fig. 7 A photo) Tj ET\n")
+                            .append("q 128 0 0 96 300 600 cm /Photo Do Q\n");
+                }
+                content.append("BT /F1 10 Tf 50 640 Td (Intro text on page ").append(p).append(") Tj ET\n")
+                        .append("q 200 0 0 160 100 400 cm /Figure Do Q\n")
+                        .append("BT /F1 10 Tf 100 380 Td (Figure ").append(p).append(": Revenue by region) Tj ET\n")
+                        .append("BT /F1 10 Tf 50 300 Td (After the figure on page ").append(p).append(") Tj ET\n")
+                        .append("q 500 0 0 24 50 250 cm /Rule Do Q\n")
+                        .append("q 10 0 0 10 50 200 cm /Icon Do Q\n");
+                if (p == 2) {
+                    content.append("q 100 0 0 80 300 100 cm /Figure Do Q\n");
+                }
+                page.setResources(resources(xObjects));
+                setContent(document, page, content.toString().getBytes(StandardCharsets.ISO_8859_1));
+            }
+        });
+    }
+
     /** {@code data}, zlib-compressed, for a test's own image stream. */
     static byte[] deflate(byte[] data) {
         return zlib(data);

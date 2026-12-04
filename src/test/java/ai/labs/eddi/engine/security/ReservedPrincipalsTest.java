@@ -51,6 +51,8 @@ class ReservedPrincipalsTest {
             Map.entry("derived:", "ConversationListing de-duplication key of a recorded derived selector, never a principal"),
             Map.entry("manifest:",
                     "derived-blob unit id of a cached manifest (DocumentStructureService.MANIFEST_UNIT_PREFIX + split hash), never a principal"),
+            Map.entry("image:",
+                    "derived-blob unit id of a stored document image (DocumentStructureService.IMAGE_UNIT_PREFIX + image id + edge), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
             Map.entry("legacy:", "ChannelTargetRouter warn-once key for a legacy Slack connector's credentials"),
