@@ -578,4 +578,22 @@ class EmbeddingStoreFactoryInMemoryTest {
             assertEquals(250, uncapped.inMemorySegmentCount());
         }
     }
+
+    @Nested
+    @DisplayName("whether a preview may count a citation update as in place")
+    class MetadataUpdatesInPlace {
+
+        @Test
+        @DisplayName("an in-memory knowledge base can, and asking creates no store")
+        void inMemoryCanWithoutCreatingAStore() {
+            assertTrue(factory.updatesMetadataInPlace(KB_ID, inMemory()));
+            assertEquals(EmbeddingStoreFactory.FINGERPRINT_NO_STORE, factory.previewIngestionFingerprint(KB_ID, inMemory()));
+        }
+
+        @Test
+        @DisplayName("an external store without the capability cannot")
+        void externalStoreWithoutTheInterfaceCannot() {
+            assertFalse(factory.updatesMetadataInPlace(KB_ID, elasticsearch()));
+        }
+    }
 }

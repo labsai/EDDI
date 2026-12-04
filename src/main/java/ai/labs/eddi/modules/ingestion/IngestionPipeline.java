@@ -1121,6 +1121,8 @@ public class IngestionPipeline {
          * there rather than failing every remaining document the same way.
          */
         private String storeRefused;
+        /** A preview's answer to {@link #previewUpdatesMetadataInPlace}, once asked. */
+        private Boolean previewMetadataUpdates;
         private ExtractionLimits extractionLimits;
         private Instant nextOwnershipCheck = Instant.MIN;
         private final IngestionRun.Trigger trigger;
@@ -1333,7 +1335,15 @@ public class IngestionPipeline {
          * A row with no fingerprint, which is every row written before it was recorded,
          * adopts the current one: treating it as a change would rewrite, or on most
          * stores re-embed, every document of every source on the first run after an
-         * upgrade. A preview writes nothing.
+         * upgrade.
+         *
+         * <p>
+         * A preview writes nothing, but reports what a run would do: a changed citation
+         * on a store that cannot update metadata in place is a re-embedding, and is
+         * counted as one. It asks the factory rather than taking the write store, which
+         * for an in-memory knowledge base would create or replace it. A store that
+         * implements the interface and then refuses the update is only found out by
+         * trying, so a preview counts that document as unchanged.
          *
          * @return whether the document can be treated as unchanged
          *         ({@link CitationCheck#CURRENT}, {@link CitationCheck#UPDATED},
@@ -1342,13 +1352,18 @@ public class IngestionPipeline {
         private CitationCheck refreshCitation(DocumentState known, String title, String url) {
             String chunkTitle = cap(title, MAX_TITLE_LENGTH);
             String current = ContentHashes.citation(chunkTitle, url);
-            if (mode != Mode.INGEST || current.equals(known.citationHash())) {
+            if (current.equals(known.citationHash())) {
                 return CitationCheck.CURRENT;
             }
             String documentId = known.documentId();
             if (known.citationHash() == null) {
-                stateStore.recordCitation(sourceKey, documentId, runId, current);
+                if (mode == Mode.INGEST) {
+                    stateStore.recordCitation(sourceKey, documentId, runId, current);
+                }
                 return CitationCheck.CURRENT;
+            }
+            if (mode != Mode.INGEST) {
+                return previewUpdatesMetadataInPlace() ? CitationCheck.CURRENT : CitationCheck.REEMBED;
             }
             if (!(store() instanceof SegmentMetadataUpdates updates)) {
                 return CitationCheck.REEMBED;
@@ -1378,6 +1393,25 @@ public class IngestionPipeline {
             LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
                     updated, LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
             return CitationCheck.UPDATED;
+        }
+
+        /**
+         * For a preview: whether a run would rewrite a changed citation in place. Asked
+         * once per run, of the factory, so no write store is taken.
+         */
+        private boolean previewUpdatesMetadataInPlace() {
+            if (previewMetadataUpdates == null) {
+                try {
+                    previewMetadataUpdates = embeddingStoreFactory.updatesMetadataInPlace(ragConfigId, knowledgeBase);
+                } catch (RuntimeException e) {
+                    // A store that cannot be reached must not fail a dry run over this
+                    // detail: the rename is counted as unchanged, as it always was.
+                    LOGGER.debugf("Preview of source '%s' could not tell whether its store updates metadata in "
+                            + "place: %s", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()));
+                    previewMetadataUpdates = true;
+                }
+            }
+            return previewMetadataUpdates;
         }
 
         /**

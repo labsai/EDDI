@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.when;
 
 /**
@@ -74,6 +75,7 @@ class IngestionCitationRefreshTest {
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenAnswer(_ -> embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenAnswer(_ -> embeddingStore);
+        when(storeFactory.updatesMetadataInPlace(anyString(), any(RagConfiguration.class))).thenReturn(true);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             embedCalls.incrementAndGet();
@@ -259,6 +261,26 @@ class IngestionCitationRefreshTest {
         assertEquals(1, preview.documentsUnchanged());
         assertEquals(0, embeddingStore.metadataUpdates());
         assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    @Test
+    @DisplayName("a preview counts a rename as a re-embedding where the store cannot update metadata, and writes nothing")
+    void previewReportsTheReembeddingARunWouldPay() {
+        run();
+        connector.name = "policy.txt";
+        when(storeFactory.updatesMetadataInPlace(anyString(), any(RagConfiguration.class))).thenReturn(false);
+        int writeStoreRequests = mockingDetails(storeFactory).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("getOrCreateForIngestion")).toList().size();
+
+        IngestionReport preview = run(connector, Mode.PREVIEW);
+
+        assertEquals(1, preview.documentsIngested(), "what an ingestion run would embed again");
+        assertEquals(0, preview.documentsUnchanged());
+        assertEquals(1, embedCalls.get(), "a preview embeds nothing");
+        assertEquals("notes.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+        assertEquals(writeStoreRequests, mockingDetails(storeFactory).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("getOrCreateForIngestion")).toList().size(),
+                "a preview takes no write store");
     }
 
     @Test

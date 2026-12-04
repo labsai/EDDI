@@ -453,6 +453,20 @@ public class EmbeddingStoreFactory {
     }
 
     /**
+     * Whether ingestion into this knowledge base can rewrite a document's chunk
+     * metadata in place ({@link SegmentMetadataUpdates}) rather than embed it again
+     * — for a preview, so it reports the cost a run would pay. Creates and replaces
+     * no in-memory store: those all support it. An external store is reached as
+     * retrieval reaches it.
+     */
+    public boolean updatesMetadataInPlace(String ragConfigId, RagConfiguration config) {
+        if (isInMemory(config)) {
+            return true;
+        }
+        return getOrCreate(ragConfigId, config) instanceof SegmentMetadataUpdates;
+    }
+
+    /**
      * {@link #ingestionFingerprint} without its side effects, for a preview: it
      * creates and replaces nothing. When a write would start a fresh store it
      * returns {@link #FINGERPRINT_NO_STORE}, which no recorded fingerprint equals.
