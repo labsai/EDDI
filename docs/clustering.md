@@ -352,13 +352,17 @@ cannot be read by a node without it; that node answers an error, so the erasure 
 cluster step incomplete rather than a clean erasure — run it again after the rollout.
 
 While nodes of a release without the erasure drain barrier are still in the cluster, an
-erasure reports `clusterStop` failed (their `gdpr-stop` reply carries no `drained: true`) and
+erasure reports `clusterStop` failed (their `gdpr-stop` reply carries no `drained: true`, or
+its `stopSteps` lack a stop step of the erasing node, such as `logBuffer`) and
 a permanent conversation delete fails (they have no `erasure-drain` handler): neither can be
 guaranteed while such a node may still write a queued row. Re-run them once the rollout
 finished. The reverse — an erasure *run on* an older node, which writes no tombstones — is
 caught by the upgraded nodes: they still stop and drain, but answer its `gdpr-stop` with an
 error (and log a WARN), and the older coordinator records that as an incomplete cluster
-stop. Only an older node's erasure with no upgraded peer at all reports complete, and then
+stop. The same holds for an erasure run on a node that writes tombstones but lacks one of
+the upgraded nodes' stop steps (a release before `logBuffer`): its `gdpr-stop` request lists
+its own steps, the upgraded nodes answer an error naming the missing one, since its own log
+buffer is not rewritten, and it records an incomplete cluster stop. Only an older node's erasure with no upgraded peer at all reports complete, and then
 there is no guarded writer to protect. **Upgrade every node before relying on the erasure
 guarantee**, and re-run erasures made during the rollout. The retention sweep's permanent
 deletes need the same drain, so during the rollout it keeps the conversations it would have
