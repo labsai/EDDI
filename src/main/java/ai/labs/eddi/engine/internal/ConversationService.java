@@ -1294,14 +1294,16 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     /**
      * Records, while the turn's caller is still bound, whether an administrator
-     * acting in their own conversation drove it — what a continuation this turn
-     * arms carries as {@code bookedByAdmin}. Runs inside the identity-bound
-     * execution: the arm itself runs from the completion callback, where the
-     * binding has already been restored. Never throws.
+     * acting in their own conversation drove it, or no person did — what a
+     * continuation this turn arms carries as {@code bookedByAdmin}
+     * ({@code ConversationContinuations#recordBookingCaller}). Runs inside the
+     * identity-bound execution: the arm itself runs from the completion callback,
+     * where the binding has already been restored. Never throws.
      */
-    void recordBookingCaller(IConversationMemory memory) {
+    void recordBookingCaller(IConversationMemory memory, InputData inputData) {
         if (callerIdentityContext != null) {
-            ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current());
+            ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current(),
+                    inputData != null && inputData.getContinuationNumber() != null);
         }
     }
 
@@ -1788,7 +1790,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                         try {
                             contextLogger.setLoggingContext(loggingContext);
                             conversation.rerun(inputData.getContext());
-                            recordBookingCaller(memory);
+                            recordBookingCaller(memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
                             LOGGER.error(e.getLocalizedMessage(), e);
                             listener.pipelineFailed(e);
@@ -1800,7 +1802,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                         try {
                             contextLogger.setLoggingContext(loggingContext);
                             conversation.say(inputData.getInput(), inputData.getContext());
-                            recordBookingCaller(memory);
+                            recordBookingCaller(memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
                             LOGGER.error(e.getLocalizedMessage(), e);
                             listener.pipelineFailed(e);

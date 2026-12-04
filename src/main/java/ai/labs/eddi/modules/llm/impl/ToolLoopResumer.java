@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
@@ -346,8 +347,9 @@ class ToolLoopResumer {
             // (ToolApprovalGateSupport#buildPendingBatch sets the flag for both).
             // Validation
             // already blocks amendments on these — approving yields an honest
-            // non-execution.
-            if (c.isArgsTruncated()) {
+            // non-execution. A pause written before the flag covered the shown copy is
+            // judged again from its raw arguments (HitlToolCallPreview#argsTruncated).
+            if (HitlToolCallPreview.argsTruncated(c)) {
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
                         "{\"status\":\"NOT_EXECUTED\",\"reason\":\"arguments exceeded the size an approver can be shown in full\"}"));
                 trace.add(Map.of("type", "hitl_not_executed", "tool", c.getToolName(), "callId", c.getCallId()));

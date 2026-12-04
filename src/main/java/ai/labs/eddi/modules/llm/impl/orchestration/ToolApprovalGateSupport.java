@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl.orchestration;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
@@ -401,7 +402,7 @@ public class ToolApprovalGateSupport {
             // fields that matter behind it. Approval must not execute what was not
             // shown, so this is marked truncated exactly like a raw-cap overflow: the
             // resume yields NOT_EXECUTED and amendments are refused.
-            if (redacted != null && shown.length() < redacted.length()) {
+            if (HitlToolCallPreview.redactedCopyIsCut(redacted)) {
                 call.setArgsTruncated(true);
             }
 

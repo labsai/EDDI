@@ -461,6 +461,28 @@ class ConversationServiceToolDecisionValidationTest {
         }
 
         @Test
+        @DisplayName("a pre-upgrade pause whose shown copy was cut (flag false) is refused an amendment too")
+        void preUpgradeCutCallAmended_rejected() throws Exception {
+            var snapshot = toolCallPauseSnapshot();
+            var legacy = snapshot.getHitlPendingToolCalls().getCalls().get(0);
+            String raw = "{\"pad\":\"" + "x".repeat(PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES) + "\"}";
+            legacy.setArgumentsRaw(raw);
+            legacy.setArgumentsRedacted(raw.substring(0, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES));
+            doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.setToolDecisions(Map.of(
+                    CALL_ABC, toolDecision(HitlVerdict.APPROVED, null, "{\"amount\":1}")));
+
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+            assertTrue(ex.getMessage().contains("was truncated at pause time and cannot be amended"),
+                    "unexpected message: " + ex.getMessage());
+            verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), any(), any());
+        }
+
+        @Test
         @DisplayName("truncated call can still be approved as-is (no amendedArguments) -> validation passes")
         void truncatedCallApprovedWithoutAmend_passesValidation() throws Exception {
             var snapshot = toolCallPauseSnapshotWithTruncatedCall();

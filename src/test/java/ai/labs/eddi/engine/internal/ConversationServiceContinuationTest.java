@@ -215,10 +215,27 @@ class ConversationServiceContinuationTest {
         @Test
         @DisplayName("an ordinary booking records bookedByAdmin false")
         void ordinaryBookingRecordsFalse() throws Exception {
-            say(new InputData("start the job", new HashMap<>()));
+            var callers = new CallerIdentityContext(null, null);
+            callers.bind(new CallerIdentity(null, USER_ID, null, Map.of(), false));
+            try {
+                say(new InputData("start the job", new HashMap<>()));
+            } finally {
+                callers.clear();
+            }
             runQueuedTurns(1);
 
             assertEquals(Boolean.FALSE, armedSchedule().getMetadata().get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+        }
+
+        @Test
+        @DisplayName("a turn no person drove (no caller bound, e.g. a schedule fire) books a chain without the marker")
+        void noPersonBookingRecordsNoMarker() throws Exception {
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertFalse(armedSchedule().getMetadata().containsKey(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY));
+            // Persisted with the turn, so a turn that pauses keeps it across the resume.
+            assertEquals(Boolean.TRUE, stepValue(persistedSnapshot(), ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
         }
 
         @Test

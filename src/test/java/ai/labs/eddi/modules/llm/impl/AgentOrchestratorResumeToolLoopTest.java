@@ -949,6 +949,33 @@ class AgentOrchestratorResumeToolLoopTest {
     }
 
     @Test
+    @DisplayName("A pause written before the flag covered the shown copy (cut preview, argsTruncated=false) is not executed")
+    void preUpgradeCutPauseIsNotExecutedOnApproval() throws Exception {
+        var task = twoToolTask();
+        String args = "{\"expression\":\"6*7\",\"pad\":\"" + "x".repeat(40_000) + "\",\"hidden\":\"1\"}";
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments(args).build();
+        // What the old writer persisted: the raw arguments whole (under the raw cap),
+        // the
+        // approver's copy cut to 32 KB, and the flag left false.
+        var legacy = gatedCall("c1", "calculate", args);
+        legacy.setArgumentsRedacted(args.substring(0, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES));
+        var batch = batchWith(0, List.of(legacy), List.of(r1));
+
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("handled"));
+
+        orchestrator.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        assertTrue(captor.getValue().messages().stream()
+                .filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text())
+                .anyMatch(t -> t.contains("NOT_EXECUTED")));
+    }
+
+    @Test
     @DisplayName("plan hash: a batch that still hashes to its committed plan executes")
     void intactPlanExecutes() throws Exception {
         var task = twoToolTask();

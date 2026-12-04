@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.hitl.HitlPauseIdPolicy;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
@@ -1545,7 +1546,7 @@ class ConversationHitlService {
                     throw new IllegalArgumentException(
                             "toolDecisions['" + callId + "'].amendedArguments is only valid for an APPROVED call");
                 }
-                if (pendingCall.isArgsTruncated()) {
+                if (HitlToolCallPreview.argsTruncated(pendingCall)) {
                     throw new IllegalArgumentException(
                             "call '" + callId + "' was truncated at pause time and cannot be amended; "
                                     + "approve or reject it as-is");

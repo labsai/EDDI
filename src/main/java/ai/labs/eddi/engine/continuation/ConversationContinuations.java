@@ -104,6 +104,13 @@ public class ConversationContinuations {
      * administrator — see {@link #bookedByAdmin}.
      */
     public static final String STEP_BOOKED_BY_ADMIN = "continuation:bookedByAdmin";
+    /**
+     * Step key of a turn no signed-in person drove — no caller was bound to it (a
+     * schedule fire, a channel message such as Slack or email). A chain such a turn
+     * starts is not re-checked against the conversation's owner — see
+     * {@link #bookedByAdmin}.
+     */
+    public static final String STEP_STARTED_BY_NO_PERSON = "continuation:startedByNoPerson";
 
     /** Context key of a continuation turn, reserved for the engine. */
     public static final String CONTEXT_KEY = ClientContextGuard.KEY_SELF_CONTINUATION;
@@ -487,24 +494,47 @@ public class ConversationContinuations {
     }
 
     /**
-     * Records on the turn's step that an administrator acting in their own
-     * conversation drove it — read later by {@link #bookedByAdmin} when the turn's
-     * continuation is armed.
+     * Records on the turn's step who drove it — read later by
+     * {@link #bookedByAdmin} when the turn's continuation is armed: an
+     * administrator acting in their own conversation, or no person at all.
      * <p>
      * Called while the turn's caller is still bound: the arm runs from the
      * pipeline's completion callback, after {@code CallerIdentityContext} has
      * restored the previous binding (or on another thread), so reading the live
      * caller there recorded every administrator's booking as an ordinary one. A
-     * {@code null} or non-admin caller records nothing.
+     * non-admin caller records nothing. A {@code null} caller — no identity was
+     * bound, because the turn came from no signed-in request — records
+     * {@value #STEP_STARTED_BY_NO_PERSON}, unless the turn is itself a continuation
+     * ({@code continuationTurn}): that one runs with no caller by design and
+     * carries its chain's marker instead.
      */
-    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller) {
+    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn) {
         IWritableConversationStep step = memory != null ? memory.getCurrentStep() : null;
-        if (step == null || caller == null || !caller.isAdminActingAs(memory.getUserId())) {
+        if (step == null) {
+            return;
+        }
+        if (caller == null) {
+            if (!continuationTurn) {
+                var marker = new Data<Object>(STEP_STARTED_BY_NO_PERSON, Boolean.TRUE);
+                marker.setPublic(false);
+                step.storeData(marker);
+            }
+            return;
+        }
+        if (!caller.isAdminActingAs(memory.getUserId())) {
             return;
         }
         var marker = new Data<Object>(STEP_BOOKED_BY_ADMIN, Boolean.TRUE);
         marker.setPublic(false);
         step.storeData(marker);
+    }
+
+    /**
+     * {@link #recordBookingCaller(IConversationMemory, CallerIdentity, boolean)}
+     * for a turn that is not a continuation (the {@code CONVERSATION_START} turn).
+     */
+    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller) {
+        recordBookingCaller(memory, caller, false);
     }
 
     /**
@@ -517,13 +547,22 @@ public class ConversationContinuations {
      * {@value #STEP_BOOKED_BY_ADMIN} when {@link #recordBookingCaller} saw an
      * administrator, and a continuation turn carries what the schedule that started
      * it recorded (set from the schedule by the fire). {@code null} — no marker is
-     * written — for a continuation of a chain booked before the marker existed,
-     * which is therefore not re-checked, as before.
+     * written, so the chain is not re-checked against the owner — for a
+     * continuation of a chain booked before the marker existed, as before, and for
+     * a chain no person started ({@value #STEP_STARTED_BY_NO_PERSON}): that turn
+     * was never admitted by a {@code USE} check on the owner — the turn check runs
+     * on the REST and MCP turn endpoints only, and a schedule fire is checked
+     * against its creator — so the owner's access is not what governs the chain it
+     * started. A step with no marker at all is an ordinary booking ({@code false}),
+     * so a path that records nothing stays re-checked.
      */
     static Boolean bookedByAdmin(IConversationStep step) {
         IData<Object> recorded = step.getData(STEP_BOOKED_BY_ADMIN);
         if (recorded != null && recorded.getResult() instanceof Boolean b) {
             return b;
+        }
+        if (step.getData(STEP_STARTED_BY_NO_PERSON) != null) {
+            return null;
         }
         return step.getData(STEP_NUMBER) != null ? null : Boolean.FALSE;
     }

@@ -287,6 +287,38 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("a chain no person started (no caller bound) carries no marker, so it is not re-checked against the owner")
+        void noPersonBookingCarriesNoMarker() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertEquals("absent", bookedMarker(memory));
+
+            reset(scheduleStore);
+            // A bound identity is a person even without a principal name: nothing is
+            // recorded, so the chain stays re-checked.
+            var tokenOnly = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(tokenOnly, new CallerIdentity("token", null, null, Map.of(), false), false);
+            assertEquals(Boolean.FALSE, bookedMarker(tokenOnly));
+        }
+
+        @Test
+        @DisplayName("a continuation turn runs with no caller by design: it keeps its chain's marker, never the no-person one")
+        void continuationTurnIsNotANoPersonBooking() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var input = new InputData("", Map.of());
+            input.setContinuationNumber(1);
+            input.setContinuationBookedByAdmin(false);
+            ConversationContinuations.recordBookingCaller(memory, null, true);
+            ConversationContinuations.recordContinuationTurn(memory.getCurrentStep(), input);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+
+            reset(scheduleStore);
+            var bare = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(bare, null, true);
+            assertNull(bare.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+        }
+
+        @Test
         @DisplayName("nothing is armed for a turn that did not decide to continue")
         void nothingDecided() throws Exception {
             var memory = memoryWith(ContinuationPolicy.OFF, IConversation.CONTINUE_CONVERSATION);

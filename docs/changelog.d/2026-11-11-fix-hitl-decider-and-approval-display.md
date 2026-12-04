@@ -102,6 +102,25 @@ replay and self-continuation.
   refuses one on a committed `ROLE_ONLY` tool pause with a 403. Before, a decision without a `pauseId`
   could be checked against pause A and commit a newer `ROLE_ONLY` pause B. Admin, approver, timeout,
   Slack and system decisions are not bound and behave as before.
+- A tool-call pause written before `argsTruncated` covered the approver's copy (the old writer set it
+  only for a raw-cap overflow, so a call whose redacted copy was cut to 32 KB was stored with the flag
+  `false`, and a node on the old version still writes it so during a rolling upgrade) is judged again
+  from its raw arguments, which that writer kept whole: `HitlToolCallPreview.argsTruncated` is the
+  one predicate the batch writer, the resume (`ToolLoopResumer`: approving yields `NOT_EXECUTED`), the
+  amendment validation, the approval-status view, the Slack/email card and the Slack edit modal share.
+  It only ever widens the flag. The plan hash still reads the stored flag, so committed hashes do not
+  move. (CodeRabbit review of `7e08a24`, first item.)
+- A continuation chain no person started — its first turn ran with no signed-in caller bound (a
+  schedule fire, a channel message such as Slack or email) — is no longer re-checked against the
+  conversation's owner at each fire. That turn was never admitted by a `USE` check on the owner (the
+  turn check runs on the REST and MCP turn endpoints; a schedule fire is checked against its creator),
+  so re-checking the owner stopped chains the first turn was allowed to start,
+  for instance under a shared or administrator-created schedule whose owner principal holds no grant.
+  `ConversationContinuations.recordBookingCaller` records `continuation:startedByNoPerson` on such a
+  turn and the armed schedule then carries no `bookedByAdmin`, as a chain booked before the marker
+  existed. A continuation turn, which runs without a caller by design, keeps its chain's marker, and a
+  step that recorded nothing at all (any path that does not call it) still counts as an ordinary
+  booking and is re-checked.
 
 ### Still open
 

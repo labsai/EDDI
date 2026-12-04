@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.hitl;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -53,6 +54,42 @@ public final class HitlToolCallPreview {
     }
 
     /**
+     * Whether the redacted copy an approver is shown of a call's arguments
+     * ({@code argumentsRedacted}) had to be cut to
+     * {@link PendingToolCallBatch#ARGS_REDACTED_MAX_BYTES} — the approver then did
+     * not see the whole call. The one predicate the batch writer and
+     * {@link #argsTruncated} share.
+     */
+    public static boolean redactedCopyIsCut(String redacted) {
+        return redacted != null && redacted.getBytes(StandardCharsets.UTF_8).length > PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES;
+    }
+
+    /**
+     * Whether a pending call counts as truncated — never executed on approval,
+     * never amended: its {@code argsTruncated} flag says so, or its shown copy was
+     * cut although the flag says otherwise.
+     * <p>
+     * The second case is a pause written before the flag covered the shown copy:
+     * that writer set {@code argsTruncated} only when the <em>raw</em> arguments
+     * overflowed, and persisted a cut redacted copy with the flag {@code false} (a
+     * node on the old version still does, during a rolling upgrade). Such a pause
+     * is still pending after the upgrade, and its approver was shown only the cut
+     * copy, so it is judged again here from the full raw arguments, which that
+     * writer kept whole. Only ever widens the flag: a call marked truncated stays
+     * truncated.
+     */
+    public static boolean argsTruncated(PendingToolCallBatch.PendingToolCall call) {
+        if (call == null) {
+            return false;
+        }
+        if (call.isArgsTruncated()) {
+            return true;
+        }
+        String raw = call.getArgumentsRaw();
+        return raw != null && redactedCopyIsCut(SecretRedactionFilter.redact(raw));
+    }
+
+    /**
      * The preview lines for {@code batch}; empty when it is null or holds no call.
      */
     public static List<String> lines(PendingToolCallBatch batch) {
@@ -66,7 +103,7 @@ public final class HitlToolCallPreview {
             var call = calls.get(i);
             String arguments = SecretRedactionFilter.redact(call.getArgumentsRedacted());
             String line = safe(call.getToolName()) + " — " + truncateForDisplay(arguments);
-            if (call.isArgsTruncated()) {
+            if (argsTruncated(call)) {
                 line += TRUNCATED_NOTICE;
             } else if (safe(arguments).length() > ARGS_DISPLAY_MAX_CHARS) {
                 line += SHORTENED_NOTICE;
