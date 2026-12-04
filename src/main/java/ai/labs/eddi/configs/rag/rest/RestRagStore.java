@@ -18,6 +18,7 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -56,6 +57,17 @@ public class RestRagStore implements IRestRagStore {
     private final RagSourceIngestionService sourceIngestionService;
     private final EmbeddingStoreFactory embeddingStoreFactory;
     private final KnowledgeBaseStorageGuard storageGuard;
+
+    /**
+     * Whether the caller may use the connections the sources name. Null when built
+     * outside the container, where the check is skipped.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
+    }
 
     @Inject
     public RestRagStore(IRagStore ragStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -114,6 +126,7 @@ public class RestRagStore implements IRestRagStore {
         // change — and the 400s would also confirm the resource exists.
         restVersionInfo.requireEditAccess(id);
         prepareForWrite(ragConfiguration);
+        requireMayUseSourceConnections(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
         RagConfiguration previous = readQuietly(id, version);
@@ -219,6 +232,7 @@ public class RestRagStore implements IRestRagStore {
     @Override
     public Response createRag(RagConfiguration ragConfiguration) {
         prepareForWrite(ragConfiguration);
+        requireMayUseSourceConnections(ragConfiguration);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
         syncIngestionSchedules(response, null, ragConfiguration, Set.of());
@@ -244,6 +258,22 @@ public class RestRagStore implements IRestRagStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;
         }
+    }
+
+    /**
+     * A source that names a connection — a Google Drive source's service account —
+     * copies what that account can read into this knowledge base, on a schedule if
+     * it has one. Saving it is using the connection, so the caller needs USE on
+     * each one named (see {@link SourceConnectionAccess}); every save checks, since
+     * a scope change under the same connection changes what it copies.
+     */
+    private void requireMayUseSourceConnections(RagConfiguration ragConfiguration) {
+        if (sourceConnectionAccess == null) {
+            return;
+        }
+        sourceConnectionAccess.refusalFor(ragConfiguration).ifPresent(refusal -> {
+            throw new BadRequestException(refusal);
+        });
     }
 
     private RagConfiguration readQuietly(String id, Integer version) {

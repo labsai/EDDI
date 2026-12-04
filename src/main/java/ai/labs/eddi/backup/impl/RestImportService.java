@@ -36,6 +36,7 @@ import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
@@ -266,6 +267,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useKnowledgeBaseStorageGuard(KnowledgeBaseStorageGuard guard) {
         this.knowledgeBaseStorageGuard = guard;
+    }
+
+    /**
+     * Whether the importer may use the connections an imported knowledge base's
+     * sources name. Null when built outside the container, where the check is
+     * skipped. Updates go through RestRagStore, which applies it; the direct
+     * creates apply it here.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
     }
 
     /**
@@ -2184,6 +2198,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // it either cannot be armed at all or is armed and never matches, while
         // every screen shows the source as scheduled.
         RagIngestionSchedules.requireValidCrons(config);
+        if (sourceConnectionAccess != null) {
+            // What RestRagStore checks on a save: a source naming a connection the
+            // importer may not use would copy that account's files on its schedule. A
+            // 403 fails, and rolls back, the import.
+            sourceConnectionAccess.requireMayUseAll(config);
+        }
     }
 
     /**

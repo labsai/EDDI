@@ -609,7 +609,12 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   Drive API is enabled for the key's project; the service account's email is a
   member of the Shared Drive. Every conversation of an agent using the
   knowledge base can retrieve what it indexed, whatever each file's sharing
-  says. A preview of it lists the drive without downloading anything.
+  says. A preview of it lists the drive without downloading anything. Naming
+  the connection needs USE on that connection, not only EDIT on the knowledge
+  base: a save, import, run or preview by someone without it is refused with
+  "no usable connection" (the same answer as a connection that does not
+  exist) — share the connection with them, or have an admin save the source.
+  A scheduled run uses the authority of the save that scheduled it.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
