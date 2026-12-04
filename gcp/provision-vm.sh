@@ -793,6 +793,12 @@ server {
 NGINX_TMPL
 
   # Substitute placeholders with runtime values
+  # A re-run rewrites the site an earlier run enabled: keep the working copy, so a
+  # rejected rewrite puts it back instead of taking HTTPS down (below).
+  rm -f /etc/nginx/sites-available/eddi.eddi-prev
+  if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && -s /etc/nginx/sites-available/eddi ]]; then
+    cp -f /etc/nginx/sites-available/eddi /etc/nginx/sites-available/eddi.eddi-prev
+  fi
   sed \\
     -e "s|__EDDI_DOMAIN__|\${EDDI_DOMAIN}|g" \\
     -e "s|__KC_DOMAIN__|\${KC_DOMAIN}|g" \\
@@ -801,7 +807,7 @@ NGINX_TMPL
     -e "s|__KC_PORT__|\${KC_PORT}|g" \\
     /tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi
 
-  # The public site (443) is NOT enabled here. It goes live only after the
+  # On a first run the public site (443) is NOT enabled here. It goes live only after the
   # eddi-frontend Keycloak client has lost its loopback redirects and "+" web origin
   # (below): until then nginx keeps serving only the ACME/"being configured" site on
   # :80, so a failure in between never leaves a public login that still accepts
@@ -908,6 +914,16 @@ NGINX_TMPL
           echo "Keycloak client updated with HTTPS origins."
         else
           echo "WARNING: Keycloak client update returned HTTP \${STATUS}"
+          # The update may have been applied with its answer lost: read the client back.
+          if kc_curl -sf "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" 2>/dev/null | jq -e \\
+              --arg d "https://\${EDDI_DOMAIN}/*" \\
+              'any(.redirectUris[]?; . == \$d)
+               and ([.redirectUris[]? | select(test("^https?://localhost(:|/|\$)"))]
+                    + [.webOrigins[]? | select(. == "+" or test("^https?://localhost(:|/|\$)"))] | length == 0)' \\
+              >/dev/null 2>&1; then
+            KC_CLIENT_RESTRICTED=true
+            echo "Read back the eddi-frontend client: the update was applied."
+          fi
         fi
       fi
     fi
@@ -936,9 +952,17 @@ NGINX_TMPL
     # no public site.
     if [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
       rm -f /etc/nginx/sites-enabled/eddi
+      # Removing the link does not change the running workers: if nginx cannot load
+      # the configuration without the site, it is stopped instead.
       if ! nginx -t || ! systemctl reload nginx; then
-        echo "ERROR: reloading nginx without the public site FAILED; it may still serve it until it" >&2
-        echo "       restarts. Fix it with: nginx -t, then systemctl restart nginx" >&2
+        systemctl stop nginx || true
+        if systemctl is-active --quiet nginx; then
+          echo "ERROR: nginx could not drop the public site and could NOT be stopped: it may still" >&2
+          echo "       serve it. Stop it by hand (systemctl stop nginx), then fix it with: nginx -t" >&2
+        else
+          echo "ERROR: nginx could not load its configuration without the public site, so it was" >&2
+          echo "       stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+        fi
       fi
     fi
     echo "" >&2
@@ -968,19 +992,52 @@ NGINX_TMPL
     fi
   }
 
+  # A reload nginx accepted is not proof that 443 is bound: ask nginx itself for the
+  # site over TLS (any HTTP status will do; no answer at all is a failure).
+  public_site_answers() {
+    local n code
+    for n in 1 2 3 4 5; do
+      code=\$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 --max-time 5 \\
+        --resolve "\${EDDI_DOMAIN}:443:127.0.0.1" "https://\${EDDI_DOMAIN}/" 2>/dev/null) || code="000"
+      if [[ "\${code}" =~ ^[1-5][0-9][0-9]\$ ]]; then return 0; fi
+      sleep 2
+    done
+    return 1
+  }
+
   rm -f /etc/nginx/sites-enabled/eddi-acme
   ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
-  if ! { nginx -t && systemctl reload nginx; }; then
-    kc_restore_client
-    # Take the link back out, so a later nginx restart cannot load the site this
-    # run reports as not enabled, and return to the ACME/"being configured" site.
+  if ! { nginx -t && systemctl reload nginx && public_site_answers; }; then
+    if [[ -s /etc/nginx/sites-available/eddi.eddi-prev ]]; then
+      # Re-run: put the site that served before this run back and keep HTTPS up. The
+      # client stays restricted, which is what that site was enabled with.
+      cp -f /etc/nginx/sites-available/eddi.eddi-prev /etc/nginx/sites-available/eddi
+      if nginx -t && systemctl reload nginx && public_site_answers; then
+        echo "ERROR: nginx rejected the re-rendered HTTPS site (or did not serve it); the previous site" >&2
+        echo "       was restored and still serves. Fix it with: nginx -t" >&2
+        exit 1
+      fi
+      echo "ERROR: restoring the previous HTTPS site failed too; withdrawing the public site." >&2
+    fi
+    # Withdraw the public site FIRST: the link goes, so a later nginx restart cannot
+    # load the site this run reports as not enabled, and the ACME/"being configured"
+    # site returns. Only once nginx no longer serves it does the client get its
+    # localhost redirects back (first run only).
     rm -f /etc/nginx/sites-enabled/eddi
     ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
     if ! { nginx -t && systemctl reload nginx; }; then
+      systemctl stop nginx || true
+      if systemctl is-active --quiet nginx; then
+        echo "ERROR: nginx rejected the HTTPS site, reloading the ACME-only site afterwards FAILED" >&2
+        echo "       too, and nginx could NOT be stopped: it may still serve the rejected configuration." >&2
+        echo "       The eddi-frontend client was left restricted. Stop nginx by hand, then: nginx -t" >&2
+        exit 1
+      fi
       echo "ERROR: nginx rejected the HTTPS site, and reloading the ACME-only site afterwards FAILED" >&2
-      echo "       too: the running nginx may still serve the rejected configuration until it restarts." >&2
-      echo "       Fix it with: nginx -t, then systemctl restart nginx" >&2
-      exit 1
+      echo "       too, so nginx was stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+    fi
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" != "true" ]]; then
+      kc_restore_client
     fi
     echo "ERROR: nginx rejected the HTTPS site; it was NOT enabled. Fix it with: nginx -t" >&2
     exit 1
@@ -1033,8 +1090,10 @@ OVERRIDE_EOF
   echo "Waiting for EDDI to restart..."
   EDDI_READY=false
   for i in \$(seq 1 60); do
-    if curl -sf --connect-timeout 3 --max-time 5 "http://localhost:${p_port}/q/health/ready" &>/dev/null; then
-      echo "EDDI is healthy after restart."
+    # Through nginx on 443, as a browser reaches it: EDDI ready AND the public site live.
+    if curl -sf --connect-timeout 3 --max-time 5 --resolve "\${EDDI_DOMAIN}:443:127.0.0.1" \\
+        "https://\${EDDI_DOMAIN}/q/health/ready" &>/dev/null; then
+      echo "EDDI is healthy after restart, through the public HTTPS site."
       EDDI_READY=true
       break
     fi
@@ -1044,9 +1103,9 @@ OVERRIDE_EOF
     # Not a success: no banner. nginx already serves the public site and the client is
     # restricted to it; the stack restarted with the HTTPS override but never got ready.
     echo "" >&2
-    echo "ERROR: EDDI did not report ready within 5 minutes of the restart with the HTTPS config." >&2
-    echo "       nginx serves the public site and the Keycloak client is restricted to it, but EDDI" >&2
-    echo "       may not answer yet. Check: docker compose ps, docker logs of the eddi container," >&2
+    echo "ERROR: EDDI did not report ready through the public HTTPS site within 5 minutes of the" >&2
+    echo "       restart with the HTTPS config. The public site is enabled and the Keycloak client is" >&2
+    echo "       restricted to it. Check: systemctl status nginx, docker compose ps, docker logs of the eddi container," >&2
     echo "       then re-run the startup script (sudo google_metadata_script_runner startup)." >&2
     exit 1
   fi

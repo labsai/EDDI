@@ -1353,18 +1353,27 @@ address the port is bound to.
   version and ref recorded, and a failed `pull` or `up` leaves the new version and ref
   recorded ahead of the containers still running. `eddi start` and `eddi restart` do not
   detect either. Recover by running `eddi update` again with the same arguments: it fetches
-  the same files, records the version and ref, and activates them.
+  the files, records the version and ref, and activates them. On an installation that
+  tracks `latest`, that retry looks the newest release up again, so if a release was
+  published in between it completes the update to that newer release rather than the one
+  the interrupted run had selected; pass `--eddi-version=<tag>` to finish a specific one.
 - **The GCP HTTPS setup is ordered, not transactional.** Its three changes — the
   `eddi-frontend` client in Keycloak, the public nginx site, the Compose override with the
   public issuer and hostname — are applied one after the other, and only the first gates
-  the others. A client update Keycloak applied but whose acknowledgement never reached the
-  VM removes the client's `localhost` redirects while the site stays unpublished (a
-  `localhost` sign-in then fails until a run succeeds). After an acknowledged update the
+  the others. When the client update gets no 204, the run reads the client back and
+  carries on if the update was in fact applied. When even that read fails (Keycloak
+  applied the update but the admin API stopped answering), the client has lost its
+  `localhost` redirects while the site stays unpublished: a `localhost` sign-in through
+  the SSH tunnel then fails until a re-run succeeds, which recognises the applied change. After an acknowledged update the
   site is public before the override is applied, so a failed `docker compose` restart
   leaves the public site and the restricted client while the stack is down or still on the
-  loopback issuer, and the run stops with an error. When EDDI does not report ready within five
-  minutes of that restart, the run also ends with an error and prints no success message;
-  the site is already public. In each case fix the cause and re-run the startup script
+  loopback issuer, and the run stops with an error. Readiness is checked through nginx on 443, so it
+  confirms that the public site serves and EDDI answers behind it; when that fails within
+  five minutes of the restart, the run also ends with an error and prints no success
+  message, with the site already enabled. A re-run whose re-rendered site nginx rejects
+  puts the previous site back and keeps serving it; a first run withdraws the site (or
+  stops nginx, if it cannot reload without it) before it gives the client its `localhost`
+  redirects back. In each case fix the cause and re-run the startup script
   (`sudo google_metadata_script_runner startup`).
 
 The checksum list is signed too. A `SHA256SUMS` on its own proves only that the files

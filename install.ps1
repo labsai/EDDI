@@ -402,6 +402,26 @@ function Test-PortOwnedByProject([int]$Port) {
     }
 }
 
+# Every request to the local Keycloak / Grafana carries an admin password or token,
+# so it never goes through a proxy: HTTP(S)_PROXY with NO_PROXY=localhost does not
+# exempt the literal 127.0.0.1 these URLs use, and the proxy (or anyone watching its
+# plain-http leg) would see the credentials. PowerShell 7 has -NoProxy; Windows
+# PowerShell 5.1 does not, so there the default proxy is set to a direct one for the
+# call and put back afterwards. Release downloads keep the normal proxy settings.
+function Invoke-LocalRestMethod {
+    if ((Get-Command -Name Invoke-RestMethod).Parameters.ContainsKey('NoProxy')) {
+        return Invoke-RestMethod @args -NoProxy
+    }
+    $previousProxy = [System.Net.WebRequest]::DefaultWebProxy
+    try {
+        [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+        return Invoke-RestMethod @args
+    }
+    finally {
+        [System.Net.WebRequest]::DefaultWebProxy = $previousProxy
+    }
+}
+
 # $true when Docker (the trusted source) reports a RUNNING container of THIS
 # installation's compose project for $Service publishing $Port. The installer sends
 # stored admin passwords to a local port; checking the daemon first means a different
@@ -1482,7 +1502,7 @@ function Connect-KeycloakAdmin([string]$KcBase) {
     $user = if ($KeycloakAdminUser) { $KeycloakAdminUser } else { "admin" }
     try {
         $body = @{ client_id = "admin-cli"; grant_type = "password"; username = $user; password = $KeycloakAdminSecret }
-        return (Invoke-RestMethod -Method Post -Uri $tokenUri -Body $body -TimeoutSec 10 -ErrorAction Stop).access_token
+        return (Invoke-LocalRestMethod -Method Post -Uri $tokenUri -Body $body -TimeoutSec 10 -ErrorAction Stop).access_token
     } catch {
         Write-Verbose "Keycloak admin login with KC_BOOTSTRAP_ADMIN_PASSWORD failed: $($_.Exception.Message)"
     }
@@ -1490,15 +1510,15 @@ function Connect-KeycloakAdmin([string]$KcBase) {
 
     try {
         $legacy = @{ client_id = "admin-cli"; grant_type = "password"; username = "admin"; password = "admin" }
-        $token = (Invoke-RestMethod -Method Post -Uri $tokenUri -Body $legacy -TimeoutSec 10 -ErrorAction Stop).access_token
+        $token = (Invoke-LocalRestMethod -Method Post -Uri $tokenUri -Body $legacy -TimeoutSec 10 -ErrorAction Stop).access_token
     } catch {
         return $null
     }
     try {
         $headers = @{ Authorization = "Bearer $token" }
-        $admin = @(Invoke-RestMethod -Uri "$KcBase/admin/realms/master/users?username=admin&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
+        $admin = @(Invoke-LocalRestMethod -Uri "$KcBase/admin/realms/master/users?username=admin&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
         $reset = @{ type = "password"; value = $KeycloakAdminSecret; temporary = $false } | ConvertTo-Json
-        Invoke-RestMethod -Method Put -Uri "$KcBase/admin/realms/master/users/$($admin.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Method Put -Uri "$KcBase/admin/realms/master/users/$($admin.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
         $script:KcAdminRotated = $true
         Write-Warn "Keycloak still had the old admin/admin console login -- changed it to KC_BOOTSTRAP_ADMIN_PASSWORD in $EddiDir\.env"
     } catch {
@@ -1543,16 +1563,16 @@ function Set-FirstLoginPassword {
     if ($DemoUsers) { $accounts += @("viewer", "user") }
     foreach ($account in $accounts) {
         try {
-            $user = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
+            $user = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
             if (-not $user) { Write-Warn "Realm account '$account' not found."; continue }
-            $creds = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
+            $creds = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
             if ($creds.Count -gt 0) {
                 $script:FirstLogins += [pscustomobject]@{ Account = $account; Secret = "" }
                 continue
             }
             $secret = Get-StackPassword
             $reset = @{ type = "password"; value = $secret; temporary = $true } | ConvertTo-Json
-            Invoke-RestMethod -Method Put -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
+            Invoke-LocalRestMethod -Method Put -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/reset-password" -Headers $headers -Body $reset -ContentType "application/json" -ErrorAction Stop | Out-Null
             $script:FirstLogins += [pscustomobject]@{ Account = $account; Secret = $secret }
         } catch {
             Write-Warn "Could not set a first-login password for '$account' ($($_.Exception.Message)) -- use the admin console."
@@ -1564,9 +1584,9 @@ function Set-FirstLoginPassword {
     if (-not $DemoUsers) {
         foreach ($account in @("viewer", "user")) {
             try {
-                $user = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
+                $user = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users?username=$account&exact=true" -Headers $headers -ErrorAction Stop | Write-Output)[0]
                 if (-not $user) { continue }
-                $creds = @(Invoke-RestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
+                $creds = @(Invoke-LocalRestMethod -Uri "$kcBase/admin/realms/eddi/users/$($user.id)/credentials" -Headers $headers -ErrorAction Stop | Write-Output)
                 if ($creds.Count -gt 0) { $script:LegacyFixtureLogins += $account }
             } catch {
                 Write-Verbose "Could not read the credentials of '$account': $($_.Exception.Message)"
@@ -1581,13 +1601,13 @@ function Set-FirstLoginPassword {
 # every path that reaches the Keycloak admin API.
 function Close-SpaPasswordGrant([string]$KcBase, [hashtable]$Headers) {
     try {
-        $client = @(Invoke-RestMethod -Uri "$KcBase/admin/realms/eddi/clients?clientId=eddi-frontend" -Headers $Headers -ErrorAction Stop | Write-Output)[0]
+        $client = @(Invoke-LocalRestMethod -Uri "$KcBase/admin/realms/eddi/clients?clientId=eddi-frontend" -Headers $Headers -ErrorAction Stop | Write-Output)[0]
         if (-not $client) { Write-Warn "eddi-frontend client not found -- password grant not checked."; return }
-        $full = Invoke-RestMethod -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -ErrorAction Stop
+        $full = Invoke-LocalRestMethod -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -ErrorAction Stop
         if (-not $full.directAccessGrantsEnabled) { return }
         $full.directAccessGrantsEnabled = $false
         # GET-modify-PUT the whole representation: a partial PUT wipes the rest.
-        Invoke-RestMethod -Method Put -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -Body ($full | ConvertTo-Json -Depth 20) -ContentType "application/json" -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Method Put -Uri "$KcBase/admin/realms/eddi/clients/$($client.id)" -Headers $Headers -Body ($full | ConvertTo-Json -Depth 20) -ContentType "application/json" -ErrorAction Stop | Out-Null
         Write-Ok "Closed the password grant on eddi-frontend"
     } catch {
         Write-Warn "Could not close the password grant on eddi-frontend ($($_.Exception.Message)) -- turn off Direct access grants in the admin console."
@@ -1632,7 +1652,7 @@ function Repair-RunningStack {
             try {
                 if (-not (Test-ComposeServiceRunning "keycloak" ([uri]$kcBase).Port)) { throw "no running keycloak container" }
                 $probe = @{ client_id = "admin-cli"; grant_type = "password"; username = $script:KeycloakAdminUser; password = $script:KeycloakAdminSecret }
-                $accepted = [bool](Invoke-RestMethod -Method Post -Uri "$kcBase/realms/master/protocol/openid-connect/token" -Body $probe -TimeoutSec 10 -ErrorAction Stop).access_token
+                $accepted = [bool](Invoke-LocalRestMethod -Method Post -Uri "$kcBase/realms/master/protocol/openid-connect/token" -Body $probe -TimeoutSec 10 -ErrorAction Stop).access_token
             } catch {
                 $accepted = $false
             }
@@ -1701,13 +1721,13 @@ function Update-LegacyGrafanaLogin {
     }
     $legacyAuth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$(Get-GrafanaAdminUser):admin")) }
     try {
-        Invoke-RestMethod -Uri "$gBase/api/user" -Headers $legacyAuth -TimeoutSec 10 -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Uri "$gBase/api/user" -Headers $legacyAuth -TimeoutSec 10 -ErrorAction Stop | Out-Null
     } catch {
         return
     }
     try {
         $change = @{ oldPassword = "admin"; newPassword = $GrafanaAdminSecret; confirmNew = $GrafanaAdminSecret } | ConvertTo-Json
-        Invoke-RestMethod -Method Put -Uri "$gBase/api/user/password" -Headers $legacyAuth -Body $change -ContentType "application/json" -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Method Put -Uri "$gBase/api/user/password" -Headers $legacyAuth -Body $change -ContentType "application/json" -ErrorAction Stop | Out-Null
         $script:GrafanaRotated = $true
         Write-Warn "Grafana still had the old admin/admin login -- changed it to GRAFANA_ADMIN_PASSWORD in $EddiDir\.env"
     } catch {
@@ -1719,7 +1739,7 @@ function Update-LegacyGrafanaLogin {
 function Test-GrafanaLogin([string]$GrafanaBase, [string]$Secret) {
     $auth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$(Get-GrafanaAdminUser):$Secret")) }
     try {
-        Invoke-RestMethod -Uri "$GrafanaBase/api/user" -Headers $auth -TimeoutSec 10 -ErrorAction Stop | Out-Null
+        Invoke-LocalRestMethod -Uri "$GrafanaBase/api/user" -Headers $auth -TimeoutSec 10 -ErrorAction Stop | Out-Null
         return $true
     } catch {
         return $false
@@ -1755,7 +1775,7 @@ function Confirm-GrafanaLogin {
     $up = $false
     for ($waited = 0; $waited -le 60; $waited += 2) {
         try {
-            Invoke-RestMethod -Uri "$gBase/api/health" -TimeoutSec 5 -ErrorAction Stop | Out-Null
+            Invoke-LocalRestMethod -Uri "$gBase/api/health" -TimeoutSec 5 -ErrorAction Stop | Out-Null
             $up = $true
             break
         } catch {

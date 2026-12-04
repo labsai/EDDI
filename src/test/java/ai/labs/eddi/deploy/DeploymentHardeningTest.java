@@ -555,6 +555,10 @@ class DeploymentHardeningTest {
             assertFalse(between(ps, "function Test-ComposeServiceRunning", "\n}\n").contains("--filter publish="));
             assertTrue(between(ps, "function Test-ComposeServiceRunning", "\n}\n")
                     .contains("Test-LoopbackBinding -PortLines @(cmd /c \"docker port $id 2>nul\") -Port $Port"));
+            // No local credential request may go through a proxy (InstallerReleaseRefTest
+            // runs Invoke-LocalRestMethod against a dead proxy).
+            assertFalse(Pattern.compile("Invoke-RestMethod [^\n]*\\$(KcBase|kcBase|gBase|GrafanaBase|tokenUri)").matcher(ps).find(),
+                    "a local Keycloak/Grafana request bypasses Invoke-LocalRestMethod");
             String connect = between(ps, "function Connect-KeycloakAdmin", "$tokenUri =");
             assertTrue(connect.contains("Test-ComposeServiceRunning \"keycloak\""));
             assertTrue(between(ps, "function Update-LegacyGrafanaLogin", "$legacyAuth").contains("Test-ComposeServiceRunning \"grafana\""));
@@ -696,10 +700,31 @@ class DeploymentHardeningTest {
                     "a readiness timeout must stop before the success banner");
             // A failed validation or reload takes the new link back out, and a run without
             // HTTPS removes a stale one.
-            String failed = between(sh, "if ! { nginx -t && systemctl reload nginx; }; then", "exit 1");
+            String failed = between(sh, enableSite, "\n  fi\n");
             assertTrue(failed.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a rejected site must not stay linked");
             assertFalse(failed.contains("{ nginx -t && systemctl reload nginx; } || true"), "a failed restore reload must not be silent");
             assertTrue(failed.contains("reloading the ACME-only site afterwards FAILED"), "a failed restore reload is reported");
+            // nginx must actually serve 443 before the site counts as live.
+            assertTrue(sh.contains("if ! { nginx -t && systemctl reload nginx && public_site_answers; }; then"));
+            assertTrue(between(sh, "public_site_answers() {", "\n  }\n").contains("--resolve \"\\${EDDI_DOMAIN}:443:127.0.0.1\""));
+            // A re-run puts the previous working site back instead of going ACME-only.
+            assertBefore(sh, "cp -f /etc/nginx/sites-available/eddi /etc/nginx/sites-available/eddi.eddi-prev",
+                    "/tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi", "the working site is kept before it is re-rendered");
+            assertBefore(failed, "cp -f /etc/nginx/sites-available/eddi.eddi-prev /etc/nginx/sites-available/eddi",
+                    "rm -f /etc/nginx/sites-enabled/eddi\n", "a re-run restores the previous site before withdrawing anything");
+            // The site is withdrawn (or nginx stopped) before the client gets its localhost
+            // redirects back, and that happens on a first run only.
+            assertBefore(failed, "systemctl stop nginx", "kc_restore_client\n", "withdraw nginx before restoring the client");
+            assertTrue(failed.contains("if [[ \"\\${PUBLIC_SITE_WAS_LIVE}\" != \"true\" ]]; then\n      kc_restore_client\n"),
+                    "only a first run restores the client");
+            // A confirmed takedown that nginx cannot reload stops nginx.
+            assertTrue(between(gateBody, "\n    fi\n", "exit 1").contains("systemctl stop nginx || true"),
+                    "a public site that cannot be dropped must not keep serving");
+            // A lost acknowledgement is reconciled by reading the client back.
+            assertTrue(sh.contains("echo \"Read back the eddi-frontend client: the update was applied.\""));
+            // Readiness is checked through nginx, not on EDDI's loopback port.
+            assertTrue(between(ready, "for i in", "done").contains("\"https://\\${EDDI_DOMAIN}/q/health/ready\""),
+                    "the readiness probe must go through the public site");
             String skipped = between(sh, "[6/6] Skipping HTTPS config", "\nfi\n");
             assertTrue(skipped.contains("rm -f /etc/nginx/sites-enabled/eddi\n"), "a stale public site must be removed without HTTPS");
         }

@@ -7,8 +7,12 @@ package ai.labs.eddi.deploy;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.File;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -18,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -308,6 +313,62 @@ class InstallerReleaseRefTest {
         }
         for (String refused : List.of("OTHER_ADDRESS", "IPV6_ONLY", "OTHER_PORT", "CONTAINER_PORT_ONLY", "UDP", "NONE")) {
             assertTrue(run.output().contains(refused + "=False"), refused + " must be refused: " + run);
+        }
+    }
+
+    /**
+     * Local Keycloak / Grafana requests carry admin credentials. With HTTP_PROXY
+     * set and NO_PROXY=localhost (which does not cover the literal 127.0.0.1), a
+     * plain Invoke-RestMethod would hand them to the proxy; Invoke-LocalRestMethod
+     * goes direct.
+     */
+    @Test
+    @DisplayName("install.ps1 sends local credential requests directly, never through a configured proxy")
+    void powerShellLocalRequestsBypassTheProxy() throws Exception {
+        Path pwsh = locateOnPath(WINDOWS ? "pwsh.exe" : "pwsh");
+        assumeTrue(pwsh != null, "pwsh is not on PATH; CI's ubuntu-latest runner has it");
+        String ps1 = Files.readString(INSTALL_PS1, StandardCharsets.UTF_8).replace("\r\n", "\n");
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server;
+        try {
+            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        } catch (IOException e) {
+            // Some sandboxed agent shells forbid loopback sockets in the JVM; CI has them.
+            assumeTrue(false, "no loopback socket available here: " + e.getMessage());
+            return;
+        }
+        server.createContext("/token", exchange -> {
+            hits.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"ok\":1}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            Path dir = sandbox("local-no-proxy");
+            Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
+                    + psFunction(ps1, "function Invoke-LocalRestMethod {")
+                    + "try { $r = Invoke-LocalRestMethod -Method Post -Uri 'http://127.0.0.1:" + port
+                    + "/token' -Body 'password=x' -TimeoutSec 10 -ErrorAction Stop; \"RESULT=$($r.ok)\" }\n"
+                    + "catch { \"FAILED: $($_.Exception.Message)\" }\n",
+                    StandardCharsets.UTF_8);
+            ProcessBuilder builder = new ProcessBuilder(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File",
+                    dir.resolve("driver.ps1").toString());
+            builder.redirectErrorStream(true);
+            // A proxy nothing listens on: a request sent through it fails.
+            builder.environment().put("HTTP_PROXY", "http://127.0.0.1:9");
+            builder.environment().put("HTTPS_PROXY", "http://127.0.0.1:9");
+            builder.environment().put("NO_PROXY", "localhost");
+            Run run = finish(builder.start(), null);
+            assertTrue(run.output().contains("RESULT=1"), "the request must reach 127.0.0.1 directly: " + run);
+            assertEquals(1, hits.get(), run.toString());
+        } finally {
+            server.stop(0);
         }
     }
 

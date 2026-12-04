@@ -243,6 +243,21 @@ Seventh round (CodeRabbit on `13bac660`):
   Port 80 of the public site answers ACME challenges, so renewals work while it is enabled.
   A readiness timeout after the HTTPS restart ends the run with an error instead of the
   success banner.
+- Second convergence round:
+  - `install.ps1` sends every local Keycloak / Grafana request through
+    `Invoke-LocalRestMethod`, which never uses a proxy (`-NoProxy` on PowerShell 7, a direct
+    default proxy for the call on 5.1): `NO_PROXY=localhost` does not exempt the literal
+    `127.0.0.1`. `InstallerReleaseRefTest` runs it against a dead `HTTP_PROXY`. `install.sh`
+    and `gcp/provision-vm.sh` already sent those requests with `curl --noproxy 127.0.0.1`.
+  - `gcp/provision-vm.sh`: a confirmed takedown that nginx cannot reload stops nginx; the
+    site counts as live only once nginx answers on 443 (`public_site_answers`), and
+    readiness after the HTTPS restart is probed through nginx; a re-run keeps the previous
+    site (`eddi.eddi-prev`) and restores it when the re-rendered one is rejected; a first
+    run withdraws the site, or stops nginx, before it restores the client; a client update
+    without a 204 is read back and accepted when it was applied.
+  - `docs/security.md` Known limits: a `latest` retry can pick a newer release, and a lost
+    acknowledgement with an unreadable client leaves the `localhost` sign-in broken until a
+    re-run.
 - `docs/security.md`: the re-run behaviour, the binding check, and a **Known limits** note:
   `eddi update` is all-or-nothing for the file swap only (release metadata and activation
   are separate steps), and the GCP HTTPS setup is ordered, not transactional.
