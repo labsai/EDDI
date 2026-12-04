@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -22,6 +23,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.integrations.email.EmailApprovalNotes;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
@@ -263,6 +265,9 @@ public class EmailReplySender {
             return Optional.empty();
         }
         ConversationState state = snapshot.getConversationState();
+        if (state == ConversationState.AWAITING_HUMAN) {
+            noteReviewWaiting(inbound, snapshot, now);
+        }
         if (state == ConversationState.AWAITING_HUMAN || state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED) {
             return Optional.empty();
         }
@@ -273,13 +278,141 @@ public class EmailReplySender {
                     sanitize(conversationId), inbound.id());
             return Optional.empty();
         }
-        String text = EmailReplyThread.replyText(outputs, step);
+        String text = reviewedReplyText(outputs, step);
+        if (text == null) {
+            LOGGER.debugf("Email integration %s: the reply of conversation %s to mail %s has no approved review; nothing is sent",
+                    sanitize(integrationId), sanitize(conversationId), inbound.id());
+            return Optional.empty();
+        }
         if (text.isBlank()) {
             metrics.reply("no_output");
             return Optional.empty();
         }
-        return enqueue(new Request(integrationId, settings, inbound, conversationId, snapshot.getUserId(),
-                EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.REPLY, Integer.toString(step), text), now);
+        // The settings the mail was polled under may be older than the turn: the
+        // review policy and the recipient are decided under the current ones.
+        EmailChannelSettings current = currentSettings(integrationId);
+        if (current == null || !current.replies()) {
+            LOGGER.debugf("Email integration %s no longer replies; the reply of conversation %s to mail %s is not sent", sanitize(integrationId),
+                    sanitize(conversationId), inbound.id());
+            return Optional.empty();
+        }
+        Request request = new Request(integrationId, current, inbound, conversationId, snapshot.getUserId(),
+                EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.REPLY, Integer.toString(step), text);
+        String held = EmailReplyReview.stateOf(outputs.get(step)) == EmailReplyReview.State.NOT_ARMED ? reviewNowRequired(request) : null;
+        if (held != null) {
+            return hold(request, held, now);
+        }
+        return enqueue(request, now);
+    }
+
+    /**
+     * The current settings of integration {@code integrationId}, read now, or null
+     * when it is gone or no longer an email integration. A store that cannot be
+     * read throws: the caller then leaves the mail to the stranded sweep instead of
+     * deciding under settings that may be out of date.
+     */
+    private EmailChannelSettings currentSettings(String integrationId) {
+        return directory.find(integrationId).map(EmailIntegration::settings).orElse(null);
+    }
+
+    /**
+     * Whether the mail {@code inbound}, whose turn ran in {@code snapshot}, has a
+     * reply row on its way to the sender (pending or sent): what makes it an
+     * answered contact for {@code firstContact}. A turn with nothing to send, or
+     * whose reply was held, refused, suppressed or could not be rendered, has none.
+     */
+    public boolean answered(LedgerEntry inbound, String conversationId, SimpleConversationMemorySnapshot snapshot) {
+        if (inbound == null || snapshot == null || conversationId == null) {
+            return false;
+        }
+        int step = EmailReplyThread.mailStep(snapshot.getConversationOutputs(), inbound.messageId());
+        if (step < 0) {
+            return false;
+        }
+        return ledger.findByIdempotencyKey(idempotencyKey(conversationId, inbound.id(), ReplyKind.REPLY, Integer.toString(step)))
+                .filter(row -> row.state() == State.PENDING || row.state() == State.SENT).isPresent();
+    }
+
+    /**
+     * The {@code lastError} prefix of a reply held because it now needs a review.
+     */
+    static final String REVIEW_REQUIRED = "REVIEW_REQUIRED: ";
+
+    /**
+     * Why the reply of a turn that was not armed for review must not go out now, or
+     * null: the integration's reply review asks for one under the current settings
+     * - {@code always} since the mail arrived, or {@code external} and the
+     * recipient (under the current {@code honorReplyTo}) is outside the current
+     * {@code internalDomains}. Such a turn is over and cannot be reviewed any more,
+     * so its reply is recorded and not sent.
+     */
+    static String reviewNowRequired(Request request) {
+        return reviewNowRequired(request.settings(), request.inbound(), request.stepMail());
+    }
+
+    /**
+     * As {@link #reviewNowRequired(Request)}, for the mail {@code inbound} whose
+     * step carries {@code stepMail}.
+     */
+    static String reviewNowRequired(EmailChannelSettings settings, LedgerEntry inbound, Map<String, Object> stepMail) {
+        EmailControl.ReplyReview mode = settings.replyReview();
+        if (mode == EmailControl.ReplyReview.ALWAYS) {
+            return REVIEW_REQUIRED + "always";
+        }
+        if (mode == EmailControl.ReplyReview.EXTERNAL) {
+            String sender = inbound.recipient();
+            String recipient = sender == null ? null : EmailReplyRecipients.recipientOf(settings, sender, stepMail);
+            if (recipient == null || !settings.isInternal(recipient)) {
+                return REVIEW_REQUIRED + "external";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Records {@code request} as a SUPPRESSED reply row with {@code reason}; sends
+     * nothing.
+     */
+    private Optional<LedgerEntry> hold(Request request, String reason, Instant now) {
+        EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(request.integrationId(), request.settings(), request.inbound(),
+                request.stepMail(), request.userId());
+        if (!decision.allowed()) {
+            return Optional.empty();
+        }
+        String key = idempotencyKey(request.conversationId(), request.inbound().id(), request.kind(), request.discriminator());
+        LedgerEntry suppressed = new LedgerEntry(UUID.randomUUID().toString(), request.integrationId(), Kind.REPLY, Direction.OUT,
+                MessageIds.generate(IEmailSuppressionStore.domainOf(request.settings().address())), request.conversationId(),
+                sourceRef(request.inbound().id(), request.kind(), request.discriminator()), key, decision.recipient(), State.SUPPRESSED, 0, null,
+                null, null, reason, now, now, now.plus(retention));
+        if (ledger.insertIfAbsent(suppressed)) {
+            metrics.reply("review_required");
+            LOGGER.warnf("Email integration %s: the reply of conversation %s is not sent: the current reply review asks for one and its turn "
+                    + "was not reviewed (%s)", sanitize(request.integrationId()), sanitize(request.conversationId()), reason);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The text the reply to the mail of step {@code step} carries, or null when it
+     * must not be sent (email plan v3 §8.2): a turn armed for reply review sends
+     * only once its review was approved, and only the text that approval recorded
+     * ({@link EmailReplyReview#approvedText}) — never what the step's output says
+     * now, which a rerun renders again after the decision — and nothing while it
+     * waits, after a rejection or an expiry, when it ended undecided, or when the
+     * approval recorded no text. A turn that was not armed sends what it wrote.
+     */
+    static String reviewedReplyText(List<? extends Map<String, Object>> outputs, int step) {
+        Map<String, Object> output = outputs.get(step);
+        if (EmailApprovalGate.REJECTED_OUTPUT_VALUE.equals(output.get(EmailApprovalGate.REJECTED_OUTPUT_KEY))) {
+            // Rejected before the agent ran: the step holds only the target's
+            // rejectedReply, which no agent wrote.
+            return EmailReplyThread.replyText(outputs, step);
+        }
+        return switch (EmailReplyReview.stateOf(output)) {
+            case NOT_ARMED -> EmailReplyThread.replyText(outputs, step);
+            case APPROVED -> EmailReplyReview.approvedText(output);
+            case UNDECIDED, PENDING, REJECTED -> null;
+        };
     }
 
     /**
@@ -293,7 +426,37 @@ public class EmailReplySender {
         if (settings == null || !settings.replies() || synthesis == null || synthesis.isBlank() || inbound == null) {
             return Optional.empty();
         }
-        return enqueue(new Request(integrationId, settings, inbound, groupConversationId, userId, mail, ReplyKind.GROUP, "synthesis", synthesis),
+        EmailChannelSettings effective = settings;
+        if (settings.replyReview() == EmailControl.ReplyReview.NEVER) {
+            // The discussion can run for a while: decided under the current settings,
+            // which a store that cannot be read leaves unknown - then nothing is sent.
+            EmailChannelSettings current;
+            try {
+                current = currentSettings(integrationId);
+            } catch (RuntimeException e) {
+                // A group reply has no sweep to queue it later: it is lost, never sent
+                // under settings that may no longer hold.
+                metrics.reply("settings_unreadable");
+                LOGGER.warnf("Email integration %s: its settings could not be read; the group reply to mail %s is not sent: %s",
+                        sanitize(integrationId), inbound.id(), e.getMessage());
+                return Optional.empty();
+            }
+            if (current == null || !current.replies()) {
+                return Optional.empty();
+            }
+            effective = current;
+        }
+        if (effective.replyReview() != EmailControl.ReplyReview.NEVER) {
+            // Reply review is refused with GROUP targets at save, but a document written
+            // another way can still hold both. A group's synthesis has no turn that could
+            // wait for review, so rather than go out unreviewed it is not sent.
+            ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REPLY_REVIEW_UNSUPPORTED, false, now);
+            metrics.reply("review_unsupported");
+            LOGGER.warnf("Email integration %s: replyReview is %s but mail %s went to a GROUP target, whose answer cannot wait for review; "
+                    + "no reply is sent", sanitize(integrationId), effective.replyReview().json(), inbound.id());
+            return Optional.empty();
+        }
+        return enqueue(new Request(integrationId, effective, inbound, groupConversationId, userId, mail, ReplyKind.GROUP, "synthesis", synthesis),
                 now);
     }
 
@@ -312,6 +475,10 @@ public class EmailReplySender {
         if (snapshot == null || snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
             return Optional.empty();
         }
+        // A reply review reached after an earlier pause of the turn was approved: the
+        // turn callback has run already, so this is where the mail's row learns that
+        // its reply waits (and the stranded sweep can settle a missed decision).
+        noteReviewWaiting(located.get().inbound(), snapshot, now);
         return pauseRequest(located.get(), snapshot, pauseId).flatMap(request -> enqueue(request, now));
     }
 
@@ -338,14 +505,227 @@ public class EmailReplySender {
             return Optional.empty();
         }
         LedgerEntry inbound = located.get().inbound();
-        if (rejectedBeforeRun(snapshot.getConversationOutputs(), inbound.messageId())) {
+        Optional<LedgerEntry> reviewed = onReviewedTurnResumed(located.get(), snapshot, verdict, now);
+        if (reviewed != null) {
+            return reviewed;
+        }
+        boolean rejectedBeforeRun = rejectedBeforeRun(snapshot.getConversationOutputs(), inbound.messageId());
+        if (rejectedBeforeRun) {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
-        } else if (verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
-                && AWAITING_HUMAN_NOTE.equals(inbound.lastError())) {
-            // The turn ran after all: the mail is an answered contact now (firstContact).
+        }
+        Optional<LedgerEntry> reply = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name())
+                .flatMap(request -> enqueue(request, now));
+        if (reply.isPresent() && !rejectedBeforeRun && verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
+                && AWAITING_HUMAN_NOTE.equals(inbound.lastError()) && answersWithAgentText(located.get(), snapshot)) {
+            // The turn ran after all and its answer has a reply row: an answered contact
+            // now (firstContact). A refused or throttled reply is none. A mail whose reply
+            // was reviewed becomes one only through its own approved REPLY
+            // (onReviewedTurnResumed): the neutral notice of a later pause answers nothing.
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, null, false, now);
         }
-        return resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name()).flatMap(request -> enqueue(request, now));
+        return reply;
+    }
+
+    /**
+     * Whether a resume notice to the mail of {@code located} carries the turn's
+     * answer ({@link #mayCarryAgentText}); a neutral notice answers nothing.
+     */
+    private static boolean answersWithAgentText(Located located, SimpleConversationMemorySnapshot snapshot) {
+        var outputs = snapshot.getConversationOutputs();
+        int step = EmailReplyThread.mailStep(outputs, located.inbound().messageId());
+        return step >= 0 && mayCarryAgentText(located.settings(), located.inbound(), outputs.get(step));
+    }
+
+    /**
+     * A resume of a mail turn armed for reply review (email plan v3 §8.2), or null
+     * for any other turn. Never sends what the agent wrote unless the review
+     * approved it:
+     * <ul>
+     * <li>the review approved — the reply, as a {@link ReplyKind#REPLY} keyed by
+     * the mail's step, so a retry or an S/MIME hold re-reads the approved text and
+     * the reply goes once;</li>
+     * <li>the review rejected or expired — nothing; the mail's row notes
+     * {@link EmailApprovalNotes#REPLY_REJECTED};</li>
+     * <li>the review waits now (an earlier pause of the turn was approved and the
+     * turn reached its review) — nothing;</li>
+     * <li>the turn ended without reaching its review (a rejected step, nothing to
+     * send) — the notice of the decision without any agent text.</li>
+     * </ul>
+     * A pause of a later turn of the conversation (one that is not the mail's own,
+     * after the review was decided) is not this review's decision: its own decision
+     * is mailed by the general path, which for a reviewed mail carries no agent
+     * text either.
+     */
+    private Optional<LedgerEntry> onReviewedTurnResumed(Located located, SimpleConversationMemorySnapshot snapshot, HitlVerdict verdict,
+                                                        Instant now) {
+        LedgerEntry inbound = located.inbound();
+        var outputs = snapshot.getConversationOutputs();
+        int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
+        // A mail the email gate rejected before the agent ran is answered with the
+        // target's rejectedReply, which no agent wrote: the gate's own path.
+        if (step < 0 || rejectedBeforeRun(outputs, inbound.messageId())) {
+            return null;
+        }
+        EmailReplyReview.State review = EmailReplyReview.stateOf(outputs.get(step));
+        // A later turn's decision: the review itself was decided before.
+        boolean later = decidedAfter(outputs, step);
+        switch (review) {
+            case NOT_ARMED :
+                return null;
+            case APPROVED : {
+                // Asked again on every resume: the step's REPLY key makes it once, and a
+                // reply the observer missed on the review's own resume goes now.
+                Optional<LedgerEntry> reply = sendApprovedReview(located, snapshot, step, now);
+                markReviewSettled(inbound, now);
+                return reply.isEmpty() && later ? null : reply;
+            }
+            case REJECTED : {
+                rejectReview(inbound, now);
+                markReviewSettled(inbound, now);
+                return later ? null : Optional.empty();
+            }
+            case PENDING : {
+                // An earlier pause of the turn was approved and the turn reached its review.
+                noteReviewWaiting(inbound, snapshot, now);
+                return Optional.empty();
+            }
+            default : {
+                if (snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    return Optional.empty();
+                }
+                String text = resumeText(verdict == null ? "NONE" : verdict.name(), snapshot.getConversationState(), null);
+                String discriminator = (verdict == null ? "NONE" : verdict.name()) + "." + sha256(text).substring(0, 16);
+                return enqueue(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
+                        EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.RESUME, discriminator, text), now);
+            }
+        }
+    }
+
+    /**
+     * Whether an output after the mail's step {@code step} records a HITL decision:
+     * a pause of a later turn was decided, not the mail's own review.
+     */
+    static boolean decidedAfter(List<? extends Map<String, Object>> outputs, int step) {
+        for (int i = step + 1; i < outputs.size(); i++) {
+            if (outputs.get(i) != null && outputs.get(i).get(HITL_DECISION_OUTPUT) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The reply of an approved review, as a {@link ReplyKind#REPLY} keyed by the
+     * mail's step (so it goes once, whoever asks), with the approved text. The mail
+     * becomes an answered contact ({@code firstContact}) only once that reply row
+     * exists: a refused, suppressed or throttled reply, or nothing to send, is
+     * none.
+     */
+    private Optional<LedgerEntry> sendApprovedReview(Located located, SimpleConversationMemorySnapshot snapshot, int step, Instant now) {
+        LedgerEntry inbound = located.inbound();
+        Optional<LedgerEntry> reply = replyRequest(located, snapshot, Integer.toString(step)).flatMap(request -> enqueue(request, now));
+        if (reply.isPresent()) {
+            metrics.reply("review_approved");
+        }
+        // Also when an earlier call wrote the reply row and failed before its note was
+        // cleared: the row exists, and a retry must still make the mail a contact.
+        if (answered(inbound, inbound.conversationId(), snapshot)) {
+            clearAwaitingHumanNote(inbound.id(), now);
+        }
+        return reply;
+    }
+
+    /**
+     * Clears the {@code awaiting_human} note of the mail row {@code inboundId} (its
+     * reply is on its way: an answered contact now), read afresh: the turn's
+     * completion callback can close the row after this mail's approval was read.
+     * That callback checks for the reply row again after its own write, so one of
+     * the two clears the note whichever writes last.
+     */
+    private void clearAwaitingHumanNote(String inboundId, Instant now) {
+        Optional<LedgerEntry> fresh = ledger.findById(inboundId);
+        if (fresh.isPresent() && fresh.get().state() == State.DONE && AWAITING_HUMAN_NOTE.equals(fresh.get().lastError())) {
+            ledger.transition(inboundId, State.DONE, State.DONE, null, null, null, false, now);
+        }
+    }
+
+    /**
+     * A rejected or expired review: nothing is sent, the mail's row notes
+     * {@link EmailApprovalNotes#REPLY_REJECTED} (no contact).
+     */
+    private void rejectReview(LedgerEntry inbound, Instant now) {
+        if (EmailApprovalNotes.REPLY_REJECTED.equals(inbound.lastError())) {
+            return;
+        }
+        ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REPLY_REJECTED, false, now);
+        metrics.reply("review_rejected");
+        LOGGER.infof("Email integration %s: the reply of conversation %s to mail %s was rejected in review; nothing is sent",
+                sanitize(inbound.integrationId()), sanitize(inbound.conversationId()), inbound.id());
+    }
+
+    /**
+     * Records on the mail's row that its reply waits for review
+     * ({@link EmailApprovalNotes#AWAITING_REVIEW}): the stranded sweep then settles
+     * a decision the resume observer missed ({@link #settleReview}).
+     */
+    private void noteReviewWaiting(LedgerEntry inbound, SimpleConversationMemorySnapshot snapshot, Instant now) {
+        var outputs = snapshot.getConversationOutputs();
+        int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
+        // Also over REVIEW_SETTLED: the step shows a review waiting, so whatever was
+        // settled before is not this one. A snapshot older than its settlement only
+        // makes the sweep settle it again, under the same reply key.
+        if (step < 0 || EmailReplyReview.stateOf(outputs.get(step)) != EmailReplyReview.State.PENDING
+                || EmailApprovalNotes.AWAITING_REVIEW.equals(inbound.approvalState())) {
+            return;
+        }
+        ledger.transitionApproval(inbound.id(), inbound.approvalState(), EmailApprovalNotes.AWAITING_REVIEW, null, now);
+    }
+
+    /** The review of {@code inbound}'s mail was settled. */
+    private void markReviewSettled(LedgerEntry inbound, Instant now) {
+        if (EmailApprovalNotes.AWAITING_REVIEW.equals(inbound.approvalState())) {
+            ledger.transitionApproval(inbound.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
+        }
+    }
+
+    /**
+     * Settles the reply review of a mail that waits for one
+     * ({@link EmailApprovalNotes#AWAITING_REVIEW}) from what its conversation shows
+     * — called by the stranded sweep for a decision the resume observer missed (a
+     * node that died, an event that never came):
+     * <ul>
+     * <li>approved — the reply, with the approved text, once (the step's
+     * {@link ReplyKind#REPLY} key);</li>
+     * <li>rejected or expired — nothing;
+     * {@link EmailApprovalNotes#REPLY_REJECTED};</li>
+     * <li>still waiting — nothing changes;</li>
+     * <li>a review that can no longer be decided (the pause is gone), a turn that
+     * never reached it, an integration that no longer replies — settled, nothing
+     * sent.</li>
+     * </ul>
+     *
+     * @return whether this call settled the review
+     */
+    public boolean settleReview(LedgerEntry row, SimpleConversationMemorySnapshot snapshot, Instant now) {
+        if (row == null || snapshot == null || !EmailApprovalNotes.AWAITING_REVIEW.equals(row.approvalState())) {
+            return false;
+        }
+        var outputs = snapshot.getConversationOutputs();
+        int step = outputs == null ? -1 : EmailReplyThread.mailStep(outputs, row.messageId());
+        EmailReplyReview.State review = step < 0 ? EmailReplyReview.State.NOT_ARMED : EmailReplyReview.stateOf(outputs.get(step));
+        ConversationState state = snapshot.getConversationState();
+        if (review == EmailReplyReview.State.PENDING && (state == ConversationState.AWAITING_HUMAN || state == ConversationState.IN_PROGRESS)) {
+            return false;
+        }
+        if (review == EmailReplyReview.State.APPROVED) {
+            Optional<EmailIntegration> integration = directory.find(row.integrationId());
+            if (integration.isPresent() && integration.get().settings().replies()) {
+                sendApprovedReview(new Located(row, integration.get().settings()), snapshot, step, now);
+            }
+        } else if (review == EmailReplyReview.State.REJECTED) {
+            rejectReview(row, now);
+        }
+        return ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_REVIEW, EmailApprovalNotes.REVIEW_SETTLED, null, now);
     }
 
     /** The note the inbound processor closes a paused mail's row with. */
@@ -516,6 +896,7 @@ public class EmailReplySender {
             return false;
         }
         if (snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+            noteReviewWaiting(inbound, snapshot, now);
             String pauseId = currentPauseId(inbound.conversationId());
             if (pauseId == null) {
                 return false;
@@ -566,8 +947,18 @@ public class EmailReplySender {
             // not answered yet, so there is no thread step to answer from.
             return Optional.empty();
         }
+        EmailReplyReview.State review = EmailReplyReview.stateOf(outputs.get(step));
+        if (review == EmailReplyReview.State.PENDING) {
+            // The reply itself waits for review (email plan v3 §8.2): the sender hears
+            // nothing until it is decided — the notice would carry the unreviewed draft.
+            return Optional.empty();
+        }
         String reason = pauseReason(inbound.conversationId(), pauseId);
-        String text = pauseNotice(EmailReplyThread.replyText(outputs, step), reason);
+        // A turn armed for reply review never mails what the agent wrote before its
+        // review: the notice carries no output, only that the turn waits.
+        String text = pauseNotice(
+                mayCarryAgentText(located.settings(), inbound, outputs.get(step)) ? EmailReplyThread.replyText(outputs, step) : null,
+                reason);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.PAUSE, pauseId, text));
     }
@@ -588,11 +979,34 @@ public class EmailReplySender {
                 return Optional.empty();
             }
         } else {
-            text = resumeText(verdict, snapshot.getConversationState(), EmailReplyThread.lastText(outputs));
+            // A turn armed for reply review never mails what the agent wrote through a
+            // continuation: only its approved review sends it (as a REPLY). Read again on
+            // every retry, so a row written with the neutral text stays neutral.
+            String continuation = mayCarryAgentText(located.settings(), inbound, outputs.get(step)) ? EmailReplyThread.lastText(outputs) : null;
+            text = resumeText(verdict, snapshot.getConversationState(), continuation);
         }
         String discriminator = verdict + "." + sha256(text).substring(0, 16);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.RESUME, discriminator, text));
+    }
+
+    /**
+     * Whether a notice about the turn of the mail step {@code stepOutput} may carry
+     * what the agent wrote: only when the turn was not armed for reply review and
+     * the current settings do not ask for one ({@link #reviewNowRequired}) — the
+     * same test that holds such a turn's reply. A notice otherwise says only what
+     * happened; so it does when the test cannot be made.
+     */
+    static boolean mayCarryAgentText(EmailChannelSettings settings, LedgerEntry inbound, Map<String, Object> stepOutput) {
+        if (EmailReplyReview.stateOf(stepOutput) != EmailReplyReview.State.NOT_ARMED) {
+            return false;
+        }
+        Map<String, Object> stepMail = EmailReplyThread.mailOf(stepOutput);
+        try {
+            return stepMail != null && reviewNowRequired(settings, inbound, stepMail) == null;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     static final String PAUSE_NOTICE = "This conversation is waiting for a person to approve the next step. You will get another message "
@@ -943,6 +1357,12 @@ public class EmailReplySender {
             terminal(row, State.SUPPRESSED, kind == ReplyKind.PAUSE ? PAUSE_RESOLVED : CONTENT_UNAVAILABLE, "suppressed", now);
             return;
         }
+        if (kind == ReplyKind.RESUME && !request.get().discriminator().equals(ref[2])) {
+            // The row was written for another text than the conversation gives now (it
+            // moved on, or the turn is under reply review): never send a different one.
+            terminal(row, State.SUPPRESSED, CONTENT_UNAVAILABLE, "suppressed", now);
+            return;
+        }
         EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(row.integrationId(), settings, inbound.get(), request.get().stepMail(),
                 request.get().userId());
         if (!decision.allowed() || !decision.recipient().equals(row.recipient())) {
@@ -975,8 +1395,10 @@ public class EmailReplySender {
             return Optional.empty();
         }
         Map<String, Object> mail = EmailReplyThread.mailOf(outputs.get(step));
-        String text = EmailReplyThread.replyText(outputs, step);
-        if (mail == null || text.isBlank()) {
+        // Every retry asks the review again: a row is only written after an approval,
+        // and what is sent is the approved text, re-read from the step.
+        String text = reviewedReplyText(outputs, step);
+        if (mail == null || text == null || text.isBlank()) {
             return Optional.empty();
         }
         LedgerEntry inbound = located.inbound();

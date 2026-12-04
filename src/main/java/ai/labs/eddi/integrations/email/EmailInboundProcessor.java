@@ -7,6 +7,8 @@ package ai.labs.eddi.integrations.email;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.integrations.email.reply.EmailReplyRecipients;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.AgentNotReadyException;
@@ -32,6 +34,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
@@ -453,6 +456,8 @@ public class EmailInboundProcessor {
                 || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT && isFirstContact(id, sender, authenticated, target, row));
         Context approvalGate = EmailApprovalGate.contextValue(approvalPolicy.json(), target.getReadOnlyTools(), preRun,
                 rejectedReply(target, settings), preRunReason(target, authenticated), preRun ? heldMailView(parsed) : null);
+        // Reply review (email plan v3 §8.2): decided per mail, armed on its turn only.
+        Context replyReview = replyReviewOf(id, settings, target, row, parsed, sender, authenticated);
 
         // 10. The claim. Nothing has left EDDI yet: a claim whose node dies is given
         // back and the (unmarked) mail processed again.
@@ -482,7 +487,14 @@ public class EmailInboundProcessor {
                 String groupInput = input;
                 var discussion = TurnOrigin.callWith(TurnOrigin.EMAIL,
                         () -> groupConversationService.startAndDiscussAsync(groupId, groupInput, groupUserId, replyListener));
-                ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, "group_discussion", false, now);
+                // With reply review on (a document written around the save check) the
+                // synthesis is never sent (EmailReplySender#onGroupCompleted). Noted here
+                // too: a discussion that ends before this write finds the row still
+                // TURN_SUBMITTED, and its own note would be lost.
+                String groupNote = settings.replies() && settings.replyReview() != EmailControl.ReplyReview.NEVER
+                        ? EmailApprovalNotes.REPLY_REVIEW_UNSUPPORTED
+                        : "group_discussion";
+                ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, groupNote, false, now);
                 count(ctx, EmailMetrics.PROCESSED);
                 LOGGER.infof("Email integration %s: mail %s started group discussion %s", sanitize(id), row.id(), sanitize(discussion.getId()));
                 return Disposition.SETTLED;
@@ -513,6 +525,9 @@ public class EmailInboundProcessor {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
             if (approvalGate != null) {
                 context.put(EmailApprovalGate.CONTEXT_KEY, approvalGate);
+            }
+            if (replyReview != null) {
+                context.put(EmailReplyReview.CONTEXT_KEY, replyReview);
             }
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true));
             InputData inputData = new InputData(input, context);
@@ -748,7 +763,8 @@ public class EmailInboundProcessor {
             if (!integrationId.equals(earlier.integrationId()) || earlier.kind() != Kind.TRIGGER || earlier.direction() != Direction.IN
                     || earlier.state() != State.DONE || earlier.id().equals(current.id()) || earlier.conversationId() == null
                     || earlier.lastError() != null && EmailApprovalNotes.NOT_A_CONTACT.contains(earlier.lastError())
-                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())) {
+                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())
+                    || EmailApprovalNotes.AWAITING_REVIEW.equals(earlier.approvalState())) {
                 continue;
             }
             if (++lookups > MAX_FIRST_CONTACT_LOOKUPS) {
@@ -764,6 +780,59 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * The reply review of this mail's turn (email plan v3 §8.2), or null when its
+     * reply goes out unreviewed: conversation mode, an agent target, and
+     * {@code emailControl.replyReview} asking for it — {@code always};
+     * {@code firstContact} for a sender's first answered mail to the target
+     * ({@link #isFirstContact}); {@code external} when the reply's recipient (as
+     * {@link EmailReplyRecipients} chooses it, Reply-To included) is outside
+     * {@code internalDomains}. A recipient that cannot be chosen counts as
+     * external.
+     */
+    Context replyReviewOf(String integrationId, EmailChannelSettings settings, ChannelTarget target, LedgerEntry row, InboundMail parsed,
+                          String sender, boolean authenticated) {
+        if (!settings.replies() || target.getType() == ChannelTarget.TargetType.GROUP) {
+            return null;
+        }
+        EmailControl.ReplyReview mode = settings.replyReview();
+        boolean review = switch (mode) {
+            case NEVER -> false;
+            case ALWAYS -> true;
+            case FIRST_CONTACT -> isFirstContact(integrationId, sender, authenticated, target, row);
+            case EXTERNAL -> {
+                // The mail has not run yet, so the reply's checks cannot be asked; only
+                // where it would go — the sender, or its Reply-To under honorReplyTo.
+                String recipient;
+                try {
+                    recipient = sender == null ? null : EmailReplyRecipients.recipientOf(settings, sender, mailData(parsed, List.of(), false));
+                } catch (RuntimeException e) {
+                    recipient = null;
+                }
+                yield recipient == null || !settings.isInternal(recipient);
+            }
+        };
+        if (!review) {
+            return null;
+        }
+        return EmailReplyReview.contextValue(mode.json(), replyReviewReason(target, mode));
+    }
+
+    /**
+     * What the approver of a reply review is shown: the target and why it waits —
+     * never the recipient or the subject (the reason reaches the audit ledger).
+     */
+    static String replyReviewReason(ChannelTarget target, EmailControl.ReplyReview mode) {
+        String why = switch (mode) {
+            case FIRST_CONTACT -> "it answers a sender's first mail";
+            case EXTERNAL -> "it goes to an address outside the internal domains";
+            default -> "every reply is reviewed";
+        };
+        String text = "The reply to a mail to target '" + target.getName() + "' waits for review before it is sent: " + why
+                + ". Approve, edit or reject it; a rejected or expired review sends nothing.";
+        return text.length() > 500 ? text.substring(0, 497) + "..." : text;
     }
 
     /**
@@ -863,9 +932,12 @@ public class EmailInboundProcessor {
         } catch (RuntimeException e) {
             LOGGER.warnf("Email integration %s: the cost of mail %s could not be recorded: %s", sanitize(integrationId), row.id(), e.getMessage());
         }
+        // Trigger mode never replies: a turn that ran is a contact there.
+        boolean answered = true;
         if (!skipped && ctx.settings().replies()) {
+            LedgerEntry current;
             try {
-                LedgerEntry current = ledger.findById(row.id()).orElse(row);
+                current = ledger.findById(row.id()).orElse(row);
                 replies.onTurnCompleted(integrationId, ctx.settings(), current, conversationId, snapshot, now);
             } catch (RuntimeException e) {
                 // The row stays TURN_SUBMITTED; the stranded sweep rebuilds the reply.
@@ -873,23 +945,85 @@ public class EmailInboundProcessor {
                         e.getMessage());
                 return;
             }
+            try {
+                answered = replies.answered(current, conversationId, snapshot);
+            } catch (RuntimeException e) {
+                // Not known to be answered: not a contact.
+                answered = false;
+            }
         }
         ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
-        String note = skipped
-                ? "turn_skipped"
-                : state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED
-                        ? "turn_failed"
-                        : state == ConversationState.AWAITING_HUMAN ? "awaiting_human" : null;
+        boolean conversationMode = !skipped && ctx.settings().replies();
+        String note = completionNote(skipped, state, answered, conversationMode);
         if (skipped) {
             LOGGER.warnf("Email integration %s: the turn of mail %s was skipped by the conversation (state %s); the mail is not retried",
                     sanitize(integrationId), row.id(), state);
         }
+        boolean closed;
         try {
-            ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, note, false, now);
+            closed = ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, note, false, now);
         } catch (RuntimeException e) {
             // The stranded sweep resolves the row from the conversation's state.
             LOGGER.warnf("Email integration %s: mail %s could not be marked done: %s", sanitize(integrationId), row.id(), e.getMessage());
+            return;
         }
+        if (closed && conversationMode && AWAITING_HUMAN.equals(note)) {
+            clearIfAnsweredMeanwhile(integrationId, row, conversationId, snapshot, now);
+        }
+    }
+
+    /**
+     * A paused mail's row was just closed {@code awaiting_human}. When its reply
+     * review was approved, and the reply queued, while the row was still being
+     * closed, that approval found no note to clear ({@code EmailReplySender} clears
+     * it only on a closed row): this second look does, so whichever of the two
+     * writes last, the answered mail ends up a contact.
+     */
+    private void clearIfAnsweredMeanwhile(String integrationId, LedgerEntry row, String conversationId, SimpleConversationMemorySnapshot snapshot,
+                                          Instant now) {
+        try {
+            if (replies.answered(row, conversationId, snapshot)) {
+                ledger.transition(row.id(), State.DONE, State.DONE, null, null, null, false, now);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Email integration %s: mail %s: whether its reply was queued meanwhile is unknown: %s", sanitize(integrationId),
+                    row.id(), e.getMessage());
+        }
+    }
+
+    /**
+     * The note a paused mail's row is closed with ({@code firstContact}: no
+     * contact).
+     */
+    static final String AWAITING_HUMAN = "awaiting_human";
+
+    /**
+     * The note a mail's row is closed with once its turn finished — by the turn's
+     * callback, and by the stranded sweep for a turn whose callback never came. A
+     * turn that ran to its end without a reply (nothing to send, or a reply that
+     * was held, refused or suppressed) answered nothing: no contact for
+     * {@code firstContact}, so the sender's next mail is still their first. A
+     * paused turn whose reply is already on its way (a review approved in the
+     * meantime) is an answered one.
+     *
+     * @param answered
+     *            whether the mail's reply row is pending or sent (conversation
+     *            mode)
+     * @param conversationMode
+     *            whether the integration replies; in trigger mode a turn that ran
+     *            to its end is a contact
+     */
+    static String completionNote(boolean skipped, ConversationState state, boolean answered, boolean conversationMode) {
+        if (skipped) {
+            return "turn_skipped";
+        }
+        if (state == ConversationState.ERROR || state == ConversationState.EXECUTION_INTERRUPTED) {
+            return "turn_failed";
+        }
+        if (state == ConversationState.AWAITING_HUMAN) {
+            return conversationMode && answered ? null : AWAITING_HUMAN;
+        }
+        return !conversationMode || answered ? null : EmailApprovalNotes.NO_REPLY;
     }
 
     private void storeAttachments(IntegrationContext ctx, InboundMail mail, String conversationId, String userId,

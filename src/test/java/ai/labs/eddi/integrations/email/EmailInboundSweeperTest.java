@@ -32,6 +32,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -274,6 +275,36 @@ class EmailInboundSweeperTest {
     }
 
     @Test
+    @DisplayName("conversation mode: a recovered turn is noted as its own callback would have, so firstContact reads it the same")
+    void recoveredNotesInConversationMode() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+        Map<String, ConversationState> states = Map.of("silent", ConversationState.READY, "answered", ConversationState.READY, "failed",
+                ConversationState.ERROR, "paused", ConversationState.AWAITING_HUMAN);
+        for (var entry : states.entrySet()) {
+            String id = entry.getKey();
+            submitted(id, "c-" + id, now.minusSeconds(1));
+            when(conversations.getConversationState("c-" + id)).thenReturn(entry.getValue());
+            when(conversations.readConversation("c-" + id, true, false, List.of())).thenReturn(conversation("<" + id + "@x.com>"));
+        }
+        when(replies.answered(any(), any(), any())).thenAnswer(invocation -> "answered".equals(((LedgerEntry) invocation.getArgument(0)).id()));
+
+        sweeper.resolveStranded(now);
+
+        assertEquals(EmailApprovalNotes.NO_REPLY, ledger.findById("silent").orElseThrow().lastError(), "ran without a reply: no contact");
+        assertEquals("recovered:done", ledger.findById("answered").orElseThrow().lastError(), "its reply is on its way: a contact");
+        assertEquals("turn_failed", ledger.findById("failed").orElseThrow().lastError());
+        assertEquals("awaiting_human", ledger.findById("paused").orElseThrow().lastError(), "the note an approved reply clears");
+        for (String id : List.of("silent", "failed", "paused")) {
+            assertTrue(EmailApprovalNotes.NOT_A_CONTACT.contains(ledger.findById(id).orElseThrow().lastError()), id);
+        }
+    }
+
+    @Test
     @DisplayName("trigger mode: no reply is ever rebuilt")
     void triggerModeRebuildsNothing() throws Exception {
         submitted("answered", "c-answered", now.minusSeconds(1));
@@ -289,6 +320,54 @@ class EmailInboundSweeperTest {
 
         verify(replies, never()).ensureFor(any(), any(), any(), any());
         assertEquals(State.DONE, ledger.findById("answered").orElseThrow().state());
+    }
+
+    /** A mail whose reply waits for review (its row closed awaiting_human). */
+    private LedgerEntry inReview(String id, String conversationId, Instant due) {
+        var row = new LedgerEntry(id, "int-1", Kind.TRIGGER, Direction.IN, "<" + id + "@x.com>", conversationId, "imap:INBOX:1:1", "in:" + id,
+                "a@x.com", State.DONE, 1, due, null, null, "awaiting_human", now, now, now.plus(Duration.ofDays(30)),
+                EmailApprovalNotes.AWAITING_REVIEW, null);
+        ledger.put(row);
+        return row;
+    }
+
+    @Test
+    @DisplayName("reply review: a decided review the observer missed is settled from its conversation by the sweep")
+    void settlesDecidedReview() throws Exception {
+        inReview("decided", "c-decided", null);
+        when(conversations.getConversationState("c-decided")).thenReturn(ConversationState.READY);
+        var snapshot = conversation("<decided@x.com>");
+        when(conversations.readConversation("c-decided", true, false, List.of())).thenReturn(snapshot);
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.settleReview(any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+
+        assertEquals(1, sweeper.resolveStranded(now), "the sweep runs the review settlement");
+
+        verify(replies).settleReview(any(), eq(snapshot), eq(now));
+    }
+
+    @Test
+    @DisplayName("reply review: one still waiting is looked at again after stranded-after; a gone conversation ends it")
+    void waitingOrGoneReview() throws Exception {
+        inReview("waiting", "c-waiting", null);
+        inReview("running", "c-running", null);
+        inReview("gone", "c-gone", null);
+        when(conversations.getConversationState("c-waiting")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-waiting", true, false, List.of())).thenReturn(conversation("<waiting@x.com>"));
+        when(conversations.getConversationState("c-running")).thenReturn(ConversationState.IN_PROGRESS);
+        when(conversations.getConversationState("c-gone")).thenThrow(new IConversationService.ConversationNotFoundException("gone"));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        sweeper.replies = replies;
+
+        assertEquals(1, sweeper.settleReviews(now));
+
+        assertEquals(now.plus(Duration.ofMinutes(30)), ledger.findById("waiting").orElseThrow().nextAttemptAt());
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, ledger.findById("waiting").orElseThrow().approvalState());
+        assertEquals(now.plus(Duration.ofMinutes(30)), ledger.findById("running").orElseThrow().nextAttemptAt());
+        verify(replies, never()).settleReview(argThat(row -> row != null && "running".equals(row.id())), any(), any());
+        assertEquals(EmailApprovalNotes.REVIEW_SETTLED, ledger.findById("gone").orElseThrow().approvalState());
+        assertEquals("awaiting_human", ledger.findById("gone").orElseThrow().lastError(), "no contact");
     }
 
     /** A mail the email approval gate held before its conversation started. */
