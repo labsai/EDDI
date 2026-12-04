@@ -300,6 +300,27 @@ class ThirdPartyIdentifiersTest {
     }
 
     @Test
+    @DisplayName("a HUMAN member recorded under the id system does not unmask the assignee in an engine note")
+    void engineNoteIsMaskedWhenAHumanSharesTheEngineId() {
+        GroupConversation discussion = recorded();
+        discussion.recordHumanMember("system");
+        discussion.recordHumanMember("x");
+        discussion.getMemberConversationIds().put("agent-1", "conv-a");
+        discussion.setTranscript(List.of(
+                new TranscriptEntry("system", "System", HumanTaskNotes.notReworked("Draft the summary", "Xena Example"), 0, "p",
+                        TranscriptEntryType.VERIFICATION, Instant.EPOCH, null, null),
+                new TranscriptEntry("agent-1", "Analyst", HumanTaskNotes.notReworked("Draft", "Xena Example"), 0, "p",
+                        TranscriptEntryType.OPINION, Instant.EPOCH, null, null)));
+
+        List<TranscriptEntry> masked = ThirdPartyIdentifiers.transcriptFor(discussion, "owner");
+
+        assertEquals(OTHER_PERSON, masked.get(0).speakerAgentId(), "a person under the id is masked");
+        assertEquals(HumanTaskNotes.notReworked("Draft the summary", OTHER_PERSON), masked.get(0).content());
+        assertFalse(masked.get(0).content().contains("Xena"));
+        assertSame(discussion.getTranscript().get(1), masked.get(1), "another speaker's text is kept as written");
+    }
+
+    @Test
     @DisplayName("a human turn written with any entry type is masked once the discussion recorded the human member")
     void recordedHumanMemberIsMaskedWhateverTheEntryType() {
         GroupConversation discussion = recorded();

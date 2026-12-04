@@ -83,25 +83,41 @@ the cascade actually finished:
 > username the account holder chose after somebody else's address. **Second-erasure
 > caveat:** this erasure deletes the account's directory entry, so a second erasure
 > under the same id finds no account and *does* reach the address — run one only
-> once the address is confirmed as the data subject's. Neither notice repeats the
-> address. The procedure:
+> once the address is confirmed as the data subject's. A retry of an *incomplete*
+> erasure is not such a second erasure: while any other step failed, the directory
+> entry is kept (and `userDirectory` is listed in `failedSteps`), so the retry still
+> finds the account and keeps the address out as the first run did. Neither notice repeats the
+> address. **A notice can be missing.** The notices, the compliance basis and the
+> erasure itself each read the user directory separately, so if the identity provider
+> changes an address's verification while the request runs, an address can be
+> skipped with no notice (or a notice can name a skip that did not happen). When you
+> know a directory entry changed during an erasure, treat its address as skipped and
+> follow the procedure below; re-running the same request does not help, because the
+> erasure removed the directory entry the address was read from. The procedure:
 >
 > 1. Look the address up in the user directory, or ask the data subject.
 > 2. Confirm out of band that the address is theirs — for example a reply from that
 >    mailbox to a message you sent it.
 > 3. Check that **no user account uses the address itself as its user id** (search
->    the user directory for that principal). There is no address-scoped erasure of
->    the email ledger: a request under the address is the whole cascade for whatever
->    principal that string names, so if an account is signed in under that address,
->    `DELETE /admin/gdpr/{address}` would erase that account's data too.
+>    the user directory for that principal). A request under the bare address is the
+>    whole cascade for whatever principal that string names, so if an account is
+>    signed in under that address, `DELETE /admin/gdpr/{address}` would erase that
+>    account's data too.
 > 4. If no account uses it, run the erasure again with the **address** as the user
 >    id: `DELETE /admin/gdpr/{address}`. That reaches the email ledger rows and
 >    suppression entries of the address and what the email channel stored under it
->    (step 15, email identities). If an account does use it, do not re-run: clear the
->    suppression entries per email integration with
+>    (step 15, email identities). If an account does use it, do not erase under the
+>    address. Erase under the address's **email identities** instead, once per email
+>    integration: `DELETE /admin/gdpr/email:<integrationId>:<address>`, with the
+>    address lower-cased and the ids from `GET /channelstore/channels/descriptors`.
+>    Each run erases what that integration stored under the identity (conversations,
+>    memories, properties) and, matched through the identity's address, the address's
+>    email ledger rows and suppression entries; it never reads the account whose id is
+>    the address. An integration deleted since is not listed there; its id is named
+>    only by the address's inbound ledger rows at the database layer, so read it there
+>    before the first of these runs deletes those rows. To clear only the suppression entries, use
 >    `POST /channelstore/channels/{id}/email-suppressions/clear` (body
->    `{"address": "…"}`), and let the ledger rows expire with
->    `eddi.email.ledger-retention`, or remove them at the database layer.
+>    `{"address": "…"}`) per email integration.
 >
 > Exports carry the same field. The same check comes first there: an export under the
 > address (`GET /admin/gdpr/{address}/export`) returns everything keyed by that user
@@ -552,6 +568,10 @@ consequence of a deployment condition the guarantee states it relies on:
    writes of the new nodes are not guarded; the new nodes still stop and drain, but
    answer that `gdpr-stop` with an error (and a WARN), which the older coordinator
    records as an incomplete cluster stop — so it is reported failed, not complete.
+   Likewise an erasure coordinated by a node that writes tombstones but lacks one of
+   the new nodes' stop steps (a release before `logBuffer`): the `gdpr-stop` request
+   lists the erasing node's own steps, and a node that runs one the list lacks answers
+   with an error, because the erasing node's own copy (its log buffer) is not rewritten.
    What stays unguarded is the window between such an erasure and its re-run.
    **Upgrade every node before relying on the guarantee**, and re-run erasures made
    during the rollout.
@@ -669,7 +689,7 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   metadata above includes the discussions' files and those of their member
   conversations. A store that fails is named in `failedCategories`
 
-**Other people's identifiers are masked** (Art. 15(4)). A record reached by the
+**Other people's identifiers are masked in the fields below** (Art. 15(4)). A record reached by the
 subject's id can name someone else, and the bundle keeps the fact that another
 person was involved but not who: their id becomes `[other person]`. That covers the
 approver (`decidedBy`) of a decision in the subject's conversation, the owner
@@ -698,8 +718,11 @@ never got a member conversation (one that was only ever skipped, say) reads
 agents as `[other person]` as well:** those discussions carry no record of their human
 members, and a human turn written as an opinion or a vote left no other trace, so agent
 evidence is not trusted for them and every id except the subject's own (and
-`system:*` and the engine's own speakers) is masked. What another person *wrote* in a discussion
-the subject started stays in the transcript; review it before handing the bundle over.
+`system:*` and the engine's own speakers) is masked. **Free text is not masked by this
+rule:** the `message` of a workspace access request (written by the requester) and a
+notification's `resourceName`, the subject's conversation outputs and memories, and what
+another person *wrote* in a discussion the subject started are exported as stored and can
+name other people; review them before handing the bundle over.
 (Earlier releases exported those identifiers as stored.)
 
 > **Check `complete` before handing the bundle to the data subject.** The endpoint
@@ -767,7 +790,9 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
   skipped: no prune, no consolidation, no LLM call over their memories. The fire
   completes, so the schedule resumes once the restriction is lifted. A restriction
   status that cannot be read skips the cycle too (nothing is processed); it is not
-  a failed fire, so a store outage cannot dead-letter the schedule
+  a failed fire, so a store outage cannot dead-letter the schedule. The status is
+  checked when a cycle is admitted: a restriction placed while a cycle runs does
+  not stop that cycle, it stops the next one
 - Existing data is preserved (not deleted)
 - Restriction status is stored as a user memory entry under the reserved key
   `_gdpr_processing_restricted` (category `gdpr`). Keys starting with `_gdpr_` are

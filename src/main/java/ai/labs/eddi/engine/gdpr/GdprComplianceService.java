@@ -1132,10 +1132,15 @@ public class GdprComplianceService {
         // workspace notifications, the email ledger. They need no ordering against the
         // steps above, but one among themselves: a participant that finds rows by the
         // person's email address reads it from the user directory, which erases that
-        // address and so runs LAST. When an earlier participant failed, the LAST ones
+        // address and so runs LAST. When any earlier step failed — a participant or a
+        // step of the cascade above (clusterStop, auditRedaction, ...) — the LAST ones
         // are kept and reported as failed: erasing the directory entry now would leave
         // the re-run nothing to find those rows by (the same reason step 4c keeps the
-        // snapshots until a retry).
+        // snapshots until a retry), and would change who owns an address-shaped id
+        // between the run and its retry: with the account gone, the retry would read
+        // the id as an address the operator named and reach that address's email
+        // ledger, suppression entries and email identities, which the first run kept
+        // because an account had that id.
         // 8a. Record the erasure again, now, before the participants pseudonymise the
         // stored rows: a decision made while the cascade ran is covered by this time,
         // and a projection that inserts such a row either re-checks after this write
@@ -1146,11 +1151,10 @@ public class GdprComplianceService {
         Map<String, Long> additionalDeleted = new LinkedHashMap<>();
         Map<String, Object> participantBases = new LinkedHashMap<>();
         List<String> notices = new ArrayList<>();
-        List<String> participantsFailed = new ArrayList<>();
         for (IGdprParticipant participant : participants()) {
-            if (participant.order() >= IGdprParticipant.LAST && !participantsFailed.isEmpty()) {
+            if (participant.order() >= IGdprParticipant.LAST && !failedSteps.isEmpty()) {
                 recordFailure(failedSteps, participant.name(),
-                        new IllegalStateException("kept until " + participantsFailed + " are erased; retry the erasure"), pseudonym);
+                        new IllegalStateException("kept until " + List.copyOf(failedSteps) + " succeed; retry the erasure"), pseudonym);
                 continue;
             }
             // Read before the erase: the basis may come from a record the erase removes.
@@ -1163,7 +1167,6 @@ public class GdprComplianceService {
                     LOGGER.infof("[GDPR] Deleted %d %s records [%s]", removed, participant.name(), pseudonym);
                 }
             } catch (Exception e) {
-                participantsFailed.add(participant.name());
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
             }
         }
@@ -1886,6 +1889,16 @@ public class GdprComplianceService {
         if (erasureGuard != null) {
             request.put(TOMBSTONED, true);
         }
+        // This node's own stop steps: a peer that runs one this node lacks knows the
+        // coordinator is of an older release, whose own copy of what that step
+        // rewrites (its log buffer, say) is not reached, and answers with an error.
+        List<String> localSteps = new ArrayList<>();
+        for (UserErasureParticipant participant : erasureParticipants) {
+            if (participant.erasureStepName() != null) {
+                localSteps.add(participant.erasureStepName());
+            }
+        }
+        request.put(STOP_STEPS, localSteps);
         if (clusterSigner != null && clusterSigner.isResolvable()) {
             String sealed = clusterSigner.get().seal(hash);
             if (sealed != null) {
@@ -1904,7 +1917,8 @@ public class GdprComplianceService {
     public static final String TOMBSTONED = "tombstoned";
 
     /**
-     * Key of the {@code gdpr-stop} reply listing the
+     * Key of the {@code gdpr-stop} request listing the erasing node's own stop
+     * steps, and of the reply listing the
      * {@link UserErasureParticipant#erasureStepName stop steps} the answering node
      * ran — or tried to: a step that failed is listed too, and reported in the
      * reply's {@code error}. A node of an older release answers without one of this
@@ -1917,8 +1931,10 @@ public class GdprComplianceService {
     /**
      * This node's stop steps that {@code reply} does not list as run on the
      * answering node; empty when it ran all of them (or more, a newer release).
+     * Also read the other way round by a peer, on the {@code gdpr-stop} request:
+     * the peer's steps that the erasing node does not run.
      */
-    static List<String> stopStepsMissingFrom(Map<String, Object> reply, Iterable<UserErasureParticipant> local) {
+    public static List<String> stopStepsMissingFrom(Map<String, Object> reply, Iterable<UserErasureParticipant> local) {
         Set<String> ran = new HashSet<>();
         if (reply != null && reply.get(STOP_STEPS) instanceof Collection<?> listed) {
             listed.forEach(step -> ran.add(String.valueOf(step)));

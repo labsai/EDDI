@@ -2159,6 +2159,24 @@ class GdprComplianceServiceTest {
         }
 
         @Test
+        @DisplayName("a LAST participant is kept when an earlier cascade step failed, so a retry resolves ownership as the first run did")
+        void lastParticipantIsKeptWhenAnEarlierCascadeStepFailed() throws Exception {
+            when(databaseLogs.pseudonymizeByUserId(anyString(), anyString())).thenThrow(new IllegalStateException("db down"));
+            var ledger = participant("emailLedger", 0, null);
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(directory, ledger);
+
+            GdprDeletionResult result = service.deleteUserData("ann@example.com");
+
+            verify(ledger).erase("ann@example.com");
+            verify(directory, never()).erase(anyString());
+            assertFalse(result.complete());
+            assertTrue(result.failedSteps().contains("databaseLogs"), result.failedSteps().toString());
+            assertTrue(result.failedSteps().contains("userDirectory"), "the kept step must be retried, not reported as done");
+        }
+
+        @Test
         @DisplayName("a LAST participant runs when every earlier one succeeded")
         void lastParticipantRunsAfterSuccessfulOnes() throws Exception {
             var ledger = participant("emailLedger", 2, null);

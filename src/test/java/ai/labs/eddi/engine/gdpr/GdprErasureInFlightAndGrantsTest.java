@@ -295,6 +295,10 @@ class GdprErasureInFlightAndGrantsTest {
         var result = service.deleteUserData(USER_ID);
 
         assertTrue(result.complete(), result.failedSteps().toString());
+        // The request lists this node's own steps, so a peer can tell an erasing node
+        // of an older release that lacks one of its steps.
+        verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP),
+                argThat(request -> List.of("logBuffer").equals(request.get(GdprComplianceService.STOP_STEPS))), any(Duration.class), anySet());
     }
 
     @Test

@@ -188,7 +188,12 @@ public final class ThirdPartyIdentifiers {
             // with that member. Nothing a person or an agent wrote is touched.
             boolean nameMasked = speakerMasked
                     || engineEntry && targetMasked && entry.speakerDisplayName() != null && !ENGINE_LABELS.contains(entry.speakerDisplayName());
-            String content = engineEntry && "system".equals(entry.speakerAgentId()) && entry.type() == TranscriptEntryType.VERIFICATION
+            // Gated on the engine's id and the entry type, not on engineEntry: a HUMAN
+            // member recorded under the id "system" masks the speaker, and the
+            // assignee's name must not survive in the generated note because of it.
+            // Such a member's own VERIFICATION text changes only if it starts like the
+            // note, and then loses the text after the separator (fails closed).
+            String content = "system".equals(entry.speakerAgentId()) && entry.type() == TranscriptEntryType.VERIFICATION
                     ? HumanTaskNotes.maskAssignee(entry.content(), OTHER_PERSON)
                     : entry.content();
             if (!speakerMasked && !targetMasked && !nameMasked && Objects.equals(content, entry.content())) {
