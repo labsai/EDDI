@@ -3722,11 +3722,27 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         @Override
         public Void call() {
+            boolean done;
             try {
-                ended.complete(endIfIdle());
+                done = endIfIdle();
             } catch (Exception | Error e) {
                 LOGGER.warnf("Could not end conversation %s: %s", sanitize(conversationId), e.getMessage());
                 ended.complete(false);
+                return null;
+            }
+            // Answered before the teardown: the end is decided, and a slow teardown must
+            // not make the caller (a schedule rolling over, which waits a few seconds)
+            // report it as not ended.
+            ended.complete(done);
+            if (done) {
+                // Ended: its standalone sub-agents go with it, as on an explicit end. Only
+                // after ENDED was written, never when the conversation was not endable.
+                try {
+                    tearDownStandaloneSubAgents(conversationId);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                            e.getMessage());
+                }
             }
             return null;
         }

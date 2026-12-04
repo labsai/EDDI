@@ -24,9 +24,9 @@ import java.util.function.DoubleSupplier;
  * ({@link LlmSpendGate#effectiveCeiling}: the agent's
  * {@code maxCostPerConversationUsd}, tightened by a schedule's
  * {@code maxCostPerFire} or by a delegation that reached this conversation)
- * less what it has spent and holds. What the calling task has spent and not yet
- * recorded is not known here, so the figure can be high by that much; the
- * caller's tool loop, which does know it, stops at its next round.</li>
+ * less what it has spent and holds, and less what the running tool loop has
+ * spent and not yet recorded ({@link SpendReservations#trackUnrecorded}) — the
+ * same sum the loop's own ceiling check takes between rounds.</li>
  * <li>{@link #charge} — adds the amount to the current step's
  * {@link MemoryKeys#AUDIT_DELEGATED_COST}, which every conversation total and
  * ceiling counts and the tenant meter does not (the callee's own turn already
@@ -48,19 +48,20 @@ final class MemoryDelegationBudget implements DelegationBudget {
         }
         SpendReservations reservations = memory.getSpendReservations();
         if (reservations == null) {
-            return remaining(null);
+            return remaining(null, 0.0);
         }
+        double unrecorded = reservations.unrecordedUsd();
         // Ceiling, spend and holds from one view: under the monitor every charge-back
         // and reservation takes.
-        return reservations.computeExclusively(() -> remaining(reservations));
+        return reservations.computeExclusively(() -> remaining(reservations, unrecorded));
     }
 
-    private OptionalDouble remaining(SpendReservations reservations) {
+    private OptionalDouble remaining(SpendReservations reservations, double unrecorded) {
         OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
         if (!LlmSpendGate.ceilingApplies(ceiling)) {
             return OptionalDouble.empty();
         }
-        double spent = LlmSpendGate.conversationCost(memory) + (reservations != null ? reservations.heldUsd() : 0.0);
+        double spent = LlmSpendGate.conversationCost(memory) + unrecorded + (reservations != null ? reservations.heldUsd() : 0.0);
         return OptionalDouble.of(Math.max(0.0, ceiling.getAsDouble() - spent));
     }
 
@@ -86,15 +87,18 @@ final class MemoryDelegationBudget implements DelegationBudget {
             // without one.
             return LlmSpendGate.ceilingApplies(LlmSpendGate.effectiveCeiling(memory)) ? REFUSED : Hold.NONE;
         }
-        return reservations.computeExclusively(() -> admitLocked(reservations));
+        // What the running tool loop has spent and not recorded: read before the
+        // monitor, as a pending figure is (it moves with the loop, not under it).
+        double unrecorded = reservations.unrecordedUsd();
+        return reservations.computeExclusively(() -> admitLocked(reservations, unrecorded));
     }
 
-    private Hold admitLocked(SpendReservations reservations) {
+    private Hold admitLocked(SpendReservations reservations, double unrecorded) {
         OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
         if (!LlmSpendGate.ceilingApplies(ceiling)) {
             return Hold.NONE;
         }
-        Optional<SpendReservations.Reservation> held = reservations.reserveHeadroom(() -> LlmSpendGate.conversationCost(memory),
+        Optional<SpendReservations.Reservation> held = reservations.reserveHeadroom(() -> LlmSpendGate.conversationCost(memory) + unrecorded,
                 ceiling.getAsDouble());
         if (held.isEmpty()) {
             return REFUSED;

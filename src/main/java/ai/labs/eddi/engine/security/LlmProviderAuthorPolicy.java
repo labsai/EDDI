@@ -295,7 +295,8 @@ public class LlmProviderAuthorPolicy {
      * ({@code CascadingModelExecutor.resolveStepModel}). Judged on that effective
      * provider and those effective parameters: otherwise an untyped step under a
      * Bedrock task could re-point its model, or a Bedrock step could inherit a
-     * changed model name from its task, unseen.
+     * changed model name from its task, unseen. The same holds for the Jlama paths,
+     * judged whenever the effective provider is Jlama, restricted or not.
      */
     private void inspectCascadeSteps(JsonNode task, String path, Facts facts) {
         JsonNode cascade = task.get("modelCascade");
@@ -317,13 +318,22 @@ public class LlmProviderAuthorPolicy {
             String provider = stepType != null && stepType.isTextual() && !stepType.asText().isBlank()
                     ? stepType.asText().trim().toLowerCase(Locale.ROOT)
                     : taskProvider;
-            if (provider == null || !restrictedProviders.contains(provider)) {
+            if (provider == null) {
                 continue;
             }
             Map<String, String> effective = new TreeMap<>(taskSettings);
             JsonNode parameters = step.get("parameters");
             if (parameters != null && parameters.isObject()) {
                 scalars(parameters, effective);
+            }
+            if (JLAMA.equals(provider)) {
+                // Before the restriction filter: Jlama is unrestricted by default, and an
+                // untyped step under a Jlama task (or a Jlama step under another task)
+                // runs on the paths it merges from both, which inspect() sees on neither.
+                jlamaPaths(effective, stepPath, facts);
+            }
+            if (!restrictedProviders.contains(provider)) {
+                continue;
             }
             facts.privileged.add("provider|" + provider + "|" + pointing(effective) + AT + stepPath);
         }
@@ -410,19 +420,28 @@ public class LlmProviderAuthorPolicy {
             return;
         }
         if (JLAMA.equals(provider)) {
-            for (String key : JLAMA_PATHS) {
-                String value = settings.get(key);
-                if (value == null || value.isBlank()) {
-                    continue;
-                }
-                boolean inside = jlamaBase.isPresent() && JlamaModelDirectory.confine(value, jlamaBase.get()).isPresent();
-                if (!inside) {
-                    facts.privileged.add("jlama-path|" + key + "|" + value.trim() + AT + path);
-                }
-            }
+            jlamaPaths(settings, path, facts);
         }
         if (isRestricted(node, provider)) {
             facts.privileged.add("provider|" + provider + "|" + pointing(settings) + AT + path);
+        }
+    }
+
+    /**
+     * A Jlama model path outside the configured base directory (or any path, when
+     * none is configured) needs an administrator, bound to the element that runs on
+     * it.
+     */
+    private void jlamaPaths(Map<String, String> settings, String path, Facts facts) {
+        for (String key : JLAMA_PATHS) {
+            String value = settings.get(key);
+            if (value == null || value.isBlank()) {
+                continue;
+            }
+            boolean inside = jlamaBase.isPresent() && JlamaModelDirectory.confine(value, jlamaBase.get()).isPresent();
+            if (!inside) {
+                facts.privileged.add("jlama-path|" + key + "|" + value.trim() + AT + path);
+            }
         }
     }
 

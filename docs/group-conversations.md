@@ -1370,8 +1370,10 @@ given is inherited from the creating agent, in this order:
    a Claude model name.
 3. **API key** — the parent's `${vault:...}` **reference**, only when
    `inheritParentModel` is on and the provider matches, because a vault reference
-   names one provider's secret. With `inheritParentModel: false` nothing is
-   inherited, not even for the parent's own provider.
+   names one provider's secret. With `inheritParentModel: false` the key is
+   never inherited, not even for the parent's own provider. The provider and
+   model still default to the parent's when no `allowedModels` is configured
+   (items 1 and 2); with `allowedModels` set, nothing at all is inherited.
 
 **Without `allowedModels`, the parent's model is the only model.** A sub-agent
 with another provider or model is refused with a message naming
@@ -1406,7 +1408,9 @@ ceilings:
 
 - **Passed down.** What the caller has left under its effective ceiling
   (`maxCostPerConversationUsd`, tightened by a schedule's `maxCostPerFire` or by a
-  delegation that reached the caller) travels as the reserved context
+  delegation that reached the caller) — after its recorded spend, the allowances
+  other delegations of the turn still hold, and what the calling tool loop has
+  spent in this run and not yet recorded — travels as the reserved context
   `delegationMaxCostUsd`; the callee's turn is held to it, or to its own ceiling
   when that is tighter. A caller with nothing left does not delegate at all.
 - **Charged back.** After the turn, what the callee's conversation spent is added

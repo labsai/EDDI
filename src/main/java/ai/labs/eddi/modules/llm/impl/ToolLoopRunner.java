@@ -27,6 +27,7 @@ import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
+import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -425,6 +426,12 @@ class ToolLoopRunner {
         ModelPrices prices = exchangeRecorder != null && exchangeRecorder.prices() != null ? exchangeRecorder.prices() : ModelPrices.ofTask(task);
         DoubleSupplier runSpend = () -> prices.cost(tokenHolder[0] != null ? ToolContextBudget.tokenUsageMap(tokenHolder[0]) : null)
                 + toolCostDelta(conversationId, toolCostBefore);
+        // The same figure for a delegation this loop's tools admit
+        // (MemoryDelegationBudget): without it a delegation could be handed money this
+        // run has already spent. Withdrawn when the run is over, on every exit — its
+        // spend is then recorded, or carried by its failure or pause.
+        SpendReservations reservations = memory.getSpendReservations();
+        SpendReservations.Unrecorded unrecorded = reservations != null ? reservations.trackUnrecorded(runSpend) : null;
         try {
             tokenHolder[0] = null;
             List<ChatMessage> currentMessages = new ArrayList<>(initialMessages);
@@ -884,6 +891,10 @@ class ToolLoopRunner {
             throw withRunSpend(e, tokenHolder, prices, runSpend);
         } catch (Exception e) {
             throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+        } finally {
+            if (unrecorded != null) {
+                unrecorded.close();
+            }
         }
     }
 

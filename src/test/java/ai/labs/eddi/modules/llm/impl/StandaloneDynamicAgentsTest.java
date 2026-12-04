@@ -537,6 +537,26 @@ class StandaloneDynamicAgentsTest {
     }
 
     @Test
+    @DisplayName("an agent set up after the end whose teardown was skipped is reported left deployed, not torn down")
+    void skippedTeardownAfterEndIsReportedLeftDeployed() throws Exception {
+        when(memoryStore.getConversationState(CONVERSATION)).thenReturn(ConversationState.ENDED);
+        agent("late", released());
+        IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+        when(leases.isClustered()).thenReturn(true);
+        when(leases.acquireKey(anyString(), any(Duration.class)))
+                .thenAnswer(invocation -> CompletableFuture.completedFuture(unfencedHandle()));
+        var degraded = new StandaloneDynamicAgents(agentStore, agentFactory, deploymentStore, memoryStore, 20, leases);
+
+        assertEquals(StandaloneDynamicAgents.AfterSetup.LEFT_DEPLOYED, degraded.afterSetup(CONVERSATION, "late"));
+        assertTrue(degraded.tearDownIfEnded(CONVERSATION, "late"), "still not to be used: the conversation ended");
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+
+        // With the lease available, the same agent is gone.
+        assertEquals(StandaloneDynamicAgents.AfterSetup.TORN_DOWN, service(20).afterSetup(CONVERSATION, "late"));
+        verify(agentStore).deleteAllPermanently("late");
+    }
+
+    @Test
     @DisplayName("clustering off: the local lease manager's unfenced handle is no obstacle — retain writes its flag")
     void unclusteredUnfencedHandleAllowsRetain() throws Exception {
         IConversationLeaseManager leases = mock(IConversationLeaseManager.class);

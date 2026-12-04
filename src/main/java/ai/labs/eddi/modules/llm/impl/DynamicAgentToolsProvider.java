@@ -348,7 +348,18 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     }
                     : null;
             Runnable releaseGate = standaloneConversation ? () -> standalone.releaseCreation(userId) : null;
-            Predicate<String> afterCreate = standaloneConversation ? agentId -> standalone.tearDownIfEnded(callerConversationId, agentId) : null;
+            Predicate<String> afterCreate = standaloneConversation
+                    ? agentId -> {
+                        StandaloneDynamicAgents.AfterSetup outcome = standalone.afterSetup(callerConversationId, agentId);
+                        if (outcome == StandaloneDynamicAgents.AfterSetup.LEFT_DEPLOYED) {
+                            // Ended, but the teardown was skipped: tracked in this turn's
+                            // created list, so the cleanup when this turn settles
+                            // (ConversationStepRunner.tearDownSubAgentsIfEnded) tries again.
+                            sharedCreatedIds.add(agentId);
+                        }
+                        return outcome != StandaloneDynamicAgents.AfterSetup.OPEN;
+                    }
+                    : null;
             tools.add(new CreateSubAgentTool(agentSetupService,
                     conversationService, parentAgentId, userId, dynamicConfig,
                     sharedCreatedIds, sharedRetainedIds, callerConversationId, groupConversationId, delegationBudget, creationGate,

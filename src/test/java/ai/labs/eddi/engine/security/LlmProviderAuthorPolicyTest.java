@@ -264,6 +264,27 @@ class LlmProviderAuthorPolicyTest {
             String stored = jlama("modelCachePath", "/var/models");
             assertDoesNotThrow(() -> editorWithBase(null).requireMayAuthor(stored, stored, "langchain"));
         }
+
+        @Test
+        @DisplayName("an untyped cascade step under a Jlama task is judged on its own path, Jlama unrestricted")
+        void untypedCascadeStepUnderJlamaTask() {
+            String cascade = "{\"tasks\":[{\"id\":\"t1\",\"type\":\"jlama\",\"parameters\":{\"modelName\":\"m\"},"
+                    + "\"modelCascade\":{\"steps\":[{\"parameters\":{\"modelCachePath\":\"/var/models\"}}]}}]}";
+            assertThrows(ForbiddenException.class, () -> editorWithBase(null).requireMayAuthor(cascade, null, "langchain"));
+            // Under the base directory it is an editor's to set.
+            assertDoesNotThrow(() -> editorWithBase(base.toString()).requireMayAuthor(cascade.replace("/var/models", "models/a"), null,
+                    "langchain"));
+        }
+
+        @Test
+        @DisplayName("a Jlama cascade step inherits its task's path, which another provider's task never judged")
+        void jlamaStepInheritsTaskPath() {
+            String cascade = "{\"tasks\":[{\"id\":\"t1\",\"type\":\"openai\",\"parameters\":{\"modelCachePath\":\"/var/models\"},"
+                    + "\"modelCascade\":{\"steps\":[{\"type\":\"jlama\",\"parameters\":{\"modelName\":\"m\"}}]}}]}";
+            assertThrows(ForbiddenException.class, () -> editorWithBase(null).requireMayAuthor(cascade, null, "langchain"));
+            // Carried over unchanged, as any administrator's path.
+            assertDoesNotThrow(() -> editorWithBase(null).requireMayAuthor(cascade, cascade, "langchain"));
+        }
     }
 
     @Nested

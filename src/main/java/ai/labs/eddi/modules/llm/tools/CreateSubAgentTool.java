@@ -485,8 +485,10 @@ public class CreateSubAgentTool {
             String agentId = result.agentId();
             if (afterCreate != null && afterCreate.test(agentId)) {
                 // The conversation ended while the agent was being set up, possibly after
-                // the end's own cleanup ran: torn down at once rather than left deployed.
-                return "⚠️ This conversation ended while the sub-agent was being created; it was torn down.";
+                // the end's own cleanup ran: torn down at once rather than left deployed
+                // (or, when that teardown had to be skipped, left to the cleanup when this
+                // turn settles). Either way it is not used.
+                return "⚠️ This conversation ended while the sub-agent was being created, so it is torn down and not used.";
             }
             createdAgentIds.add(agentId);
             if (Boolean.TRUE.equals(retain)) {

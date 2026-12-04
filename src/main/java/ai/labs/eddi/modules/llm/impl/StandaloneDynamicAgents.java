@@ -319,16 +319,37 @@ public class StandaloneDynamicAgents {
      * @return {@code true} when the agent was torn down
      */
     public boolean tearDownIfEnded(String conversationId, String agentId) {
+        return afterSetup(conversationId, agentId) != AfterSetup.OPEN;
+    }
+
+    /** What {@link #afterSetup} found and did. */
+    public enum AfterSetup {
+        /** The conversation is open (or the agent retained): use the agent. */
+        OPEN,
+        /** The conversation ended and the agent is gone. */
+        TORN_DOWN,
+        /**
+         * The conversation ended, but the teardown was skipped (the agent's cluster
+         * lease was unavailable or degraded, or it changed meanwhile) and the agent is
+         * still there: the caller must track it so a later cleanup finds it.
+         */
+        LEFT_DEPLOYED
+    }
+
+    /**
+     * As {@link #tearDownIfEnded}, telling a teardown that happened from one that
+     * was skipped — reported as torn down, a skipped agent was tracked nowhere.
+     */
+    public AfterSetup afterSetup(String conversationId, String agentId) {
         if (agentId == null || !isEnded(conversationId)) {
-            return false;
+            return AfterSetup.OPEN;
         }
         DynamicOrigin origin = originOf(agentId);
         if (origin != null && origin.isRetained()) {
             // Asked to be kept: it outlives its conversation by design.
-            return false;
+            return AfterSetup.OPEN;
         }
-        teardown(agentId, conversationId);
-        return true;
+        return teardown(agentId, conversationId) ? AfterSetup.TORN_DOWN : AfterSetup.LEFT_DEPLOYED;
     }
 
     /**
@@ -401,10 +422,16 @@ public class StandaloneDynamicAgents {
         return origin == null || origin.getRetained() == null;
     }
 
-    private void teardown(String agentId, String conversationId) {
+    /**
+     * @return {@code true} only when the agent was deleted here; {@code false} when
+     *         it was kept for any reason (retained, not this conversation's, the
+     *         lease unavailable or lost, a failure)
+     */
+    private boolean teardown(String agentId, String conversationId) {
         // Held across reading the flag, undeploying and deleting, cluster-wide: a
         // retain_agent in between (on any node) would otherwise report success for an
         // agent deleted anyway.
+        boolean[] deleted = new boolean[1];
         try {
             boolean guarded = SubAgentLocks.withGuard(leaseManager, agentId, held -> {
                 if (!held.coordinated()) {
@@ -415,7 +442,7 @@ public class StandaloneDynamicAgents {
                             sanitize(agentId), sanitize(conversationId));
                     return true;
                 }
-                teardownLocked(agentId, conversationId, held);
+                deleted[0] = teardownLocked(agentId, conversationId, held);
                 return true;
             }, () -> false);
             if (!guarded) {
@@ -427,16 +454,18 @@ public class StandaloneDynamicAgents {
         } finally {
             SubAgentLocks.clearTearingDown(agentId);
         }
+        return deleted[0];
     }
 
-    private void teardownLocked(String agentId, String conversationId, SubAgentLocks.Guard guard) {
+    /** @return whether the agent was deleted */
+    private boolean teardownLocked(String agentId, String conversationId, SubAgentLocks.Guard guard) {
         Integer versionRead = versionOf(agentId);
         DynamicOrigin origin = originOf(agentId);
         if (origin != null && origin.isRetained()) {
             // The flag on the agent is the authority (retain_agent / unretain_agent
             // write it at once); it may be newer than any stored memory.
             LOGGER.debugf("[DYNAMIC] Agent '%s' is retained — kept", sanitize(agentId));
-            return;
+            return false;
         }
         if (origin == null || origin.getCreatedInGroupConversationId() != null || !conversationId.equals(origin.getCreatedInConversationId())) {
             // No verifiable origin (every agent create_sub_agent deploys carries one), a
@@ -444,14 +473,14 @@ public class StandaloneDynamicAgents {
             // conversation's: not ours to touch.
             LOGGER.debugf("[DYNAMIC] Agent '%s' is not a standalone sub-agent of conversation %s — left alone", sanitize(agentId),
                     sanitize(conversationId));
-            return;
+            return false;
         }
         SubAgentLocks.markTearingDown(agentId);
         try {
             if (!guard.stillHeld()) {
                 LOGGER.warnf("[DYNAMIC] Lost the lease of sub-agent '%s' before undeploying it — kept (conversation %s)", sanitize(agentId),
                         sanitize(conversationId));
-                return;
+                return false;
             }
             agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
             // Last checks before the irreversible step: the lease is still ours, and
@@ -460,14 +489,14 @@ public class StandaloneDynamicAgents {
             if (!guard.stillHeld()) {
                 LOGGER.warnf("[DYNAMIC] Lost the lease of sub-agent '%s' before deleting it — undeployed, not deleted (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
-                return;
+                return false;
             }
             DynamicOrigin latest = originOf(agentId);
             Integer versionNow = versionOf(agentId);
             if (latest == null || latest.isRetained() || versionRead == null || !versionRead.equals(versionNow)) {
                 LOGGER.warnf("[DYNAMIC] Sub-agent '%s' was retained or changed while it was undeployed — not deleted (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
-                return;
+                return false;
             }
             agentStore.deleteAllPermanently(agentId);
             try {
@@ -476,9 +505,11 @@ public class StandaloneDynamicAgents {
                 LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
             }
             LOGGER.infof("[DYNAMIC] Tore down sub-agent '%s' when conversation %s ended", sanitize(agentId), sanitize(conversationId));
+            return true;
         } catch (Exception e) {
             LOGGER.warnf("[DYNAMIC] Could not tear down sub-agent '%s' of conversation %s: %s", sanitize(agentId), sanitize(conversationId),
                     sanitize(e.getMessage()));
+            return false;
         }
     }
 

@@ -189,21 +189,16 @@ public class ConverseWithAgentTool {
     }
 
     /**
+     * The one constructor taking a {@link DelegationBudget}: a seven-argument twin
+     * of it would make a literal {@code null} last argument ambiguous with the
+     * {@link TurnCounter} one above.
+     *
+     * @param delegationCount
+     *            see the seven-argument constructor taking it
      * @param budget
      *            the delegating conversation's cost ceiling
      *            ({@link DelegationBudget}); {@code null} means none — no ceiling
      *            is passed down and nothing is charged back
-     */
-    public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
-            BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, DelegationBudget budget) {
-        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, TurnCounter.local(), budget);
-    }
-
-    /**
-     * @param delegationCount
-     *            see the seven-argument constructor taking it
-     * @param budget
-     *            see the seven-argument constructor taking it
      */
     public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
             BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount, DelegationBudget budget) {
@@ -513,11 +508,17 @@ public class ConverseWithAgentTool {
         } catch (InterruptedException e) {
             // The tool's own timeout cancelled this wait: the delegated turn may still
             // be running, exactly as on a timeout below.
-            Thread.currentThread().interrupt();
             LOGGER.warnf("[CONVERSE] Interrupted waiting for agent '%s' response", agentId);
-            DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost, delegatedAllowance,
-                    true);
-            settled = true;
+            try {
+                DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
+                        delegatedAllowance, true);
+                settled = true;
+            } finally {
+                // Restored only after the settlement read: with the flag set, the store
+                // read can fail (a blocking driver waiting for a connection), and the
+                // spend the callee recorded would go uncharged.
+                Thread.currentThread().interrupt();
+            }
             return "⚠️ Stopped waiting for agent '%s' to respond.".formatted(agentId);
         } catch (TimeoutException e) {
             LOGGER.warnf("[CONVERSE] Timeout waiting for agent '%s' response", agentId);

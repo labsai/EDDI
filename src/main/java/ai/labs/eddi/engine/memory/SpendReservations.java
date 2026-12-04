@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
@@ -43,6 +45,75 @@ public final class SpendReservations {
 
     private double heldUsd;
     private int open;
+    /**
+     * What running tool loops have spent and not yet recorded; see
+     * {@link #trackUnrecorded}.
+     */
+    private final List<DoubleSupplier> unrecorded = new ArrayList<>();
+
+    /**
+     * Registers what a running task has spent and not yet recorded in
+     * {@code audit:cost} — a tool loop's model rounds and tool calls, which it
+     * records only once it is over. A delegation admitted mid-loop
+     * ({@code MemoryDelegationBudget}) counts it, as the loop's own ceiling check
+     * does; otherwise it could be handed money the loop has already spent. Close
+     * the handle in a {@code finally} when the run is over: its spend is then
+     * recorded, or carried by its failure, and must not be counted twice.
+     */
+    public synchronized Unrecorded trackUnrecorded(DoubleSupplier spentUsd) {
+        Unrecorded handle = new Unrecorded(spentUsd);
+        if (spentUsd != null) {
+            unrecorded.add(spentUsd);
+        }
+        return handle;
+    }
+
+    /**
+     * What the registered runs have spent and not yet recorded, never negative. The
+     * suppliers are evaluated outside this object's monitor: the figure moves with
+     * the run anyway, as a pending figure passed into an admission does.
+     */
+    public double unrecordedUsd() {
+        List<DoubleSupplier> current;
+        synchronized (this) {
+            if (unrecorded.isEmpty()) {
+                return 0.0;
+            }
+            current = List.copyOf(unrecorded);
+        }
+        double total = 0.0;
+        for (DoubleSupplier supplier : current) {
+            total += sanitize(supplier.getAsDouble());
+        }
+        return total;
+    }
+
+    /** A registration made by {@link #trackUnrecorded}. Idempotent close. */
+    public final class Unrecorded implements AutoCloseable {
+        private final DoubleSupplier supplier;
+        private boolean closed;
+
+        private Unrecorded(DoubleSupplier supplier) {
+            this.supplier = supplier;
+        }
+
+        @Override
+        public void close() {
+            synchronized (SpendReservations.this) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                // By identity: two runs may register equal suppliers.
+                for (int i = 0; i < unrecorded.size(); i++) {
+                    if (unrecorded.get(i) == supplier) {
+                        unrecorded.remove(i);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * Admits one call and holds {@code expectedUsd} for it, or refuses.

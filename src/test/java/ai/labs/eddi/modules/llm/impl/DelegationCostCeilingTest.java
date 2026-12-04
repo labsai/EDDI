@@ -30,6 +30,7 @@ import org.mockito.ArgumentCaptor;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -83,7 +84,7 @@ class DelegationCostCeilingTest {
         var config = new DynamicAgentConfig();
         config.setEnabled(true);
         config.setAllowDelegation(true);
-        return new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, new MemoryDelegationBudget(memory));
+        return new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory));
     }
 
     private void spent(double usd) {
@@ -268,7 +269,7 @@ class DelegationCostCeilingTest {
         running.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.1));
         when(conversationService.getConversationMemorySnapshot("conv-b"))
                 .thenReturn(new ConversationMemorySnapshot(), ConversationMemoryUtilities.convertConversationMemory(running));
-        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, new MemoryDelegationBudget(memory));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory));
 
         String result = tool.converseWithAgent("agent-b", "hello", null);
 
@@ -350,7 +351,7 @@ class DelegationCostCeilingTest {
         // Read after the start (0.20 spent), then when the caller gives up (0.25
         // spent).
         when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.2), spentSoFar(0.25));
-        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, new MemoryDelegationBudget(memory));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory));
 
         tool.converseWithAgent("agent-b", "hello", null);
 
@@ -523,10 +524,81 @@ class DelegationCostCeilingTest {
         doThrow(new IllegalStateException("refused")).when(conversationService)
                 .say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
 
-        tool().converseWithAgent("agent-b", "again", "conv-b");
+        String result = tool().converseWithAgent("agent-b", "again", "conv-b");
 
+        // The continuation got as far as say(): the refusal is say()'s, not an earlier
+        // exit.
+        verify(conversationService).say(any(), eq("agent-b"), eq("conv-b"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        assertTrue(result.startsWith("❌ Error conversing with agent 'agent-b'") && result.contains("refused"), result);
         assertNull(memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST), "no delegated turn ran for this call");
         assertEquals(0.5, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "and the hold is released");
+    }
+
+    @Test
+    @DisplayName("an interrupted wait reads the callee's spend before the interrupt is restored, and charges it")
+    void interruptedWaitSettlesBeforeRestoringTheInterrupt() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        var atCheck = spentSoFar(0.1);
+        atCheck.setUserId("user-1");
+        var settled = spentSoFar(0.3);
+        settled.setUserId("user-1");
+        var reads = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (reads.getAndIncrement() == 0) {
+                return atCheck;
+            }
+            // A blocking store driver fails a read on an interrupted thread.
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("interrupted while waiting for a connection");
+            }
+            return settled;
+        }).when(conversationService).getConversationMemorySnapshot("conv-b");
+        // The tool's own timeout cancels the wait: the thread is interrupted while
+        // say() runs on.
+        doAnswer(invocation -> {
+            Thread.currentThread().interrupt();
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String result;
+        boolean interruptRestored;
+        try {
+            result = tool().converseWithAgent("agent-b", "again", "conv-b");
+        } finally {
+            // Clears it too, so it cannot leak into the next test on this thread.
+            interruptRestored = Thread.interrupted();
+        }
+
+        assertTrue(result.contains("Stopped waiting"), result);
+        assertTrue(interruptRestored, "the interrupt is restored before the tool returns");
+        assertEquals(0.2, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9,
+                "what the callee recorded since the check is charged");
+    }
+
+    @Test
+    @DisplayName("what the running tool loop has spent and not recorded is not handed to a delegation")
+    void unrecordedLoopSpendIsNotHandedDown() {
+        memory.setConversationCostCeilingUsd(1.0);
+        SpendReservations reservations = memory.getSpendReservations();
+        var budget = new MemoryDelegationBudget(memory);
+
+        try (var loop = reservations.trackUnrecorded(() -> 0.75)) {
+            assertEquals(0.25, budget.remainingUsd().getAsDouble(), 1e-9);
+            DelegationBudget.Hold hold = budget.admit();
+            assertEquals(0.25, hold.allowance().getAsDouble(), 1e-9, "the headroom after the loop's own spend, not the whole $1");
+            hold.release();
+        }
+        try (var loop = reservations.trackUnrecorded(() -> 1.0)) {
+            assertEquals(0.0, budget.admit().allowance().getAsDouble(), 1e-9, "a loop that spent the ceiling delegates nothing");
+        }
+        // Once the run is over its spend is recorded on the step, and counted there
+        // once.
+        spent(0.75);
+        assertEquals(0.0, reservations.unrecordedUsd(), 1e-9);
+        DelegationBudget.Hold hold = budget.admit();
+        assertEquals(0.25, hold.allowance().getAsDouble(), 1e-9);
+        hold.release();
     }
 
     @Test
