@@ -571,7 +571,7 @@ Bounds on designer values: a value above its bound is refused when the configura
 
 | Property | Default | Description |
 |---|---|---|
-| `eddi.documents.sharing.max-files-per-share` | `5` | Bound on `documents.sharing.maxFilesPerShare`: most files one `converseWithAgent` call may hand on. A call shares at most this or `eddi.attachments.max-per-turn`, whichever is lower |
+| `eddi.documents.sharing.max-files-per-share` | `5` | Bound on `documents.sharing.maxFilesPerShare`: most files one `converseWithAgent` call may hand on. A call shares at most this or `eddi.attachments.max-per-turn`, whichever is lower (a non-positive `max-per-turn` means no cap, so then this alone) |
 | `eddi.documents.sharing.max-shares-per-turn` | `10` | Bound on `documents.sharing.maxSharesPerTurn`: most files a conversation may hand on in one turn, across every call |
 | `eddi.documents.sharing.max-depth` | `3` | Bound on `documents.sharing.maxDepth`: how many hops a file may travel from the conversation it was uploaded to (A→B→C→D is three) |
 
