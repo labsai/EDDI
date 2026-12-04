@@ -89,6 +89,10 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   completed cleanup. It and the citation-refresh race are documented as known limits in `rag.md`.
 - Tests: the failed-save cleanup test seeds an earlier run's chunk; the Drive source UI test finds the
   sources section by `data-testid`.
+- **CI after merging `main`:** `MD5` is added to the crypto inventory (`docs/cryptography.md`,
+  `CryptoInventoryTest.ALLOWED`) for the downloaded-checksum comparison above, since Drive reports
+  `md5Checksum` and nothing else for a binary file; it detects change only, never secrecy. The
+  sources section's `testId` prop, which `main` had added to `Section` too, is declared once.
 
 ### Not done
 

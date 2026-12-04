@@ -67,7 +67,7 @@ class CryptoInventoryTest {
             "SecretKeySpec", Set.of("AES", "HmacSHA256"),
             "SecretKeyFactory", Set.of("PBKDF2WithHmacSHA256"),
             "Mac", Set.of("HmacSHA256"),
-            "MessageDigest", Set.of("SHA-256"),
+            "MessageDigest", Set.of("SHA-256", "MD5"),
             "Signature", Set.of("Ed25519", "SHA256withECDSA", "SHA256withRSA"),
             "KeyFactory", Set.of("Ed25519", "RSA"),
             "KeyPairGenerator", Set.of("Ed25519"),
