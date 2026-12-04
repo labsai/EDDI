@@ -52,7 +52,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `autoVaultedSecrets`, `deadLetters` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `autoVaultedSecrets`, `deadLetters` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -238,6 +238,18 @@ principal, not a user: erasing or exporting it is refused with 400.
     participant that stops them first (and a stray bucket is deleted after the retention). The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
+19. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
+    `documentJobs` participant. A job holds the owner snapshot it acts as (user id, teams, tenant) and
+    the id of the user who requested it. Before the cascade, the participant's in-flight stop cancels
+    every queued and running job the user acts as or requested; the cancel is a write to the shared job
+    record, so a runner on **any** node stops at its next heartbeat, which only succeeds while the job is
+    still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
+    job row the user acts as or requested — finished ones included — and returns their number. Jobs on
+    the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
+    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
+    job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
+    or an owner key; at most 1,000, past that the section says `"truncated": true`
 
 ### 2. Right of Access (GDPR Art. 15) / Data Portability (Art. 20) / Right to Know (CCPA §1798.100)
 
@@ -354,6 +366,9 @@ curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
 - New conversation creation is blocked → returns **403 Forbidden**
 - Message processing (`say`) is blocked → returns **403 Forbidden**
 - Existing data is preserved (not deleted)
+- Background document jobs acting as the user are not started (a request is refused), and a running
+  one is cancelled at its next write, before it stores anything more
+  ([scheduling.md](scheduling.md#document-job-sweeper))
 - Restriction status is stored as a user memory entry under the reserved key
   `_gdpr_processing_restricted` (category `gdpr`). Keys starting with `_gdpr_` are
   reserved for this bookkeeping: agents (`rememberFact`/`forgetFact`), property

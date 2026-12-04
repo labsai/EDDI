@@ -1,0 +1,401 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The {@link IDocumentJobStore} contract, run against a real database by
+ * {@code MongoDocumentJobStoreIT} and {@code PostgresDocumentJobStoreIT}, and
+ * against the in-memory double by {@code InMemoryDocumentJobStoreTest}. Every
+ * test uses owners, roots and users of its own, so the tests do not need an
+ * empty store; tests that make jobs stale use heartbeat times in the year 2000,
+ * which no other test uses.
+ */
+public interface DocumentJobStoreContract {
+
+    IDocumentJobStore store();
+
+    List<Stage> BOTH = List.of(Stage.OUTLINE, Stage.STRUCTURE);
+    Instant LONG_AGO = Instant.parse("2000-01-01T00:00:00Z");
+
+    static String fresh(String prefix) {
+        return prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+    }
+
+    static DocumentJob queued(String owner, String root, String user) {
+        return DocumentJob.queued(OwnerScope.CONVERSATION, owner, root, BOTH, "cfg-1", new ActingAs(user, List.of("team:a"), "tenant-1"), user,
+                Instant.now());
+    }
+
+    default DocumentJob created(String owner, String root, String user) {
+        return store().create(queued(owner, root, user));
+    }
+
+    // ------------------------------------------------------------ create / key
+
+    @Test
+    @DisplayName("create stores a queued job with an id, and reads back what was stored")
+    default void createAndRead() {
+        String owner = fresh("conv-");
+        String root = fresh("root-");
+        String user = fresh("user-");
+        DocumentJob job = created(owner, root, user);
+        assertNotNull(job.id());
+        DocumentJob read = store().read(job.id()).orElseThrow();
+        assertEquals(State.QUEUED, read.state());
+        assertEquals(OwnerScope.CONVERSATION, read.ownerScope());
+        assertEquals(owner, read.ownerKey());
+        assertEquals(root, read.rootRef());
+        assertEquals(BOTH, read.stages());
+        assertEquals("cfg-1", read.configHash());
+        assertEquals(new ActingAs(user, List.of("team:a"), "tenant-1"), read.actingAs());
+        assertEquals(user, read.requestedBy());
+        assertEquals(0, read.attempts());
+        assertNull(read.claimedBy());
+        assertEquals(job.createdAt(), read.createdAt(), "instants round-trip at millisecond precision");
+        assertEquals(Progress.NONE, read.progress());
+        assertTrue(store().read(fresh("missing-")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("the same work requested twice is one job, whatever the stage order")
+    default void createIsIdempotent() {
+        String owner = fresh("conv-");
+        String root = fresh("root-");
+        DocumentJob first = created(owner, root, "u1");
+        DocumentJob again = store().create(DocumentJob.queued(OwnerScope.CONVERSATION, owner, root,
+                List.of(Stage.STRUCTURE, Stage.OUTLINE, Stage.OUTLINE), "cfg-1", ActingAs.NOBODY, "u2", Instant.now()));
+        assertEquals(first.id(), again.id());
+        assertEquals("u1", again.requestedBy(), "the stored job is returned, nothing is overwritten");
+        assertEquals(first.id(), store().findByKey(owner, root, List.of(Stage.STRUCTURE, Stage.OUTLINE), "cfg-1").orElseThrow().id());
+    }
+
+    @Test
+    @DisplayName("the owner is in the key: two owners of the same root and config get two jobs")
+    default void ownerIsInTheKey() {
+        String root = fresh("root-");
+        DocumentJob a = created(fresh("conv-"), root, "u1");
+        DocumentJob b = created(fresh("conv-"), root, "u1");
+        assertNotEquals(a.id(), b.id());
+        DocumentJob otherConfig = store()
+                .create(DocumentJob.queued(OwnerScope.CONVERSATION, a.ownerKey(), root, BOTH, "cfg-2", ActingAs.NOBODY, null, Instant.now()));
+        assertNotEquals(a.id(), otherConfig.id(), "the config hash is in the key");
+        DocumentJob otherStages = store().create(
+                DocumentJob.queued(OwnerScope.CONVERSATION, a.ownerKey(), root, List.of(Stage.OUTLINE), "cfg-1", ActingAs.NOBODY, null,
+                        Instant.now()));
+        assertNotEquals(a.id(), otherStages.id(), "the stages are in the key");
+    }
+
+    @Test
+    @DisplayName("concurrent creates of one key store one job")
+    default void concurrentCreatesStoreOneJob() throws Exception {
+        String owner = fresh("conv-");
+        String root = fresh("root-");
+        Set<String> ids = race(8, () -> created(owner, root, "u").id()).stream().collect(Collectors.toSet());
+        assertEquals(1, ids.size(), ids.toString());
+    }
+
+    // ------------------------------------------------------------ claim / lease
+
+    @Test
+    @DisplayName("claim moves QUEUED to RUNNING once: attempts + 1, claimedBy, heartbeat")
+    default void claimOnce() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u");
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        DocumentJob claimed = store().claim(job.id(), "node-a", now).orElseThrow();
+        assertEquals(State.RUNNING, claimed.state());
+        assertEquals(1, claimed.attempts());
+        assertEquals("node-a", claimed.claimedBy());
+        assertEquals(now, claimed.heartbeatAt());
+        assertTrue(store().claim(job.id(), "node-b", now).isEmpty(), "a running job cannot be claimed again");
+        assertTrue(store().claim(fresh("missing-"), "node-b", now).isEmpty());
+    }
+
+    @Test
+    @DisplayName("of concurrent claimers exactly one gets the job")
+    default void concurrentClaimersOneWins() throws Exception {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u");
+        List<Optional<DocumentJob>> results = race(8, () -> store().claim(job.id(), "node-" + Thread.currentThread().threadId(), Instant.now()));
+        assertEquals(1, results.stream().filter(Optional::isPresent).count());
+        assertEquals(1, store().read(job.id()).orElseThrow().attempts());
+    }
+
+    @Test
+    @DisplayName("only the holder of the current claim may heartbeat; progress is stored")
+    default void heartbeatIsFenced() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u");
+        DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        Progress progress = new Progress(2, List.of("w51-100"), 100, 300, 0.25);
+        Instant beat = Instant.now().plusSeconds(5).truncatedTo(ChronoUnit.MILLIS);
+        assertTrue(store().heartbeat(job.id(), "node-a", claimed.attempts(), progress, beat));
+        DocumentJob read = store().read(job.id()).orElseThrow();
+        assertEquals(progress, read.progress());
+        assertEquals(beat, read.heartbeatAt());
+        assertFalse(store().heartbeat(job.id(), "node-b", claimed.attempts(), progress, beat), "another instance");
+        assertFalse(store().heartbeat(job.id(), "node-a", claimed.attempts() + 1, progress, beat), "another claim");
+        assertTrue(store().cancel(job.id(), DocumentJob.REASON_CANCELLED));
+        assertFalse(store().heartbeat(job.id(), "node-a", claimed.attempts(), progress, beat), "a cancelled job");
+    }
+
+    @Test
+    @DisplayName("a stalled runner cannot write over a newer claim, even on the same instance")
+    default void staleClaimIsFencedOut() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u");
+        DocumentJob first = store().claim(job.id(), "node-a", LONG_AGO).orElseThrow();
+        store().requeueStale(LONG_AGO.plusSeconds(60), 3);
+        DocumentJob second = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertEquals(2, second.attempts());
+        assertFalse(store().heartbeat(job.id(), "node-a", first.attempts(), Progress.NONE, Instant.now()));
+        assertFalse(store().finish(job.id(), "node-a", first.attempts(), State.READY, Progress.NONE, null));
+        assertTrue(store().finish(job.id(), "node-a", second.attempts(), State.READY, Progress.NONE, null));
+    }
+
+    @Test
+    @DisplayName("finish ends a running job once, and only in READY, PARTIAL or FAILED")
+    default void finishOnce() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u");
+        DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertThrows(IllegalArgumentException.class, () -> store().finish(job.id(), "node-a", 1, State.QUEUED, Progress.NONE, null));
+        assertThrows(IllegalArgumentException.class, () -> store().finish(job.id(), "node-a", 1, State.CANCELLED, Progress.NONE, null));
+        Progress done = new Progress(3, List.of("w1-50"), 150, 150, 0.0);
+        assertTrue(store().finish(job.id(), "node-a", claimed.attempts(), State.PARTIAL, done, null));
+        DocumentJob read = store().read(job.id()).orElseThrow();
+        assertEquals(State.PARTIAL, read.state());
+        assertEquals(done, read.progress());
+        assertFalse(store().finish(job.id(), "node-a", claimed.attempts(), State.FAILED, done, "again"));
+        assertFalse(store().cancel(job.id(), DocumentJob.REASON_CANCELLED), "a finished job is never cancelled");
+        assertEquals(State.PARTIAL, store().read(job.id()).orElseThrow().state());
+    }
+
+    @Test
+    @DisplayName("stale running jobs are re-queued while they have attempts left, then failed; fresh ones are left alone")
+    default void staleJobsAreRequeuedThenFailed() {
+        DocumentJob retry = created(fresh("conv-"), fresh("root-"), "u");
+        DocumentJob exhausted = created(fresh("conv-"), fresh("root-"), "u");
+        DocumentJob fresh = created(fresh("conv-"), fresh("root-"), "u");
+        store().claim(retry.id(), "node-a", LONG_AGO);
+        store().claim(exhausted.id(), "node-a", LONG_AGO);
+        store().claim(fresh.id(), "node-a", Instant.now());
+        Instant staleBefore = LONG_AGO.plusSeconds(300);
+
+        // exhausted: claimed once, max-attempts 1 → failed; retry: requeued with max 2.
+        assertTrue(store().failStale(staleBefore, 1) >= 2);
+        assertEquals(State.FAILED, store().read(exhausted.id()).orElseThrow().state());
+        assertEquals(DocumentJob.REASON_ATTEMPTS_EXHAUSTED, store().read(exhausted.id()).orElseThrow().reason());
+        assertEquals(State.FAILED, store().read(retry.id()).orElseThrow().state(), "max-attempts 1 fails both stale jobs");
+        assertEquals(State.RUNNING, store().read(fresh.id()).orElseThrow().state(), "a fresh heartbeat is never stale");
+
+        DocumentJob again = created(fresh("conv-"), fresh("root-"), "u");
+        store().claim(again.id(), "node-a", LONG_AGO);
+        assertTrue(store().requeueStale(staleBefore, 2) >= 1);
+        DocumentJob requeued = store().read(again.id()).orElseThrow();
+        assertEquals(State.QUEUED, requeued.state());
+        assertNull(requeued.claimedBy());
+        assertEquals(1, requeued.attempts(), "attempts are kept");
+        assertEquals(State.RUNNING, store().read(fresh.id()).orElseThrow().state());
+    }
+
+    // ------------------------------------------------------------ queue order
+
+    @Test
+    @DisplayName("the queue is read round-robin across owners, oldest first within an owner")
+    default void roundRobinAcrossOwners() {
+        String a = fresh("conv-a-");
+        String b = fresh("conv-b-");
+        Instant base = Instant.parse("2001-01-01T00:00:00Z").plusSeconds(UUID.randomUUID().hashCode() & 0xffff);
+        List<DocumentJob> mine = new ArrayList<>();
+        mine.add(store().create(at(a, base)));
+        mine.add(store().create(at(a, base.plusSeconds(1))));
+        mine.add(store().create(at(a, base.plusSeconds(2))));
+        mine.add(store().create(at(b, base.plusSeconds(3))));
+        Set<String> ids = mine.stream().map(DocumentJob::id).collect(Collectors.toSet());
+        List<String> order = store().queuedRoundRobin(IDocumentJobStore.QUEUE_SCAN).stream().map(DocumentJob::id).filter(ids::contains).toList();
+        assertEquals(List.of(mine.get(0).id(), mine.get(3).id(), mine.get(1).id(), mine.get(2).id()), order);
+        assertTrue(store().queuedRoundRobin(0).isEmpty());
+    }
+
+    private static DocumentJob at(String owner, Instant createdAt) {
+        return DocumentJob.queued(OwnerScope.CONVERSATION, owner, fresh("root-"), BOTH, "cfg-1", ActingAs.NOBODY, null, createdAt);
+    }
+
+    // ------------------------------------------------------------ cancel / delete
+
+    @Test
+    @DisplayName("cancel touches only queued and running jobs")
+    default void cancelOnlyActive() {
+        DocumentJob queued = created(fresh("conv-"), fresh("root-"), "u");
+        assertTrue(store().cancel(queued.id(), DocumentJob.REASON_CANCELLED));
+        DocumentJob read = store().read(queued.id()).orElseThrow();
+        assertEquals(State.CANCELLED, read.state());
+        assertEquals(DocumentJob.REASON_CANCELLED, read.reason());
+        assertFalse(store().cancel(queued.id(), "twice"));
+        assertTrue(store().claim(queued.id(), "node-a", Instant.now()).isEmpty(), "a cancelled job is never claimed");
+    }
+
+    @Test
+    @DisplayName("a root's jobs are cancelled and deleted by root; other roots are untouched")
+    default void byRoot() {
+        String root = fresh("root-");
+        DocumentJob one = created(fresh("conv-"), root, "u");
+        DocumentJob two = created(fresh("conv-"), root, "u");
+        DocumentJob other = created(fresh("conv-"), fresh("root-"), "u");
+        store().claim(two.id(), "node-a", Instant.now());
+        assertEquals(2, store().cancelByRoot(root));
+        assertEquals(State.CANCELLED, store().read(two.id()).orElseThrow().state());
+        assertEquals(DocumentJob.REASON_ROOT_DELETED, store().read(one.id()).orElseThrow().reason());
+        assertEquals(2, store().findByRoot(root, 10).size());
+        assertEquals(2L, store().deleteByRoot(root));
+        assertTrue(store().read(one.id()).isEmpty());
+        assertEquals(State.QUEUED, store().read(other.id()).orElseThrow().state());
+    }
+
+    @Test
+    @DisplayName("a user's jobs — acting as or requested by — are cancelled, then all of them deleted")
+    default void byUser() {
+        String user = fresh("user-");
+        DocumentJob acting = created(fresh("conv-"), fresh("root-"), user);
+        DocumentJob requested = store().create(DocumentJob.queued(OwnerScope.CONVERSATION, fresh("conv-"), fresh("root-"), BOTH, "cfg-1",
+                new ActingAs("someone-else", List.of(), null), user, Instant.now()));
+        DocumentJob finished = created(fresh("conv-"), fresh("root-"), user);
+        DocumentJob claimed = store().claim(finished.id(), "node-a", Instant.now()).orElseThrow();
+        store().finish(finished.id(), "node-a", claimed.attempts(), State.READY, Progress.NONE, null);
+        DocumentJob stranger = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+
+        assertEquals(2, store().cancelByUser(user));
+        assertEquals(State.CANCELLED, store().read(acting.id()).orElseThrow().state());
+        assertEquals(DocumentJob.REASON_USER_ERASED, store().read(requested.id()).orElseThrow().reason());
+        assertEquals(State.READY, store().read(finished.id()).orElseThrow().state(), "a finished job is not cancelled");
+        assertEquals(3, store().findByUser(user, 10).size());
+
+        assertEquals(3L, store().deleteByUser(user));
+        assertTrue(store().findByUser(user, 10).isEmpty());
+        assertEquals(0, store().countForUser(user, State.QUEUED));
+        assertEquals(State.QUEUED, store().read(stranger.id()).orElseThrow().state(), "another user's job is untouched");
+        assertEquals(0, store().cancelByUser(null));
+        assertEquals(0L, store().deleteByUser(null));
+    }
+
+    // ------------------------------------------------------------ owner change /
+    // reopen
+
+    @Test
+    @DisplayName("an owner change moves the root's jobs and their key; a clash keeps the new owner's job")
+    default void rekeyOwner() {
+        String root = fresh("root-");
+        String library = fresh("tenant-");
+        DocumentJob moved = created(fresh("conv-"), root, "u");
+        store().claim(moved.id(), "node-a", Instant.now());
+        assertEquals(1, store().rekeyOwner(root, library, OwnerScope.USER));
+        DocumentJob read = store().read(moved.id()).orElseThrow();
+        assertEquals(library, read.ownerKey());
+        assertEquals(OwnerScope.USER, read.ownerScope());
+        assertEquals(State.RUNNING, read.state(), "a running job keeps running");
+        assertEquals(moved.id(), store().findByKey(library, root, BOTH, "cfg-1").orElseThrow().id());
+
+        // The root moves on to a team, which already has the same work queued.
+        String team = fresh("team-");
+        DocumentJob teams = store().create(DocumentJob.queued(OwnerScope.TEAM, team, root, BOTH, "cfg-1", ActingAs.NOBODY, null, Instant.now()));
+        assertEquals(0, store().rekeyOwner(root, team, OwnerScope.TEAM));
+        assertTrue(store().read(moved.id()).isEmpty(), "the clashing job is deleted");
+        assertEquals(teams.id(), store().findByKey(team, root, BOTH, "cfg-1").orElseThrow().id());
+        assertEquals(1, store().findByRoot(root, 10).size());
+    }
+
+    @Test
+    @DisplayName("a failed or cancelled job can be re-opened with a fresh snapshot; an active one cannot")
+    default void reopen() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u1");
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now()).isEmpty(), "QUEUED is not re-opened");
+        DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        store().finish(job.id(), "node-a", claimed.attempts(), State.FAILED, new Progress(1, List.of(), 50, 100, 0.1), "broke");
+        DocumentJob reopened = store().reopen(job.id(), new ActingAs("u2", List.of("team:b"), null), "u2", Instant.now()).orElseThrow();
+        assertEquals(State.QUEUED, reopened.state());
+        assertEquals(0, reopened.attempts());
+        assertNull(reopened.reason());
+        assertNull(reopened.claimedBy());
+        assertEquals(Progress.NONE, reopened.progress());
+        assertEquals("u2", reopened.actingAs().userId());
+        assertEquals("u2", reopened.requestedBy());
+        assertEquals(reopened, store().read(job.id()).orElseThrow());
+    }
+
+    // ------------------------------------------------------------ counts
+
+    @Test
+    @DisplayName("counts per instance, user and team library")
+    default void counts() {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        String node = fresh("node-");
+        DocumentJob mine = created(fresh("conv-"), fresh("root-"), user);
+        created(fresh("conv-"), fresh("root-"), user);
+        DocumentJob teamJob = store().create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                new ActingAs(fresh("user-"), List.of(), null), null, Instant.now()));
+        assertEquals(2, store().countForUser(user, State.QUEUED));
+        store().claim(mine.id(), node, Instant.now());
+        store().claim(teamJob.id(), node, Instant.now());
+        assertEquals(1, store().countForUser(user, State.RUNNING));
+        assertEquals(1, store().countForUser(user, State.QUEUED));
+        assertEquals(2, store().countRunningOn(node));
+        assertEquals(1, store().countForTeam(team, State.RUNNING));
+        assertEquals(0, store().countForTeam(fresh("team-"), State.RUNNING));
+        assertTrue(store().count(State.RUNNING) >= 2);
+        assertEquals(0, store().countForUser(null, State.QUEUED));
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    private static <T> List<T> race(int threads, Callable<T> task) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<T>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return task.call();
+                }));
+            }
+            start.countDown();
+            List<T> results = new ArrayList<>();
+            for (Future<T> future : futures) {
+                results.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+}

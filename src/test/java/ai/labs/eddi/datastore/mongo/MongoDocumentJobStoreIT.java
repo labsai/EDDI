@@ -1,0 +1,52 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.datastore.mongo;
+
+import ai.labs.eddi.engine.documents.job.DocumentJobStoreContract;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import org.bson.Document;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@link MongoDocumentJobStore} against a real MongoDB (Testcontainers): the
+ * shared {@link DocumentJobStoreContract} (idempotent create, a claim won by
+ * exactly one of concurrent claimers, fenced heartbeats, stale recovery,
+ * erasure) plus the indexes.
+ */
+@DisplayName("MongoDocumentJobStore")
+class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreContract {
+
+    private IDocumentJobStore store;
+
+    @BeforeEach
+    void setUp() {
+        store = new MongoDocumentJobStore(getDatabase());
+    }
+
+    @Override
+    public IDocumentJobStore store() {
+        return store;
+    }
+
+    @Test
+    void createsTheUniqueKeyAndTheLookupIndexes() {
+        store.create(DocumentJobStoreContract.queued("index-probe-owner", DocumentJobStoreContract.fresh("root-"), "u"));
+        List<Document> indexes = getDatabase().getCollection(MongoDocumentJobStore.COLLECTION).listIndexes().into(new ArrayList<>());
+        List<String> names = indexes.stream().map(index -> index.getString("name")).toList();
+        assertTrue(names.containsAll(List.of("idx_document_jobs_key", "idx_document_jobs_state_created", "idx_document_jobs_state_heartbeat",
+                "idx_document_jobs_state_claimed", "idx_document_jobs_root", "idx_document_jobs_user", "idx_document_jobs_requester")),
+                names.toString());
+        Document key = indexes.stream().filter(index -> "idx_document_jobs_key".equals(index.getString("name"))).findFirst().orElseThrow();
+        assertEquals(Boolean.TRUE, key.getBoolean("unique"));
+    }
+}

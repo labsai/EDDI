@@ -598,6 +598,20 @@ Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-b
 | `eddi.documents.spend.max-per-team-per-day-usd` | (unset) | Dollars one team library's document work may spend per UTC day, on top of the user's ceiling. Unset or negative: no ceiling |
 | `eddi.documents.spend.retention-days` | `35` | UTC days of spend buckets kept, today included; older buckets are deleted by the store when it writes (MongoDB also has a TTL index). At least `1`. A user's buckets are erased with the user |
 
+#### Documents: background jobs
+
+Background processing of large documents runs as **document jobs**, swept every minute by the `document-job-sweeper` system schedule ([scheduling.md](scheduling.md#document-job-sweeper)). **Nothing requests a job yet** in this release. The limits are read at every sweep, so a change applies without a restart. They are capacities: a value below `1` reads as `1`.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.processing.max-concurrent` | `2` | Jobs running at once on one instance. Further jobs stay queued |
+| `eddi.documents.processing.max-concurrent-per-user` | `1` | Jobs running at once for one user, across the cluster. Further jobs of that user stay queued; other users' jobs go first |
+| `eddi.documents.processing.max-concurrent-per-team` | `2` | Jobs running at once on one team library's documents |
+| `eddi.documents.processing.max-queued-per-user` | `3` | Jobs one user may have waiting. A further request is refused, naming this property; the document stays readable page by page |
+| `eddi.documents.processing.max-queued` | `50` | Jobs the deployment may have waiting. A further request is refused, naming this property |
+| `eddi.documents.processing.max-attempts` | `3` | How many times a job may be claimed. A running job whose heartbeat goes stale is put back in the queue until it has used them up, then ends `FAILED` |
+| `eddi.documents.processing.heartbeat-stale-seconds` | `300` | How old a running job's heartbeat may get before the sweeper puts it back in the queue (its node crashed or stalled). At least `30` |
+
 ---
 
 ## Backup, export & import

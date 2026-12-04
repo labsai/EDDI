@@ -1,0 +1,289 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobService.Refusal;
+import ai.labs.eddi.engine.documents.job.DocumentJobService.Request;
+import ai.labs.eddi.engine.documents.job.DocumentJobService.RequestResult;
+import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@DisplayName("DocumentJobService")
+class DocumentJobServiceTest {
+
+    static final String CONVERSATION = "65a1b2c3d4e5f6a7b8c9d0e1";
+    static final String ROOT = "65a1b2c3d4e5f6a7b8c9d0e2";
+    static final String USER = "user-1";
+    static final Instant NOW = Instant.parse("2026-12-04T10:00:00Z");
+
+    InMemoryDocumentJobStore store;
+    IAttachmentStore attachments;
+    GdprComplianceService gdpr;
+    SimpleMeterRegistry registry;
+    DocumentJobSweeperSchedule schedule;
+    DocumentJobLimits limits;
+    DocumentJobService service;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() throws Exception {
+        store = new InMemoryDocumentJobStore();
+        attachments = mock(IAttachmentStore.class);
+        when(attachments.rootOf(anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
+        gdpr = mock(GdprComplianceService.class);
+        registry = new SimpleMeterRegistry();
+        schedule = mock(DocumentJobSweeperSchedule.class);
+        limits = DocumentJobLimits.defaults();
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(attachments);
+        service = new DocumentJobService(store, instance, gdpr, () -> limits, new DocumentJobMetrics(registry), schedule,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    static Request request(String root, String user) {
+        return new Request(OwnerScope.CONVERSATION, CONVERSATION, root, List.of(Stage.OUTLINE, Stage.STRUCTURE), "cfg",
+                new ActingAs(user, List.of("team:a"), "t1"), user);
+    }
+
+    double refused(Refusal reason) {
+        var counter = registry.find("eddi.document.job.refused").tag("reason", reason.name().toLowerCase()).counter();
+        return counter == null ? 0.0 : counter.count();
+    }
+
+    @Nested
+    @DisplayName("request")
+    class Requests {
+
+        @Test
+        @DisplayName("queues a job acting as the owner snapshot, and returns the same job for the same work")
+        void queuesOnce() {
+            RequestResult first = service.request(request(ROOT, USER));
+            assertTrue(first.accepted());
+            assertNull(first.refusal());
+            DocumentJob job = first.job();
+            assertEquals(State.QUEUED, job.state());
+            assertEquals(new ActingAs(USER, List.of("team:a"), "t1"), job.actingAs());
+            assertEquals(NOW, job.createdAt());
+            assertEquals(job.id(), service.request(request(ROOT, USER)).job().id());
+            verify(schedule, atLeastOnce()).ensureThrottled();
+        }
+
+        @Test
+        @DisplayName("a malformed request is refused")
+        void invalid() {
+            assertEquals(Refusal.INVALID, service.request(null).refusal());
+            assertEquals(Refusal.INVALID,
+                    service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT, List.of(), "cfg", ActingAs.NOBODY, null)).refusal());
+            assertEquals(Refusal.INVALID,
+                    service.request(new Request(OwnerScope.CONVERSATION, " ", ROOT, List.of(Stage.OUTLINE), "cfg", ActingAs.NOBODY, null))
+                            .refusal());
+            assertEquals(Refusal.INVALID,
+                    service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT, List.of(Stage.OUTLINE), "x".repeat(129),
+                            ActingAs.NOBODY, null)).refusal());
+            assertEquals(Refusal.INVALID, service.request(
+                    new Request(OwnerScope.CONVERSATION, CONVERSATION, "r".repeat(256), List.of(Stage.OUTLINE), "cfg", ActingAs.NOBODY, null))
+                    .refusal());
+            assertEquals(5.0, refused(Refusal.INVALID));
+            assertEquals(0, store.count(State.QUEUED));
+        }
+
+        @Test
+        @DisplayName("a restricted user's request is refused and stores nothing")
+        void restricted() {
+            when(gdpr.isProcessingRestricted(USER)).thenReturn(true);
+            RequestResult result = service.request(request(ROOT, USER));
+            assertEquals(Refusal.PROCESSING_RESTRICTED, result.refusal());
+            assertTrue(result.message().contains("Art. 18"));
+            assertEquals(0, store.count(State.QUEUED));
+            assertEquals(1.0, refused(Refusal.PROCESSING_RESTRICTED));
+        }
+
+        @Test
+        @DisplayName("an unreadable restriction flag refuses (fail closed)")
+        void restrictionUnavailable() {
+            when(gdpr.isProcessingRestricted(USER)).thenThrow(new ProcessingRestrictionUnavailableException("down", null));
+            assertEquals(Refusal.UNAVAILABLE, service.request(request(ROOT, USER)).refusal());
+            assertEquals(0, store.count(State.QUEUED));
+        }
+
+        @Test
+        @DisplayName("a missing root, or a derived blob, is refused")
+        void rootMissing() throws Exception {
+            when(attachments.rootOf(ROOT, CONVERSATION)).thenThrow(new AttachmentNotFoundException("gone"));
+            assertEquals(Refusal.ROOT_NOT_FOUND, service.request(request(ROOT, USER)).refusal());
+            String derived = "65a1b2c3d4e5f6a7b8c9d0e3";
+            when(attachments.rootOf(derived, CONVERSATION)).thenReturn("65a1b2c3d4e5f6a7b8c9d0e4");
+            assertEquals(Refusal.ROOT_NOT_FOUND, service.request(request(derived, USER)).refusal());
+            when(attachments.rootOf("65a1b2c3d4e5f6a7b8c9d0e5", CONVERSATION)).thenThrow(new AttachmentStoreException("db down"));
+            assertEquals(Refusal.UNAVAILABLE, service.request(request("65a1b2c3d4e5f6a7b8c9d0e5", USER)).refusal());
+            assertEquals(0, store.count(State.QUEUED));
+        }
+
+        @Test
+        @DisplayName("a library root is looked up by its owner key; a removed one is refused")
+        void libraryRoot() {
+            String tenant = "space-tenant-1";
+            Request library = new Request(OwnerScope.USER, tenant, ROOT, List.of(Stage.OUTLINE), "cfg", new ActingAs(USER, List.of(), null), USER);
+            when(attachments.getLibraryEntry(tenant, ROOT)).thenReturn(Optional.of(entry(null)));
+            assertTrue(service.request(library).accepted());
+            Request other = new Request(OwnerScope.USER, tenant, "65a1b2c3d4e5f6a7b8c9d0e6", List.of(Stage.OUTLINE), "cfg", ActingAs.NOBODY,
+                    null);
+            when(attachments.getLibraryEntry(tenant, "65a1b2c3d4e5f6a7b8c9d0e6")).thenReturn(Optional.of(entry(NOW)));
+            assertEquals(Refusal.ROOT_NOT_FOUND, service.request(other).refusal());
+        }
+
+        @Test
+        @DisplayName("a full user queue and a full deployment queue refuse, naming the limit")
+        void queueLimits() {
+            limits = new DocumentJobLimits(2, 1, 2, 2, 3, 3, Duration.ofMinutes(5));
+            assertTrue(service.request(request("65a1b2c3d4e5f6a7b8c9d001", USER)).accepted());
+            assertTrue(service.request(request("65a1b2c3d4e5f6a7b8c9d002", USER)).accepted());
+            RequestResult perUser = service.request(request("65a1b2c3d4e5f6a7b8c9d003", USER));
+            assertEquals(Refusal.QUEUED_PER_USER, perUser.refusal());
+            assertTrue(perUser.message().contains("eddi.documents.processing.max-queued-per-user"), perUser.message());
+            assertTrue(service.request(request("65a1b2c3d4e5f6a7b8c9d004", "user-2")).accepted());
+            RequestResult deployment = service.request(request("65a1b2c3d4e5f6a7b8c9d005", "user-3"));
+            assertEquals(Refusal.QUEUED_DEPLOYMENT, deployment.refusal());
+            assertTrue(deployment.message().contains("eddi.documents.processing.max-queued"), deployment.message());
+            assertEquals(1.0, refused(Refusal.QUEUED_PER_USER));
+            assertEquals(1.0, refused(Refusal.QUEUED_DEPLOYMENT));
+            assertEquals(3, store.count(State.QUEUED));
+            // The same work as a queued job is answered with it, full queue or not.
+            assertTrue(service.request(request("65a1b2c3d4e5f6a7b8c9d001", USER)).accepted());
+        }
+
+        @Test
+        @DisplayName("a failed job is re-opened by a fresh request; a finished one is returned as it is")
+        void reopen() {
+            DocumentJob job = service.request(request(ROOT, USER)).job();
+            DocumentJob claimed = store.claim(job.id(), "node", NOW).orElseThrow();
+            store.finish(job.id(), "node", claimed.attempts(), State.FAILED, Progress.NONE, "broke");
+            DocumentJob reopened = service.request(request(ROOT, USER)).job();
+            assertEquals(job.id(), reopened.id());
+            assertEquals(State.QUEUED, reopened.state());
+            assertEquals(0, reopened.attempts());
+
+            DocumentJob again = store.claim(job.id(), "node", NOW).orElseThrow();
+            store.finish(job.id(), "node", again.attempts(), State.READY, Progress.NONE, null);
+            when(gdpr.isProcessingRestricted(USER)).thenReturn(false);
+            assertEquals(State.READY, service.request(request(ROOT, USER)).job().state());
+        }
+
+        @Test
+        @DisplayName("a store failure is a refusal, never an exception")
+        void storeDown() {
+            IDocumentJobStore broken = mock(IDocumentJobStore.class);
+            when(broken.findByKey(any(), any(), any(), any())).thenThrow(new DocumentJobStoreException("down"));
+            @SuppressWarnings("unchecked")
+            Instance<IAttachmentStore> instance = mock(Instance.class);
+            when(instance.get()).thenReturn(attachments);
+            DocumentJobService failing = new DocumentJobService(broken, instance, gdpr, () -> limits, new DocumentJobMetrics(registry), null,
+                    Clock.fixed(NOW, ZoneOffset.UTC));
+            assertEquals(Refusal.UNAVAILABLE, failing.request(request(ROOT, USER)).refusal());
+        }
+    }
+
+    @Nested
+    @DisplayName("guarded writes")
+    class GuardedWrites {
+
+        DocumentJob claimed;
+
+        @BeforeEach
+        void claim() {
+            DocumentJob job = service.request(request(ROOT, USER)).job();
+            claimed = store.claim(job.id(), "node", NOW).orElseThrow();
+        }
+
+        @Test
+        @DisplayName("an allowed heartbeat and finish reach the store")
+        void allowed() {
+            Progress progress = new Progress(1, List.of(), 50, 100, 0.0);
+            assertTrue(service.heartbeat(claimed, "node", progress));
+            assertEquals(progress, store.read(claimed.id()).orElseThrow().progress());
+            assertTrue(service.finish(claimed, "node", State.READY, progress, null));
+            assertEquals(State.READY, store.read(claimed.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a restricted user's running job is cancelled at its next write")
+        void restricted() {
+            when(gdpr.isProcessingRestricted(USER)).thenReturn(true);
+            assertFalse(service.heartbeat(claimed, "node", Progress.NONE));
+            DocumentJob read = store.read(claimed.id()).orElseThrow();
+            assertEquals(State.CANCELLED, read.state());
+            assertEquals(DocumentJob.REASON_PROCESSING_RESTRICTED, read.reason());
+        }
+
+        @Test
+        @DisplayName("a running job whose root is gone is cancelled at its next write, finish included")
+        void rootGone() throws Exception {
+            when(attachments.rootOf(ROOT, CONVERSATION)).thenThrow(new AttachmentNotFoundException("gone"));
+            assertFalse(service.finish(claimed, "node", State.READY, Progress.NONE, null));
+            DocumentJob read = store.read(claimed.id()).orElseThrow();
+            assertEquals(State.CANCELLED, read.state());
+            assertEquals(DocumentJob.REASON_ROOT_DELETED, read.reason());
+        }
+
+        @Test
+        @DisplayName("when the check cannot be made, the write is withheld and the job left running")
+        void unknown() {
+            when(gdpr.isProcessingRestricted(USER)).thenThrow(new ProcessingRestrictionUnavailableException("down", null));
+            assertFalse(service.heartbeat(claimed, "node", Progress.NONE));
+            assertEquals(State.RUNNING, store.read(claimed.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("cancel stops a running job; status reports it")
+        void cancelAndStatus() throws Exception {
+            assertTrue(service.cancel(claimed.id()));
+            assertFalse(service.heartbeat(claimed, "node", Progress.NONE), "the runner stops");
+            assertEquals(State.CANCELLED, service.status(claimed.id()).orElseThrow().state());
+            assertEquals(1, service.statusOfRoot(ROOT).size());
+            assertFalse(service.cancel(null));
+            assertTrue(service.status(null).isEmpty());
+            verify(attachments, never()).load(any(), any());
+        }
+    }
+
+    static LibraryEntry entry(Instant removedAt) {
+        return new LibraryEntry(ROOT, "t", "t", OwnerScope.USER, "space-tenant-1", null, USER, "f.pdf", "application/pdf", 10L, null, NOW, NOW,
+                removedAt, null);
+    }
+}

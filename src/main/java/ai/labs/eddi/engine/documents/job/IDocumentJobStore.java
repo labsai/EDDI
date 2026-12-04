@@ -1,0 +1,220 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The durable queue and state of {@link DocumentJob}s, on MongoDB
+ * ({@code document_jobs} collection) and PostgreSQL ({@code document_jobs}
+ * table).
+ * <p>
+ * <b>Every state change is one conditional write</b> on the database, so it is
+ * safe across nodes without a lock: {@link #claim} succeeds for exactly one
+ * caller; {@link #heartbeat} and {@link #finish} succeed only for the holder of
+ * the current claim ({@code state = RUNNING}, {@code claimedBy},
+ * {@code attempts}); cancels touch only {@code QUEUED} and {@code RUNNING}
+ * jobs, so a cancel never resurrects or rewrites a finished one.
+ * <p>
+ * Methods throw {@link DocumentJobStoreException} when the database cannot
+ * answer.
+ *
+ * @since 6.8.0
+ */
+public interface IDocumentJobStore {
+
+    /**
+     * The most queued jobs one {@link #queuedRoundRobin} reads before interleaving.
+     * The queue is capped well below it
+     * ({@code eddi.documents.processing.max-queued}).
+     */
+    int QUEUE_SCAN = 1_000;
+
+    /**
+     * Stores a new job, or returns the job that already has its idempotency key
+     * {@code (ownerKey, rootRef, stages, configHash)} — whatever that job's state —
+     * and stores nothing. Two concurrent calls with one key return the same job.
+     *
+     * @param job
+     *            a job from {@link DocumentJob#queued}; its id is ignored
+     * @return the stored job, with its id
+     * @throws DocumentJobStoreException
+     *             also when the store cannot guarantee the key is unique (its
+     *             unique index could not be created)
+     */
+    DocumentJob create(DocumentJob job);
+
+    /** A job by id. */
+    Optional<DocumentJob> read(String jobId);
+
+    /** The job with this idempotency key, if any. */
+    Optional<DocumentJob> findByKey(String ownerKey, String rootRef, Collection<Stage> stages, String configHash);
+
+    /**
+     * Puts a {@link State#FAILED} or {@link State#CANCELLED} job back in the queue
+     * for a fresh request: attempts and progress reset, the new snapshot and
+     * requester recorded. Compare-and-set on the terminal state.
+     *
+     * @return the re-queued job; empty if it does not exist or is not FAILED or
+     *         CANCELLED
+     */
+    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now);
+
+    /**
+     * Claims a queued job: {@code QUEUED → RUNNING}, {@code attempts + 1},
+     * {@code claimedBy = instanceId}, {@code heartbeatAt = now}. Exactly one of any
+     * number of concurrent callers gets the job.
+     *
+     * @return the claimed job; empty if it was not {@code QUEUED} (claimed by
+     *         someone else, cancelled, deleted)
+     */
+    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now);
+
+    /**
+     * Records progress and the heartbeat time, if the caller still holds the claim
+     * it got as {@code attempt} ({@link DocumentJob#attempts()} of the claimed
+     * job).
+     *
+     * @return false when it does not — the job was cancelled, deleted, re-queued or
+     *         claimed again — and the caller must stop and write nothing more
+     */
+    boolean heartbeat(String jobId, String instanceId, int attempt, Progress progress, Instant now);
+
+    /**
+     * Ends a running job in a terminal state, if the caller still holds the claim.
+     *
+     * @param terminal
+     *            {@link State#READY}, {@link State#PARTIAL} or {@link State#FAILED}
+     * @param reason
+     *            for FAILED, a sentence without personal data; else null
+     * @return false when the caller no longer holds the claim
+     * @throws IllegalArgumentException
+     *             for a state that is not one of the three
+     */
+    boolean finish(String jobId, String instanceId, int attempt, State terminal, Progress progress, String reason);
+
+    /**
+     * Cancels one job if it is {@code QUEUED} or {@code RUNNING}.
+     *
+     * @return whether it was cancelled now
+     */
+    boolean cancel(String jobId, String reason);
+
+    /**
+     * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
+     * than {@code staleBefore} and that has been claimed fewer than
+     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
+     *
+     * @return how many were re-queued
+     */
+    int requeueStale(Instant staleBefore, int maxAttempts);
+
+    /**
+     * Fails every {@code RUNNING} job whose heartbeat is older than
+     * {@code staleBefore} and that has been claimed {@code maxAttempts} times or
+     * more.
+     *
+     * @return how many were failed
+     */
+    int failStale(Instant staleBefore, int maxAttempts);
+
+    /**
+     * Up to {@code limit} queued jobs, round-robin across owners: each owner's
+     * oldest first, then each owner's second oldest, …; owners in the order of
+     * their oldest job. Reads at most {@link #QUEUE_SCAN} queued jobs, oldest
+     * first.
+     */
+    List<DocumentJob> queuedRoundRobin(int limit);
+
+    /**
+     * Cancels every {@code QUEUED} or {@code RUNNING} job of a root; returns how
+     * many.
+     */
+    int cancelByRoot(String rootRef);
+
+    /** Deletes every job of a root; returns how many. */
+    long deleteByRoot(String rootRef);
+
+    /**
+     * Cancels every {@code QUEUED} or {@code RUNNING} job a user acts as or
+     * requested; returns how many.
+     */
+    int cancelByUser(String userId);
+
+    /** Deletes every job a user acts as or requested; returns how many. */
+    long deleteByUser(String userId);
+
+    /**
+     * Moves every job of a root to the root's new owner: owner key and scope, and
+     * with them the idempotency key. A running job keeps running. If the new owner
+     * already has a job with the same key, the moved one is deleted instead (the
+     * new owner's job covers the same work).
+     *
+     * @return how many jobs were moved
+     */
+    int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope);
+
+    /** The jobs of a root, newest first, at most {@code max}. */
+    List<DocumentJob> findByRoot(String rootRef, int max);
+
+    /** The jobs a user acts as or requested, newest first, at most {@code max}. */
+    List<DocumentJob> findByUser(String userId, int max);
+
+    /** Jobs in a state, deployment-wide. */
+    long count(State state);
+
+    /** {@code RUNNING} jobs claimed by one instance. */
+    long countRunningOn(String instanceId);
+
+    /** Jobs in a state that act as a user. */
+    long countForUser(String userId, State state);
+
+    /**
+     * Jobs in a state on roots a team library owns ({@link OwnerScope#TEAM}, by
+     * owner key).
+     */
+    long countForTeam(String teamOwnerKey, State state);
+
+    /**
+     * The round-robin interleave of {@link #queuedRoundRobin}, over jobs already
+     * sorted oldest first. Shared by the implementations so both databases order
+     * the queue identically.
+     */
+    static List<DocumentJob> roundRobin(List<DocumentJob> oldestFirst, int limit) {
+        if (limit <= 0 || oldestFirst.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Deque<DocumentJob>> byOwner = new LinkedHashMap<>();
+        for (DocumentJob job : oldestFirst) {
+            byOwner.computeIfAbsent(String.valueOf(job.ownerKey()), owner -> new ArrayDeque<>()).add(job);
+        }
+        List<DocumentJob> interleaved = new ArrayList<>(Math.min(limit, oldestFirst.size()));
+        while (interleaved.size() < limit && !byOwner.isEmpty()) {
+            var owners = byOwner.values().iterator();
+            while (owners.hasNext() && interleaved.size() < limit) {
+                Deque<DocumentJob> next = owners.next();
+                interleaved.add(next.poll());
+                if (next.isEmpty()) {
+                    owners.remove();
+                }
+            }
+        }
+        return interleaved;
+    }
+}
