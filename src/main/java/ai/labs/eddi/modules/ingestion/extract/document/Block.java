@@ -11,9 +11,9 @@ import java.util.Comparator;
  * or an audio file.
  *
  * <p>
- * Only {@link TextBlock}s are produced so far, by
- * {@code PdfStructureExtractor.blocks}; the other types are defined now so the
- * manifest and its consumers are built against the final shape.
+ * {@code PdfStructureExtractor.blocks} produces {@link TextBlock}s and, when
+ * asked, {@link ImageBlock}s for embedded images; the other types are defined
+ * now so the manifest and its consumers are built against the final shape.
  */
 public sealed interface Block permits TextBlock, ImageBlock, TableBlock, AudioBlock {
 

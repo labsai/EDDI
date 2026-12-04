@@ -94,6 +94,11 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
         }
     }
 
+    /**
+     * @param mode
+     *            {@code null} — the default — means no image is taken from a
+     *            document; {@link ImageMode#EMBEDDED} takes the images it embeds
+     */
     public record Images(ImageMode mode, PageRender pageRender, int maxPerUnit, int maxEdgePx, int minEdgePx, int renderDpi) {
     }
 
@@ -186,7 +191,9 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
                 r.intValue("split.maxUnitTokens", sp.getMaxUnitTokens(), 12_000),
                 r.intValue("split.minUnitTokens", sp.getMinUnitTokens(), 500),
                 r.intValue("split.maxUnits", sp.getMaxUnits(), 60));
-        var images = new Images(r.enumValue("images.mode", im.getMode(), ImageMode.class, ImageMode.EMBEDDED),
+        // images.mode has no "off" value: absent, it resolves to null and no image is
+        // extracted
+        var images = new Images(r.enumValue("images.mode", im.getMode(), ImageMode.class, null),
                 r.enumValue("images.pageRender", im.getPageRender(), PageRender.class, PageRender.NEVER),
                 r.intValue("images.maxPerUnit", im.getMaxPerUnit(), 20),
                 r.intValue("images.maxEdgePx", im.getMaxEdgePx(), 1568),

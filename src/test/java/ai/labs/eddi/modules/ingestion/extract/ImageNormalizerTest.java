@@ -267,9 +267,11 @@ class ImageNormalizerTest {
     class Refusals {
 
         @Test
-        @DisplayName("JBIG2 and JPEG 2000 are refused before PDFBox is asked anything")
+        @DisplayName("JPEG 2000, symbol-coded JBIG2 and JBIG2 behind another filter are refused before PDFBox is asked anything")
         void unsupportedCodecs() throws IOException {
-            for (String filter : List.of("/JBIG2Decode", "/JPXDecode", "[/FlateDecode /JPXDecode]")) {
+            // 64 zero bytes read as JBIG2 are a symbol dictionary (segment type 0)
+            for (String filter : List.of("/JBIG2Decode", "[/FlateDecode /JBIG2Decode]", "/JPXDecode",
+                    "[/FlateDecode /JPXDecode]")) {
                 Decoder decoder = mock(Decoder.class);
                 var normalizer = new ImageNormalizer(decoder::decode);
                 byte[] pdf = PdfFixtures.singleImage("/Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceGray",
@@ -336,6 +338,80 @@ class ImageNormalizerTest {
                 assertThrows(UnreadableDocumentException.class,
                         () -> NORMALIZER.normalize(flate, null, Instant.now().minusSeconds(1)));
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("JBIG2")
+    class Jbig2 {
+
+        private static byte[] jbig2Pdf(byte[] stream, int width, int height) {
+            return PdfFixtures.singleImage("/Width " + width + " /Height " + height
+                    + " /BitsPerComponent 1 /ColorSpace /DeviceGray", stream, "/JBIG2Decode");
+        }
+
+        @Test
+        @DisplayName("a generic-region JBIG2 image is decoded by the shipped plugin and re-encoded as PNG")
+        void decodes() throws IOException {
+            Result result = normalizeAll(jbig2Pdf(Jbig2Bytes.whitePage(16, 16), 16, 16), null).getFirst();
+
+            Encoded encoded = assertInstanceOf(Encoded.class, result);
+            assertEquals("image/png", encoded.mimeType());
+            assertFalse(encoded.passThrough());
+            BufferedImage image = read(encoded);
+            assertEquals(16, image.getWidth());
+            assertEquals(16, image.getHeight());
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    assertEquals(0xFFFFFF, image.getRGB(x, y) & 0xFFFFFF, "pixel " + x + "," + y);
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("a JBIG2 page larger than its dictionary declares is refused before the decoder is asked")
+        void bombRefusedBeforeDecode() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            var normalizer = new ImageNormalizer(decoder::decode, () -> true);
+            byte[] bomb = new Jbig2Bytes()
+                    .segment(Jbig2Bytes.PAGE_INFORMATION, 1, Jbig2Bytes.pageInformation(100_000, 100_000, false))
+                    .segment(Jbig2Bytes.IMMEDIATE_GENERIC_REGION, 1, Jbig2Bytes.regionInformation(100_000, 100_000, 0, 0))
+                    .bytes();
+
+            Result result = normalizeAll(jbig2Pdf(bomb, 16, 16), ExtractionLimits.defaults().maxDecodedBytes(),
+                    placement -> normalizer.normalize(placement, null, Instant.now().plusSeconds(60))).getFirst();
+
+            assertEquals(Reason.BAD_DIMENSIONS, assertInstanceOf(Refused.class, result).reason());
+            verify(decoder, never()).decode(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a guarded JBIG2 image reaches the decoder")
+        void admittedReachesDecoder() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            when(decoder.decode(any(), anyInt())).thenReturn(new BufferedImage(16, 16, BufferedImage.TYPE_BYTE_GRAY));
+            var normalizer = new ImageNormalizer(decoder::decode, () -> true);
+
+            Result result = normalizeAll(jbig2Pdf(Jbig2Bytes.whitePage(16, 16), 16, 16),
+                    ExtractionLimits.defaults().maxDecodedBytes(),
+                    placement -> normalizer.normalize(placement, null, Instant.now().plusSeconds(60))).getFirst();
+
+            assertInstanceOf(Encoded.class, result);
+            verify(decoder).decode(any(), eq(1));
+        }
+
+        @Test
+        @DisplayName("without a registered JBIG2 reader the image is unsupported, not an exception")
+        void noReader() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            var normalizer = new ImageNormalizer(decoder::decode, () -> false);
+
+            Result result = normalizeAll(jbig2Pdf(Jbig2Bytes.whitePage(16, 16), 16, 16),
+                    ExtractionLimits.defaults().maxDecodedBytes(),
+                    placement -> normalizer.normalize(placement, null, Instant.now().plusSeconds(60))).getFirst();
+
+            assertEquals(Reason.UNSUPPORTED_FORMAT, assertInstanceOf(Refused.class, result).reason());
+            verify(decoder, never()).decode(any(), anyInt());
         }
     }
 

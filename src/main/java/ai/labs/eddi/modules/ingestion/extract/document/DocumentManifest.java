@@ -30,14 +30,33 @@ import java.util.stream.Collectors;
  * @param warnings
  *            what a reader of the manifest should know, in plain language.
  *            Never text taken from the document
+ * @param repeatedImages
+ *            lower-case hex SHA-256 of the raw stream of every image that
+ *            recurs across the document — a logo, a page decoration — and is
+ *            left out of its units' blocks; {@code null} while the document's
+ *            images have not been counted. Counting them also fills each unit's
+ *            {@link DocumentUnit#imageCount()}. Hashes of bytes, never bytes
  */
 public record DocumentManifest(String rootRef, String sha256, int pageCount, SplitStrategy splitUsed,
-        List<DocumentUnit> units, List<EmbeddedFileInfo> embeddedFiles, List<String> warnings) {
+        List<DocumentUnit> units, List<EmbeddedFileInfo> embeddedFiles, List<String> warnings,
+        List<String> repeatedImages) {
 
     public DocumentManifest {
         units = units == null ? List.of() : List.copyOf(units);
         embeddedFiles = embeddedFiles == null ? List.of() : List.copyOf(embeddedFiles);
         warnings = warnings == null ? List.of() : List.copyOf(warnings);
+        repeatedImages = repeatedImages == null ? null : List.copyOf(repeatedImages);
+    }
+
+    /** A manifest whose images have not been counted. */
+    public DocumentManifest(String rootRef, String sha256, int pageCount, SplitStrategy splitUsed,
+            List<DocumentUnit> units, List<EmbeddedFileInfo> embeddedFiles, List<String> warnings) {
+        this(rootRef, sha256, pageCount, splitUsed, units, embeddedFiles, warnings, null);
+    }
+
+    /** Whether the document's images have been counted. */
+    public boolean imagesCounted() {
+        return repeatedImages != null;
     }
 
     /**

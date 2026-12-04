@@ -400,6 +400,17 @@
             <artifactId>pdfbox</artifactId>
             <version>3.0.8</version>
         </dependency>
+        <!-- JBIG2 decoding for images embedded in PDFs (docs/document-images.md).
+             Apache-2.0, no runtime dependencies. An Image I/O plugin: it registers
+             the "JBIG2" reader JVM-wide through the service loader, which only
+             PDFBox's JBIG2Decode filter asks for. ImageNormalizer admits a JBIG2
+             stream only after Jbig2Guard has bounded every bitmap its headers
+             declare. -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>jbig2-imageio</artifactId>
+            <version>3.0.5</version>
+        </dependency>
         <dependency>
             <groupId>org.jsoup</groupId>
             <artifactId>jsoup</artifactId>
