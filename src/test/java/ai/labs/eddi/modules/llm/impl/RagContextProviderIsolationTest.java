@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -33,6 +34,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -40,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -59,6 +62,7 @@ class RagContextProviderIsolationTest {
     private static final String BETA_ID = "65f0aa11bb22cc33dd44ee66";
 
     private IResourceClientLibrary resourceClientLibrary;
+    private IWorkflowStore workflowStore;
     private EmbeddingStoreFactory embeddingStoreFactory;
     private RagContextProvider provider;
     private IConversationMemory memory;
@@ -68,8 +72,11 @@ class RagContextProviderIsolationTest {
     void setUp() throws Exception {
         WorkflowTraversal.clearCache();
         var agentStore = mock(IAgentStore.class);
-        var workflowStore = mock(IWorkflowStore.class);
+        workflowStore = mock(IWorkflowStore.class);
         resourceClientLibrary = mock(IResourceClientLibrary.class);
+        // The version a step pins is the current one unless a test says otherwise.
+        lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         var embeddingModelFactory = mock(EmbeddingModelFactory.class);
         embeddingStoreFactory = mock(EmbeddingStoreFactory.class);
         var dataFactory = mock(IDataFactory.class);
@@ -158,6 +165,100 @@ class RagContextProviderIsolationTest {
 
         assertNotNull(context);
         assertTrue(context.contains("ALPHA-LEGIT"), context);
+    }
+
+    @Test
+    @DisplayName("an ordinary knowledge base never retrieves a document chunk, even from a store it shares")
+    void documentChunksAreInvisibleToOrdinaryRetrieval() throws Exception {
+        add("ALPHA-BY-ID about apples", ALPHA_ID);
+        add("DOCLIB-SECRET about apples", KnowledgeBaseStorage.docLibKbId(ALPHA_ID));
+
+        String context = retrieve(alpha("id"));
+
+        assertNotNull(context);
+        assertTrue(context.contains("ALPHA-BY-ID"), context);
+        assertFalse(context.contains("DOCLIB-SECRET"), context);
+    }
+
+    @Test
+    @DisplayName("a workflow step naming a document index is skipped — its store is never opened")
+    void documentIndexStepIsSkippedOnWorkflowDiscovery() throws Exception {
+        add("ALPHA-BY-ID about apples", ALPHA_ID);
+        add("DOCLIB-SECRET about apples", KnowledgeBaseStorage.docLibKbId(ALPHA_ID));
+        var forced = alpha("id");
+        forced.setDocumentIndex(true);
+
+        assertNull(retrieve(forced));
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a knowledge-base reference by name cannot reach a document index either")
+    void documentIndexStepIsSkippedForAnExplicitReference() throws Exception {
+        add("ALPHA-BY-ID about apples", ALPHA_ID);
+        var forced = alpha("id");
+        forced.setDocumentIndex(true);
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class))).thenReturn(forced);
+        var reference = new LlmConfiguration.KnowledgeBaseReference();
+        reference.setName("alpha");
+        var task = new LlmConfiguration.Task();
+        task.setKnowledgeBases(List.of(reference));
+
+        assertNull(provider.retrieveContext(memory, task, "apples"));
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a step pinned to an earlier, ordinary version of a configuration that is now a document index is skipped")
+    void earlierVersionOfAPromotedIndexIsSkipped() throws Exception {
+        add("DOCLIB-SECRET about apples", KnowledgeBaseStorage.docLibKbId(ALPHA_ID));
+        // v1: the 6.5.0 name layout, which retrieves without a tag filter; v2: the
+        // same configuration promoted to a document index.
+        var legacy = alpha(null);
+        var promoted = alpha("id");
+        promoted.setDocumentIndex(true);
+        when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenReturn(RestUtilities.extractResourceId(URI.create("eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID + "?version=2")));
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class)))
+                .thenAnswer(invocation -> String.valueOf(invocation.getArgument(0, URI.class)).endsWith("version=2") ? promoted : legacy);
+        var task = new LlmConfiguration.Task();
+        task.setEnableWorkflowRag(true);
+
+        assertNull(provider.retrieveContext(memory, task, "apples"));
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a step without a version is judged on the current version, read afresh, not on the traversal's copy")
+    void unversionedStepIsJudgedOnTheCurrentVersion() throws Exception {
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.rag"));
+        step.setConfig(Map.of("uri", "eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+        when(workflowStore.read("wf-iso", 1)).thenReturn(workflow);
+        var cachedBeforePromotion = alpha(null);
+        var promoted = alpha("id");
+        promoted.setDocumentIndex(true);
+        when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenReturn(RestUtilities.extractResourceId(URI.create("eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID + "?version=2")));
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class)))
+                .thenAnswer(
+                        invocation -> String.valueOf(invocation.getArgument(0, URI.class)).endsWith("version=2") ? promoted : cachedBeforePromotion);
+        var task = new LlmConfiguration.Task();
+        task.setEnableWorkflowRag(true);
+
+        assertNull(provider.retrieveContext(memory, task, "apples"));
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a step whose configuration's current version cannot be determined is not searched")
+    void unresolvableCurrentVersionIsNotSearched() throws Exception {
+        when(resourceClientLibrary.getCurrentResourceId(any(URI.class))).thenReturn(null);
+
+        assertNull(retrieve(alpha(null)));
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
     }
 
     @Test
