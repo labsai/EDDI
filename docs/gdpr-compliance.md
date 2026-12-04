@@ -112,8 +112,8 @@ the cascade actually finished:
 >    address lower-cased and the ids from `GET /channelstore/channels/descriptors`.
 >    Each run erases what that integration stored under the identity (conversations,
 >    memories, properties) and, matched through the identity's address, the address's
->    email ledger rows and suppression entries; it never reads the account whose id is
->    the address. An integration deleted since is not listed there; its id is named
+>    email ledger rows and suppression entries — every one of the address, whichever
+>    conversation wrote it — and leaves the account whose id is the address alone. An integration deleted since is not listed there; its id is named
 >    only by the address's inbound ledger rows at the database layer, so read it there
 >    before the first of these runs deletes those rows. To clear only the suppression entries, use
 >    `POST /channelstore/channels/{id}/email-suppressions/clear` (body

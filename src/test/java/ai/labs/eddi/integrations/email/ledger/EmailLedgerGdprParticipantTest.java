@@ -111,6 +111,7 @@ class EmailLedgerGdprParticipantTest {
         assertTrue(erasure.getFirst().contains("no user account uses the address itself as its user id"), erasure.getFirst());
         assertTrue(erasure.getFirst().contains("deletes everything"), erasure.getFirst());
         assertTrue(erasure.getFirst().contains("email-suppressions/clear"), "points at the address-scoped clear that does exist");
+        assertTrue(erasure.getFirst().contains("/admin/gdpr/email:<integrationId>:<address>"), "points at the email-identity erasure");
         assertTrue(erasure.getFirst().contains("email channel identities"), "names the mail identities left in place");
         assertFalse(erasure.getFirst().contains("carol@example.com"), "the response must not carry the address");
         String export = participant.notices("mallory", IGdprParticipant.Operation.EXPORT).getFirst();
@@ -178,6 +179,20 @@ class EmailLedgerGdprParticipantTest {
                 "Carol@Example.com", false, "Mallory", List.of(), Instant.now(), Instant.now())));
         assertEquals(0, participant.erase("carol@example.com"));
         assertEquals(1, participant.notices("carol@example.com", IGdprParticipant.Operation.ERASURE).size());
+    }
+
+    @Test
+    @DisplayName("an erasure under an email identity reaches the address's rows without reading the account named after the address")
+    void emailIdentityReachesTheAddressWithoutTheAccount() throws Exception {
+        when(directory.find("carol@example.com")).thenReturn(Optional.of(new DirectoryUser("carol@example.com", "sub-2", "carol@example.com",
+                null, false, "Mallory", List.of(), Instant.now(), Instant.now())));
+        when(directory.find("email:int-1:carol@example.com")).thenReturn(Optional.empty());
+
+        assertEquals(0, participant.erase("carol@example.com"), "the account named after the address does not own it");
+        assertEquals(2, participant.erase("email:int-1:carol@example.com"));
+        assertTrue(ledger.findByRecipient("carol@example.com").isEmpty());
+        assertEquals(1, ledger.findByRecipient("ops@example.com").size(), "somebody else's rows stay");
+        assertTrue(participant.notices("email:int-1:carol@example.com", IGdprParticipant.Operation.ERASURE).isEmpty());
     }
 
     @Test

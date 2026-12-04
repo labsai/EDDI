@@ -139,9 +139,10 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
     }
 
     private static String directoryEmailNotice(Operation operation) {
-        // There is no address-scoped erase or export of the email ledger; a request
-        // under the address as user id is the full cascade for whatever principal
-        // that string names, so the notice spells out what it would reach.
+        // A request under the bare address as user id is the full cascade for whatever
+        // principal that string names, so the notice spells out what it would reach.
+        // The email identities (email:<integrationId>:<address>) are the path that
+        // leaves such an account alone: they resolve the address without reading it.
         if (operation == Operation.EXPORT) {
             return UNVERIFIED_DIRECTORY_EMAIL + ": the user directory records an e-mail address for this user that the identity "
                     + "provider has not marked verified, so the email ledger rows, the email suppression entries and the email "
@@ -155,9 +156,11 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
                 + "channel identities (email:<integrationId>:<address>, with their conversations and memories) recorded under "
                 + "that address were not erased. Before any re-run, confirm out of band that the address belongs to this person "
                 + "and that no user account uses the address itself as its user id: an erasure under the address deletes "
-                + "everything EDDI keys by that user id, that account included. Suppression entries alone can be cleared per "
-                + "email integration (POST /channelstore/channels/{id}/email-suppressions/clear); ledger rows have no "
-                + "address-scoped erase and otherwise expire with eddi.email.ledger-retention.";
+                + "everything EDDI keys by that user id, that account included. If one does, erase under the address's email "
+                + "identities instead, once per email integration (DELETE /admin/gdpr/email:<integrationId>:<address>): that "
+                + "reaches their conversations and memories and every email ledger row and suppression entry of the address, "
+                + "without that account. Suppression entries alone can be cleared per email integration "
+                + "(POST /channelstore/channels/{id}/email-suppressions/clear).";
     }
 
     /**
