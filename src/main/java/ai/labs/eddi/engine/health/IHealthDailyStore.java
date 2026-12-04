@@ -30,11 +30,15 @@ public interface IHealthDailyStore {
      * Claims the agent's day for a rollup: atomically advances the day's generation
      * and returns it. A rollup claims the day <em>before</em> it reads the turn
      * rows and hands the generation to {@link #replaceDay}, so of two rollups of
-     * the same day only the one that claimed last — the one that read the rows last
-     * — can store its result. The generation outlives an empty day;
-     * {@link #deleteOlderThan} removes it with the day's rows.
+     * the same day only the one that claimed last can store its result. That result
+     * may miss a turn the other rollup saw, but such a turn was written after the
+     * dirty entry was read, and its own mark (or, for a mark that never arrives,
+     * the rollup's self-heal) makes the day dirty again for a later pass. The
+     * generation outlives an empty day; {@link #deleteOlderThan} removes it with
+     * the day's rows, after which a claim of that day starts again.
      *
      * @return the day's new generation, greater than any returned before for it
+     *         since the day was last deleted by retention
      */
     long claimDay(String agentId, LocalDate day);
 
@@ -43,8 +47,8 @@ public interface IHealthDailyStore {
      * replaced and the agent-day's rows not among them are deleted, in one atomic
      * write, so a reader never sees the day empty or half replaced — but only while
      * {@code generation} is still the day's latest {@link #claimDay claim}. A
-     * rollup that stalled while a newer one claimed the same day stores nothing:
-     * its rows were read earlier and would overwrite newer counts.
+     * rollup that stalled while a newer one claimed the same day stores nothing, so
+     * it cannot overwrite the newer rollup's counts.
      *
      * @return whether the rows were stored; {@code false} when a newer claim has
      *         superseded {@code generation}

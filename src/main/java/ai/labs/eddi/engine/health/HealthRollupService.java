@@ -52,8 +52,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li><b>Fenced</b>: the replace applies only while this rollup's claim is the
  * day's latest. A rollup that stalls past the schedule's lease (the poller's
  * fire timeout, a wedged store call) while another pass claims and recomputes
- * the same day therefore stores nothing when it finishes — its rows were read
- * before the newer rollup's — and leaves the dirty entry alone: the newer
+ * the same day therefore stores nothing when it finishes — it claimed the day
+ * before the newer rollup did — and leaves the dirty entry alone: the newer
  * rollup clears it, or, if that one fails, the entry stays queued for the next
  * pass.</li>
  * <li>A day older than the turn-row retention is cleared without recomputing:
@@ -307,8 +307,10 @@ public class HealthRollupService {
 
     /**
      * Recomputes one agent-day from its turn rows and replaces its daily rows. The
-     * day is claimed before its turn rows are read, so the rows are stored only if
-     * no rollup of the same day claimed it later (and so read later rows).
+     * day is claimed before its turn rows are read, and the rows are stored only if
+     * no rollup of the same day claimed it later. A turn the later rollup did not
+     * see was written after its dirty entry was read, so that turn's mark — or the
+     * self-heal, if the mark is lost — makes the day dirty again.
      *
      * @return how many daily rows the day has now, or empty when a newer rollup of
      *         the day superseded this one and nothing was stored

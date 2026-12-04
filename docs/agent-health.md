@@ -256,7 +256,7 @@ They are recomputed, never incremented:
    **fenced** by the claim: it applies only while the rollup's claim is still
    the day's latest. A rollup that stalls past the schedule's lease (a wedged
    store call, a paused node) while another pass claims and recomputes the same
-   day stores nothing when it finishes — it read the turn rows earlier — and
+   day stores nothing when it finishes — it claimed the day first — and
    leaves the dirty entry to the newer rollup; if that one fails, the entry
    stays queued. A superseded day counts as `superseded` in the pass's result,
    not as a failure. A pass stops after
