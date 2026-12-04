@@ -2062,7 +2062,7 @@ your tool schemas do not cover it, not as a routine first step:
   Audit: hitl.approval entries (schema 2) carry decisionOutcome (APPROVED,
   APPROVED_EDITED, REJECTED, AUTO_APPROVED, AUTO_REJECTED, ABORTED; none for a
   group human turn), approvalCategory, approvalCategorySource (CONFIG or
-  DERIVED), reasonCode, channel (REST, MANAGER, MCP, SLACK, TIMEOUT, SYSTEM),
+  DERIVED), reasonCode, channel (REST, MANAGER, MCP, SLACK, DISCORD, TIMEOUT, SYSTEM),
   latencyMs and per-unit edit metrics; a refused edit adds a hitl.edit.refused
   entry (unitKind, reason, guardrail) joined to its decision by decisionId. You still never
   approve, reject or edit. Docs "hitl-review-and-audit".
@@ -2309,8 +2309,14 @@ your tool schemas do not cover it, not as a routine first step:
   eddi_discord_api_requests_total{route,outcome}. A GROUP target runs a group discussion in the
   thread: each member's contribution and the synthesis are posted there, and /eddi again in that
   thread by the same user continues the same discussion (another round; another user is refused,
-  while it runs or is paused the thread says so, a failed or cancelled one is replaced). Pauses for approval or a human member are resolved in the Manager, Workforce, REST or MCP;
-  Discord approval buttons are not available yet (eddi_discord_group_runs_total{outcome},
+  while it runs or is paused the thread says so, a failed or cancelled one is replaced). A paused
+  1:1 turn posts an approval card into its thread: Approve, Reject and Review (a modal with
+  approve/reject, a reason and, when the answer is editable, an edited answer), usable only by
+  platformConfig.hitlApproverUserIds (no list: the card has no buttons). Decisions are recorded as
+  discord:<userId> (audit channel DISCORD), checked against the card and the current pause, and
+  the outcome and continuation are posted into the thread (eddi_discord_hitl_total{outcome}). A
+  group discussion that pauses for approval or a human member is still resolved in the Manager,
+  Workforce, REST or MCP (eddi_discord_group_runs_total{outcome},
   eddi.discord.group-completion-timeout-seconds 900). Admins set it up on the Channels page; point
   them there and to the "discord" page.
 

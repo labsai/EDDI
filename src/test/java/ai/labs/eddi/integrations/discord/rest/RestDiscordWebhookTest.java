@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler;
+import ai.labs.eddi.integrations.discord.DiscordHitlSupport;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Accepted;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Triage;
 import ai.labs.eddi.integrations.discord.DiscordMetrics;
@@ -57,6 +58,7 @@ class RestDiscordWebhookTest {
     private ChannelTargetRouter router;
     private DiscordInteractionHandler interactions;
     private DiscordAppEventHandler events;
+    private DiscordHitlSupport hitl;
     private SimpleMeterRegistry meters;
     private RestDiscordWebhook webhook;
 
@@ -67,6 +69,7 @@ class RestDiscordWebhookTest {
         router = mock(ChannelTargetRouter.class);
         interactions = mock(DiscordInteractionHandler.class);
         events = mock(DiscordAppEventHandler.class);
+        hitl = mock(DiscordHitlSupport.class);
         meters = new SimpleMeterRegistry();
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         ICache<String, Boolean> cache = mock(ICache.class);
@@ -75,7 +78,7 @@ class RestDiscordWebhookTest {
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.DISCORD_INTERACTION_DEDUP), any(Duration.class))).thenReturn(cache);
         when(router.integrationsDeclaringApplication("discord", APP)).thenReturn(List.of(integration("a", keys.publicKeyHex())));
         when(interactions.handleAsync(any())).thenReturn(true);
-        webhook = new RestDiscordWebhook(router, new DiscordSignatureVerifier(), interactions, events, mapper, cacheFactory,
+        webhook = new RestDiscordWebhook(router, new DiscordSignatureVerifier(), interactions, events, hitl, mapper, cacheFactory,
                 new DiscordMetrics(meters), 4096);
     }
 
@@ -116,6 +119,31 @@ class RestDiscordWebhookTest {
             assertEquals(200, response.getStatus());
             assertEquals("{\"type\":1}", response.getEntity());
             verifyNoInteractions(interactions);
+        }
+
+        @Test
+        @DisplayName("an approval button or modal submit goes to the HITL support and is answered synchronously")
+        void approvalActionsGoToHitl() {
+            when(hitl.handle(eq(APP), anyString(), any())).thenReturn(Map.of("type", 7));
+            String custom = "eh:a:conv-1:ABCDEFGHIJKLMNOPQRSTUV";
+            Response click = interact("{\"type\":3,\"id\":\"1\",\"application_id\":\"" + APP + "\",\"data\":{\"custom_id\":\"" + custom
+                    + "\"}}");
+            assertEquals(200, click.getStatus());
+            assertEquals("{\"type\":7}", click.getEntity());
+            Response submit = interact("{\"type\":5,\"id\":\"2\",\"application_id\":\"" + APP
+                    + "\",\"data\":{\"custom_id\":\"eh:s:conv-1:ABCDEFGHIJKLMNOPQRSTUV\"}}");
+            assertEquals("{\"type\":7}", submit.getEntity());
+            verify(hitl, times(2)).handle(eq(APP), anyString(), any());
+            verifyNoInteractions(interactions);
+        }
+
+        @Test
+        @DisplayName("a component that is not an approval action is triaged as before")
+        void otherComponentsAreTriaged() {
+            when(interactions.triage(eq(APP), anyString(), any())).thenReturn(new Triage("no", null));
+            interact("{\"type\":3,\"id\":\"3\",\"application_id\":\"" + APP + "\",\"data\":{\"custom_id\":\"other\"}}");
+            verify(hitl, never()).handle(any(), any(), any());
+            verify(interactions).triage(eq(APP), anyString(), any());
         }
 
         @Test

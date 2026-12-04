@@ -1056,6 +1056,7 @@ eddi_discord_circuit_opened_total           # Per-integration breakers opened af
 eddi_discord_app_events_total               # Webhook events; tags: event (application_authorized|application_deauthorized|other), outcome (allowed|guild_not_allowed|user_install|erased|erasure_disabled|erasure_unproven|erasure_failed|key_disagreement|ignored)
 eddi_discord_key_disagreement_total         # Requests for an application whose integrations carry different public keys
 eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout)
+eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed)
 ```
 
 `bad_signature` at a low, steady rate is Discord itself: it probes the

@@ -5,10 +5,10 @@ EDDI answers in Discord through a **slash command** over Discord's HTTP interact
 thread. Running the command again inside the thread continues the same conversation. No socket and
 no privileged intent are needed — EDDI only needs a public HTTPS endpoint Discord can reach.
 
-> **What this covers.** Slash commands in text channels and their threads, agent targets (D1), and
-> group discussions in a thread (D2). Not yet: buttons and approval cards (HITL), modals, and
-> listening to ordinary messages, `@mention`s and direct messages, which need Discord's Gateway
-> (D3).
+> **What this covers.** Slash commands in text channels and their threads, agent targets (D1),
+> group discussions in a thread and approval cards with buttons and a review modal (D2). Not yet:
+> approval cards for a paused group discussion, and listening to ordinary messages, `@mention`s and
+> direct messages, which need Discord's Gateway (D3).
 
 ## How a conversation works
 
@@ -41,7 +41,7 @@ Edge cases:
 | The command from a **user install** | A private refusal (see [Security](#security)) |
 | A direct message | A private refusal: DMs need the Gateway or a global command, neither of which D1 registers |
 | `/eddi` with no text, or `help` | A private help line |
-| A paused turn (HITL) | The output so far and a notice that the conversation waits for a reviewer; approvals happen in the Manager, Slack or over REST/MCP — Discord buttons are not built yet |
+| A paused turn (HITL) | The output so far, a notice that the conversation waits for a reviewer, and an [approval card](#approvals-hitl) in the thread |
 
 ## Group discussions
 
@@ -66,14 +66,46 @@ thread, over the same REST calls as an agent answer — no Gateway:
 - A pause for approval or for a human member's turn posts a notice (the member is not named: an
   escalation to a person carries an internal id there) and stops streaming. It is
   resolved where group pauses are resolved today — the Manager, Workforce, REST or MCP — and the rest
-  of that run is not posted back into the thread yet. Discord approval buttons come with HITL (D2,
-  second part).
+  of that run is not posted back into the thread yet. The [approval card](#approvals-hitl) is for
+  agent conversations; a group discussion's pause gets none yet.
 - A failure posts a generic notice once (the error is logged, not shown); a cancellation says so. A
   discussion — a first run or a continued round — that runs longer than
   `eddi.discord.group-completion-timeout-seconds` keeps running, the thread is told, and the result
   stays in EDDI.
 
 A whole discussion holds one of the node's `eddi.discord.max-concurrent-turns` slots until it stops.
+
+## Approvals (HITL)
+
+When an agent turn pauses for a human decision ([HITL](hitl.md)), the thread gets the pause notice
+and then an **approval card**: the reason for the pause, the names of the pending tools (never their
+arguments), the timeout, and three buttons — **Approve**, **Reject** and **Review…**. Review opens a
+modal with approve/reject, a reason and, when the paused answer may be edited, the edited answer, in
+one form. The card follows the same rules as Slack's and Teams':
+
+- Only the Discord users in `platformConfig.hitlApproverUserIds` can decide. Without that list the
+  card has no buttons; decide in the Manager, Workforce, Slack, REST or MCP. Someone else's click is
+  answered privately and changes nothing.
+- One card per pause. It is recorded for its pause before it is posted (in the approval-record store
+  Slack uses, under `discord|<integration name>`), so a retried turn does not post a second one; a
+  card Discord refused is forgotten so the next message can post it.
+- A click is checked against the card and the **current** pause: the card id must be one this
+  integration posted for the conversation, the conversation must still be paused, by the pause the
+  card was posted for. A card of an earlier pause, or of a pause already decided elsewhere, is
+  shown as resolved. The integration is the one serving the channel, for the application and key
+  that verified the click — never read from the button.
+- The decision carries the pause id and the plan hash the card was posted with (kept in the signed
+  message), so a plan that changed since is refused rather than approved blind; the thread is told,
+  and the next message posts a card for the current request. An edited answer is validated before
+  the click is acknowledged.
+- The card is updated in place with who decided; the conversation resumes in the background, and
+  the outcome and, after an approval, the continuation are posted into the thread — that message is
+  the record of what happened. The decision is audited as `discord:<userId>`, channel `DISCORD`.
+- A second click while a decision is being applied is refused privately. When the resume is refused
+  after all, the card is corrected in place: the plan changed (the next message posts a card for the
+  current request), the pause was already decided elsewhere (the outcome is in the thread), or the
+  decision could not be applied while the conversation is still paused — the agent is not deployed,
+  say — in which case the next message posts a new card.
 
 Every message EDDI sends carries `allowed_mentions: {"parse": []}`: an `@everyone` or a role mention
 in an agent's output does not ping anyone.
@@ -141,7 +173,7 @@ On the Manager's **Channels** page choose **Discord**, or `POST /channelstore/ch
 | `allowedGuildIds` | yes | The servers whose commands are answered, comma-separated. **Fails closed**: every other server is refused, so a stranger who adds your bot cannot spend your agent's budget |
 | `channelId` | yes | The text channel this integration answers in (and the threads it starts there). One integration per channel; several integrations may share one application |
 | `commandName` | no | The slash command, lower-case, 1–32 characters. Default `eddi` |
-| `hitlApproverUserIds` | no | Reserved for Discord approvals (D2); validated, not used yet |
+| `hitlApproverUserIds` | no | The Discord user ids (comma-separated) who may decide on [approval cards](#approvals-hitl). Without it a card has no buttons |
 | `mode` | no | `interactions` (the default). `gateway` is refused until D3 exists |
 
 Observe-mode targets are refused for Discord: watching unaddressed messages needs the Gateway.
@@ -216,6 +248,7 @@ The command is a guild command with one required string option, `message` (up to
 | Spending the shared invalid-request budget | Discord temporarily bans an IP after 10,000 401/403/429 answers in ten minutes, shared by every integration behind that IP. Five 401/403 answers in a row to an integration's bot-token calls pause those calls for ten minutes (logged, `eddi_discord_circuit_opened_total`); only a success closes the breaker, and interaction follow-ups, which carry their own token, are not paused. Rate-limit headers are honoured per route, and a 429 is retried once only when its wait is short |
 | Command flooding | At most `eddi.discord.max-concurrent-turns` turns run at once; further commands get a private "try again" answer |
 | Mass mentions | `allowed_mentions` parses nothing on every message |
+| Approving someone else's pause | Only `hitlApproverUserIds` decide; the card id, the conversation and the current pause are checked against the record the integration wrote when it posted the card; the integration is the channel's, never named by the button |
 | Prompt injection | Discord text is untrusted user input, as with every channel |
 
 If an imported integration (which skipped the save-time proof) carries a different public key for
@@ -252,7 +285,7 @@ so one application's deauthorization would erase what the user keeps with anothe
 `eddi_discord_requests_refused_total{reason}`, `eddi_discord_interactions_total{outcome}`,
 `eddi_discord_thread_created_total{source}`, `eddi_discord_api_requests_total{route,outcome}`,
 `eddi_discord_circuit_opened_total`, `eddi_discord_app_events_total{event,outcome}`,
-`eddi_discord_group_runs_total{outcome}` and
+`eddi_discord_group_runs_total{outcome}`, `eddi_discord_hitl_total{outcome}` and
 `eddi_discord_key_disagreement_total`; [Metrics](metrics.md#discord-channel-metrics) explains each,
 and the Full Metrics Reference dashboard charts them in the Integrations row.
 

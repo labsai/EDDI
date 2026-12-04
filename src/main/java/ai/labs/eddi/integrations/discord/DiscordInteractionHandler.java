@@ -78,6 +78,8 @@ public class DiscordInteractionHandler {
     private static final Logger LOGGER = Logger.getLogger(DiscordInteractionHandler.class);
 
     static final int TYPE_APPLICATION_COMMAND = 2;
+    public static final int TYPE_MESSAGE_COMPONENT = 3;
+    public static final int TYPE_MODAL_SUBMIT = 5;
     static final int CHANNEL_GUILD_TEXT = 0;
     static final int CHANNEL_PUBLIC_THREAD = 11;
     static final String GUILD_INSTALL = "0";
@@ -101,7 +103,7 @@ public class DiscordInteractionHandler {
     static final String UNSUPPORTED_CHANNEL_TEXT = "This command works in text channels and their threads only — not in forum, "
             + "media, announcement or voice channels.";
     static final String UNKNOWN_COMMAND_TEXT = "Unknown command.";
-    static final String UNSUPPORTED_TYPE_TEXT = "Buttons and forms are not supported yet.";
+    static final String UNSUPPORTED_TYPE_TEXT = "This button or form is not handled here.";
     static final String POINTER_TEXT = "Answering in the thread <#%s>.";
     static final String MISSING_THREAD_PERMISSIONS = "\n\n-# I could not open a thread: the bot needs the Create Public Threads and "
             + "Send Messages in Threads permissions in this channel.";
@@ -162,6 +164,7 @@ public class DiscordInteractionHandler {
     private final ExecutorService executor;
     private final Semaphore turns;
     private final DiscordGroupThreads groups;
+    private final DiscordHitlSupport hitl;
 
     static final int ORIGINAL_ATTEMPTS = 3;
 
@@ -170,16 +173,17 @@ public class DiscordInteractionHandler {
 
     @Inject
     public DiscordInteractionHandler(ChannelTargetRouter router, DiscordApiClient api, ChatThreadConversations threads,
-            IConversationService conversationService, DiscordGroupThreads groups, DiscordMetrics metrics,
+            IConversationService conversationService, DiscordGroupThreads groups, DiscordHitlSupport hitl, DiscordMetrics metrics,
             @ConfigProperty(name = "eddi.discord.request-timeout-seconds", defaultValue = "300") int requestTimeoutSeconds,
             @ConfigProperty(name = "eddi.discord.max-concurrent-turns", defaultValue = "32") int maxConcurrentTurns) {
-        this(router, api, threads, conversationService, metrics, requestTimeoutSeconds, Clock.systemUTC(), maxConcurrentTurns, groups);
+        this(router, api, threads, conversationService, metrics, requestTimeoutSeconds, Clock.systemUTC(), maxConcurrentTurns, groups, hitl);
     }
 
     DiscordInteractionHandler(ChannelTargetRouter router, DiscordApiClient api, ChatThreadConversations threads,
             IConversationService conversationService, DiscordMetrics metrics, int requestTimeoutSeconds, Clock clock, int maxConcurrentTurns,
-            DiscordGroupThreads groups) {
+            DiscordGroupThreads groups, DiscordHitlSupport hitl) {
         this.groups = groups;
+        this.hitl = hitl;
         this.turns = new Semaphore(Math.max(1, maxConcurrentTurns));
         this.router = router;
         this.api = api;
@@ -310,6 +314,26 @@ public class DiscordInteractionHandler {
         Map<String, String> pc = integration.getPlatformConfig();
         return pc != null && applicationId != null && applicationId.equals(pc.get(DiscordChannelType.KEY_APPLICATION_ID))
                 && verifyingKey != null && verifyingKey.equals(DiscordChannelType.publicKey(pc));
+    }
+
+    /**
+     * The integration an interaction in a channel belongs to, by the same rules as
+     * {@link #triage}: a guild install, from a guild the integration allows, in a
+     * text channel or public thread whose (parent) channel the integration is bound
+     * to, declaring the application and holding the verifying key. {@code null}
+     * otherwise. Used for approval clicks and modal submits.
+     */
+    static ChannelIntegrationConfiguration servingIntegration(ChannelTargetRouter router, String applicationId, String verifyingKey,
+                                                              Interaction interaction) {
+        if (interaction.guildId() == null || !interaction.guildId().equals(interaction.guildInstallOwner())
+                || (interaction.channelType() != CHANNEL_GUILD_TEXT && interaction.channelType() != CHANNEL_PUBLIC_THREAD)
+                || interaction.routingChannelId() == null) {
+            return null;
+        }
+        return router.getIntegration(DiscordChannelType.ID, interaction.routingChannelId())
+                .filter(cfg -> declares(cfg, applicationId, verifyingKey))
+                .filter(cfg -> DiscordChannelType.allowedGuilds(cfg.getPlatformConfig()).contains(interaction.guildId()))
+                .orElse(null);
     }
 
     // ─── Background ─────────────────────────────────────────────────────────────
@@ -507,15 +531,18 @@ public class DiscordInteractionHandler {
 
     private void converseWithAgent(Reply reply, Interaction interaction, String conversationKey, String agentId, String message) {
         String userId = DiscordUserIdentity.eddiUserId(interaction.userId());
-        String intent = "channel:discord:" + interaction.applicationId() + ":" + conversationKey + ":" + agentId;
+        // The intent names the bound channel too, so the HITL outcome finds the
+        // integration that posts it (DiscordHitlResumeObserver).
+        String intent = DiscordHitlResumeObserver.intent(interaction.applicationId(), interaction.routingChannelId(), conversationKey,
+                agentId);
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
             try {
-                deliver(reply, sendAndWait(thread.conversationId(), message));
+                deliver(reply, sendAndWait(thread.conversationId(), message), thread.conversationId(), agentId);
             } catch (IConversationService.ConversationEndedException e) {
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
-                deliver(reply, sendAndWait(fresh.conversationId(), message));
+                deliver(reply, sendAndWait(fresh.conversationId(), message), fresh.conversationId(), agentId);
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             send(reply, AWAITING_NOTICE);
@@ -536,12 +563,16 @@ public class DiscordInteractionHandler {
         }
     }
 
-    private void deliver(Reply reply, SimpleConversationMemorySnapshot snapshot) throws IConversationService.ConversationEndedException {
+    private void deliver(Reply reply, SimpleConversationMemorySnapshot snapshot, String conversationId, String agentId)
+            throws IConversationService.ConversationEndedException {
         if (snapshot == SKIPPED_ENDED) {
             throw new IConversationService.ConversationEndedException("Conversation has ended!");
         }
         if (snapshot == SKIPPED_STILL_AWAITING) {
             send(reply, AWAITING_NOTICE);
+            // A card for this pause is posted once; a pause that has none yet (its
+            // first card failed, or it is a new pause) gets one now.
+            postApprovalCard(reply, conversationId, agentId);
             return;
         }
         if (snapshot == SKIPPED_NOT_ACTIVE) {
@@ -555,6 +586,25 @@ public class DiscordInteractionHandler {
             text.append(text.isEmpty() ? "" : "\n\n").append(AWAITING_NOTICE);
         }
         send(reply, text.toString());
+        if (paused) {
+            postApprovalCard(reply, conversationId, agentId);
+        }
+    }
+
+    /**
+     * The approval card of a paused conversation, into its thread (or channel).
+     * Best effort: the pause stands whether or not the card can be posted.
+     */
+    private void postApprovalCard(Reply reply, String conversationId, String agentId) {
+        if (hitl == null || conversationId == null) {
+            return;
+        }
+        String target = reply.threadId() != null ? reply.threadId() : reply.accepted().interaction().channelId();
+        try {
+            hitl.notifyApprovers(reply.accepted().integration(), target, conversationId, agentId, hitl.loadBookmark(conversationId));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[DISCORD] Could not post the approval card for %s: %s", sanitize(conversationId), e.getMessage());
+        }
     }
 
     private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message) throws Exception {

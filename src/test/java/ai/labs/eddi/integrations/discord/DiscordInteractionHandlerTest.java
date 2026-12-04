@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter.ResolvedTarget;
@@ -74,6 +76,7 @@ class DiscordInteractionHandlerTest {
     private ChatThreadConversations threads;
     private IConversationService conversationService;
     private DiscordGroupThreads groups;
+    private DiscordHitlSupport hitl;
     private SimpleMeterRegistry meters;
     private AtomicReference<Instant> now;
     private DiscordInteractionHandler handler;
@@ -105,7 +108,8 @@ class DiscordInteractionHandlerTest {
             }
         };
         groups = mock(DiscordGroupThreads.class);
-        handler = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 5, clock, 4, groups);
+        hitl = mock(DiscordHitlSupport.class);
+        handler = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 5, clock, 4, groups, hitl);
         handler.originalRetryDelay = Duration.ZERO;
 
         integration = new ChannelIntegrationConfiguration();
@@ -322,10 +326,32 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
-        @DisplayName("the thread is the conversation: discord:<user> in an intent keyed by application and thread")
+        @DisplayName("a paused turn posts the pause notice, then the approval card into the thread")
+        void pausedTurnPostsTheCard() throws Exception {
+            doAnswer(inv -> {
+                var snapshot = new SimpleConversationMemorySnapshot();
+                snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            var bookmark = new ConversationMemorySnapshot();
+            when(hitl.loadBookmark(anyString())).thenReturn(bookmark);
+            handler.handle(accepted(command("send the invoice")));
+            verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), anyString(), eq("agent-1"), eq(bookmark));
+        }
+
+        @Test
+        @DisplayName("an answered turn posts no approval card")
+        void answeredTurnPostsNoCard() throws Exception {
+            handler.handle(accepted(command("hello")));
+            verify(hitl, never()).notifyApprovers(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("the thread is the conversation: discord:<user> in an intent keyed by application, channel and thread")
         void conversationIsKeyedByTheThread() throws Exception {
             handler.handle(accepted(command("hello")));
-            verify(threads).open("agent-1", "discord:" + USER, "channel:discord:" + APP + ":" + ORIGINAL + ":agent-1");
+            verify(threads).open("agent-1", "discord:" + USER, "channel:discord:" + APP + ":" + CHANNEL + ":" + ORIGINAL + ":agent-1");
             verify(router).lockThreadTarget("discord", CHANNEL, APP + "|" + ORIGINAL, agentTarget);
         }
 
@@ -431,7 +457,7 @@ class DiscordInteractionHandlerTest {
         @DisplayName("without the group service a GROUP target says so")
         void groupTargetsWithoutService() throws Exception {
             var noGroups = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 5,
-                    Clock.systemUTC(), 4, null);
+                    Clock.systemUTC(), 4, null, hitl);
             noGroups.originalRetryDelay = Duration.ZERO;
             ChannelTarget group = new ChannelTarget();
             group.setName("team");
@@ -499,7 +525,7 @@ class DiscordInteractionHandlerTest {
             handler.handle(triage(inThread("more")).accepted());
             verify(router, never()).resolveTarget(anyString(), anyString(), anyString());
             try {
-                verify(threads).open("agent-2", "discord:" + USER, "channel:discord:" + APP + ":" + THREAD + ":agent-2");
+                verify(threads).open("agent-2", "discord:" + USER, "channel:discord:" + APP + ":" + CHANNEL + ":" + THREAD + ":agent-2");
             } catch (Exception e) {
                 throw new AssertionError(e);
             }
@@ -541,7 +567,7 @@ class DiscordInteractionHandlerTest {
             return null;
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         var one = new DiscordInteractionHandler(router, api, threads, conversationService, new DiscordMetrics(meters), 1,
-                Clock.systemUTC(), 1, groups);
+                Clock.systemUTC(), 1, groups, hitl);
         one.originalRetryDelay = Duration.ZERO;
         Accepted accepted = one.triage(APP, KEY, command("hello")).accepted();
         assertTrue(one.handleAsync(accepted));

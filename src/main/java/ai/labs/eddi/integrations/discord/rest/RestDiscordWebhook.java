@@ -12,6 +12,7 @@ import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordApiClient;
 import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
 import ai.labs.eddi.integrations.discord.DiscordChannelType;
+import ai.labs.eddi.integrations.discord.DiscordHitlSupport;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Triage;
 import ai.labs.eddi.integrations.discord.DiscordMetrics;
@@ -104,6 +105,7 @@ public class RestDiscordWebhook {
     private final DiscordSignatureVerifier verifier;
     private final DiscordInteractionHandler interactions;
     private final DiscordAppEventHandler events;
+    private final DiscordHitlSupport hitl;
     private final ObjectMapper objectMapper;
     private final ICache<String, Boolean> dedup;
     private final DiscordMetrics metrics;
@@ -111,12 +113,14 @@ public class RestDiscordWebhook {
 
     @Inject
     public RestDiscordWebhook(ChannelTargetRouter router, DiscordSignatureVerifier verifier, DiscordInteractionHandler interactions,
-            DiscordAppEventHandler events, ObjectMapper objectMapper, ICacheFactory cacheFactory, DiscordMetrics metrics,
+            DiscordAppEventHandler events, DiscordHitlSupport hitl, ObjectMapper objectMapper, ICacheFactory cacheFactory,
+            DiscordMetrics metrics,
             @ConfigProperty(name = "eddi.discord.max-body-bytes", defaultValue = "262144") int maxBodyBytes) {
         this.router = router;
         this.verifier = verifier;
         this.interactions = interactions;
         this.events = events;
+        this.hitl = hitl;
         this.objectMapper = objectMapper;
         this.dedup = cacheFactory.getCache(CacheFactory.DISCORD_INTERACTION_DEDUP, DEDUP_WINDOW);
         this.metrics = metrics != null ? metrics : DiscordMetrics.none();
@@ -169,6 +173,12 @@ public class RestDiscordWebhook {
             // owns the reply.
             metrics.interaction(DiscordMetrics.DUPLICATE);
             return Response.ok("{\"type\":5}", MediaType.APPLICATION_JSON).build();
+        }
+        if ((type == DiscordInteractionHandler.TYPE_MESSAGE_COMPONENT || type == DiscordInteractionHandler.TYPE_MODAL_SUBMIT)
+                && hitl != null && DiscordHitlSupport.isApprovalAction(node)) {
+            // An approval button or the review modal: answered synchronously (a
+            // modal, the updated card, or an ephemeral refusal).
+            return json(hitl.handle(applicationId, verifyingKey, node));
         }
         Triage triage = interactions.triage(applicationId, verifyingKey, node);
         if (triage.accepted() == null) {
@@ -277,6 +287,14 @@ public class RestDiscordWebhook {
             return node != null && node.isObject() ? node : null;
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    private Response json(Map<String, Object> body) {
+        try {
+            return Response.ok(objectMapper.writeValueAsString(body), MediaType.APPLICATION_JSON).build();
+        } catch (IOException e) {
+            return Response.serverError().build();
         }
     }
 

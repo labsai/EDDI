@@ -140,6 +140,17 @@ public class DiscordMetrics {
         }
     }
 
+    /**
+     * {@code eddi_discord_hitl_total{outcome}}: approval cards and decisions
+     * ({@code card_posted}, {@code modal_opened}, {@code decision_accepted},
+     * {@code decision_refused}, {@code plan_changed}, {@code decision_failed}).
+     */
+    public void hitl(String outcome) {
+        if (meterRegistry != null && outcome != null) {
+            meterRegistry.counter("eddi_discord_hitl_total", "outcome", outcome).increment();
+        }
+    }
+
     public void appEvent(String event, String outcome) {
         if (meterRegistry != null && event != null && outcome != null) {
             meterRegistry.counter("eddi_discord_app_events_total", "event", event, "outcome", outcome).increment();

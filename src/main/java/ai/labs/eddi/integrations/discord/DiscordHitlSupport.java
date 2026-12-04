@@ -1,0 +1,444 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.discord;
+
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.hitl.HitlPlanHash;
+import ai.labs.eddi.engine.hitl.review.HitlDecisionValidator;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
+import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
+import ai.labs.eddi.integrations.discord.DiscordApiClient.InteractionRef;
+import ai.labs.eddi.integrations.discord.DiscordHitlCards.Action;
+import ai.labs.eddi.integrations.discord.DiscordInteractionHandler.Interaction;
+import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
+import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.annotation.PreDestroy;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Human-in-the-loop approvals in Discord (D2): the approval card posted into
+ * the conversation's thread when a turn pauses, and the decision an approver
+ * makes on it with a button or the review modal.
+ * <p>
+ * Posting and accepting follow {@link ChatHitlNotices}, the contract Slack and
+ * Teams use: the card is recorded for its pause before it is posted (in the
+ * shared approval-record store, under {@code discord|<integration name>}),
+ * carries a fresh card id, and gets buttons only when
+ * {@code hitlApproverUserIds} names approvers and the record was written.
+ * <p>
+ * A click ({@code MESSAGE_COMPONENT}) or a modal submit is checked, failing
+ * closed at each step, after the endpoint verified its signature:
+ * <ol>
+ * <li>it comes from a guild install in an allowed guild, in the channel (or a
+ * thread of the channel) of an integration that declares the endpoint's
+ * application and holds the key that verified the request;</li>
+ * <li>the clicking user ({@code member.user.id}) is in
+ * {@code hitlApproverUserIds} — no list, no decisions;</li>
+ * <li>{@link ChatHitlNotices#checkCard}: the card id is one this integration
+ * recorded for the conversation, which is paused now, by the pause the card was
+ * posted for.</li>
+ * </ol>
+ * The decision carries the pause id, the plan hash the card showed (read from
+ * the signed message, see {@link DiscordHitlCards}), the decider
+ * {@code discord:<userId>}, the reason and, from the modal, an edited answer
+ * (validated before anything is acknowledged). The card is updated in place
+ * (type 7) and the conversation is resumed in the background; the outcome is
+ * posted into the thread by {@link DiscordHitlResumeObserver}, and a resume
+ * that is refused gets a follow-up on the interaction.
+ *
+ * @since 6.7.0
+ */
+@ApplicationScoped
+public class DiscordHitlSupport {
+
+    private static final Logger LOGGER = Logger.getLogger(DiscordHitlSupport.class);
+
+    /**
+     * The record-store key prefix; {@code |} is refused in every integration name.
+     */
+    public static final String RECORD_PREFIX = "discord|";
+
+    static final String NOT_AN_APPROVER = "You are not an approver for this card.";
+    static final String NOT_THIS_CARD = "This card does not belong to this channel's integration.";
+    static final String ALREADY_RESOLVED = "✔️ This approval was already resolved.";
+    static final String RETRY = "The approval could not be checked right now. Please try again.";
+    static final String PLAN_CHANGED = "⚠️ The pending action changed since this card was posted. The next message in the thread "
+            + "posts a card for the current request.";
+    static final String DECIDED_ELSEWHERE = "✔️ This approval was already decided — the outcome is posted in the thread.";
+    static final String NOT_APPLIED = "⚠️ The decision could not be applied. Send a message in the thread for a new card, or decide "
+            + "in the Manager.";
+    static final String BEING_DECIDED = "Another decision on this card is being applied.";
+    static final String NO_DECISION = "Choose approve or reject.";
+
+    static final int BOOKMARK_READ_ATTEMPTS = 5;
+    static final long BOOKMARK_READ_DELAY_MS = 100;
+
+    private final ChannelTargetRouter router;
+    private final IConversationService conversationService;
+    private final DiscordApiClient api;
+    private final ISlackApprovalRecordStore approvalRecords;
+    private final DiscordMetrics metrics;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    /**
+     * Pauses whose decision is being applied on this node: a second click (another
+     * approver, or a double click) is refused instead of overwriting the card with
+     * an outcome that did not happen. Across nodes the resume's own pause check
+     * decides, and the losing card is corrected afterwards.
+     */
+    private final Set<String> deciding = ConcurrentHashMap.newKeySet();
+    long bookmarkReadDelayMs = BOOKMARK_READ_DELAY_MS;
+
+    @Inject
+    public DiscordHitlSupport(ChannelTargetRouter router, IConversationService conversationService, DiscordApiClient api,
+            ISlackApprovalRecordStore approvalRecords, DiscordMetrics metrics) {
+        this.router = router;
+        this.conversationService = conversationService;
+        this.api = api;
+        this.approvalRecords = approvalRecords;
+        this.metrics = metrics != null ? metrics : DiscordMetrics.none();
+    }
+
+    @PreDestroy
+    void shutdown() {
+        executor.shutdown();
+    }
+
+    static String recordKey(ChannelIntegrationConfiguration integration) {
+        return RECORD_PREFIX + integration.getName();
+    }
+
+    // ─── Posting ──────────────────────────────────────────────────────────
+
+    /**
+     * The pause bookmark of a conversation, read again briefly when the pause is
+     * not stored yet (the say callback can fire before the bookmark is).
+     */
+    public ConversationMemorySnapshot loadBookmark(String conversationId) {
+        ConversationMemorySnapshot last = null;
+        for (int attempt = 0; attempt < BOOKMARK_READ_ATTEMPTS; attempt++) {
+            try {
+                last = conversationService.getConversationMemorySnapshot(conversationId);
+                if (last != null && last.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    return last;
+                }
+            } catch (Exception e) {
+                LOGGER.debugf("[DISCORD] Could not load the HITL bookmark of %s (attempt %d): %s", sanitize(conversationId), attempt + 1,
+                        e.getMessage());
+            }
+            if (attempt + 1 < BOOKMARK_READ_ATTEMPTS && bookmarkReadDelayMs > 0) {
+                try {
+                    Thread.sleep(bookmarkReadDelayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return last;
+    }
+
+    /**
+     * Posts the approval card of a paused conversation into {@code target} (its
+     * thread, or its channel when there is none). Nothing when this pause already
+     * has a card.
+     *
+     * @return whether a card was posted
+     */
+    public boolean notifyApprovers(ChannelIntegrationConfiguration integration, String target, String conversationId, String agentId,
+                                   ConversationMemorySnapshot bookmark) {
+        if (integration == null || integration.getPlatformConfig() == null || !DiscordChannelType.isSnowflake(target)) {
+            return false;
+        }
+        boolean approvers = !approvers(integration).isEmpty();
+        String key = recordKey(integration);
+        String[] recordFailure = new String[1];
+        ChatHitlNotices.CardPlan plan = ChatHitlNotices.planApprovalCard(target, approvers, true, bookmark, (cardId, pauseEpoch) -> {
+            try {
+                return approvalRecords.tryRecord(key, conversationId, pauseEpoch, cardId, target);
+            } catch (RuntimeException e) {
+                recordFailure[0] = e.getMessage();
+                throw e;
+            }
+        });
+        if (!plan.post()) {
+            return false;
+        }
+        if (plan.noActionsReason() == ChatHitlNotices.NoActionsReason.RECORD_FAILED) {
+            LOGGER.errorf("[DISCORD] Could not record the approval card for %s — posting it without buttons: %s", sanitize(conversationId),
+                    recordFailure[0]);
+        }
+        Map<String, Object> card = DiscordHitlCards.approvalCard(plan, conversationId, agentId,
+                bookmark != null ? HitlPlanHash.presentable(bookmark.getHitlPlanHash()) : null,
+                bookmark != null ? bookmark.getHitlPendingToolCalls() : null);
+        try {
+            DiscordResponse response = api.createMessage(integration, target, card);
+            if (!response.ok()) {
+                forget(plan, key, conversationId);
+                LOGGER.warnf("[DISCORD] Discord refused the approval card for %s (HTTP %d)", sanitize(conversationId), response.status());
+                return false;
+            }
+            metrics.hitl("card_posted");
+            return true;
+        } catch (DiscordDeliveryException e) {
+            forget(plan, key, conversationId);
+            LOGGER.warnf("[DISCORD] Could not post the approval card for %s: %s", sanitize(conversationId), e.getMessage());
+            return false;
+        }
+    }
+
+    private void forget(ChatHitlNotices.CardPlan plan, String key, String conversationId) {
+        if (!plan.recorded()) {
+            return;
+        }
+        try {
+            approvalRecords.delete(key, conversationId, plan.pauseEpoch());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[DISCORD] Could not delete the record of an undelivered approval card for %s: %s", sanitize(conversationId),
+                    e.getMessage());
+        }
+    }
+
+    // ─── Deciding ─────────────────────────────────────────────────────────
+
+    /** Whether a component or modal interaction is an approval action. */
+    public static boolean isApprovalAction(JsonNode node) {
+        return DiscordHitlCards.parse(node.path("data").path("custom_id").asText(null)) != null;
+    }
+
+    /**
+     * Handles a verified approval click or modal submit; returns the callback body
+     * Discord expects within three seconds.
+     */
+    public Map<String, Object> handle(String verifiedApplicationId, String verifyingKey, JsonNode node) {
+        Interaction interaction = DiscordInteractionHandler.parse(node);
+        Action action = DiscordHitlCards.parse(node.path("data").path("custom_id").asText(null));
+        int type = node.path("type").asInt(-1);
+        boolean submit = type == DiscordInteractionHandler.TYPE_MODAL_SUBMIT;
+        if (action == null || (submit != (action.verb() == DiscordHitlCards.SUBMIT))
+                || action.verb() == 'p') {
+            return refused("malformed action", NOT_THIS_CARD, null, interaction);
+        }
+        // 1. The channel's integration, for this application and key, from an
+        // allowed guild through the guild install.
+        ChannelIntegrationConfiguration integration = DiscordInteractionHandler.servingIntegration(router, verifiedApplicationId, verifyingKey,
+                interaction);
+        if (integration == null) {
+            return refused("no integration serves the channel", NOT_THIS_CARD, null, interaction);
+        }
+        // 2. The approver.
+        if (!DiscordChannelType.isSnowflake(interaction.userId()) || !approvers(integration).contains(interaction.userId())) {
+            return refused("not an approver", NOT_AN_APPROVER, integration, interaction);
+        }
+        // 3. The card and the current pause.
+        String key = recordKey(integration);
+        String subject = action.conversationId();
+        ChatHitlNotices.CardCheck check = ChatHitlNotices.checkCard(action.cardId(), () -> approvalRecords.findBySubject(key, subject),
+                () -> pauseOf(subject));
+        if (!check.accepted()) {
+            if (check.cardIsStale()) {
+                return DiscordHitlCards.resolvedCard(ALREADY_RESOLVED);
+            }
+            boolean transientFailure = check.verdict() == ChatHitlNotices.CardVerdict.RECORDS_UNREADABLE
+                    || check.verdict() == ChatHitlNotices.CardVerdict.PAUSE_UNREADABLE;
+            return refused(check.verdict().name().toLowerCase(Locale.ROOT), transientFailure ? RETRY : NOT_THIS_CARD, integration,
+                    interaction);
+        }
+        if (action.verb() == DiscordHitlCards.REVIEW) {
+            metrics.hitl("modal_opened");
+            return DiscordHitlCards.reviewModal(subject, action.cardId(), answerEditable(subject));
+        }
+
+        HitlVerdict verdict;
+        String reason = null;
+        String editedAnswer = null;
+        if (submit) {
+            DiscordHitlCards.Submission submission = DiscordHitlCards.submission(node);
+            if (submission.approve() == null) {
+                return ephemeral(NO_DECISION);
+            }
+            verdict = submission.approve() ? HitlVerdict.APPROVED : HitlVerdict.REJECTED;
+            reason = submission.reason();
+            editedAnswer = submission.approve() ? submission.editedAnswer() : null;
+        } else {
+            verdict = action.verb() == DiscordHitlCards.APPROVE ? HitlVerdict.APPROVED : HitlVerdict.REJECTED;
+        }
+        HitlDecision decision = new HitlDecision();
+        decision.setVerdict(verdict);
+        decision.setPauseId(check.pauseId());
+        decision.setPlanHash(DiscordHitlCards.planHashOf(node));
+        decision.setDecidedBy(DiscordUserIdentity.eddiUserId(interaction.userId()));
+        if (reason != null) {
+            decision.setNote(reason);
+        }
+        if (editedAnswer != null) {
+            decision.setEditedAnswer(editedAnswer);
+            try {
+                conversationService.validateHitlDecision(subject, decision);
+            } catch (IllegalArgumentException e) {
+                metrics.hitl("decision_refused");
+                return ephemeral("Not applied: " + DiscordMarkdown.oneLine(e.getMessage(), 300));
+            } catch (Exception e) {
+                LOGGER.warnf("[DISCORD] Could not validate the edited answer for %s: %s", sanitize(subject), e.getMessage());
+                return ephemeral(RETRY);
+            }
+        }
+        String claim = key + "|" + subject + "|" + decision.getPauseId();
+        if (!deciding.add(claim)) {
+            return refused("decision in flight", BEING_DECIDED, integration, interaction);
+        }
+        InteractionRef ref = refOf(verifiedApplicationId, interaction);
+        try {
+            executor.submit(() -> {
+                try {
+                    resume(integration, ref, key, subject, decision);
+                } finally {
+                    deciding.remove(claim);
+                }
+            });
+        } catch (RuntimeException e) {
+            deciding.remove(claim);
+            LOGGER.warnf("[DISCORD] Could not schedule the decision for %s: %s", sanitize(subject), e.getMessage());
+            return ephemeral(RETRY);
+        }
+        metrics.hitl("decision_accepted");
+        String who = "<@" + interaction.userId() + ">";
+        String headline = verdict == HitlVerdict.APPROVED
+                ? "✅ Approved by " + who + (editedAnswer != null ? " (edited answer)" : "") + "."
+                : "⛔ Rejected by " + who + ".";
+        if (reason != null) {
+            headline += "\n> " + DiscordMarkdown.oneLine(reason, 500);
+        }
+        return DiscordHitlCards.resolvedCard(headline);
+    }
+
+    /**
+     * Resumes the conversation. The card already says who decided; when the resume
+     * is refused the card is corrected in place (it is the interaction's original
+     * message) to what actually happened:
+     * <ul>
+     * <li>the plan changed — the pause stays, its record is deleted so the next
+     * message posts a card for the current plan;</li>
+     * <li>the pause was decided elsewhere (another approver, another channel) — the
+     * outcome is posted into the thread by {@link DiscordHitlResumeObserver};</li>
+     * <li>anything else while the conversation is still paused (the agent is not
+     * deployed, a store failure, a refused decision) — the record is deleted too,
+     * so the decision can be made again from a new card.</li>
+     * </ul>
+     */
+    void resume(ChannelIntegrationConfiguration integration, InteractionRef ref, String key, String subject, HitlDecision decision) {
+        String correction;
+        try {
+            conversationService.resumeConversation(subject, decision, null);
+            return;
+        } catch (IConversationService.PlanMismatchException e) {
+            metrics.hitl("plan_changed");
+            correction = PLAN_CHANGED;
+            forget(key, subject, decision.getPauseId());
+        } catch (IConversationService.PauseMismatchException | IResourceStore.ResourceNotFoundException e) {
+            correction = DECIDED_ELSEWHERE;
+        } catch (Exception e) {
+            // A plain IllegalStateException is both "no longer paused" and "agent not
+            // deployed": the pause tells them apart.
+            ChatHitlNotices.PauseState pause = pauseOf(subject);
+            if (pause.readable() && !pause.paused()) {
+                correction = DECIDED_ELSEWHERE;
+            } else {
+                LOGGER.warnf("[DISCORD] Could not resume conversation %s: %s", sanitize(subject), e.getMessage());
+                metrics.hitl("decision_failed");
+                correction = NOT_APPLIED;
+                forget(key, subject, decision.getPauseId());
+            }
+        }
+        if (ref != null) {
+            try {
+                api.editOriginal(integration, ref, correction);
+            } catch (DiscordDeliveryException e) {
+                LOGGER.debugf("[DISCORD] Could not correct the approval card: %s", e.getMessage());
+            }
+        }
+    }
+
+    /** Deletes a pause's card record, so the next message can post a new card. */
+    private void forget(String key, String subject, String pauseEpoch) {
+        try {
+            // The pause id is the pause epoch the card was recorded under.
+            approvalRecords.delete(key, subject, pauseEpoch);
+        } catch (RuntimeException e) {
+            // a stale record only suppresses the next card for this pause
+            LOGGER.debugf("[DISCORD] Could not delete the approval record of %s: %s", sanitize(subject), e.getMessage());
+        }
+    }
+
+    private boolean answerEditable(String conversationId) {
+        try {
+            ConversationMemorySnapshot bookmark = conversationService.getConversationMemorySnapshot(conversationId);
+            if (bookmark == null || "TOOL_CALL".equals(bookmark.getHitlPauseType())) {
+                return false;
+            }
+            HitlRevisionCandidate candidate = HitlDecisionValidator.candidateOf(bookmark);
+            return candidate != null && candidate.isEditable();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private ChatHitlNotices.PauseState pauseOf(String conversationId) {
+        try {
+            ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
+            if (snapshot == null || snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
+                return ChatHitlNotices.PauseState.NOT_PAUSED;
+            }
+            return ChatHitlNotices.PauseState.pausedSince(snapshot.getHitlPausedAt());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return ChatHitlNotices.PauseState.NOT_PAUSED;
+        } catch (Exception e) {
+            LOGGER.warnf("[DISCORD] Could not read conversation %s for a decision: %s", sanitize(conversationId), e.getMessage());
+            return ChatHitlNotices.PauseState.UNREADABLE;
+        }
+    }
+
+    static Set<String> approvers(ChannelIntegrationConfiguration integration) {
+        return Set.copyOf(DiscordChannelType.snowflakeList(integration.getPlatformConfig().get(DiscordChannelType.KEY_HITL_APPROVERS)));
+    }
+
+    private static InteractionRef refOf(String applicationId, Interaction interaction) {
+        try {
+            return new InteractionRef(applicationId, interaction.id(), interaction.token());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private Map<String, Object> refused(String why, String shown, ChannelIntegrationConfiguration integration, Interaction interaction) {
+        metrics.hitl("decision_refused");
+        LOGGER.warnf("DISCORD_HITL_DECISION_REFUSED | integration=%s | channel=%s | reason=%s",
+                sanitize(integration == null ? "?" : integration.getName()), sanitize(String.valueOf(interaction.channelId())), why);
+        return ephemeral(shown);
+    }
+
+    static Map<String, Object> ephemeral(String text) {
+        Map<String, Object> data = DiscordApiClient.messageBody(text, DiscordApiClient.FLAG_EPHEMERAL);
+        return Map.of("type", 4, "data", data);
+    }
+}

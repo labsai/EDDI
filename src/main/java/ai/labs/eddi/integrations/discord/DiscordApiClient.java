@@ -85,9 +85,20 @@ public class DiscordApiClient {
 
     /** Posts a message into a channel or thread. */
     public DiscordResponse createMessage(ChannelIntegrationConfiguration integration, String channelId, String content) {
+        return createMessage(integration, channelId, messageBody(content, 0));
+    }
+
+    /**
+     * Posts a prepared message body (an approval card with components) into a
+     * channel or thread. The body must already carry {@code allowed_mentions}.
+     */
+    public DiscordResponse createMessage(ChannelIntegrationConfiguration integration, String channelId, Map<String, Object> body) {
         requireSnowflake(channelId);
+        if (!body.containsKey("allowed_mentions")) {
+            throw new IllegalArgumentException("A message body must say which mentions it parses");
+        }
         return transport.send(new Call("create_message", breakerKey(integration), "channel:" + channelId + ":messages", "POST",
-                "/channels/" + channelId + "/messages", messageBody(content, 0)), botToken(integration));
+                "/channels/" + channelId + "/messages", body), botToken(integration));
     }
 
     /**
