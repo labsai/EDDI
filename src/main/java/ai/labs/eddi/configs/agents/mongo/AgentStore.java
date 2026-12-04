@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.utils.RuntimeUtilities;
@@ -84,9 +85,16 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         RuntimeUtilities.checkNotNull(id, "id");
         RuntimeUtilities.checkNotNull(version, "version");
         RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
-        AgentConfiguration stored = read(id, version);
-        stored.setDynamicOrigin(dynamicOrigin);
         try {
+            // From the primary: this runs right after the create, and a lagging
+            // nearest member would answer "not found" and fail the setup.
+            IResourceStorage.IResource<AgentConfiguration> current = resourceStorage.primaryReads().read(id, version);
+            if (current == null) {
+                throw new IResourceStore.ResourceNotFoundException(
+                        String.format("Agent version not current, cannot record its dynamicOrigin (id=%s, version=%s)", id, version));
+            }
+            AgentConfiguration stored = current.getData();
+            stored.setDynamicOrigin(dynamicOrigin);
             resourceStorage.storeIfCurrentVersion(resourceStorage.newResource(id, version, stored), version);
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException("Failed to record the agent's dynamicOrigin: " + e.getMessage(), e);

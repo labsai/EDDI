@@ -107,8 +107,22 @@ class AgentStoreTest {
         private IResourceStorage.IResource<AgentConfiguration> storedVersion(AgentConfiguration config) throws Exception {
             IResourceStorage.IResource<AgentConfiguration> resource = mock(IResourceStorage.IResource.class);
             when(resource.getData()).thenReturn(config);
-            doReturn(resource).when(resourceStorage).read(ID, 1);
+            IResourceStorage<AgentConfiguration> primary = mock(IResourceStorage.class);
+            doReturn(resource).when(primary).read(ID, 1);
+            doReturn(primary).when(resourceStorage).primaryReads();
             return resource;
+        }
+
+        @SuppressWarnings("unchecked")
+        @Test
+        @DisplayName("a version that is not current is not found rather than written")
+        void missingVersionIsNotFound() throws Exception {
+            IResourceStorage<AgentConfiguration> primary = mock(IResourceStorage.class);
+            doReturn(primary).when(resourceStorage).primaryReads();
+
+            assertThrows(IResourceStore.ResourceNotFoundException.class,
+                    () -> agentStore.stampDynamicOrigin(ID, 1, new AgentConfiguration.DynamicOrigin("p", "c", null, "u")));
+            verify(resourceStorage, never()).storeIfCurrentVersion(any(), anyInt());
         }
 
         @SuppressWarnings("unchecked")

@@ -4,7 +4,7 @@
 
 **What changed:** `POST /agentstore/agents` (`RestAgentStore.createAgent`) stored `dynamicOrigin` exactly as the request body sent it. Update, duplicate and ZIP import already protected the field. An editor could therefore create an agent whose marker named another user and another conversation. The agent then counted against that user's standalone sub-agent cap, and that conversation's end-of-discussion cleanup or `teardown_agent` deleted it. It granted no access: the USE-gate exemption also requires the conversation's tracked list. The create endpoint now drops the field from every body, as it already did `identity`.
 
-`create_sub_agent` reaches the same endpoint. `AgentSetupService` calls it over the REST loopback, and on the server that request cannot be told apart from any other POST. So the marker no longer travels in the body. After the create, `AgentSetupService` records it in-process with the new `IAgentStore.stampDynamicOrigin(id, version, origin)`. That method is a same-version replace (`storeIfCurrentVersion`) on the version just created, before it is deployed. It is on `IAgentStore` only, never on `IRestAgentStore`. If the stamp fails, or no in-process store is available, the setup throws inside its `try`, and the agent and everything created before it are rolled back. Without that, an unmarked sub-agent would escape both the cap and the cleanup.
+`create_sub_agent` reaches the same endpoint. `AgentSetupService` calls it over the REST loopback, and on the server that request cannot be told apart from any other POST. So the marker no longer travels in the body. After the create, `AgentSetupService` records it in-process with the new `IAgentStore.stampDynamicOrigin(id, version, origin)`. That method reads the version from the primary (`primaryReads()`, since it runs right after the create) and replaces it in place (`storeIfCurrentVersion`), before it is deployed. It is on `IAgentStore` only, never on `IRestAgentStore`. If the stamp fails, or no in-process store is available, the setup throws inside its `try`, and the agent and everything created before it are rolled back. Without that, an unmarked sub-agent would escape both the cap and the cleanup.
 
 - `configs/agents/rest/RestAgentStore.java`: `createAgent` drops `dynamicOrigin`.
 - `configs/agents/IAgentStore.java` and `configs/agents/mongo/AgentStore.java`: `stampDynamicOrigin`.
@@ -19,7 +19,7 @@
 
 **Tests:**
 - `RestAgentStoreTest`: a create cannot plant a marker naming another user's conversation.
-- `AgentStoreTest`: the stamp replaces the same version only while it is current.
+- `AgentStoreTest`: the stamp reads from the primary and replaces the same version only while it is current; a missing version writes nothing.
 - `AgentSetupServiceTest`: the marker is stamped in-process and not sent. A person's setup gets none. A failed stamp, or a missing in-process store, rolls the agent back.
 
 Each behavioural test was mutation-checked.
