@@ -35,12 +35,15 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -107,6 +110,9 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     static final String HINT_MODIFIED = "modifiedTime";
     static final String HINT_AUTHOR = "author";
     static final String HINT_VERSION = "version";
+
+    /** A stored file's version token: Drive's MD5 of its bytes, in hex. */
+    private static final String MD5_PREFIX = "md5:";
 
     /** How long a fetch may spend waiting on Drive's rate limit. */
     private static final Duration FETCH_RETRY_WINDOW = Duration.ofMinutes(2);
@@ -341,7 +347,39 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             case GOOGLE_SLIDES -> new Content.FileBytes(response.body(), "text/plain");
             default -> storedFile(response.body(), name, format);
         };
-        return new SourceDocument(item.documentId(), content, versionToken, validators, false, metadata);
+        return new SourceDocument(item.documentId(), content, downloadedVersion(versionToken, response.body()),
+                validators, false, metadata);
+    }
+
+    /**
+     * The version token to record with what was downloaded. The listing's token
+     * names the bytes Drive listed, and the download is a separate request: a file
+     * edited in between is downloaded new and would be recorded under the old
+     * checksum — and if it were then edited back, the next listing would match that
+     * checksum and never fetch it again, leaving the newer bytes indexed. So a
+     * checksum token is computed from the bytes actually downloaded, the same MD5
+     * Drive reports: equal to the listing's when nothing changed, and otherwise one
+     * the next listing will not match.
+     *
+     * <p>
+     * A {@code rev:} token (a file Drive keeps no checksum for) cannot be derived
+     * from bytes and is kept as listed: the window it leaves needs an edit between
+     * listing and download, then a revert before the next run.
+     */
+    static String downloadedVersion(String listedToken, byte[] downloaded) {
+        if (listedToken == null || !listedToken.startsWith(MD5_PREFIX)) {
+            return listedToken;
+        }
+        return MD5_PREFIX + md5Hex(downloaded);
+    }
+
+    static String md5Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            // Every Java platform must provide MD5.
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -725,7 +763,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         private static String storedVersion(DriveFile file) {
             if (file.md5Checksum() != null) {
-                return "md5:" + file.md5Checksum();
+                return MD5_PREFIX + file.md5Checksum();
             }
             return file.headRevisionId() != null ? "rev:" + file.headRevisionId() : null;
         }

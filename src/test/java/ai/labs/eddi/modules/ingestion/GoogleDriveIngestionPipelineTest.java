@@ -166,6 +166,30 @@ class GoogleDriveIngestionPipelineTest {
     }
 
     @Test
+    @DisplayName("a stored file edited between listing and download, then edited back, is read again next run")
+    void editDuringTheRunIsNotRecordedUnderTheListedChecksum() {
+        drive.editOnNextDownload("f1", "Travel is booked by email.");
+        run(Mode.INGEST);
+        assertTrue(textOf("f1").contains("by email"), "the run indexed what it downloaded");
+        // Back to the bytes the first listing reported: that checksum must not read
+        // as "unchanged", since those bytes were never indexed.
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        int downloads = drive.countRequests("alt=media");
+
+        IngestionReport reverted = run(Mode.INGEST);
+
+        assertEquals(downloads + 1, drive.countRequests("alt=media"), "downloaded again");
+        assertEquals(1, reverted.documentsIngested());
+        assertTrue(textOf("f1").contains("through the portal"), textOf("f1"));
+    }
+
+    private String textOf(String documentId) {
+        List<TextSegment> segments = embeddingStore.segmentsOf(documentId);
+        assertEquals(1, segments.size());
+        return segments.getFirst().text().trim();
+    }
+
+    @Test
     @DisplayName("a Google Doc rename whose citation update fails is exported and updated again next run")
     void failedCitationUpdateIsRetried() {
         run(Mode.INGEST);

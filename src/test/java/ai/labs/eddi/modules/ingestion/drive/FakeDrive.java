@@ -52,6 +52,7 @@ public final class FakeDrive implements DriveTransport {
     final String driveId;
     final Map<String, Item> items = new LinkedHashMap<>();
     final Map<String, byte[]> contents = new LinkedHashMap<>();
+    final Map<String, String> pendingEdits = new LinkedHashMap<>();
     final Map<String, Deque<DriveResponse>> scripted = new LinkedHashMap<>();
     public final List<URI> requests = new ArrayList<>();
     final List<String> authorizations = new ArrayList<>();
@@ -69,7 +70,18 @@ public final class FakeDrive implements DriveTransport {
 
     public FakeDrive file(String id, String name, String mimeType, String parent, String content) {
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        return file(id, name, mimeType, parent, bytes, "md5-" + id);
+        // The real digest, as Drive reports it: the connector records the MD5 of what
+        // it downloaded, and a made-up one would never match the next listing.
+        return file(id, name, mimeType, parent, bytes, GoogleDriveSourceConnector.md5Hex(bytes));
+    }
+
+    /**
+     * Edits a stored file the moment it is next downloaded — after the listing
+     * reported its old checksum, before the bytes are served.
+     */
+    public FakeDrive editOnNextDownload(String id, String content) {
+        pendingEdits.put(id, content);
+        return this;
     }
 
     public FakeDrive file(String id, String name, String mimeType, String parent, byte[] bytes, String md5) {
@@ -186,6 +198,10 @@ public final class FakeDrive implements DriveTransport {
             return error(404, "notFound", "File not found: " + id);
         }
         if ("media".equals(query.get("alt"))) {
+            String edit = pendingEdits.remove(id);
+            if (edit != null) {
+                file(id, item.name(), item.mimeType(), item.parent(), edit);
+            }
             byte[] content = contents.get(id);
             return content.length > maxBytes
                     ? DriveResponse.ofTooLarge(200)
