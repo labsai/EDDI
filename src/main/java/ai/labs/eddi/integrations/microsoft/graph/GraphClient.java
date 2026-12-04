@@ -231,7 +231,7 @@ public class GraphClient {
         URI hop = downloadTarget(call, first);
         OutboundRequest request = OutboundRequest.builder(Profile.DEFAULT, hop)
                 .method("GET", RequestBody.EMPTY)
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(downloadTimeout(maxBytes))
                 .redirects(RedirectPolicy.NEVER)
                 .header("User-Agent", userAgent)
                 .header("Accept", headerValue(raw, "Accept"))
@@ -249,7 +249,23 @@ public class GraphClient {
             throw new GraphException(GraphException.Kind.THROTTLED, status, null, wait,
                     "The download of " + call.operation() + " was throttled (" + status + ").", null);
         }
+        if (status == 410) {
+            // A download URL that expired or a file that went: not a delta token, which
+            // is what a 410 means from Graph itself.
+            count(call, "not_found");
+            throw new GraphException(GraphException.Kind.NOT_FOUND, status, null, null,
+                    "The download of " + call.operation() + " is gone (410).", null);
+        }
         throw failure(call, response);
+    }
+
+    /**
+     * The whole-exchange deadline of a download: the request timeout, plus a second
+     * for every 256 KB the body may be. A 25 MB file then has 130 seconds, about
+     * 200 KB/s, instead of the 30 a JSON call gets.
+     */
+    static Duration downloadTimeout(long maxBytes) {
+        return REQUEST_TIMEOUT.plusSeconds(Math.max(0, maxBytes) / (256 * 1024));
     }
 
     /**

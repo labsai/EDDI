@@ -451,6 +451,25 @@ class GraphClientTest {
         }
 
         @Test
+        void aGoneDownloadUrlIsNotFoundNotAnInvalidCursor() throws Exception {
+            answer(redirect(CDN), bytes(410, null));
+
+            assertEquals(GraphException.Kind.NOT_FOUND, assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
+        }
+
+        @Test
+        void theDownloadHopHasATimeoutForItsSize() throws Exception {
+            long cap = 25L * 1024 * 1024;
+            answer(redirect(CDN), bytes(200, new byte[]{1}));
+
+            client.downloadContent(call(), "/drives/d1/items/i1/content", cap);
+
+            assertEquals(Duration.ofSeconds(130), GraphClient.downloadTimeout(cap));
+            assertEquals(Duration.ofSeconds(130), sent(2).get(1).timeoutOverride());
+        }
+
+        @Test
         void otherCallsStillFailOnARedirect() throws Exception {
             answer(redirect(CDN));
 
