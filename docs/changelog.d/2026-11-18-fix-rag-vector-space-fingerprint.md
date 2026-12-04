@@ -357,6 +357,18 @@ this branch.
   re-embed (late removal, source-claim purge, interruption before the runs, a write whose failure was not one,
   the window after the second sharer scan).
 
+**CodeRabbit round on `afef858` (2026-12-04):**
+
+- **Excel table metadata after the pages is still read.** `OpenXmlPackage` keeps walking the archive for
+  metadata past the page ceiling (same byte budget), so a table filter stored after the sheets still keeps
+  its rows. When there are more metadata parts than are read, it says so (`metadataSkipped`), and a sheet
+  that would drop a hidden row on that incomplete knowledge refuses the workbook (it names
+  `visibleTextOnly: false` as the way to read it) instead of guessing.
+- `gdpr_erased_subjects` (added on `main`) is on `StoreParameterChecks.EDDI_TABLES`.
+- `rag.md`: a re-embed whose process dies gets no answer at all, and what to do after an ambiguous outcome;
+  the re-extraction after enabling `visibleTextOnly` removes hidden text only as runs process documents, and
+  only what the filters recognise; hand-hidden Excel rows count toward the row limit.
+
 ```decision-log
 | 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
 ```

@@ -587,8 +587,11 @@ re-embedding again.
 
 - **A late removal that does not come back.** The re-mark after a lost claim runs only when the removal
   returns. A removal that stalls past the lease, then deletes by tag after the successor rebuilt, and then
-  reports an error (or the process dies before it checks the claim) leaves the successor's record in place
-  over the vectors it deleted. The caller sees `REEMBED_INCOMPLETE`, the knowledge base is not marked.
+  reports an error leaves the successor's record in place over the vectors it deleted: the caller sees
+  `REEMBED_INCOMPLETE`, and the knowledge base is not marked. If the process dies instead, before it checks
+  the claim, the request gets no answer at all (a dropped connection or a gateway timeout). After either
+  outcome — an error, or no answer — treat the knowledge base as possibly incomplete: re-embed it again (a
+  second re-embed answers `409` while the first one's claim is still live, up to its 30-minute lease).
 - **Source state and the source's own claim.** Each source is purged while the re-embed still holds the
   knowledge-base claim, but the purge deletes the source's state by its key and does not check the source's
   maintenance claim, which has a deadline of its own. If that claim went stale and a new run of the source
@@ -1063,8 +1066,11 @@ markup hides outright as well; set it to `false` on an upload whose hidden sheet
 This is a behaviour change for existing knowledge bases: hidden text in an **uploaded** file is no longer
 extracted. The source's next run re-extracts and re-embeds every one of its documents once, unchanged
 files included, because the policy they were extracted under is recorded per source and a source with
-no record counts as extracted with `visibleTextOnly: false`; their hidden text then leaves retrieval.
-Changing `visibleTextOnly` on any source later does the same on its next run.
+no record counts as extracted with `visibleTextOnly: false`. Each document's hidden text leaves retrieval
+once that run has processed the document: a run that stops at `settings.timeBudgetMinutes` leaves the rest
+for the next run. And only what the filters above recognise leaves — a PDF's invisible text, the rows and
+styles listed above as not recognised, and anything else the table does not name stay. Changing
+`visibleTextOnly` on any source later does the same on its next run.
 
 #### Limits, and why each one is there
 
@@ -1076,7 +1082,11 @@ into a browser — so extraction is bounded in these ways:
   and silently embedding the first third of a manual as though it were the whole thing is the failure
   worth naming.
 - **500 pages, slides or sheets**, and **5,000 rows × 64 columns** per sheet. A sheet can declare cells
-  out at column XFD whether or not anything was ever typed there.
+  out at column XFD whether or not anything was ever typed there. The row limit counts every non-empty row
+  read, hidden ones included: whether a filter hid a row is only known once the sheet's `autoFilter` has
+  been read, after the rows, so a hidden row is kept until then. Rows hidden by hand that are dropped at
+  the end have still used up the limit, and a sheet with 5,000 of them before its visible rows loses the
+  visible rows past the limit.
 - **64 MB decompressed per archive** — counted across *every* entry the reader walks over, not only the
   ones it keeps. Moving to the next ZIP entry decompresses the rest of the current one, so an entry
   nobody wants is otherwise the cheapest place to hide a bomb: the work happens either way and nothing
