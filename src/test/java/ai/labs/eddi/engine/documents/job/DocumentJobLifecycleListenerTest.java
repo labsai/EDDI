@@ -52,7 +52,7 @@ class DocumentJobLifecycleListenerTest {
 
         listener.onRootDeleted(new AttachmentRootDeleted("root-1", OwnerScope.CONVERSATION, "conv-1", "u"));
         assertTrue(store.findByRoot("root-1", 10).isEmpty());
-        assertFalse(store.heartbeat(running.id(), "node", claimed.attempts(), Progress.NONE, Instant.now()));
+        assertFalse(store.heartbeat(running.id(), "node", claimed.claims(), Progress.NONE, Instant.now()));
         assertTrue(store.read(other.id()).isPresent());
     }
 

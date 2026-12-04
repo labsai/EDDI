@@ -35,7 +35,8 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     private static DocumentJob with(DocumentJob j, State state, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
                                     String reason, ActingAs actingAs, String requestedBy) {
         return new DocumentJob(j.id(), j.ownerScope(), j.ownerKey(), j.rootRef(), j.stages(), j.configHash(), state, actingAs, requestedBy,
-                claimedBy, heartbeatAt, attempts, progress, reason, j.createdAt(), Instant.now());
+                claimedBy, heartbeatAt, attempts, state == State.RUNNING && j.state() == State.QUEUED ? j.claims() + 1 : j.claims(), progress, reason,
+                j.createdAt(), Instant.now());
     }
 
     @Override
@@ -84,30 +85,30 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return Optional.of(claimed);
     }
 
-    private boolean held(DocumentJob j, String instanceId, int attempt) {
-        return j != null && j.state() == State.RUNNING && Objects.equals(j.claimedBy(), instanceId) && j.attempts() == attempt;
+    private boolean held(DocumentJob j, String instanceId, int claim) {
+        return j != null && j.state() == State.RUNNING && Objects.equals(j.claimedBy(), instanceId) && j.claims() == claim;
     }
 
     @Override
-    public synchronized boolean heartbeat(String jobId, String instanceId, int attempt, Progress progress, Instant now) {
+    public synchronized boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
         DocumentJob j = jobs.get(jobId);
-        if (!held(j, instanceId, attempt)) {
+        if (!held(j, instanceId, claim)) {
             return false;
         }
-        jobs.put(jobId, with(j, State.RUNNING, instanceId, now, attempt, progress, j.reason(), j.actingAs(), j.requestedBy()));
+        jobs.put(jobId, with(j, State.RUNNING, instanceId, now, j.attempts(), progress, j.reason(), j.actingAs(), j.requestedBy()));
         return true;
     }
 
     @Override
-    public synchronized boolean finish(String jobId, String instanceId, int attempt, State terminal, Progress progress, String reason) {
+    public synchronized boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason) {
         if (terminal != State.READY && terminal != State.PARTIAL && terminal != State.FAILED) {
             throw new IllegalArgumentException("A job finishes READY, PARTIAL or FAILED, not " + terminal);
         }
         DocumentJob j = jobs.get(jobId);
-        if (!held(j, instanceId, attempt)) {
+        if (!held(j, instanceId, claim)) {
             return false;
         }
-        jobs.put(jobId, with(j, terminal, instanceId, j.heartbeatAt(), attempt, progress, reason, j.actingAs(), j.requestedBy()));
+        jobs.put(jobId, with(j, terminal, instanceId, j.heartbeatAt(), j.attempts(), progress, reason, j.actingAs(), j.requestedBy()));
         return true;
     }
 
@@ -196,7 +197,8 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
                 continue;
             }
             DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
-                    j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.progress(), j.reason(), j.createdAt(), Instant.now());
+                    j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.progress(), j.reason(), j.createdAt(),
+                    Instant.now());
             boolean clash = jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed));
             if (clash) {
                 jobs.remove(j.id());

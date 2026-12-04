@@ -622,6 +622,10 @@ The engine mints one recurring system schedule for it, `document-job-sweeper` (a
 requested, so a deleted one comes back. Like `alerts-maintenance` it cannot be created, changed,
 disabled or deleted over REST (`400` for a body that claims the name or the marker, `409
 SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and an idle pass writes no fire log.
+A pass that fails (the database unreachable) is retried with the normal backoff; like any schedule
+it dead-letters after `eddi.schedule.max-retries` failed fires, and then the queue and the recovery of
+stale jobs wait until an administrator re-arms it with `POST /schedulestore/schedules/{id}/retry`
+(the startup check counts a dead-lettered sweeper as present and does not replace it).
 
 Each fire, on whichever node holds the schedule's claim:
 
@@ -638,7 +642,9 @@ Each fire, on whichever node holds the schedule's claim:
    (2). A job whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
    cancelled instead.
 3. **Hands over** each claimed job to the runner. Every write a runner makes — heartbeat, finish — is
-   conditional on it still holding that claim (state, claiming node and attempt number), and first
+   conditional on it still holding that claim (state, claiming node and claim number — a counter that is
+   never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
+   runner write), and first
    re-checks that the document exists and the user is not restricted; otherwise the job is cancelled
    and the runner stops.
 

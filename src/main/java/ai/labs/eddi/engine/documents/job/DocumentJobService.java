@@ -322,7 +322,7 @@ public class DocumentJobService {
         if (!stillAllowed(claimed)) {
             return false;
         }
-        return store.heartbeat(claimed.id(), instanceId, claimed.attempts(), progress, clock.instant());
+        return store.heartbeat(claimed.id(), instanceId, claimed.claims(), progress, clock.instant());
     }
 
     /**
@@ -334,7 +334,7 @@ public class DocumentJobService {
         if (!stillAllowed(claimed)) {
             return false;
         }
-        return store.finish(claimed.id(), instanceId, claimed.attempts(), terminal, progress, reason);
+        return store.finish(claimed.id(), instanceId, claimed.claims(), terminal, progress, reason);
     }
 
     private boolean stillAllowed(DocumentJob job) {

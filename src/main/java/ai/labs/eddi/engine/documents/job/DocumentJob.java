@@ -22,14 +22,15 @@ import java.util.stream.Collectors;
  * <p>
  * <b>The record is the queue.</b> A job is created {@link State#QUEUED}; the
  * document-job sweeper claims it by compare-and-set ({@code QUEUED → RUNNING},
- * {@link #attempts} + 1, {@link #claimedBy} = the claiming instance) and hands
- * it to the runner, which heartbeats after every window. A job whose heartbeat
- * goes stale is put back in the queue, at most
+ * {@link #attempts} and {@link #claims} + 1, {@link #claimedBy} = the claiming
+ * instance) and hands it to the runner, which heartbeats after every window. A
+ * job whose heartbeat goes stale is put back in the queue, at most
  * {@code eddi.documents.processing.max-attempts} times, then
  * {@link State#FAILED}. Every write by a runner is conditional on
- * {@code state = RUNNING}, {@code claimedBy} and {@code attempts} — the claim's
- * fencing token — so a stalled runner whose job was re-queued and claimed again
- * cannot write over the new claim, not even on the same instance.
+ * {@code state = RUNNING}, {@code claimedBy} and {@code claims} — the claim's
+ * fencing token, never reset — so a stalled runner whose job was re-queued (or
+ * cancelled and re-opened) and claimed again cannot write over the new claim,
+ * not even on the same instance.
  * <p>
  * <b>Idempotency key</b> {@code (ownerKey, rootRef, stages, configHash)},
  * unique in the store: requesting the same work twice returns the same job. The
@@ -72,7 +73,12 @@ import java.util.stream.Collectors;
  * @param heartbeatAt
  *            the claim time or the last heartbeat; null when never claimed
  * @param attempts
- *            how many times it has been claimed
+ *            how many times it has been claimed since it was last requested;
+ *            the retry budget, reset when a FAILED or CANCELLED job is
+ *            re-opened
+ * @param claims
+ *            how many times it has ever been claimed; never reset, so it is the
+ *            fencing token of a claim
  * @param progress
  *            what the runner has reported
  * @param reason
@@ -85,7 +91,7 @@ import java.util.stream.Collectors;
  * @since 6.8.0
  */
 public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, String rootRef, List<Stage> stages, String configHash,
-        State state, ActingAs actingAs, String requestedBy, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
+        State state, ActingAs actingAs, String requestedBy, String claimedBy, Instant heartbeatAt, int attempts, int claims, Progress progress,
         String reason, Instant createdAt, Instant updatedAt) {
 
     /** The longest {@link #configHash} a job accepts. */
@@ -197,14 +203,14 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
      */
     public static DocumentJob queued(OwnerScope ownerScope, String ownerKey, String rootRef, Collection<Stage> stages, String configHash,
                                      ActingAs actingAs, String requestedBy, Instant now) {
-        return new DocumentJob(null, ownerScope, ownerKey, rootRef, stages == null ? List.of() : List.copyOf(stages), configHash, State.QUEUED,
-                actingAs == null ? ActingAs.NOBODY : actingAs, requestedBy, null, null, 0, Progress.NONE, null, now, now);
+        return new DocumentJob(null, ownerScope, ownerKey, rootRef, canonical(stages), configHash, State.QUEUED,
+                actingAs == null ? ActingAs.NOBODY : actingAs, requestedBy, null, null, 0, 0, Progress.NONE, null, now, now);
     }
 
     /** The same job with another id (the store's). */
     public DocumentJob withId(String newId) {
         return new DocumentJob(newId, ownerScope, ownerKey, rootRef, stages, configHash, state, actingAs, requestedBy, claimedBy, heartbeatAt,
-                attempts, progress, reason, createdAt, updatedAt);
+                attempts, claims, progress, reason, createdAt, updatedAt);
     }
 
     /**

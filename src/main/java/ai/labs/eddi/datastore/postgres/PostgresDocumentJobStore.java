@@ -44,11 +44,11 @@ import java.util.Optional;
  * {@code INSERT … ON CONFLICT DO NOTHING RETURNING}, answered with the stored
  * row when the key exists. Every state change is one {@code UPDATE … WHERE}
  * carrying the state it moves from (and, for a runner's writes,
- * {@code claimed_by} and {@code attempts}): PostgreSQL re-evaluates the
- * condition on the latest row version after a concurrent update commits, so two
- * claimers never both win. The schema is created on first use (the datasource
- * bean is inactive on a MongoDB deployment, so nothing touches it at
- * construction).
+ * {@code claimed_by} and the never-reset claim counter {@code claims}):
+ * PostgreSQL re-evaluates the condition on the latest row version after a
+ * concurrent update commits, so two claimers never both win. The schema is
+ * created on first use (the datasource bean is inactive on a MongoDB
+ * deployment, so nothing touches it at construction).
  *
  * @since 6.8.0
  */
@@ -74,6 +74,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 claimed_by TEXT,
                 heartbeat_at TIMESTAMPTZ,
                 attempts INTEGER NOT NULL DEFAULT 0,
+                claims INTEGER NOT NULL DEFAULT 0,
                 windows_done INTEGER NOT NULL DEFAULT 0,
                 failed_windows TEXT[],
                 pages_done INTEGER NOT NULL DEFAULT 0,
@@ -96,11 +97,11 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
-            + "cost_usd, reason, created_at, updated_at";
+            + "cost_usd, reason, created_at, updated_at, claims";
 
     private static final String ACTIVE = "state IN ('QUEUED', 'RUNNING')";
     private static final String OF_USER = "(acting_user_id = ? OR requested_by = ?)";
-    private static final String CLAIM_HELD = "id = ? AND state = 'RUNNING' AND claimed_by = ? AND attempts = ?";
+    private static final String CLAIM_HELD = "id = ? AND state = 'RUNNING' AND claimed_by = ? AND claims = ?";
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final Instance<DataSource> dataSourceInstance;
@@ -136,7 +137,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public DocumentJob create(DocumentJob job) {
         ensureSchema();
-        String sql = "INSERT INTO document_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        String sql = "INSERT INTO document_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 + "ON CONFLICT (owner_key, root_ref, stages, config_hash) DO NOTHING";
         try (Connection connection = dataSourceInstance.get().getConnection()) {
             for (int attempt = 0; attempt < 3; attempt++) {
@@ -147,9 +148,15 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                         return stored;
                     }
                 }
-                Optional<DocumentJob> existing = findByKey(job.ownerKey(), job.rootRef(), job.stages(), job.configHash());
-                if (existing.isPresent()) {
-                    return existing.get();
+                // Read on the same connection: a second one from the pool could wait on this
+                // one.
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT " + COLUMNS + " FROM document_jobs WHERE owner_key = ? AND root_ref = ? AND stages = ? AND config_hash = ?")) {
+                    bind(ps, job.ownerKey(), job.rootRef(), job.stagesKey(), job.configHash());
+                    Optional<DocumentJob> existing = single(ps);
+                    if (existing.isPresent()) {
+                        return existing.get();
+                    }
                 }
                 // The job with this key was deleted between the insert and the read: try again.
             }
@@ -183,6 +190,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         ps.setString(20, job.reason());
         ps.setObject(21, timestamp(job.createdAt()));
         ps.setObject(22, timestamp(job.updatedAt()));
+        ps.setInt(23, job.claims());
     }
 
     @Override
@@ -220,7 +228,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, updated_at = ?, attempts = attempts + 1 "
+        String sql = "UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, updated_at = ?, attempts = attempts + 1, claims = claims + 1 "
                 + "WHERE id = ? AND state = 'QUEUED' RETURNING " + COLUMNS;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, instanceId);
@@ -234,7 +242,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public boolean heartbeat(String jobId, String instanceId, int attempt, Progress progress, Instant now) {
+    public boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
         String sql = "UPDATE document_jobs SET windows_done = ?, failed_windows = ?, pages_done = ?, pages_total = ?, cost_usd = ?, "
@@ -243,7 +251,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             int i = bindProgress(connection, ps, p, 1);
             ps.setObject(i++, timestamp(now));
             ps.setObject(i++, timestamp(now));
-            bindClaim(ps, i, jobId, instanceId, attempt);
+            bindClaim(ps, i, jobId, instanceId, claim);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not record a document job's heartbeat", e);
@@ -251,7 +259,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public boolean finish(String jobId, String instanceId, int attempt, State terminal, Progress progress, String reason) {
+    public boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason) {
         if (terminal != State.READY && terminal != State.PARTIAL && terminal != State.FAILED) {
             throw new IllegalArgumentException("A job finishes READY, PARTIAL or FAILED, not " + terminal);
         }
@@ -264,7 +272,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             int i = bindProgress(connection, ps, p, 2);
             ps.setString(i++, reason);
             ps.setObject(i++, timestamp(Instant.now()));
-            bindClaim(ps, i, jobId, instanceId, attempt);
+            bindClaim(ps, i, jobId, instanceId, claim);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not finish a document job", e);
@@ -421,10 +429,10 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         return i;
     }
 
-    private static void bindClaim(PreparedStatement ps, int from, String jobId, String instanceId, int attempt) throws SQLException {
+    private static void bindClaim(PreparedStatement ps, int from, String jobId, String instanceId, int claim) throws SQLException {
         ps.setString(from, jobId);
         ps.setString(from + 1, instanceId);
-        ps.setInt(from + 2, attempt);
+        ps.setInt(from + 2, claim);
     }
 
     private int update(String sql, Object... params) {
@@ -496,7 +504,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 rs.getString("root_ref"), DocumentJob.parseStages(rs.getString("stages")), rs.getString("config_hash"),
                 State.valueOf(rs.getString("state")),
                 new ActingAs(rs.getString("acting_user_id"), strings(rs.getArray("acting_teams")), rs.getString("acting_tenant_id")),
-                rs.getString("requested_by"), rs.getString("claimed_by"), instant(rs, "heartbeat_at"), rs.getInt("attempts"), progress,
+                rs.getString("requested_by"), rs.getString("claimed_by"), instant(rs, "heartbeat_at"), rs.getInt("attempts"), rs.getInt("claims"),
+                progress,
                 rs.getString("reason"), instant(rs, "created_at"), instant(rs, "updated_at"));
     }
 

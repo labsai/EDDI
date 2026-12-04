@@ -91,6 +91,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_CLAIMED_BY = "claimedBy";
     static final String F_HEARTBEAT = "heartbeatAt";
     static final String F_ATTEMPTS = "attempts";
+    static final String F_CLAIMS = "claims";
     static final String F_WINDOWS_DONE = "windowsDone";
     static final String F_FAILED_WINDOWS = "failedWindows";
     static final String F_PAGES_DONE = "pagesDone";
@@ -202,22 +203,22 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.RUNNING.name()), Updates.set(F_CLAIMED_BY, instanceId),
-                Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)), Updates.inc(F_ATTEMPTS, 1));
+                Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)), Updates.inc(F_ATTEMPTS, 1), Updates.inc(F_CLAIMS, 1));
         return findAndUpdate(and(eq(F_ID, jobId), eq(F_STATE, State.QUEUED.name())), update);
     }
 
     @Override
-    public boolean heartbeat(String jobId, String instanceId, int attempt, Progress progress, Instant now) {
+    public boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
         Bson update = Updates.combine(progressUpdate(progress), Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)));
-        return updateOne(claimHeld(jobId, instanceId, attempt), update);
+        return updateOne(claimHeld(jobId, instanceId, claim), update);
     }
 
     @Override
-    public boolean finish(String jobId, String instanceId, int attempt, State terminal, Progress progress, String reason) {
+    public boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason) {
         requireFinishState(terminal);
         Bson update = Updates.combine(Updates.set(F_STATE, terminal.name()), progressUpdate(progress), Updates.set(F_REASON, reason),
                 Updates.set(F_UPDATED, date(Instant.now())));
-        return updateOne(claimHeld(jobId, instanceId, attempt), update);
+        return updateOne(claimHeld(jobId, instanceId, claim), update);
     }
 
     static void requireFinishState(State terminal) {
@@ -355,8 +356,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         return or(eq(F_USER, userId), eq(F_REQUESTED_BY, userId));
     }
 
-    private static Bson claimHeld(String jobId, String instanceId, int attempt) {
-        return and(eq(F_ID, jobId), eq(F_STATE, State.RUNNING.name()), eq(F_CLAIMED_BY, instanceId), eq(F_ATTEMPTS, attempt));
+    private static Bson claimHeld(String jobId, String instanceId, int claim) {
+        return and(eq(F_ID, jobId), eq(F_STATE, State.RUNNING.name()), eq(F_CLAIMED_BY, instanceId), eq(F_CLAIMS, claim));
     }
 
     private static Bson cancelled(String reason) {
@@ -441,7 +442,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 .append(F_ROOT, job.rootRef()).append(F_STAGES, job.stagesKey()).append(F_CONFIG_HASH, job.configHash())
                 .append(F_STATE, job.state().name()).append(F_USER, job.actingAs().userId()).append(F_TEAMS, job.actingAs().teams())
                 .append(F_TENANT, job.actingAs().tenantId()).append(F_REQUESTED_BY, job.requestedBy()).append(F_CLAIMED_BY, job.claimedBy())
-                .append(F_HEARTBEAT, date(job.heartbeatAt())).append(F_ATTEMPTS, job.attempts()).append(F_WINDOWS_DONE, p.windowsDone())
+                .append(F_HEARTBEAT, date(job.heartbeatAt())).append(F_ATTEMPTS, job.attempts()).append(F_CLAIMS, job.claims())
+                .append(F_WINDOWS_DONE, p.windowsDone())
                 .append(F_FAILED_WINDOWS, p.failedWindows()).append(F_PAGES_DONE, p.pagesDone()).append(F_PAGES_TOTAL, p.pagesTotal())
                 .append(F_COST, p.costUsd()).append(F_REASON, job.reason()).append(F_CREATED, date(job.createdAt()))
                 .append(F_UPDATED, date(job.updatedAt()));
@@ -457,6 +459,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 document.getString(F_CONFIG_HASH), State.valueOf(document.getString(F_STATE)),
                 new ActingAs(document.getString(F_USER), document.getList(F_TEAMS, String.class), document.getString(F_TENANT)),
                 document.getString(F_REQUESTED_BY), document.getString(F_CLAIMED_BY), instant(document, F_HEARTBEAT), intValue(document, F_ATTEMPTS),
+                intValue(document, F_CLAIMS),
                 progress, document.getString(F_REASON), instant(document, F_CREATED), instant(document, F_UPDATED));
     }
 

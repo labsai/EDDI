@@ -29,8 +29,9 @@ import java.util.Optional;
  * safe across nodes without a lock: {@link #claim} succeeds for exactly one
  * caller; {@link #heartbeat} and {@link #finish} succeed only for the holder of
  * the current claim ({@code state = RUNNING}, {@code claimedBy},
- * {@code attempts}); cancels touch only {@code QUEUED} and {@code RUNNING}
- * jobs, so a cancel never resurrects or rewrites a finished one.
+ * {@code claims}, a counter that is never reset); cancels touch only
+ * {@code QUEUED} and {@code RUNNING} jobs, so a cancel never resurrects or
+ * rewrites a finished one.
  * <p>
  * Methods throw {@link DocumentJobStoreException} when the database cannot
  * answer.
@@ -78,8 +79,9 @@ public interface IDocumentJobStore {
 
     /**
      * Claims a queued job: {@code QUEUED → RUNNING}, {@code attempts + 1},
-     * {@code claimedBy = instanceId}, {@code heartbeatAt = now}. Exactly one of any
-     * number of concurrent callers gets the job.
+     * {@code claims + 1}, {@code claimedBy = instanceId},
+     * {@code heartbeatAt = now}. Exactly one of any number of concurrent callers
+     * gets the job.
      *
      * @return the claimed job; empty if it was not {@code QUEUED} (claimed by
      *         someone else, cancelled, deleted)
@@ -88,13 +90,12 @@ public interface IDocumentJobStore {
 
     /**
      * Records progress and the heartbeat time, if the caller still holds the claim
-     * it got as {@code attempt} ({@link DocumentJob#attempts()} of the claimed
-     * job).
+     * it got as {@code claim} ({@link DocumentJob#claims()} of the claimed job).
      *
      * @return false when it does not — the job was cancelled, deleted, re-queued or
      *         claimed again — and the caller must stop and write nothing more
      */
-    boolean heartbeat(String jobId, String instanceId, int attempt, Progress progress, Instant now);
+    boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now);
 
     /**
      * Ends a running job in a terminal state, if the caller still holds the claim.
@@ -107,7 +108,7 @@ public interface IDocumentJobStore {
      * @throws IllegalArgumentException
      *             for a state that is not one of the three
      */
-    boolean finish(String jobId, String instanceId, int attempt, State terminal, Progress progress, String reason);
+    boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason);
 
     /**
      * Cancels one job if it is {@code QUEUED} or {@code RUNNING}.

@@ -265,6 +265,6 @@ class DocumentJobSweeperTest {
 
     static DocumentJob attempts(DocumentJob j, int attempts) {
         return new DocumentJob(j.id(), j.ownerScope(), j.ownerKey(), j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
-                j.requestedBy(), j.claimedBy(), j.heartbeatAt(), attempts, j.progress(), j.reason(), j.createdAt(), j.updatedAt());
+                j.requestedBy(), j.claimedBy(), j.heartbeatAt(), attempts, j.claims(), j.progress(), j.reason(), j.createdAt(), j.updatedAt());
     }
 }

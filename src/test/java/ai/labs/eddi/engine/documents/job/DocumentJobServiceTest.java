@@ -193,14 +193,14 @@ class DocumentJobServiceTest {
         void reopen() {
             DocumentJob job = service.request(request(ROOT, USER)).job();
             DocumentJob claimed = store.claim(job.id(), "node", NOW).orElseThrow();
-            store.finish(job.id(), "node", claimed.attempts(), State.FAILED, Progress.NONE, "broke");
+            store.finish(job.id(), "node", claimed.claims(), State.FAILED, Progress.NONE, "broke");
             DocumentJob reopened = service.request(request(ROOT, USER)).job();
             assertEquals(job.id(), reopened.id());
             assertEquals(State.QUEUED, reopened.state());
             assertEquals(0, reopened.attempts());
 
             DocumentJob again = store.claim(job.id(), "node", NOW).orElseThrow();
-            store.finish(job.id(), "node", again.attempts(), State.READY, Progress.NONE, null);
+            store.finish(job.id(), "node", again.claims(), State.READY, Progress.NONE, null);
             when(gdpr.isProcessingRestricted(USER)).thenReturn(false);
             assertEquals(State.READY, service.request(request(ROOT, USER)).job().state());
         }

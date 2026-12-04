@@ -159,14 +159,14 @@ public interface DocumentJobStoreContract {
         DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
         Progress progress = new Progress(2, List.of("w51-100"), 100, 300, 0.25);
         Instant beat = Instant.now().plusSeconds(5).truncatedTo(ChronoUnit.MILLIS);
-        assertTrue(store().heartbeat(job.id(), "node-a", claimed.attempts(), progress, beat));
+        assertTrue(store().heartbeat(job.id(), "node-a", claimed.claims(), progress, beat));
         DocumentJob read = store().read(job.id()).orElseThrow();
         assertEquals(progress, read.progress());
         assertEquals(beat, read.heartbeatAt());
-        assertFalse(store().heartbeat(job.id(), "node-b", claimed.attempts(), progress, beat), "another instance");
-        assertFalse(store().heartbeat(job.id(), "node-a", claimed.attempts() + 1, progress, beat), "another claim");
+        assertFalse(store().heartbeat(job.id(), "node-b", claimed.claims(), progress, beat), "another instance");
+        assertFalse(store().heartbeat(job.id(), "node-a", claimed.claims() + 1, progress, beat), "another claim");
         assertTrue(store().cancel(job.id(), DocumentJob.REASON_CANCELLED));
-        assertFalse(store().heartbeat(job.id(), "node-a", claimed.attempts(), progress, beat), "a cancelled job");
+        assertFalse(store().heartbeat(job.id(), "node-a", claimed.claims(), progress, beat), "a cancelled job");
     }
 
     @Test
@@ -177,9 +177,25 @@ public interface DocumentJobStoreContract {
         store().requeueStale(LONG_AGO.plusSeconds(60), 3);
         DocumentJob second = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
         assertEquals(2, second.attempts());
-        assertFalse(store().heartbeat(job.id(), "node-a", first.attempts(), Progress.NONE, Instant.now()));
-        assertFalse(store().finish(job.id(), "node-a", first.attempts(), State.READY, Progress.NONE, null));
-        assertTrue(store().finish(job.id(), "node-a", second.attempts(), State.READY, Progress.NONE, null));
+        assertFalse(store().heartbeat(job.id(), "node-a", first.claims(), Progress.NONE, Instant.now()));
+        assertFalse(store().finish(job.id(), "node-a", first.claims(), State.READY, Progress.NONE, null));
+        assertTrue(store().finish(job.id(), "node-a", second.claims(), State.READY, Progress.NONE, null));
+    }
+
+    @Test
+    @DisplayName("a runner of a cancelled job cannot write once the job is re-opened and claimed again on the same instance")
+    default void reopenedClaimIsFencedOut() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u");
+        DocumentJob first = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertTrue(store().cancel(job.id(), DocumentJob.REASON_CANCELLED));
+        DocumentJob reopened = store().reopen(job.id(), ActingAs.NOBODY, "u", Instant.now()).orElseThrow();
+        assertEquals(0, reopened.attempts(), "the retry budget is fresh");
+        DocumentJob second = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertEquals(1, second.attempts());
+        assertEquals(first.claims() + 1, second.claims(), "the claim counter is never reset");
+        assertFalse(store().heartbeat(job.id(), "node-a", first.claims(), Progress.NONE, Instant.now()));
+        assertFalse(store().finish(job.id(), "node-a", first.claims(), State.READY, Progress.NONE, null));
+        assertTrue(store().heartbeat(job.id(), "node-a", second.claims(), Progress.NONE, Instant.now()));
     }
 
     @Test
@@ -190,11 +206,11 @@ public interface DocumentJobStoreContract {
         assertThrows(IllegalArgumentException.class, () -> store().finish(job.id(), "node-a", 1, State.QUEUED, Progress.NONE, null));
         assertThrows(IllegalArgumentException.class, () -> store().finish(job.id(), "node-a", 1, State.CANCELLED, Progress.NONE, null));
         Progress done = new Progress(3, List.of("w1-50"), 150, 150, 0.0);
-        assertTrue(store().finish(job.id(), "node-a", claimed.attempts(), State.PARTIAL, done, null));
+        assertTrue(store().finish(job.id(), "node-a", claimed.claims(), State.PARTIAL, done, null));
         DocumentJob read = store().read(job.id()).orElseThrow();
         assertEquals(State.PARTIAL, read.state());
         assertEquals(done, read.progress());
-        assertFalse(store().finish(job.id(), "node-a", claimed.attempts(), State.FAILED, done, "again"));
+        assertFalse(store().finish(job.id(), "node-a", claimed.claims(), State.FAILED, done, "again"));
         assertFalse(store().cancel(job.id(), DocumentJob.REASON_CANCELLED), "a finished job is never cancelled");
         assertEquals(State.PARTIAL, store().read(job.id()).orElseThrow().state());
     }
@@ -290,7 +306,7 @@ public interface DocumentJobStoreContract {
                 new ActingAs("someone-else", List.of(), null), user, Instant.now()));
         DocumentJob finished = created(fresh("conv-"), fresh("root-"), user);
         DocumentJob claimed = store().claim(finished.id(), "node-a", Instant.now()).orElseThrow();
-        store().finish(finished.id(), "node-a", claimed.attempts(), State.READY, Progress.NONE, null);
+        store().finish(finished.id(), "node-a", claimed.claims(), State.READY, Progress.NONE, null);
         DocumentJob stranger = created(fresh("conv-"), fresh("root-"), fresh("user-"));
 
         assertEquals(2, store().cancelByUser(user));
@@ -339,7 +355,7 @@ public interface DocumentJobStoreContract {
         DocumentJob job = created(fresh("conv-"), fresh("root-"), "u1");
         assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now()).isEmpty(), "QUEUED is not re-opened");
         DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
-        store().finish(job.id(), "node-a", claimed.attempts(), State.FAILED, new Progress(1, List.of(), 50, 100, 0.1), "broke");
+        store().finish(job.id(), "node-a", claimed.claims(), State.FAILED, new Progress(1, List.of(), 50, 100, 0.1), "broke");
         DocumentJob reopened = store().reopen(job.id(), new ActingAs("u2", List.of("team:b"), null), "u2", Instant.now()).orElseThrow();
         assertEquals(State.QUEUED, reopened.state());
         assertEquals(0, reopened.attempts());

@@ -62,7 +62,7 @@ class DocumentJobGdprParticipantTest {
         assertEquals(2, participant.stopInFlightWork(USER));
         assertEquals(State.CANCELLED, store.read(queued.id()).orElseThrow().state());
         assertEquals(State.CANCELLED, store.read(running.id()).orElseThrow().state());
-        assertFalse(store.heartbeat(running.id(), "node", claimed.attempts(), Progress.NONE, Instant.now()));
+        assertFalse(store.heartbeat(running.id(), "node", claimed.claims(), Progress.NONE, Instant.now()));
         assertEquals(State.QUEUED, store.read(other.id()).orElseThrow().state());
         assertEquals(0, participant.stopInFlightWork(null));
     }

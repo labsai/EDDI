@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -75,21 +76,25 @@ class DocumentJobErasureIT extends MongoTestBase {
         DocumentJob claimed = store.claim(running.id(), "node-a/boot", Instant.now()).orElseThrow();
         DocumentJob finished = queued(store, fresh("root-"), self, user);
         DocumentJob finishedClaim = store.claim(finished.id(), "node-a/boot", Instant.now()).orElseThrow();
-        store.finish(finished.id(), "node-a/boot", finishedClaim.attempts(), State.READY, Progress.NONE, null);
+        store.finish(finished.id(), "node-a/boot", finishedClaim.claims(), State.READY, Progress.NONE, null);
         DocumentJob onBehalf = queued(store, fresh("root-"), new ActingAs(fresh("admin-"), List.of(), null), user);
         DocumentJob stranger = queued(store, fresh("root-"), new ActingAs(fresh("user-"), List.of(), null), null);
+
+        Object exported = participant.export(user);
+        assertTrue(exported instanceof Map<?, ?> section && ((List<?>) section.get("jobs")).size() == 4, name + ": " + exported);
+        assertFalse(String.valueOf(exported).contains(queued.rootRef()), "the export carries no storage reference");
 
         assertEquals(3, participant.stopInFlightWork(user), name);
         assertEquals(State.CANCELLED, store.read(queued.id()).orElseThrow().state());
         assertEquals(State.CANCELLED, store.read(onBehalf.id()).orElseThrow().state());
-        assertFalse(store.heartbeat(running.id(), "node-a/boot", claimed.attempts(), Progress.NONE, Instant.now()),
+        assertFalse(store.heartbeat(running.id(), "node-a/boot", claimed.claims(), Progress.NONE, Instant.now()),
                 "the running job's runner is stopped at its next write");
         assertTrue(store.claim(queued.id(), "node-b/boot", Instant.now()).isEmpty(), "a cancelled job is never claimed");
 
         assertEquals(4L, participant.erase(user), name);
         assertTrue(store.findByUser(user, 100).isEmpty(), name + ": zero job rows for the user");
         assertEquals(0, store.countForUser(user, State.QUEUED));
-        assertFalse(store.finish(running.id(), "node-a/boot", claimed.attempts(), State.READY, Progress.NONE, null),
+        assertFalse(store.finish(running.id(), "node-a/boot", claimed.claims(), State.READY, Progress.NONE, null),
                 "nothing is written after the erasure");
         assertTrue(store.findByUser(user, 100).isEmpty());
         assertEquals(State.QUEUED, store.read(stranger.id()).orElseThrow().state(), "another user's job is untouched");
@@ -108,7 +113,7 @@ class DocumentJobErasureIT extends MongoTestBase {
 
         new DocumentJobLifecycleListener(store).onRootDeleted(new AttachmentRootDeleted(root, OwnerScope.CONVERSATION, running.ownerKey(), null));
         assertTrue(store.findByRoot(root, 10).isEmpty(), name);
-        assertFalse(store.heartbeat(running.id(), "node-a/boot", claimed.attempts(), Progress.NONE, Instant.now()));
+        assertFalse(store.heartbeat(running.id(), "node-a/boot", claimed.claims(), Progress.NONE, Instant.now()));
     }
 
     @ParameterizedTest(name = "{0}")
