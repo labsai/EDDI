@@ -599,7 +599,7 @@ class RestA2AEndpointTest {
     void stream_whenTheNodeStreamCapRefuses_is503WithItsRetryAfter_notA200() throws Exception {
         endpoint = createEndpoint(true, false);
         var streams = mock(SseStreams.class);
-        when(streams.acquireSlot(any(), anyLong())).thenThrow(new WebApplicationException(
+        when(streams.acquireSlot(any(), anyLong(), anyInt())).thenThrow(new WebApplicationException(
                 Response.status(Response.Status.SERVICE_UNAVAILABLE).header("Retry-After", "7").build()));
         endpoint.sseStreams = streams;
         Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("text", "Hello"))));
@@ -694,6 +694,25 @@ class RestA2AEndpointTest {
     }
 
     // ==================== streaming ====================
+
+    @Test
+    void stream_aPeerThatStoppedReadingHoldsAnA2ASlot_soA2AStreamsStopAtTheA2ACap() throws Exception {
+        endpoint = createEndpoint(true, false);
+        endpoint.sseStreams = SseStreamsTestSupport.withManualGuards(SseStreamsTestSupport.guardList());
+        when(taskHandler.taskTimeoutSeconds()).thenReturn(5);
+        when(taskHandler.maxConcurrentTasks()).thenReturn(1);
+        Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("text", "Hello"))));
+
+        // The first stream's task settled (its in-flight permit is gone) but its body
+        // has not finished writing: it still holds its stream slot.
+        Response first = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-1"));
+        Response second = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-2"));
+
+        assertEquals(200, first.getStatus());
+        assertEquals(503, second.getStatus(), "A2A streams stop at eddi.a2a.max-concurrent-requests, not at the node's stream cap");
+        assertEquals(1, SseStreamsTestSupport.totalActive(endpoint.sseStreams), "the refused stream gave its node-wide capacity back");
+        verify(taskHandler, times(1)).stream(eq(AGENT_ID), any(), any());
+    }
 
     @Test
     void stream_whoseSlotExpiredBeforeItsBodyRan_writesNothing() throws Exception {

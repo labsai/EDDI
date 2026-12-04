@@ -264,6 +264,25 @@ class SseChannelLoadTest {
     }
 
     @Test
+    @DisplayName("a kind with its own cap is refused at that cap, gives the node-wide capacity back, and frees it on release")
+    void kindCapIsBounded() {
+        var first = streams.acquireSlot(SseStreams.Kind.A2A, 0, 2);
+        streams.acquireSlot(SseStreams.Kind.A2A, 0, 2);
+
+        var refused = assertThrows(WebApplicationException.class, () -> streams.acquireSlot(SseStreams.Kind.A2A, 0, 2));
+
+        assertEquals(503, refused.getResponse().getStatus());
+        assertEquals(2, streams.active(SseStreams.Kind.A2A));
+        assertEquals(2, streams.totalActive(), "the refused slot took nothing of the node-wide cap");
+        // Other kinds still open: the cap is the kind's own.
+        streams.acquireSlot(SseStreams.Kind.OPENAI, 0).releaseCompleted();
+        first.bodyStarted();
+        first.releaseCompleted();
+        streams.acquireSlot(SseStreams.Kind.A2A, 0, 2);
+        assertEquals(2, streams.active(SseStreams.Kind.A2A));
+    }
+
+    @Test
     @DisplayName("S7: a /v1 or A2A slot is released once, by its owner or by the leak guard of a body that never ran")
     void slotsAreReleasedOnce() {
         List<Runnable> guards = new ArrayList<>();
@@ -328,7 +347,7 @@ class SseChannelLoadTest {
     }
 
     @Test
-    @DisplayName("S6: on shutdown every open stream gets a retryable server_shutdown error, then ends")
+    @DisplayName("S6: on shutdown every open stream gets a non-retryable server_shutdown error, then ends")
     void shutdownAnnouncesItself() {
         List<FakeSse.Sink> sinks = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
@@ -356,7 +375,9 @@ class SseChannelLoadTest {
             assertTrue(sink.isClosed());
         }
         String groupData = String.valueOf(groupSink.events.getLast().data());
-        assertTrue(groupData.contains("\"retryable\":true"), "a group discussion persists round by round: " + groupData);
+        // The group stream is the request that started the discussion: sending it
+        // again could start a second one, so it is not retryable either.
+        assertTrue(groupData.contains("\"retryable\":false"), "resending could repeat the discussion: " + groupData);
         // A group client listens for group_error, not error; the payload carries its
         // error field.
         assertEquals(1, groupSink.count("group_error"));

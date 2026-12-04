@@ -559,6 +559,34 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         return observer != null && observer.forwardedText();
     }
 
+    /**
+     * Whether a {@code responseValidation} policy can replace a complete, non-empty
+     * answer with the fallback: {@code fallback} on {@code onTruncation},
+     * {@code onContentFilter}, {@code onRefusal} and — under
+     * {@code convertToObject} — {@code onInvalidJson} / {@code onSchemaMismatch};
+     * or {@code error} on one of them while {@code onError: fallback} absorbs it.
+     * Such a task is buffered (like a task that may re-ask, R5): a streamed answer
+     * cannot be taken back, so the client would keep the model's text while the
+     * fallback is stored. Not {@code onEmpty} (an empty answer streamed nothing)
+     * nor {@code onStreamingTimeout} (only a streamed call can time out that way,
+     * so buffering would switch off what it watches; see docs/langchain.md).
+     */
+    static boolean validationMayReplaceAnswer(Task task, boolean convertObject) {
+        ResponseValidation validation = task.getResponseValidation();
+        if (validation == null || !validation.isEnabled()) {
+            return false;
+        }
+        boolean errorAbsorbed = task.getOnError() != null && task.getOnError().isFallback();
+        // Arrays.asList, not List.of: an unset policy is null
+        List<String> actions = new ArrayList<>(
+                Arrays.asList(validation.getOnTruncation(), validation.getOnContentFilter(), validation.getOnRefusal()));
+        if (convertObject) {
+            actions.add(validation.getOnInvalidJson());
+            actions.add(validation.getOnSchemaMismatch());
+        }
+        return actions.stream().anyMatch(action -> "fallback".equalsIgnoreCase(action) || (errorAbsorbed && "error".equalsIgnoreCase(action)));
+    }
+
     private void executeTask(IConversationMemory memory, Task task, IWritableConversationStep currentStep, Map<String, Object> templateDataObjects,
                              int llmTaskIndex, TextObservingEventSink textObserver)
             throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
@@ -844,7 +872,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // already streamed cannot be taken back. A warn-only guardrail streams.
         boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
         boolean guardrailBuffering = outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails());
-        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply() || guardrailBuffering;
+        // A responseValidation policy that can replace a complete answer with the
+        // fallback buffers it too: a streamed answer stays on the client's screen while
+        // the fallback would be stored in its place.
+        boolean validationBuffering = validationMayReplaceAnswer(task, Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT)));
+        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply() || guardrailBuffering || validationBuffering;
         // How an output guardrail's reprompt asks the model again — set by the branch
         // that produced the answer, so the reprompt runs on the same model and never
         // re-runs a tool. Null leaves a reprompt nothing to do but block.
@@ -975,7 +1007,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // === Multi-Model Cascade Branch ===
             if (cascadeActive) {
                 boolean convertToObject = Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT));
-                boolean allowLiveStreaming = eventSink != null && !addToOutputExplicitlyFalse && !guardrailBuffering;
+                boolean allowLiveStreaming = eventSink != null && !addToOutputExplicitlyFalse && !guardrailBuffering && !validationBuffering;
                 var cascadeResult = cascadingModelExecutor.execute(cascadeConfig, messages, agentSystemMessage, processedParams, task, memory,
                         agentOrchestrator, templateDataObjects, jsonMode, convertToObject, allowLiveStreaming,
                         effectiveToolApprovals, llmTaskIndex, toolTranscriptMaxBytes, contextShrinker,
@@ -1260,8 +1292,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             } catch (LifecycleException validationFailure) {
                 // A validation policy of "error" — or a failed guardrail reprompt — is a
                 // deliberate failure of the model phase: with onError=fallback it is
-                // absorbed like any other.
-                if (!fallbackOnError || memory.isCancelled() || LlmFallbackHandler.isControlFlow(validationFailure)) {
+                // absorbed like any other — unless the answer's text already reached the
+                // client, which fails the turn as a failure after streamed text does.
+                if (!fallbackOnError || memory.isCancelled() || textReachedClient(textObserver)
+                        || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     if (streamTimedOutEmpty) {
                         recordStreamingTimeout(currentStep, timedOutModel, HealthFailure.NONE, failureMark);
                     }
@@ -2490,7 +2524,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // WS4: an output guardrail that can change the answer buffers it the same way.
         boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
         boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply()
-                || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()));
+                || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()))
+                || validationMayReplaceAnswer(task, convertObject);
         var resumeBridge = bufferOutput
                 ? null
                 : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(),
@@ -2601,7 +2636,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     }
                 }
             } catch (LifecycleException validationFailure) {
-                if (!fallbackOnError || memory.isCancelled() || LlmFallbackHandler.isControlFlow(validationFailure)) {
+                // As on the live path: text that already reached the client cannot be
+                // replaced by the onError fallback, so the turn fails.
+                if (!fallbackOnError || memory.isCancelled() || textReachedClient(textObserver)
+                        || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     // The resumed answer was paid for before it was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
                     recordFailedPhaseSpend(currentStep, validationFailure);

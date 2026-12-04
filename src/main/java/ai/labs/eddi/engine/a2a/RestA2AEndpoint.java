@@ -510,8 +510,13 @@ public class RestA2AEndpoint {
         var send = A2AWireFormat.parseSend(request.params(), dialect);
         BlockingQueue<StreamEvent> events = new LinkedBlockingQueue<>();
         // One of the node's stream slots (eddi.streaming.max-concurrent-streams),
-        // taken before the task is accepted: a node at capacity answers 503.
-        SseStreams.Slot slot = sseStreams.acquireSlot(SseStreams.Kind.A2A, SseStreams.SLOT_BODY_START_GRACE_MILLIS);
+        // taken before the task is accepted: a node at capacity answers 503. A2A
+        // streams also hold at most eddi.a2a.max-concurrent-requests slots between
+        // them: the body writes through a blocking response, so a peer that stopped
+        // reading keeps its slot (and a thread) after its task settled and released
+        // its in-flight permit, until the HTTP idle timeout closes the connection.
+        SseStreams.Slot slot = sseStreams.acquireSlot(SseStreams.Kind.A2A, SseStreams.SLOT_BODY_START_GRACE_MILLIS,
+                taskHandler.maxConcurrentTasks());
         try {
             taskHandler.stream(agentId, send, events::add);
         } catch (Throwable refused) {

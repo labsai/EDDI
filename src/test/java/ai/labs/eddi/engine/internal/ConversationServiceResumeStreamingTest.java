@@ -322,6 +322,52 @@ class ConversationServiceResumeStreamingTest {
     }
 
     @Test
+    @DisplayName("a resume cancelled between its tasks is delivered as EXECUTION_INTERRUPTED, what the store records, not ENDED")
+    void cancelledResumeIsDeliveredAsInterrupted() throws Exception {
+        var bound = ArgumentCaptor.forClass(Object.class);
+        doAnswer(inv -> {
+            verify(handler).onTurnBound(bound.capture());
+            assertTrue(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()));
+            // The cancel stops the pipeline through the stop path, which ends the memory.
+            memoryRef.get().setConversationState(ConversationState.ENDED);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+        doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+
+        queuedResume(approved()).call();
+
+        ArgumentCaptor<SimpleConversationMemorySnapshot> snapshot = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+        verify(handler).onComplete(snapshot.capture());
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, snapshot.getValue().getConversationState());
+        verify(conversationStateCache, never()).put(CONVERSATION_ID, ConversationState.ENDED);
+        verify(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                ConversationState.EXECUTION_INTERRUPTED);
+    }
+
+    @Test
+    @DisplayName("a resume whose conversation really was ended while it ran is still delivered as ENDED")
+    void resumeOfAnEndedConversationStaysEnded() throws Exception {
+        var bound = ArgumentCaptor.forClass(Object.class);
+        doAnswer(inv -> {
+            verify(handler).onTurnBound(bound.capture());
+            assertTrue(conversationService.signalLocalTurn(CONVERSATION_ID, bound.getValue()));
+            // Another caller ended the conversation: the store says ENDED by now.
+            doReturn(ConversationState.ENDED).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            memoryRef.get().setConversationState(ConversationState.ENDED);
+            rendererRef.get().renderOutput(memoryRef.get());
+            return null;
+        }).when(conversation).resume(any(HitlDecision.class));
+
+        queuedResume(approved()).call();
+
+        ArgumentCaptor<SimpleConversationMemorySnapshot> snapshot = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+        verify(handler).onComplete(snapshot.capture());
+        assertEquals(ConversationState.ENDED, snapshot.getValue().getConversationState());
+    }
+
+    @Test
     @DisplayName("a resume that settles ends with onComplete")
     void settledResumeCompletes() throws Exception {
         doAnswer(inv -> {

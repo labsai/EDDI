@@ -105,7 +105,8 @@ The agent turn stream, its resume and the group discussion streams now write thr
   agent timeout (a nested group, a human member), so the discussion ends its own stream.
 - **Shutdown** sends every open stream a last `error` `server_shutdown` before closing it: `retryable: false` on a turn
   stream (the runtime lets running and queued turns finish, so the turn may still be stored; read the conversation
-  first), `retryable: true` on a group discussion stream.
+  first), and `retryable: false` on a group discussion stream too (it is the request that started the discussion;
+  see the 2026-12-04 entry below).
 - **Exactly one terminal event per stream**: the turn, the silence backstop and the shutdown claim it by
   compare-and-set (`SseChannel.tryMarkTerminal`); a loser only closes.
 - **A lost cluster lease** ends the stream with `turn_timeout`, `retryable: true` (the turn was discarded and is never
@@ -339,3 +340,32 @@ Repo: EDDI, branch `fix/streaming-contract`. CodeRabbit's review of `6c66711b63`
   streams they bound ([configuration reference](../configuration-reference.md)); a stalled `/v1` or A2A client holds
   its slot until the HTTP idle timeout; the cascade's live-step bounds are rewritten from the code
   ([model cascade](../model-cascade.md)). Two cascade tests are renamed to what they assert.
+
+## 🐛 fix(streaming): a validation fallback never replaces streamed text, a cancelled resume says interrupted, A2A streams capped (2026-12-04)
+
+Repo: EDDI, branch `fix/streaming-contract`. CodeRabbit's review of `277ff99e99`.
+
+- **A `responseValidation` policy that can replace the answer buffers it.** `fallback` on `onTruncation`,
+  `onContentFilter` or `onRefusal` (under `convertToObject` also `onInvalidJson` / `onSchemaMismatch`), or `error`
+  on one of them with `onError: fallback`, now buffers the task in `LlmTask` (live path, HITL resume and the
+  cascade's live final step) like a task that may re-ask. Before, the tool loop's new `warning: truncated` made such
+  a fallback reachable after streamed text: the client kept the model's text while the fallback was stored.
+  `onEmpty` and `onStreamingTimeout` do not buffer (nothing was sent, and only a streamed call can time out that
+  way). A validation `error` after text reached the client is no longer absorbed by `onError: fallback` either; it
+  fails the turn as a model failure after streamed text does
+  ([the streaming contract](../langchain.md#the-streaming-contract)).
+- **A resume cancelled between its tasks is delivered as `EXECUTION_INTERRUPTED`.** `ConversationHitlService`'s
+  resume callback calls `reportCancelledTurnAsInterrupted` before delivering, as the say path does, so the client
+  and the state cache no longer hear `ENDED` while the store records `EXECUTION_INTERRUPTED`; a conversation
+  another caller really ended keeps `ENDED`.
+- **The group stream's shutdown event is `retryable: false`.** The stream is the POST that started the discussion
+  (or queued a continuation); closing it withdraws nothing, so resending could start a second discussion. The
+  message now says to read the group conversation first
+  ([REST API reference](../rest-api-reference.md)).
+- **A2A streams have a cap of their own.** `SseStreams.acquireSlot` takes an optional per-kind limit, and an A2A
+  `message/stream` holds at most `eddi.a2a.max-concurrent-requests` slots: its body writes through a blocking
+  response, so a peer that stopped reading kept its slot and a thread after the task released its in-flight permit,
+  and enough of them could take the node's whole stream capacity for the HTTP idle timeout
+  ([A2A protocol](../a2a-protocol.md#the-in-flight-bound)). `/v1` was already bounded by its permit.
+- Docs: the node-wide byte budget is described as soft (writes in flight can pass it), and the resilience page's
+  "a failure after text fails the turn" names the `keepPartial` exception ([LLM resilience](../llm-resilience.md)).

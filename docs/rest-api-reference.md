@@ -319,7 +319,10 @@ Rules for clients:
 - **`server_shutdown`** ends every open stream of a node that is stopping.
   On a turn stream it is `retryable: false`: the node lets running and queued
   turns finish, so the turn may still be stored — read the conversation before
-  sending again. A group discussion stream gets `retryable: true`.
+  sending again. A group discussion stream gets `retryable: false` too: it is
+  the request that started the discussion (or queued a continuation), which
+  goes on and is stored round by round, so sending it again could start a
+  second discussion — read the group conversation instead.
 - **Exactly one terminal event.** Whichever of the turn, the stream's silence
   backstop and a shutdown ends the stream first writes its `done` or `error`;
   the others write nothing.

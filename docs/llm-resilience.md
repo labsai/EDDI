@@ -368,9 +368,11 @@ rejection then applies as under `SKIP`. See [Revise with the reviewer's note](hi
 
 - Streaming (SSE) calls retry like every other call (same classifier, `Retry-After`, turn deadline and default
   of three attempts), but only until the first token reached the client: a failure after that fails the turn,
-  `onError: fallback` included, because streamed text cannot be taken back — see
-  [The streaming contract](langchain.md#the-streaming-contract). A task that may re-ask is buffered rather than
-  streamed. A cascade's live final step gets one attempt, like every cascade step.
+  `onError: fallback` included, because streamed text cannot be taken back — unless a task without tools sets
+  `streaming.onFailureAfterText: "keepPartial"`, which keeps the text sent so far as the answer (or the
+  timed-out partial reaches an active `responseValidation.onStreamingTimeout`) — see
+  [The streaming contract](langchain.md#the-streaming-contract). A task that may re-ask, or whose
+  `responseValidation` can replace the answer with the fallback, is buffered rather than streamed. A cascade's live final step gets one attempt, like every cascade step.
 - An HTTP `Retry-After` header is not available to the engine: only the provider's error body is read.
 - Circuit breaker state is per node.
 - A duplicate request that lands on another node (NATS coordinator) while a turn runs still meets `409` until

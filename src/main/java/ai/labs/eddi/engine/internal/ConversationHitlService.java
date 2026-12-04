@@ -824,6 +824,12 @@ class ConversationHitlService {
                         var memorySnapshot = convertSimpleConversationMemorySnapshot(returnMemory, returnDetailed, returnCurrentStepOnly,
                                 returningFields);
                         memorySnapshot.setEnvironment(environment);
+                        // Same as a say turn: a resume cancelled between its tasks ends through
+                        // the stop path, so its memory says ENDED while the store will record
+                        // EXECUTION_INTERRUPTED (settleCancelledResume). The caller, and the
+                        // state cached below, are told what the store will hold; a conversation
+                        // that really was ended keeps ENDED.
+                        conversationService.reportCancelledTurnAsInterrupted(conversationId, returnMemory, memorySnapshot);
                         // Same as a say turn: a failed turn carries its reason (and with it
                         // Retry-After). No input data, so no idempotency key is recorded.
                         conversationService.recordTurnOutcome(returnMemory, memorySnapshot, null);

@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -530,8 +531,8 @@ class LlmTaskFallbackTest {
         }
 
         @Test
-        @DisplayName("a model answer already streamed is not followed by a validation fallback")
-        void noFallbackAfterStreamedText() throws Exception {
+        @DisplayName("a validation policy that can replace the answer buffers it: the client gets the stored fallback, never the replaced text")
+        void replacingValidationBuffersTheAnswer() throws Exception {
             var sink = mock(ConversationEventSink.class);
             when(memory.getEventSink()).thenReturn(sink);
             liveModelReplies(Step.finishReason("partial", FinishReason.LENGTH));
@@ -542,7 +543,43 @@ class LlmTaskFallbackTest {
 
             run(task);
 
+            // What the client was shown is what is stored.
+            verify(sink, never()).onToken("partial");
+            verify(sink).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+            assertEquals(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE, templateData.get("taskA"));
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a validation error after streamed text is not absorbed by onError: fallback, it fails the turn")
+        void validationErrorAfterStreamedTextFailsTheTurn() throws Exception {
+            var sink = mock(ConversationEventSink.class);
+            var memorySink = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> memorySink.get());
+            doAnswer(inv -> {
+                memorySink.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("unused")));
+            // Sends text, then falls silent: the backstop ends it with that partial,
+            // which an active onStreamingTimeout keeps so the policy sees it.
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    handler.onPartialResponse("Half an ans");
+                }
+            });
+            var task = withOnError(task(false), "fallback");
+            task.setStreamingTimeoutSeconds(1);
+            var v = validation(null, null);
+            v.setOnStreamingTimeout("error");
+            task.setResponseValidation(v);
+
+            assertThrows(LifecycleException.class, () -> run(task));
+
+            verify(sink).onToken("Half an ans");
             verify(sink, never()).onToken(LlmConfiguration.ResponseValidation.DEFAULT_FALLBACK_MESSAGE);
+            verify(dataFactory, never()).createData("llm:fallback:taskA", Boolean.TRUE);
         }
 
         @Test
@@ -555,6 +592,50 @@ class LlmTaskFallbackTest {
             assertEquals("hello", templateData.get("taskA"));
             verify(dataFactory, never()).createData(eq("llm:fallback:taskA"), any());
             assertEquals(0, recovery("onError"));
+        }
+    }
+
+    @Nested
+    @DisplayName("which validation policies buffer the answer")
+    class ReplacingValidation {
+
+        private LlmConfiguration.Task with(Consumer<LlmConfiguration.ResponseValidation> policy) {
+            var task = task(false);
+            var v = validation(null, null);
+            policy.accept(v);
+            task.setResponseValidation(v);
+            return task;
+        }
+
+        @Test
+        @DisplayName("fallback on a complete answer's policy buffers; onEmpty and onStreamingTimeout do not")
+        void fallbackPolicies() {
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnTruncation("fallback")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnContentFilter("fallback")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnRefusal("fallback")), false));
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnEmpty("fallback")), false));
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnStreamingTimeout("fallback")), false));
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnTruncation("warn")), false));
+        }
+
+        @Test
+        @DisplayName("the JSON policies count only under convertToObject")
+        void jsonPolicies() {
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnInvalidJson("fallback")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnInvalidJson("fallback")), true));
+            assertTrue(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnSchemaMismatch("fallback")), true));
+        }
+
+        @Test
+        @DisplayName("error replaces the answer only when onError: fallback absorbs it; a disabled block never does")
+        void errorAndDisabled() {
+            assertFalse(LlmTask.validationMayReplaceAnswer(with(v -> v.setOnTruncation("error")), false));
+            assertTrue(LlmTask.validationMayReplaceAnswer(withOnError(with(v -> v.setOnTruncation("error")), "fallback"), false));
+            var disabled = with(v -> {
+                v.setOnTruncation("fallback");
+                v.setEnabled(false);
+            });
+            assertFalse(LlmTask.validationMayReplaceAnswer(disabled, false));
         }
     }
 

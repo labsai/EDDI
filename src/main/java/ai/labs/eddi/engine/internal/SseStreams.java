@@ -384,9 +384,15 @@ public class SseStreams {
     /**
      * The shutdown event of a group discussion stream: a {@code group_error} — the
      * terminal event group clients listen for — in its {@code error} field shape.
+     * Not retryable, for the reason the turn event is not: the stream is the POST
+     * that started the discussion (or queued a continuation), closing it withdraws
+     * nothing, and the discussion persists round by round. Sending the request
+     * again could start a second discussion or repeat a round; reading the group
+     * conversation shows how far it got.
      */
-    static final String SHUTDOWN_EVENT_GROUP = "{\"error\":\"The server is shutting down; reconnect to continue\",\"code\":\""
-            + SERVER_SHUTDOWN_CODE + "\",\"retryable\":true}";
+    static final String SHUTDOWN_EVENT_GROUP = "{\"error\":\"The server is shutting down; the discussion may still progress and is stored "
+            + "round by round - read the group conversation before sending the request again\",\"code\":\"" + SERVER_SHUTDOWN_CODE
+            + "\",\"retryable\":false}";
 
     /**
      * Ends every stream still open when the application stops — each with one
@@ -467,8 +473,34 @@ public class SseStreams {
      *            write ({@link Slot#onExpired}); {@code 0} = no guard
      */
     public Slot acquireSlot(Kind kind, long maxLifetimeMillis) {
+        return acquireSlot(kind, maxLifetimeMillis, 0);
+    }
+
+    /**
+     * {@link #acquireSlot(Kind, long)} with a cap of its own for the kind: at most
+     * {@code kindLimit} slots of {@code kind} are held at once ({@code 0} = only
+     * the node-wide cap). For a stream written through a blocking response body,
+     * whose slot outlives the turn while a client that stopped reading holds the
+     * write: the kind's own cap keeps such writers from taking the node-wide
+     * capacity (and a thread each) away from every other stream.
+     */
+    public Slot acquireSlot(Kind kind, long maxLifetimeMillis, int kindLimit) {
         takeCapacity(kind);
-        active.get(kind).incrementAndGet();
+        AtomicInteger ofKind = active.get(kind);
+        if (kindLimit > 0) {
+            while (true) {
+                int current = ofKind.get();
+                if (current >= kindLimit) {
+                    total.decrementAndGet();
+                    throw refuse(kind, current + " " + kind.tag + " streams are open on this node (its own limit is " + kindLimit + ")");
+                }
+                if (ofKind.compareAndSet(current, current + 1)) {
+                    break;
+                }
+            }
+        } else {
+            ofKind.incrementAndGet();
+        }
         Slot slot = new Slot(kind);
         if (maxLifetimeMillis > 0) {
             try {
@@ -484,22 +516,25 @@ public class SseStreams {
         while (true) {
             int current = total.get();
             if (maxConcurrent > 0 && current >= maxConcurrent) {
-                Counter refused = refusedCounters.get(kind);
-                if (refused != null) {
-                    refused.increment();
-                }
-                LOGGER.warnf("Refusing a %s stream: %d streams are open on this node (eddi.streaming.max-concurrent-streams)", kind.tag,
-                        current);
-                throw new WebApplicationException(Response.status(Response.Status.SERVICE_UNAVAILABLE)
-                        .header("Retry-After", retryAfterSeconds()).type(MediaType.APPLICATION_JSON)
-                        .entity("{\"code\":\"streams_at_capacity\",\"retryable\":true,"
-                                + "\"message\":\"Too many open streams on this server; retry shortly\"}")
-                        .build());
+                throw refuse(kind, current + " streams are open on this node (eddi.streaming.max-concurrent-streams)");
             }
             if (total.compareAndSet(current, current + 1)) {
                 return;
             }
         }
+    }
+
+    private WebApplicationException refuse(Kind kind, String why) {
+        Counter refused = refusedCounters.get(kind);
+        if (refused != null) {
+            refused.increment();
+        }
+        LOGGER.warnf("Refusing a %s stream: %s", kind.tag, why);
+        return new WebApplicationException(Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                .header("Retry-After", retryAfterSeconds()).type(MediaType.APPLICATION_JSON)
+                .entity("{\"code\":\"streams_at_capacity\",\"retryable\":true,"
+                        + "\"message\":\"Too many open streams on this server; retry shortly\"}")
+                .build());
     }
 
     /**
