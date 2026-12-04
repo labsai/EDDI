@@ -385,7 +385,7 @@ Tools are named `{agentName}_{skillId}`, sanitized to `[a-z0-9_]`. Example: `sup
 
 ---
 
-> **Network safety:** a peer `url` is an outbound URL chosen by the agent's author. SSRF validation (`eddi.security.ssrf-protection.enabled`) is **off by default**; the cloud metadata endpoints are refused either way. See [security.md](security.md).
+> **Network safety:** a peer `url` is an outbound URL chosen by the agent's author. SSRF validation (`eddi.security.ssrf-protection.enabled`) is **off by default**; the cloud metadata endpoints are refused either way. With it on, an in-cluster peer stays reachable when its `host` or `host:port` is on `eddi.security.ssrf-protection.allowed-hosts`, the list httpCalls honour. See [security.md](security.md).
 
 ## Architecture
 
