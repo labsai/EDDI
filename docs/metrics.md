@@ -451,7 +451,8 @@ eddi_continuation_recovered_total           # Decided continuations the recovery
 `cost_ceiling`, `not_settled` (the asking turn failed, ended or paused),
 `group_member`, `schedule_failed`, and — decided when the schedule fires —
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
-18), `undeployed`, `interrupted`, `duplicate` and `owner_mismatch` (the schedule's
+18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
+the schedule was armed) and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
 any). Every reason except
 `undeployed` and `schedule_failed` ends the chain; an `undeployed` fire is retried with the schedule

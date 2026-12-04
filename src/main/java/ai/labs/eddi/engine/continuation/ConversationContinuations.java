@@ -214,6 +214,12 @@ public class ConversationContinuations {
     public static final String REASON_OWNER_MISMATCH = "owner_mismatch";
     /** At fire time: this continuation already ran (re-delivered schedule). */
     public static final String REASON_DUPLICATE = "duplicate";
+    /**
+     * At fire time: the stored conversation's pending decision is a different one,
+     * so a newer turn decided again and that decision carries the job on; this
+     * older decision's schedule must not drive a turn.
+     */
+    public static final String REASON_SUPERSEDED = "superseded";
 
     private final IScheduleStore scheduleStore;
     /**
@@ -931,7 +937,12 @@ public class ConversationContinuations {
      * The decision itself — {@code maxContinuations}, the cost ceiling, a group
      * member's turn — was taken by the turn and is not taken again; everything the
      * fire checks (a duplicate, the owner, an ended, paused, erased or restricted
-     * conversation) still applies when the recovered schedule fires.
+     * conversation, a decision a newer turn replaced) still applies when the
+     * recovered schedule fires. The last one covers the window this method cannot
+     * fence: a newer turn that replaces the record after step 3 read it, while this
+     * method enables the row. The row is then enabled, and step 5 deletes it, but a
+     * poller may claim it first; its fire finds the newer decision and runs nothing
+     * ({@code superseded}).
      *
      * @throws Exception
      *             when the schedule store or the memory store fails; the record

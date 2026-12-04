@@ -152,7 +152,7 @@ it fails, so the records behind it can wait one interval. For each one:
 | is READY and its continuation has no schedule | Writes the schedule disabled, reads the record again, enables the schedule, and marks the record handled. Counted as `eddi_continuation_recovered_total` and logged at WARN. |
 | is READY and the schedule exists (the turn armed it) | Writes nothing; marks the record handled, which takes it out of the index. |
 | is not READY — ended, paused for a human, interrupted | Arms nothing — an ended conversation is never revived — and removes the record (the one case where a sweep removes one). |
-| was cancelled or ended, or ran a newer turn, while the sweep worked | Never enables the schedule it wrote, and deletes it. |
+| was cancelled or ended, or ran a newer turn, while the sweep worked | Never enables the schedule it wrote, and deletes it. A newer decision stored while the sweep enables the schedule is the one moment it cannot fence; the fire check below covers it. |
 
 **Exactly once.** The schedule's id is derived from the conversation, the continuation number and
 the decision id, and both stores write it as an insert-if-absent (MongoDB's unique `_id`,
@@ -160,7 +160,8 @@ PostgreSQL's primary key with `ON CONFLICT DO NOTHING`). So the turn's own arm, 
 any number of sweeping nodes write one schedule between them. A *later* decision of the same number
 — a turn that decided again before the continuation ran, say after its fire found the conversation
 paused — gets a schedule of its own instead of taking the earlier one's row for its own; the guards
-under [Once only](#once-only) still run the number once. For a READY conversation, sweeps only ever
+under [Once only](#once-only) still run the number once, and the earlier decision's schedule,
+should it fire after the later decision was stored, runs nothing (`superseded`). For a READY conversation, sweeps only ever
 *mark* a record handled, matching its decision id; only a cancel, an end or a newer turn removes or
 replaces it — so a sweep that finds its decision gone knows the job was stopped or moved on, not
 that another sweep was faster.
@@ -185,7 +186,10 @@ again — and is safe to repeat.
 **What the sweep does not decide again.** `maxContinuations`, the cost ceiling and the group-member
 rule were applied by the turn that decided; the sweep arms what it decided. Everything the fire
 checks — a duplicate, the owner, an ended, paused, erased or restricted conversation, an undeployed
-agent — applies to a recovered continuation exactly as to any other.
+agent, a decision a newer turn replaced — applies to a recovered continuation exactly as to any
+other. The last check covers the one window the sweep cannot fence: a newer turn that decides again
+after the sweep read the record, while it enables the schedule. The sweep then deletes the schedule
+it enabled, but the poller may claim it first; its fire finds the newer decision and runs nothing.
 
 In a cluster, the sweep holds the `leader.continuation-recovery` lease while it runs, so one node
 does the reads; correctness does not depend on it. `eddi.continuation.recovery.enabled=false`
@@ -231,6 +235,7 @@ recorded leaves a claim that another node steals. Two guards make a re-delivery 
 | is paused for a human (`AWAITING_HUMAN`) | Not run (`awaiting_human`). A turn resumed from the pause may ask to continue again. |
 | was deleted or its user erased (GDPR) | Not run (`gone`). The schedule carries the owner's `userId`, so an erasure deletes it with the user's other schedules. |
 | is restricted (GDPR Art. 18) | Not run (`restricted`). |
+| decided again since the schedule was armed | Not run (`superseded`): the stored `pendingContinuation` names a different decision than the schedule, so the newer decision carries the job on. A newer turn that decided nothing (a user message between two continuations) leaves the armed continuation to run. The check reads the stored conversation before the turn is queued, so a newer decision committed in the moment between that read and the turn starting is not caught by it. |
 | belongs to an undeployed agent | Never run on it. Undeploy disables the agent's schedules, this one included, and a redeploy re-enables it; a fire in between fails (`undeployed`) and is retried, then dead-lettered. |
 | is a group member's private conversation | A member's turn cannot continue itself (`group_member`): the group orchestrates its members' turns. |
 

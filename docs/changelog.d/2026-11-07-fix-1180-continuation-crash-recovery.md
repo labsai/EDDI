@@ -126,6 +126,18 @@ leaves such a row; and a cross-node cancel of a turn in flight is not seen by th
 Closing those needs a fire-time admission check against a per-conversation withdrawal epoch that
 every turn commit preserves on both backends — a follow-up.
 
+### A superseded decision never drives a turn (review follow-up, 2026-12-04)
+
+A newer turn could store a new decision after `recover` re-read the record but before it enabled
+the row; the sweep then deleted the row it had just enabled, but a poller could claim it first, or
+a failed delete left it runnable. `ContinuationFireHandler` now compares the schedule's
+`continuationDecision` with the stored `pendingContinuation` before it runs the turn and refuses a
+schedule whose decision a newer one replaced (`superseded`, counted in
+`eddi_continuation_refused_total`), whatever the sweep's ordering. A record that a turn removed
+without deciding again, and a schedule or record without a decision id, are not fenced. The check
+runs before the turn is queued, outside the conversation lease, so a newer decision committed in
+that moment is not caught by it. Tests: the `Superseded` group of `ContinuationFireHandlerTest`.
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
