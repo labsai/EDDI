@@ -210,7 +210,25 @@ and the turn deadline.
 A continuation schedule names a conversation, and its fire runs a turn there. So the marker is
 refused on every schedule write from outside (REST create, update and ZIP import answer `400`), and
 a fire runs only when the schedule's `userId` — the owner the engine stamped when it armed it — is
-the conversation's owner; anything else completes without a turn (`owner_mismatch`).
+the conversation's owner; anything else completes without a turn (`owner_mismatch`). Under enforced
+workspaces every fire also re-checks that the owner may still `USE` the agent — the check every other
+scheduled fire gets — counting the teams their last sign-in listed in the user directory; a revoked
+grant or share stops the chain (`access_revoked`), and a descriptor store that cannot answer fails the
+fire so it is retried. Without the directory (switched off, or no record of the owner) the owner's own
+access is checked without teams; a denial stops the chain unless the agent is shared with some team,
+which cannot be decided without the owner's teams, so that fire is left alone. Like a schedule's
+`creatorAdmin`, the continuation schedule records whether the chain was booked by an administrator in
+their own conversation (`bookedByAdmin`, taken from the live caller and handed on from link to link),
+and such a chain keeps running — the directory is not even read for it, so a directory outage does
+not fail it. Each run of a turn records this afresh, so a rerun of an administrator's turn by anybody
+else hands on an ordinary booking. A chain booked before this marker existed carries none and is not
+re-checked, and neither is a chain no person started in a conversation an inbound channel owns — one
+whose first turn ran with no signed-in caller in a conversation owned by the user id a Slack, email or
+webhook channel minted for its sender: that id is no signed-in user, and the integration's creator
+passed a `USE` check on its targets when it was configured, so a re-check of the owner would only stop
+every channel chain on its first link. A chain started by a turn with no caller in any other
+conversation — a schedule fire, including one that runs as `system:scheduler` — is re-checked against
+its owner like any other.
 
 ### Once only
 

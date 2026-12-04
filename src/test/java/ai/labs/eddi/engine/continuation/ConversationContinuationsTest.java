@@ -21,6 +21,8 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
@@ -44,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -75,7 +78,12 @@ class ConversationContinuationsTest {
 
     /** A settled turn on the current step that emitted the given actions. */
     private static ConversationMemory memoryWith(ContinuationPolicy policy, String... actions) {
-        var memory = new ConversationMemory(CONVERSATION_ID, "agent-1", 1, "user-1");
+        return memoryOf("user-1", policy, actions);
+    }
+
+    /** {@link #memoryWith} in a conversation {@code owner} owns. */
+    private static ConversationMemory memoryOf(String owner, ContinuationPolicy policy, String... actions) {
+        var memory = new ConversationMemory(CONVERSATION_ID, "agent-1", 1, owner);
         memory.setContinuationPolicy(policy);
         memory.setConversationState(ConversationState.READY);
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(List.of(actions))));
@@ -242,6 +250,161 @@ class ConversationContinuationsTest {
             assertEquals(1, schedule.getMetadata().get(ConversationContinuations.METADATA_NUMBER_KEY));
             assertEquals(4, schedule.getMetadata().get(ConversationContinuations.METADATA_MAX_KEY));
             assertEquals(1.0, meters.find(ConversationContinuations.METRIC_SCHEDULED).counter().count());
+        }
+
+        private Object bookedMarker(ConversationMemory memory) throws Exception {
+            continuations.decide(memory);
+            assertTrue(continuations.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+            var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            verify(scheduleStore).createSchedule(captor.capture());
+            return captor.getValue().getMetadata().getOrDefault(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY, "absent");
+        }
+
+        @Test
+        @DisplayName("booked by an administrator in their own conversation: the schedule records it")
+        void adminBookingIsRecorded() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), true));
+            assertEquals(Boolean.TRUE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("the arm reads the recorded booking, never the caller bound when it runs")
+        void armIgnoresTheLiveBinding() throws Exception {
+            var context = new CallerIdentityContext(null, null);
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            context.bind(new CallerIdentity(null, "user-1", null, Map.of(), true));
+            try {
+                assertEquals(Boolean.FALSE, bookedMarker(memory), "nothing was recorded while the turn ran");
+            } finally {
+                context.clear();
+            }
+        }
+
+        @Test
+        @DisplayName("booked by anyone else, or an admin in somebody else's conversation: recorded as not an administrator's")
+        void ordinaryBookingIsRecordedAsSuch() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), false));
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "someone-else", null, Map.of(), true));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a rerun of an administrator's step by an ordinary caller replaces the marker: the chain is re-checked")
+        void rerunByAnOrdinaryCallerReplacesAnAdminMarker() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), true));
+            // the rerun runs on the same step, driven by somebody who is no administrator
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), false));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a rerun of an administrator's step with no caller bound replaces the marker too")
+        void rerunWithNoCallerReplacesAnAdminMarker() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), true));
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a rerun by a person of a channel step no person drove is re-checked: the no-person marker does not stand for it")
+        void rerunByAPersonOfANoPersonStepIsReChecked() throws Exception {
+            var memory = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), false), false);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a continuation turn hands on its chain's marker, and a legacy chain stays unmarked")
+        void continuationTurnInheritsTheMarker() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var input = new InputData("", Map.of());
+            input.setContinuationNumber(1);
+            input.setContinuationBookedByAdmin(true);
+            ConversationContinuations.recordContinuationTurn(memory.getCurrentStep(), input);
+            assertEquals(Boolean.TRUE, bookedMarker(memory));
+
+            reset(scheduleStore);
+            var legacy = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var legacyInput = new InputData("", Map.of());
+            legacyInput.setContinuationNumber(1);
+            ConversationContinuations.recordContinuationTurn(legacy.getCurrentStep(), legacyInput);
+            assertEquals("absent", bookedMarker(legacy));
+        }
+
+        @Test
+        @DisplayName("a chain no person started in a channel user's conversation carries no marker, so it is not re-checked")
+        void noPersonBookingInAReservedOwnersConversationCarriesNoMarker() throws Exception {
+            var memory = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertEquals("absent", bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a turn with no caller in a person's conversation (a schedule fire, a HITL resume) stays re-checked against them")
+        void noCallerInAPersonsConversationIsAnOrdinaryBooking() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertNull(memory.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a schedule running as system:scheduler (any non-admin may create one) stays re-checked, reserved or not")
+        void schedulerOwnedConversationIsAnOrdinaryBooking() throws Exception {
+            var memory = memoryOf("system:scheduler", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertNull(memory.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("every inbound channel's minted user is a channel user; people, the scheduler and other reserved ids are not")
+        void channelUsers() {
+            for (String channel : List.of("slack:T1:U2", "email:int-1:a@b.c", "email-anon:abc", "webhook:int-1", "Slack:T1:U2")) {
+                assertTrue(ConversationContinuations.isChannelUser(channel), channel);
+            }
+            for (String other : new String[]{null, "user-1", "system:scheduler", "openwebui:alice", "a2a:peer", "anonymous-1", "U123"}) {
+                assertFalse(ConversationContinuations.isChannelUser(other), String.valueOf(other));
+            }
+        }
+
+        @Test
+        @DisplayName("a no-person marker in a person's conversation is ignored: it never exempts the chain")
+        void strayNoPersonMarkerInAPersonsConversationIsIgnored() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var stray = new Data<Object>(ConversationContinuations.STEP_STARTED_BY_NO_PERSON, Boolean.TRUE);
+            memory.getCurrentStep().storeData(stray);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a bound identity is a person even without a principal name: the chain stays re-checked")
+        void tokenOnlyCallerIsAPerson() throws Exception {
+            var tokenOnly = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(tokenOnly, new CallerIdentity("token", null, null, Map.of(), false), false);
+            assertEquals(Boolean.FALSE, bookedMarker(tokenOnly));
+        }
+
+        @Test
+        @DisplayName("a continuation turn runs with no caller by design: it keeps its chain's marker, never the no-person one")
+        void continuationTurnIsNotANoPersonBooking() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var input = new InputData("", Map.of());
+            input.setContinuationNumber(1);
+            input.setContinuationBookedByAdmin(false);
+            ConversationContinuations.recordBookingCaller(memory, null, true);
+            ConversationContinuations.recordContinuationTurn(memory.getCurrentStep(), input);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+
+            reset(scheduleStore);
+            var bare = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(bare, null, true);
+            assertNull(bare.getCurrentStep().getData(ConversationContinuations.STEP_STARTED_BY_NO_PERSON));
         }
 
         @Test

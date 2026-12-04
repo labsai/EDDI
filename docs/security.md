@@ -506,6 +506,8 @@ A stored attachment's `storageRef` is a capability: whoever holds it, and a conv
 
 A grant is on the file's root and lets the receiving conversation read the whole file through `readAttachment`. See [attachments-guide.md → Sharing between agents](attachments-guide.md#sharing-between-agents--the-rule).
 
+**Delegation** (`converse_with_agent` with `attachments`, opt-in per agent with `documents.sharing.delegation`) calls `share()`. Its target is the conversation the call starts, or one the calling conversation started earlier, as recorded on its own steps (`delegation:started`). A model-supplied `conversationId` it did not start gets no file, even when the same user owns it: ownership says nothing about which agent sits behind the conversation now. The hop count travels in the reserved context key `attachmentShareDepth`, and the sender's hop limit in `attachmentShareDepthMax` — a delegate applies the stricter of that and its own `maxDepth`, so a looser delegate cannot carry a file further than the agent that first shared it allowed. Clients can set neither unless an operator permits `attachmentShareDepth`, which permits its extension too (`eddi.conversation.client-context.permitted-reserved-keys`). A delegate that can read a file and also holds outbound tools can still send its text elsewhere; which tools such an agent gets is the designer's control.
+
 ---
 
 ### Cluster control plane (NATS)
@@ -675,8 +677,10 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > with no wildcards; a bare host matches any port. An httpCall to a listed host
 > skips the private-address check but never the cloud-metadata check, and
 > redirects stay off. A templated host can then only resolve to a listed host or
-> a public one. The allow-list applies to httpCalls; MCP servers and A2A peers
-> are validated as before. httpCalls have **no self exception**: an httpCall to
+> a public one. MCP servers and A2A peers honour the same list with the same
+> match: a listed server or peer skips the private-address check, never the
+> scheme or cloud-metadata check, and neither client follows redirects.
+> httpCalls have **no self exception**: an httpCall to
 > EDDI's own address (`127.0.0.1:7070`, or whatever `eddi.self.base-url` names —
 > the Platform Operator's tools, for one) must be on this list unless that
 > address resolves publicly.

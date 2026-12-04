@@ -455,7 +455,8 @@ eddi_continuation_recovered_total           # Decided continuations the recovery
 18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
 the schedule was armed) and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
-any). Every reason except
+any) and `access_revoked` (enforced workspaces: the owner may no longer use the
+agent). Every reason except
 `undeployed` and `schedule_failed` ends the chain; an `undeployed` fire is retried with the schedule
 backoff and dead-lettered like any failed fire. `schedule_failed` does not by itself
 mean the job stopped: while the recovery sweep is on and the decision was stored, the sweep may arm
