@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import org.mockito.stubbing.Answer;
+import java.util.Map;
+import java.util.HashMap;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -30,6 +33,25 @@ class SchedulePollerServiceBranchTest {
     private IScheduleStore scheduleStore;
     private ScheduleFireExecutor fireExecutor;
     private SchedulePollerService poller;
+
+    /** The due rows each poll of this test reads, by id — what a claim returns. */
+    private final Map<String, ScheduleConfiguration> dueRows = new HashMap<>();
+
+    /** The poll's result, registered as the rows its claims return. */
+    private List<ScheduleConfiguration> due(ScheduleConfiguration... rows) {
+        for (ScheduleConfiguration row : rows) {
+            dueRows.put(row.getId(), row);
+        }
+        return List.of(rows);
+    }
+
+    /**
+     * A claim that succeeds and returns the row as it was read (the store returns
+     * the claimed row as it stood before the claim, see IScheduleStore#tryClaim).
+     */
+    private Answer<Optional<ScheduleConfiguration>> claimedAsRead() {
+        return inv -> Optional.ofNullable(dueRows.get((String) inv.getArgument(0)));
+    }
 
     @BeforeEach
     void setUp() {
@@ -90,8 +112,8 @@ class SchedulePollerServiceBranchTest {
         void fireException() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setFailCount(0);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt())).thenThrow(new RuntimeException("fire exploded"));
 
             poller.pollAndAwait();
@@ -104,8 +126,8 @@ class SchedulePollerServiceBranchTest {
         void fireAndFailHandlerException() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setFailCount(0);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt())).thenThrow(new RuntimeException("fire error"));
             doThrow(new RuntimeException("mark failed error")).when(scheduleStore).markFailed(any(), any(), any());
 
@@ -121,8 +143,8 @@ class SchedulePollerServiceBranchTest {
         @DisplayName("exception during markCompleted is caught")
         void markCompletedException() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
             doThrow(new RuntimeException("mark error")).when(scheduleStore).markCompleted(any(), any(), any());
@@ -140,8 +162,8 @@ class SchedulePollerServiceBranchTest {
         void nullTriggerType() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setTriggerType(null);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
@@ -154,8 +176,8 @@ class SchedulePollerServiceBranchTest {
         @DisplayName("CRON with null cronExpression yields null nextFire")
         void cronNullExpression() throws Exception {
             var schedule = makeCronSchedule("sched-1", null);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
@@ -168,8 +190,8 @@ class SchedulePollerServiceBranchTest {
         @DisplayName("CRON with blank cronExpression yields null nextFire")
         void cronBlankExpression() throws Exception {
             var schedule = makeCronSchedule("sched-1", "   ");
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
@@ -183,8 +205,8 @@ class SchedulePollerServiceBranchTest {
         void heartbeatNullInterval() throws Exception {
             var schedule = makeHeartbeatSchedule("hb-1", null);
             schedule.setCronExpression(null);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("hb-1", FireStatus.COMPLETED.name()));
 
@@ -198,8 +220,8 @@ class SchedulePollerServiceBranchTest {
         void heartbeatZeroIntervalWithCron() throws Exception {
             var schedule = makeHeartbeatSchedule("hb-1", 0L);
             schedule.setCronExpression("0 9 * * *");
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("hb-1", FireStatus.COMPLETED.name()));
 
@@ -214,8 +236,8 @@ class SchedulePollerServiceBranchTest {
         void heartbeatNegativeInterval() throws Exception {
             var schedule = makeHeartbeatSchedule("hb-1", -5L);
             schedule.setCronExpression("  ");
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("hb-1", FireStatus.COMPLETED.name()));
 
@@ -234,8 +256,8 @@ class SchedulePollerServiceBranchTest {
         void invalidTimezone() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setTimeZone("Invalid/Zone");
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
@@ -247,8 +269,8 @@ class SchedulePollerServiceBranchTest {
         void nullTimezone() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setTimeZone(null);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
@@ -260,8 +282,8 @@ class SchedulePollerServiceBranchTest {
         void blankTimezone() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setTimeZone("   ");
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
 
@@ -278,8 +300,8 @@ class SchedulePollerServiceBranchTest {
         void failHandlerException() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setFailCount(0);
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.FAILED.name()));
             doThrow(new RuntimeException("mark error")).when(scheduleStore).markFailed(any(), any(), any());
@@ -292,8 +314,8 @@ class SchedulePollerServiceBranchTest {
         void deadLetter() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setFailCount(2); // maxRetries=3, newFailCount=3 → dead-letter
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.FAILED.name()));
 
@@ -308,8 +330,8 @@ class SchedulePollerServiceBranchTest {
         void exponentialBackoff() throws Exception {
             var schedule = makeCronSchedule("sched-1", "0 9 * * *");
             schedule.setFailCount(1); // newFailCount=2 < 3
-            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(List.of(schedule));
-            when(scheduleStore.tryClaim(any(), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+            when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.FAILED.name()));
 
