@@ -483,6 +483,11 @@ public final class AttachmentContextExtractor {
             for (Object value : data.getResult()) {
                 Attachment attachment = asAttachment(value);
                 if (attachment != null && attachment.getStorageRef() != null) {
+                    if (target == accepted && isRecordedDerived(attachment)) {
+                        // A part a tool recorded is not an attachment of the step: it never
+                        // releases a root an input guardrail withheld.
+                        continue;
+                    }
                     target.add(attachment.getStorageRef());
                     // A recorded view only ever withholds its root, never releases it: the
                     // root itself must be attached on an accepted turn for that.

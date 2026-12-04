@@ -163,6 +163,22 @@ class DocumentToolsTest {
         }
 
         @Test
+        @DisplayName("a recorded part on a later, accepted step does not release a withheld file")
+        void recordedPartDoesNotReleaseAWithheldRoot() throws Exception {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            memory.startNextStep();
+            var part = new Attachment("application/pdf", "book.pdf — u1, p.1–3", 1, BOOK);
+            part.getMetadata().putAll(new AttachmentSelector(BOOK, "1-3", null, null).toMetadata());
+            part.getMetadata().put(AttachmentSelector.META_DERIVED, "true");
+            part.getMetadata().put(AttachmentSelector.META_ROOT, BOOK);
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(part)));
+            memory.startNextStep();
+
+            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory).contains(BOOK));
+            assertTrue(tools().describeDocument("book.pdf").startsWith("No file named 'book.pdf' was found"));
+        }
+
+        @Test
         @DisplayName("a file that is not a PDF has no units")
         void notAPdf() {
             String out = tools().describeDocument("notes.txt");
@@ -229,6 +245,12 @@ class DocumentToolsTest {
         @Test
         @DisplayName("a page range is read and recorded as pages without a unit")
         void pageRange() {
+            assertTrue(tools().readDocumentUnit("book.pdf", "p7").startsWith("Page 7 of 'book.pdf'."));
+            assertTrue(tools().readDocumentUnit("book.pdf", "8-9").startsWith("Pages 8–9 of 'book.pdf'."));
+            memory.getCurrentStep().storeData(new Data<>(DocumentTools.KEY_READS_PREFIX + "t", 0));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "book.pdf", 1, BOOK))));
+
             String out = tools().readDocumentUnit("book.pdf", "p2-3");
 
             assertTrue(out.startsWith("Pages 2–3 of 'book.pdf'."), out);
@@ -265,6 +287,9 @@ class DocumentToolsTest {
             assertTrue(tools().readDocumentUnit("book.pdf", "p11-13").contains("outside this file"));
             assertTrue(tools().readDocumentUnit("book.pdf", "chapter three").contains("'chapter three' is not a unit of 'book.pdf'"));
             assertTrue(tools().readDocumentUnit("book.pdf", null).startsWith("Name a unit of 'book.pdf'"));
+            // A bare number is neither unit 3 nor page 3: the model is asked to say which.
+            String bare = tools().readDocumentUnit("book.pdf", "3");
+            assertTrue(bare.startsWith("'3' is not a unit of 'book.pdf'") && bare.contains("u3") && bare.contains("p7"), bare);
             assertTrue(recorded().isEmpty());
         }
 

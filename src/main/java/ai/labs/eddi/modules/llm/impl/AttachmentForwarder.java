@@ -326,6 +326,11 @@ public class AttachmentForwarder {
             String mime = att.getMimeType() == null ? "" : att.getMimeType().toLowerCase(Locale.ROOT);
             if (vision && mime.startsWith("image/") && reinline.size() < MAX_EARLIER_IMAGES_REINLINED) {
                 reinline.add(att);
+            } else if (AttachmentContextExtractor.isRecordedDerived(att) && !mime.startsWith("image/")) {
+                // A part a tool recorded (readDocumentUnit) is not a file of its own: its
+                // file is noted already, and readAttachment cannot read it by its part
+                // name. Listing parts would only crowd real files out of the note.
+                continue;
             } else {
                 noteOnly.add(att);
             }

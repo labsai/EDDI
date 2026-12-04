@@ -191,6 +191,20 @@ public class ReadAttachmentTool {
                 return a;
             }
         }
+        // The number listAttachments shows; a recorded part's number reads its file.
+        String number = nameOrRef.strip();
+        if (!number.isEmpty() && number.length() <= 9 && number.chars().allMatch(Character::isDigit)) {
+            List<ConversationListing.Entry> entries = listing.get().entries();
+            int n = Integer.parseInt(number);
+            if (n >= 1 && n <= entries.size()) {
+                String root = entries.get(n - 1).rootRef();
+                for (Attachment a : attachments) {
+                    if (a.storageRef().equals(root)) {
+                        return a;
+                    }
+                }
+            }
+        }
         return null;
     }
 

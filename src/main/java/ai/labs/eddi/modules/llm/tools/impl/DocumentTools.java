@@ -92,7 +92,12 @@ public class DocumentTools {
     static final String PDF = "application/pdf";
 
     private static final Pattern UNIT = Pattern.compile("u[0-9]+(?:\\.[0-9]+)*");
-    private static final Pattern PAGES = Pattern.compile("p?\\s*([0-9]{1,9})\\s*(?:[-–]\\s*([0-9]{1,9}))?");
+    /**
+     * {@code p7}, {@code p4-9}, or a bare range {@code 4-9}. A bare number is not a
+     * page: a model that saw {@code u3} may well write {@code 3}, which must not
+     * silently become page 3.
+     */
+    private static final Pattern PAGES = Pattern.compile("p\\s*([0-9]{1,9})(?:\\s*[-–]\\s*([0-9]{1,9}))?|([0-9]{1,9})\\s*[-–]\\s*([0-9]{1,9})");
 
     private final IConversationMemory memory;
     private final IAttachmentStore store;
@@ -168,7 +173,7 @@ public class DocumentTools {
         Part part = parsePart(requested);
         if (part == null) {
             String what = requested == null || requested.isBlank() ? "Name a unit of '" : "'" + echo(requested) + "' is not a unit of '";
-            return what + root.displayName() + "'. Use a unit id that describeDocument shows (for example u3), or a page range such as p4-9.";
+            return what + root.displayName() + "'. Use a unit id that describeDocument shows (for example u3), or pages such as p4-9 or p7.";
         }
         if (reads.get() >= maxReadsPerTurn) {
             return "Not read: at most " + maxReadsPerTurn + " document units can be read per turn. Answer with what you have, "
@@ -407,7 +412,8 @@ public class DocumentTools {
 
     /**
      * A unit label ({@code u3}, {@code #u3.1}) or a page range ({@code p4-9},
-     * {@code 4-9}, {@code p7}); {@code null} when it is neither.
+     * {@code 4-9}, {@code p7}); {@code null} when it is neither — a bare number
+     * included.
      */
     static Part parsePart(String text) {
         if (text == null || text.isBlank()) {
@@ -422,8 +428,9 @@ public class DocumentTools {
         }
         Matcher m = PAGES.matcher(t);
         if (m.matches()) {
-            String to = m.group(2) != null ? m.group(2) : m.group(1);
-            return new Part(null, Integer.parseInt(m.group(1)) + "-" + Integer.parseInt(to));
+            String from = m.group(1) != null ? m.group(1) : m.group(3);
+            String to = m.group(1) != null ? (m.group(2) != null ? m.group(2) : m.group(1)) : m.group(4);
+            return new Part(null, Integer.parseInt(from) + "-" + Integer.parseInt(to));
         }
         return null;
     }

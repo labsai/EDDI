@@ -166,6 +166,22 @@ class AttachmentForwarderTest {
             verify(store, never()).load(any(), any());
         }
 
+        @Test
+        void partsRecordedOnEarlierTurns_areNotListedInTheNote() {
+            when(currentStep.getData(ATTACHMENTS)).thenReturn(null);
+            Attachment part = storedPdf("ref-1", "Panera_Valuation.pdf — u3, p.7–9");
+            part.getMetadata().put("doc.derived", "true");
+            part.getMetadata().put("doc.pages", "7-9");
+            mockPreviousTurnAttachments(part, storedPdf("ref-1", "Panera_Valuation.pdf"));
+            List<ChatMessage> messages = messages(UserMessage.from("and now?"));
+
+            forwarder.forward(messages, memory, "openai", "gpt-4o");
+
+            String note = ((TextContent) ((UserMessage) messages.get(0)).contents().get(1)).text();
+            assertTrue(note.contains("Panera_Valuation.pdf (application/pdf)"), note);
+            assertFalse(note.contains("u3"), note);
+        }
+
         /**
          * Images are the exception to note-only: there is no OCR, so a note plus
          * readAttachment dead-ends in "no readable content" — the exact reply that made
