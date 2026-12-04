@@ -521,7 +521,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                         List.of(), change.unchanged(), List.of())).build();
             }
             current.setPlatformConfig(EmailSenderLists.withLists(current.getPlatformConfig(), change.allow(), change.block()));
-            Response saved = updateChannel(id, version, current);
+            Response saved;
+            try {
+                saved = updateChannel(id, version, current);
+            } catch (Exception e) {
+                // The store refuses a version another writer replaced after the check above
+                // (it arrives sneaky-thrown): answer like that check, with the current lists.
+                if (!(e instanceof IResourceStore.ResourceModifiedException)) {
+                    throw e;
+                }
+                int latest = currentVersion(id);
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(EmailSenderLists.read(latest, readEmailIntegration(id, latest).getPlatformConfig())).build();
+            }
             var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
             Integer newVersion = location == null ? null : location.getVersion();
             List<String> warnings = new ArrayList<>();

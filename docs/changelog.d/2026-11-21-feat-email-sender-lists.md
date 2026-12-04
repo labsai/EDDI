@@ -109,3 +109,11 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 **Repo:** EDDI (`feat/email-sender-lists`)
 
 - `docs-site/package-lock.json`: dompurify 3.4.17 to 3.5.1 (CVE-2026-144292), which turned the Trivy filesystem scan red. Same lockfile change as Dependabot #1585.
+
+## Sender-list races (2026-12-04)
+
+**Repo:** EDDI (`feat/email-sender-lists`)
+
+- Entries marked while an Apply is running stay pending, and an Apply that finishes after the page moved on changes nothing on it.
+- Loading a version newer than the one a sender change wrote now unblocks Save.
+- A version conflict found only at the store write answers 409 with the current sender lists, like the early check.

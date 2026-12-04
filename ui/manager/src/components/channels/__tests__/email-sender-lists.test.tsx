@@ -149,4 +149,29 @@ describe("EmailSenderListsEditor", () => {
     await waitFor(() => expect(screen.getByTestId("email-senders-disabled")).toBeInTheDocument());
     expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled();
   });
+
+  it("keeps an entry marked while Apply was running", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post("*/channelstore/channels/:id/email-senders", async () => {
+        await held;
+        return HttpResponse.json({
+          previousVersion: 1, version: 2, changed: true, allow: ["bob@partner.com", "alice@partner.com"], block: [],
+          added: ["allow:alice@partner.com"], removed: [], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    const onChanged = render();
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await user.type(screen.getByTestId("email-senders-allow-input"), "carol@partner.com{Enter}");
+    release();
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(2));
+    await waitFor(() => expect(screen.getByTestId("email-senders-apply")).toBeEnabled());
+    expect(screen.getByText("carol@partner.com")).toBeInTheDocument();
+  });
 });

@@ -581,6 +581,72 @@ describe("ChannelDetailPage — email integration", () => {
     expect(screen.getByText("alice@partner.com")).toBeInTheDocument();
   });
 
+  it("unblocks Save when a version newer than the sender change loads", async () => {
+    let failedVersionReads = 0;
+    server.use(
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          failedVersionReads += 1;
+          return HttpResponse.json({ error: "down" }, { status: 500 });
+        }
+        return HttpResponse.json(emailChannel);
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail1?version=3">newer version</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(failedVersionReads).toBeGreaterThan(0));
+
+    await user.click(screen.getByRole("link", { name: "newer version" }));
+    await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
+  });
+
+  it("leaves another channel's pending entries alone when an earlier Apply finishes", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let answered = false;
+    server.use(
+      http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
+      http.post("*/channelstore/channels/:id/email-senders", async () => {
+        await held;
+        answered = true;
+        return HttpResponse.json({
+          previousVersion: 1, version: 2, changed: true, allow: ["alice@partner.com"], block: [],
+          added: ["allow:alice@partner.com"], removed: [], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "dave@partner.com{Enter}");
+    release();
+
+    await waitFor(() => expect(answered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.getByText("dave@partner.com")).toBeInTheDocument();
+  });
+
   it("does not keep Save blocked on another channel when a sender change's version failed to load", async () => {
     let failedVersionReads = 0;
     server.use(

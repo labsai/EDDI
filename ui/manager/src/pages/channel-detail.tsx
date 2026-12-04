@@ -302,8 +302,11 @@ export function ChannelDetailPage() {
   // apart from `isDirty`, which disables that editor.
   const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
   const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
-  const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) =>
+  const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
+    // An Apply that finishes after the page moved on must not replace the other channel's entries.
+    if (!routeRef.current.startsWith(`${id}@`)) return;
     setSenderDraft((prev) => ({ id: id!, edits: update(prev !== null && prev.id === id ? prev.edits : NO_SENDER_EDITS) }));
+  };
   const isDirty =
     draft !== null && baseline !== null && JSON.stringify(draft) !== baseline;
   useUnsavedChangesGuard(isDirty || hasSenderEdits(senderEdits));
@@ -332,11 +335,13 @@ export function ChannelDetailPage() {
     if (config && seededFor.current !== key) {
       const sameChannel = seededFor.current?.startsWith(`${id}@`) ?? false;
       seededFor.current = key;
-      if (!sameChannel || pendingSenderVersion === version) setPendingSender(null);
+      // A newer version than the one the sender change wrote contains that change too.
+      const adopts = pendingSenderVersion !== null && version >= pendingSenderVersion;
+      if (!sameChannel || adopts) setPendingSender(null);
       // Either way the form is seeded again: a save sent before this must not touch it.
       seedGeneration.current += 1;
       const previous = baselineRef.current;
-      if (sameChannel && pendingSenderVersion === version && previous !== null) {
+      if (sameChannel && adopts && previous !== null) {
         // The version a sender-list change wrote: every field takes its stored value,
         // except one the user edited on this page since it was seeded.
         const base = JSON.parse(previous) as typeof config;
@@ -634,6 +639,8 @@ export function ChannelDetailPage() {
                   pending={senderEdits}
                   onPendingChange={updateSenderEdits}
                   onChanged={(newVersion) => {
+                    // This closure is from when Apply was pressed; the page may show something else now.
+                    if (routeRef.current !== `${id}@${version}`) return;
                     setPendingSender({ id, version: newVersion });
                     setSearchParams({ version: String(newVersion) }, { replace: true });
                   }}

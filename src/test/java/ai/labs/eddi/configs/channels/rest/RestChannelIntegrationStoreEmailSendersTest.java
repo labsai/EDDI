@@ -119,6 +119,23 @@ class RestChannelIntegrationStoreEmailSendersTest {
     }
 
     @Test
+    @DisplayName("a conflict found only at the store write answers 409 with the current lists")
+    void lateConflict() throws Exception {
+        when(channelStore.read(ID, 3)).thenReturn(email(Map.of()));
+        when(channelStore.read(ID, 4)).thenReturn(email(Map.of("senderAllowlist", "carol@partner.com")));
+        when(channelStore.update(eq(ID), eq(3), any())).thenAnswer(invocation -> {
+            // Another writer got there between the version check and this write.
+            when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(4));
+            throw new IResourceStore.ResourceModifiedException("modified");
+        });
+
+        Response response = sut.updateEmailSenders(ID, addAllow(3, "alice@partner.com"));
+
+        assertEquals(409, response.getStatus());
+        assertEquals(List.of("carol@partner.com"), ((EmailSenderLists.View) response.getEntity()).allow());
+    }
+
+    @Test
     @DisplayName("a channel that is not an email integration has no sender lists (404)")
     void notEmail() throws Exception {
         var slack = email(Map.of());

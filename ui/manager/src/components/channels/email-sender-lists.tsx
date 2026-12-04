@@ -32,6 +32,15 @@ export function hasSenderEdits(edits: SenderEdits): boolean {
   return (["allow", "block"] as const).some((l) => edits.add[l].length > 0 || edits.remove[l].length > 0);
 }
 
+/** The pending edits that a stored change did not carry. */
+function withoutSent(pending: SenderEdits, sent: SenderEdits): SenderEdits {
+  const rest = (kind: "add" | "remove", list: ListName) => pending[kind][list].filter((e) => !sent[kind][list].includes(e));
+  return {
+    add: { allow: rest("add", "allow"), block: rest("add", "block") },
+    remove: { allow: rest("remove", "allow"), block: rest("remove", "block") },
+  };
+}
+
 /**
  * The sender allowlist and blocklist of a saved email integration, edited one
  * entry at a time (email plan v3 §5.1): every applied change is a new version
@@ -136,8 +145,12 @@ export function EmailSenderListsEditor({
       confirmOpen: emptiesAllowlist ? confirmOpen : undefined,
     };
     try {
+      const sentReason = reason;
       const result = await mutation.mutateAsync({ id: integrationId, change });
-      reset();
+      // Only what was sent is done: entries marked while the request ran stay pending.
+      onPendingChange((p) => withoutSent(p, pending));
+      setReason((r) => (r === sentReason ? "" : r));
+      setConfirmOpen(false);
       if (result.changed) {
         toast.success(t("emailSenders.saved", { version: result.version, defaultValue: "Sender lists saved as version {{version}}." }));
         toastChannelWarnings(result.warnings ?? [], t);
