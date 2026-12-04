@@ -405,6 +405,26 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("an https seed fetches the site's http:// links over https, from a page and from a sitemap")
+        void httpsSeedUpgradesPlainHttpLinks() {
+            FakeSite site = new FakeSite()
+                    .robots(SITE, "User-agent: *" + NEWLINE + "Sitemap: " + SITE + "/sitemap.xml")
+                    .page(SITE + "/", linkTo("http://example.com/plain"))
+                    .page(SITE + "/plain", "<html><body>P</body></html>")
+                    .sitemap(SITE + "/sitemap.xml", "http://example.com:80/listed")
+                    .page(SITE + "/listed", "<html><body>L</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(new CrawlRequest(SITE + "/", Scope.defaults(), Limits.defaults(),
+                    new Politeness(Duration.ZERO, "EDDI-Crawler/1.0", true)), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/plain"));
+            assertTrue(sink.documentIds().contains(SITE + "/listed"));
+            assertFalse(site.wasRequested("http://example.com/plain"));
+            assertFalse(site.wasRequested("http://example.com:80/listed"));
+        }
+
+        @Test
         @DisplayName("applies exclude globs against the path")
         void appliesExcludes() {
             FakeSite site = new FakeSite()

@@ -253,6 +253,19 @@ class CrawlUrlsTest {
             assertFalse(CrawlUrls.isSameSchemeAndPort("https://example.com:8443/a", "http://example.com/"));
             assertTrue(CrawlUrls.isSameSchemeAndPort("http://example.com:8080/a", "http://example.com:8080/"));
         }
+
+        @Test
+        @DisplayName("an https seed reads a plain-http link on the default port as https; anything else is unchanged")
+        void upgradeToSeedScheme() {
+            assertEquals("https://example.com/a?q=1#f", CrawlUrls.upgradeToSeedScheme("http://example.com/a?q=1#f", "https://example.com/"));
+            assertEquals("https://example.com/a", CrawlUrls.upgradeToSeedScheme("HTTP://example.com:80/a", "https://example.com:443/"));
+            assertEquals("https://u@example.com/a", CrawlUrls.upgradeToSeedScheme("http://u@example.com/a", "https://example.com/"));
+            assertEquals("http://example.com:8080/a", CrawlUrls.upgradeToSeedScheme("http://example.com:8080/a", "https://example.com/"));
+            assertEquals("http://example.com/a", CrawlUrls.upgradeToSeedScheme("http://example.com/a", "http://example.com/"));
+            assertEquals("http://example.com/a", CrawlUrls.upgradeToSeedScheme("http://example.com/a", "https://example.com:8443/"));
+            assertEquals("ftp://example.com/a", CrawlUrls.upgradeToSeedScheme("ftp://example.com/a", "https://example.com/"));
+            assertNull(CrawlUrls.upgradeToSeedScheme(null, "https://example.com/"));
+        }
     }
 
     @Test

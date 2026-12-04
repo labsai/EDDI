@@ -202,3 +202,13 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   discovery incomplete (`docs/rag.md` now says so; a page at `maxDepth` does not), and a page cut at
   the per-page cap stores no ETag or Last-Modified, so a later 304 cannot keep the fragment after the
   cap is raised: the next run requests it again unconditionally, still capped at `maxBytesPerPage`.
+- **2026-12-04, self-review residuals**: the self-ungating guard reads the decision paths from the URI
+  as it is sent as well as decoded (`AgentOriginatedRequests.rawUriContainsDecisionPath`): the path
+  ends at the first literal `?` or `#` and is decoded only then. Decoded first, an encoded `%3F` or
+  `%23` ended it early, so `/agents/x%3F/../c1/resume` was read as `/agents/x` while a server resolving
+  the dot segment served `/agents/c1/resume`. The check only adds refusals. A same-site crawl from an
+  https seed fetches the site's `http://` links (and sitemap entries) on the default port over https
+  from its own server (`CrawlUrls.upgradeToSeedScheme`); the new scheme check dropped them, and with
+  them every page the site only links that way, which a later run then reconciled as missing. An
+  archive whose ingestion source has a `maxBytesPerPage` above the 50 MiB ceiling is imported with the
+  value lowered to the ceiling (logged), as chunk settings already are, instead of failing the import.

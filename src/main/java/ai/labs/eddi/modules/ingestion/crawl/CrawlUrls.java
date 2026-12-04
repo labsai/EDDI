@@ -342,6 +342,38 @@ public final class CrawlUrls {
         }
     }
 
+    /**
+     * {@code url} with {@code http} on the default port read as {@code https} on
+     * the default port when the seed is https there: the same site's plain-http
+     * link, which {@link #isSameSchemeAndPort} refuses as another server, fetched
+     * from the seed's own server instead of being dropped. Any other URL, or an
+     * unparseable one, is returned unchanged; the host is left to the scope check.
+     */
+    public static String upgradeToSeedScheme(String url, String seed) {
+        if (url == null || seed == null) {
+            return url;
+        }
+        try {
+            URI c = new URI(url);
+            URI s = new URI(seed);
+            String sScheme = s.getScheme() == null ? "" : s.getScheme().toLowerCase(Locale.ROOT);
+            String cScheme = c.getScheme() == null ? "" : c.getScheme().toLowerCase(Locale.ROOT);
+            if (!"https".equals(sScheme) || effectivePort(sScheme, s.getPort()) != 443 || !"http".equals(cScheme)
+                    || effectivePort(cScheme, c.getPort()) != 80 || c.getRawAuthority() == null) {
+                return url;
+            }
+            String authority = c.getRawAuthority();
+            if (c.getPort() == 80) {
+                authority = authority.substring(0, authority.length() - ":80".length());
+            }
+            // The rest exactly as written, after the authority: path, query and fragment.
+            int afterAuthority = url.indexOf(c.getRawAuthority(), url.indexOf("//") + 2) + c.getRawAuthority().length();
+            return "https://" + authority + url.substring(afterAuthority);
+        } catch (URISyntaxException | NullPointerException | IndexOutOfBoundsException e) {
+            return url;
+        }
+    }
+
     private static int effectivePort(String scheme, int port) {
         if (port >= 0) {
             return port;

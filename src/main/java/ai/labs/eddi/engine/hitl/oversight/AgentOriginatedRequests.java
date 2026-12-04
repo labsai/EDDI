@@ -9,8 +9,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The one answer to "did an agent's own tool call make this request?", shared
@@ -97,7 +100,45 @@ public class AgentOriginatedRequests {
                 break;
             }
         }
-        String[] segments = segmentsOf(decodedUri.substring(0, end));
+        return pathNamesDecision(decodedUri.substring(0, end));
+    }
+
+    /**
+     * {@link #containsDecisionPath} for a URI as it goes on the wire, still
+     * percent-encoded: its path ends at the first literal {@code ?} or {@code #},
+     * and only then is it decoded. Decoded first, an encoded {@code %3F} or
+     * {@code %23} inside the path ended it early: {@code /agents/x%3F/../c1/resume}
+     * read as {@code /agents/x}, while the server, which resolves the dot segment,
+     * served {@code /agents/c1/resume}.
+     */
+    public static boolean rawUriContainsDecisionPath(String rawUri) {
+        if (rawUri == null) {
+            return false;
+        }
+        int end = rawUri.length();
+        for (int i = 0; i < end; i++) {
+            char c = rawUri.charAt(i);
+            if (c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        String path = rawUri.substring(0, end);
+        String decoded;
+        try {
+            decoded = URLDecoder.decode(path, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            decoded = path;
+        }
+        return pathNamesDecision(decoded.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Whether a path (no query, no fragment) names a decision endpoint anywhere in
+     * it. One pass over the segments.
+     */
+    private static boolean pathNamesDecision(String path) {
+        String[] segments = segmentsOf(path);
         int agents = -1;
         int groups = -1;
         int conversations = -1;

@@ -601,6 +601,22 @@ public class IngestionSource {
          */
         public static final long MAX_BYTES_PER_PAGE_CEILING = 50L * 1024 * 1024;
 
+        /**
+         * Lowers a {@code maxBytesPerPage} above {@link #MAX_BYTES_PER_PAGE_CEILING} to
+         * the ceiling, the value a stored source already runs with
+         * ({@link #maxBytesPerPageOrDefault()}). For an archive from a release without
+         * the ceiling, which cannot be edited before it is imported.
+         *
+         * @return whether the value was changed
+         */
+        public boolean clampMaxBytesPerPage() {
+            if (maxBytesPerPage != null && maxBytesPerPage > MAX_BYTES_PER_PAGE_CEILING) {
+                maxBytesPerPage = MAX_BYTES_PER_PAGE_CEILING;
+                return true;
+            }
+            return false;
+        }
+
         public int maxContentLengthOrDefault() {
             return maxContentLength == null ? 100_000 : maxContentLength;
         }

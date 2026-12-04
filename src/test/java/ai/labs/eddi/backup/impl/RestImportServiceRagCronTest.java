@@ -124,6 +124,34 @@ class RestImportServiceRagCronTest {
     }
 
     @Test
+    @DisplayName("a maxBytesPerPage above the ceiling is clamped, not refused, on import")
+    void clampsMaxBytesPerPageFromAnEarlierRelease() {
+        // Before the 50 MiB ceiling any positive value was accepted; refusing it would
+        // make such an export impossible to import.
+        var config = knowledgeBaseWithCron(null);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING + 1);
+        config.getSources().get(0).setSettings(settings);
+
+        assertDoesNotThrow(() -> importService.prepareImportedRag(config));
+
+        assertEquals(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING, settings.getMaxBytesPerPage());
+    }
+
+    @Test
+    @DisplayName("a maxBytesPerPage within the ceiling is imported as written")
+    void keepsMaxBytesPerPageWithinTheCeiling() {
+        var config = knowledgeBaseWithCron(null);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(1024L);
+        config.getSources().get(0).setSettings(settings);
+
+        importService.prepareImportedRag(config);
+
+        assertEquals(1024L, settings.getMaxBytesPerPage());
+    }
+
+    @Test
     @DisplayName("a knowledge base without sources has its chunk settings clamped too")
     void clampsChunkSettingsWithoutSources() {
         var config = new RagConfiguration();

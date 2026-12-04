@@ -49,6 +49,17 @@ class AgentOriginatedRequestsPathTest {
         assertFalse(AgentOriginatedRequests.containsDecisionPath(null));
     }
 
+    @Test
+    void rawUriIsCutAtItsLiteralQueryBeforeDecoding() {
+        assertTrue(AgentOriginatedRequests.rawUriContainsDecisionPath("http://eddi:7070/agents/x%3F/../c1/resume"));
+        assertTrue(AgentOriginatedRequests.rawUriContainsDecisionPath("http://eddi:7070/Agents/x%23/../c1/RESUME?a=1"));
+        assertFalse(AgentOriginatedRequests.rawUriContainsDecisionPath("http://eddi:7070/x/agents/c1?next=/agents/c1/resume"));
+        assertFalse(AgentOriginatedRequests.rawUriContainsDecisionPath("http://eddi:7070/agents/c1#/agents/c1/resume"));
+        assertFalse(AgentOriginatedRequests.rawUriContainsDecisionPath(null));
+        // the decoded form alone was cut at the decoded ?
+        assertFalse(AgentOriginatedRequests.containsDecisionPath("http://eddi:7070/agents/x?/../c1/resume"));
+    }
+
     /**
      * The input a backtracking pattern with two open-ended identifier groups is
      * polynomial on: many repetitions of {@code a/conversations/} that never end in

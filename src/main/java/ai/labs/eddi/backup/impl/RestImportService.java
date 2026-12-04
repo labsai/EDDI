@@ -2166,6 +2166,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             return;
         }
         clampImportedChunking(config);
+        clampImportedPageCaps(config);
         if (config.getSources() == null) {
             return;
         }
@@ -2202,6 +2203,27 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
     }
 
+    /**
+     * A source's {@code maxBytesPerPage} above the ceiling
+     * {@link RagConfiguration#validate()} now enforces is lowered to it, the value
+     * the source already crawls with, rather than failing the import: an archive
+     * from an earlier release cannot be edited first.
+     */
+    private static void clampImportedPageCaps(RagConfiguration config) {
+        if (config.getSources() == null) {
+            return;
+        }
+        for (var source : config.getSources()) {
+            var settings = source == null ? null : source.getSettings();
+            Long before = settings == null ? null : settings.getMaxBytesPerPage();
+            if (settings != null && settings.clampMaxBytesPerPage()) {
+                LOGGER.warnf("Imported knowledge base '%s', source '%s': maxBytesPerPage %d is above the ceiling and was set to %d",
+                        LogSanitizer.sanitize(config.getName()), LogSanitizer.sanitize(source.getName()), before,
+                        settings.getMaxBytesPerPage());
+            }
+        }
+    }
+
     private void syncImportedRagSchedules(URI created, RagConfiguration config) {
         if (config.getSources() == null || config.getSources().isEmpty()) {
             return;
@@ -2227,6 +2249,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             config.setStoreNamespace(null);
             // Before the REST update, whose validate() would refuse them.
             clampImportedChunking(config);
+            clampImportedPageCaps(config);
         }
         return updateTracked(IRagStore.class, IRestRagStore.resourceURI, localId, localVersion, config, store::updateRag, transaction);
     }

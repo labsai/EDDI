@@ -435,6 +435,7 @@ public class WebCrawler {
             if (href == null || href.isBlank()) {
                 continue;
             }
+            href = toSeedScheme(href, request);
             // rel=nofollow is the site asking not to be crawled through this link.
             if (link.attr("rel").toLowerCase().contains("nofollow")) {
                 continue;
@@ -574,11 +575,12 @@ public class WebCrawler {
                     sitemapQueue.add(child);
                 }
             }
-            for (String url : sitemap.pageUrls()) {
+            for (String listed : sitemap.pageUrls()) {
                 if (pagesFromSitemaps >= MAX_SITEMAP_URLS) {
                     counters.discoveryIncomplete = true;
                     break;
                 }
+                String url = toSeedScheme(listed, request);
                 // Encoded and bounded as fetched, before canonicalization drops tracking
                 // parameters (see enqueueLinks)
                 String fetchUrl = CrawlUrls.fetchable(url);
@@ -647,6 +649,16 @@ public class WebCrawler {
             Thread.currentThread().interrupt();
             return false;
         }
+    }
+
+    /**
+     * A same-site crawl from an https seed fetches the site's {@code http://} links
+     * over https on its own server ({@link CrawlUrls#upgradeToSeedScheme}): the
+     * scope refuses plain http as another server, and dropping them lost every page
+     * the site links to that way.
+     */
+    private static String toSeedScheme(String url, CrawlRequest request) {
+        return request.scope().sameSiteOnly() ? CrawlUrls.upgradeToSeedScheme(url, request.seedUrl()) : url;
     }
 
     private boolean isInScope(String url, String seedHost, CrawlRequest request, List<UrlPattern> excludes) {
