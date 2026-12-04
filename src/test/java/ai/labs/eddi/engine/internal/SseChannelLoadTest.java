@@ -488,7 +488,7 @@ class SseChannelLoadTest {
         }
         assertEquals(576L, budgeted.pendingBytesTotal());
 
-        assertTrue(writer.send("token", "0123456789abcdefghij0123456789abcdefghij0123456789"), "the healthy writer is not the one kicked");
+        assertTrue(writer.send("token", "x".repeat(50)), "the healthy writer is not the one kicked");
         goneTasks.forEach(Runnable::run);
 
         assertTrue(hog.isReleased(), "the largest holder is shed");
