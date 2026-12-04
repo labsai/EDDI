@@ -637,16 +637,25 @@ The one-file quickstart MongoDB stays unauthenticated: the authenticated pattern
 config file, which does not fit a single `kubectl apply -f`.
 
 > ⚠️ **Upgrading a Kustomize or quickstart install: check who still reaches EDDI.**
-> Re-applying `k8s/base`, `k8s/quickstart.yaml` or the `ingress` component adds these
-> policies to a running install. On a CNI that enforces NetworkPolicy, every client
-> outside EDDI's namespace that is not ingress-nginx in the `ingress-nginx` namespace
-> loses access to port 7070 at that moment: another Ingress controller (Traefik,
-> HAProxy, a cloud controller), a Prometheus scraping `/q/metrics` from a monitoring
-> namespace, an application or MCP client in another namespace. Before you re-apply,
-> list them in an extra `from` entry of `eddi-ingress-controller` (a namespace and
-> pod selector each, as the ingress-nginx entry shows), or edit that entry's
-> namespace and labels if your controller is not ingress-nginx. Each pod admitted
-> that way is an administrator while authentication is off.
+> Re-applying `k8s/base` or `k8s/quickstart.yaml` adds `eddi-ingress` to a running
+> install. On a CNI that enforces NetworkPolicy, every client outside EDDI's own
+> namespace then loses access to port 7070 at that moment: an Ingress controller
+> (ingress-nginx included, unless the `ingress` component is applied too), a
+> Prometheus scraping `/q/metrics` from a monitoring namespace, an application or
+> MCP client in another namespace. Before you re-apply, decide how each of them gets
+> back in:
+>
+> - **ingress-nginx in the `ingress-nginx` namespace:** apply the `ingress` component,
+>   whose `eddi-ingress-controller` policy admits it.
+> - **Another Ingress controller (Traefik, HAProxy, a cloud controller):** apply the
+>   `ingress` component and edit that policy's namespace and pod labels, or add your
+>   own NetworkPolicy that selects the EDDI pods
+>   (`app.kubernetes.io/name: eddi`, `app.kubernetes.io/component: server`).
+> - **Any other client:** add your own NetworkPolicy of that shape, with a namespace
+>   and pod selector for that client and port 7070. Policies add up, so it widens
+>   `eddi-ingress` without editing it.
+>
+> Each pod admitted that way is an administrator while authentication is off.
 
 > ⚠️ **Upgrading a Kustomize install whose MongoDB ran without authentication.**
 > The mongo image creates the root user only when it initialises an **empty** data

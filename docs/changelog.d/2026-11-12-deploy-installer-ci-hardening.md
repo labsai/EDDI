@@ -307,7 +307,8 @@ other two are redone here:
   targets can be listed; **MCP server and A2A peer URLs ignore the list**
   (`McpToolProviderManager.validateServerUrl` and A2A's `SsrfPolicy.STRICT` have no
   allow-list), so with protection on an in-cluster MCP server or A2A peer is refused
-  whatever the list says.
+  whatever the list says. The production startup WARN (`AuthStartupGuard.ssrfDiagnostic`)
+  named the same narrow scope and now names the full one.
 - **Upgrade-breaking for some Helm installs.** Chart 2.15.0 turns protection on for an
   install with `ingress.enabled` or `eddi.oidc.enabled`. After `helm upgrade`, such an
   install that calls an in-cluster Ollama (`http://ollama.<ns>.svc:11434`), uses the
@@ -318,10 +319,10 @@ other two are redone here:
   `eddi.security.ssrfProtection.enabled=false` (or give that server a public address).
   Applying `k8s/overlays/production` to a running install has the same effect.
 - **NetworkPolicy upgrade note.** [`docs/kubernetes.md`](../kubernetes.md) now warns that
-  re-applying `k8s/base`, the quickstart or the `ingress` component on an enforcing CNI
-  cuts off every client outside EDDI's namespace that is not ingress-nginx (another
-  Ingress controller, a Prometheus in a monitoring namespace, clients in other
-  namespaces), and how to admit them.
+  re-applying `k8s/base` or the quickstart on an enforcing CNI cuts off every client
+  outside EDDI's namespace (an Ingress controller unless the `ingress` component admits
+  it, a Prometheus in a monitoring namespace, clients in other namespaces), and how to
+  admit each.
 - **`eddi update` explains how to recover.** An empty `docker-compose.override.yml` listed
   in `COMPOSE_FILES` used to fall through to a download that can only 404; it now stops
   with its own message (restore the file, or delete it and drop it from the
