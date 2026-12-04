@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.rag.VectorSpaceMismatchException;
+import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -67,6 +68,10 @@ class RagContextProviderVectorSpaceTest {
         var agentStore = mock(IAgentStore.class);
         var workflowStore = mock(IWorkflowStore.class);
         resourceClientLibrary = mock(IResourceClientLibrary.class);
+        // The version a step pins is its configuration's current one, so the
+        // document-index check reads no other version.
+        lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         var embeddingModelFactory = mock(EmbeddingModelFactory.class);
         embeddingStoreFactory = mock(EmbeddingStoreFactory.class);
         dataFactory = mock(IDataFactory.class);

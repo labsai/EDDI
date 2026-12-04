@@ -81,6 +81,8 @@ public class RagContextProvider {
      */
     @Inject
     KnowledgeBaseFailureRedactor failureRedactor;
+
+    /**
      * Workflow steps already warned about for naming a document index: one WARN per
      * step URI and process, not one per turn. Holds URIs only.
      */
