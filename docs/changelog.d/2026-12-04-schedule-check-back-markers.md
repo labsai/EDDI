@@ -13,3 +13,7 @@ Follow-ups of #1467 (`fix/schedule-and-alert-defects`) that were committed local
 
 - The check-back test fails safe: a check-back marker with no recorded conversation counts as booked into the one it points at, so it is never ended.
 - The original commit also made the give-up log of a persistent fire say when there was no running turn to cancel. `main` already does this since #1467's turn-scoped cancel, so that part was dropped.
+
+### Left for a decision
+
+- **A check-back booked into the user's conversation is still subject to the persistent rollover.** With `eddi.schedule.persistent-conversation-max-steps` set, a fire that finds that conversation at the limit and idle ends it (`ScheduleFireExecutor.rollOverIfDue`) and continues in a new one: the user's chat is ended by a schedule that did not create it. Exempting check-backs, or refusing the fire instead, is a behaviour choice, so it is recorded here rather than changed.
