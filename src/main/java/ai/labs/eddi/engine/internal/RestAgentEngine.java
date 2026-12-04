@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableExceptionMapper;
 import ai.labs.eddi.engine.hitl.HitlAccessGuard;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
@@ -919,8 +920,9 @@ public class RestAgentEngine implements IRestAgentEngine {
                     .build();
         }
         // Owner, admin or approver; an owner must also still be allowed to USE the
-        // agent, as for say — the resume runs the rest of the turn.
-        hitlAccessGuard.requireConversationResumeAccess(conversationId);
+        // agent, as for say — the resume runs the rest of the turn. An owner's
+        // admission is bound to the pause it was checked against.
+        hitlAccessGuard.requireConversationResumeAccess(conversationId, decision);
         if (handler != null || streaming != null) {
             // A reply is a read of the conversation, and resume admits approver-only
             // callers: the approver role decides a pause, it does not license reading
@@ -1120,7 +1122,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             // pause stored before a filter improvement (e.g. the underscored
             // sk-ant fix) would otherwise keep serving its old, leaky redaction.
             callView.put("arguments", SecretRedactionFilter.redact(call.getArgumentsRedacted()));
-            callView.put("argsTruncated", call.isArgsTruncated());
+            // A pause written before argsTruncated covered the shown copy is judged again
+            // here, so its approver is told the call will not run (as the resume does).
+            callView.put("argsTruncated", HitlToolCallPreview.argsTruncated(call));
             callView.put("gateReason", call.getGateReason());
             // A call a mandatory, argument-aware rule gated: why it is asked and whose
             // decision it needs. Server-built text only; absent for every other call.

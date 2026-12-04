@@ -677,8 +677,10 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > with no wildcards; a bare host matches any port. An httpCall to a listed host
 > skips the private-address check but never the cloud-metadata check, and
 > redirects stay off. A templated host can then only resolve to a listed host or
-> a public one. The allow-list applies to httpCalls; MCP servers and A2A peers
-> are validated as before. httpCalls have **no self exception**: an httpCall to
+> a public one. MCP servers and A2A peers honour the same list with the same
+> match: a listed server or peer skips the private-address check, never the
+> scheme or cloud-metadata check, and neither client follows redirects.
+> httpCalls have **no self exception**: an httpCall to
 > EDDI's own address (`127.0.0.1:7070`, or whatever `eddi.self.base-url` names —
 > the Platform Operator's tools, for one) must be on this list unless that
 > address resolves publicly.
