@@ -116,7 +116,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
 | `prompt`                   | string  | Override user input (if not set, uses actual input)   | ""                |
 | **Context Control**        |         |                                                       |                   |
-| `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none) | falls back to `conversationHistoryLimit` (default 10) |
+| `logSizeLimit`             | int     | Conversation history limit (`-1` = unlimited, `0` = none). Read after templating, surrounding whitespace ignored; an empty value means unset and the fallback applies without a warning, while a non-integer (a whitespace-only value included) or a number below `-1` is ignored with a WARN and the fallback applies — except that with `conversationHistoryLimit` set to `null` an invalid value falls back to `10`, never to unlimited | falls back to `conversationHistoryLimit` (default 10) |
 | `includeFirstAgentMessage` | boolean | **Deprecated — do not use in new configs.** Include the opening **agent** message in context. `false` drops it — and only it: a first message from the *user* is always kept. Setting it logs a WARN; see [Deprecated parameters](#deprecated-parameters) | true              |
 | `emptyInputPrompt`         | string  | The user turn EDDI adds to a model request that would otherwise hold no user or assistant message. Unset (or blank): `(The conversation has just started. Greet the user.)` at the opening of the conversation (the greeting that runs at conversation start with empty input), `(Continue the conversation.)` afterward. A default, not a switch: a request that already has content is never changed. The turn is English, so an agent that answers in the user's language should set this in that language, or as a template such as `Greet the user in {context.language}.` — the parameter is templated like every other, except when a paused human-approval turn cannot restore its transcript: that degraded rebuild uses the raw text, as it does for `systemMessage` and `prompt`. Request-only: never stored in the conversation | see description |
 | **Output Control**         |         |                                                       |                   |
@@ -214,6 +214,76 @@ Both stored shapes therefore keep working: a config that sets only `streamingTim
 ```
 
 > `timeout` is read from the task's stored parameters when deriving the backstop. A Qute-templated value (e.g. `"{vars.llm-timeout}"`) cannot be resolved at that point and simply leaves the 120s default in place — it never produces a shorter bound.
+
+### The streaming contract
+
+Since 6.7 every streaming path — a task without tools, the tool loop, and a cascade's live final step — judges a streamed model call by the same rules. A call **succeeds** only when the provider completes it and reports no error — with a finish reason, for a provider that always sends one (see `requireFinishReason` below). Everything else is a failure, and what happens next depends on whether text had already reached the client:
+
+| What the provider does | Nothing sent to the client yet | Text already sent to the client |
+| --- | --- | --- |
+| Completes with `finish_reason` `stop` / `tool_calls` | Success | Success |
+| Completes with `length` or `content_filter` | Success; the turn records the reason (below) | Same |
+| Stream ends without a finish reason (connection closed, no `[DONE]`), on a provider that always sends one | Retried, as a transient failure | Turn fails |
+| Error (an error frame, an HTTP error, a malformed frame) | Retried when `LlmFailureClassifier` calls the class retryable (429, 5xx, timeout); otherwise the turn fails | Turn fails |
+| No first event within `streamingTimeoutSeconds` (the backstop) | Retried as a timeout | Turn fails |
+| Silent for `streaming.idleTimeoutSeconds` after an event | Retried as a timeout | Turn fails |
+| The turn is cancelled (`/cancel`, or a client disconnect that cancels) | Stopped, not retried | Stopped, not retried |
+
+- **Retries** are the ones a non-streaming call gets: `RetryConfiguration.executeWithRetry`, three attempts unless the task's `retry` block says otherwise, `Retry-After` honoured, inside the turn deadline (`X-EDDI-Turn-Deadline-Ms`). Before 6.7 a task without tools made one streaming attempt by default and retried every error class. A cascade's live final step still gets one attempt, like every cascade step.
+- **The first terminal callback wins.** After an error or a completion nothing more is forwarded, so the client never sees text the conversation does not store.
+- **A failure after text was sent fails the turn.** Streamed text cannot be taken back, and a retry would send it again. The partial text is kept as error detail under `llm:partial_output:<taskId>` on the step (visible in the detailed conversation, never replayed to the model as an answer), and the client gets `task_failed` and a `done` in state `ERROR`. `onError: fallback` does not absorb such a failure: a fallback appended to the streamed text would show the client one answer and store another. Before 6.7 a task without tools kept the partial text as its answer; `streaming.onFailureAfterText: "keepPartial"` restores that for one task (the answer is flagged `warning: streaming_error_partial` or, after a timeout, `streaming_timeout_partial` with `streamingTimeout: true`). A task whose `responseValidation.onStreamingTimeout` names an active action (anything but `warn`/`ignore`) also keeps a timed-out partial, so that policy still sees it; if that action is `error`, `onError: fallback` does not absorb it once text was sent, the turn fails as above.
+- **A validation policy that can replace the answer buffers it.** `fallback` on `onTruncation`, `onContentFilter` or `onRefusal` (and, under `convertToObject`, on `onInvalidJson` or `onSchemaMismatch`), or `error` on one of them while `onError: fallback` is set, buffers the task like a task that may re-ask: the client gets the answer once, the model's or the fallback, whichever is stored. `onEmpty` and `onStreamingTimeout` do not buffer: the answer `onEmpty` replaces is empty (text a tool loop's earlier rounds sent stays on screen), and only a streamed call can time out that way. So `onStreamingTimeout: "fallback"` after a partial answer leaves that partial on the client's screen while the stored answer — the one the `done` snapshot carries — is the fallback.
+- **Cancelling stops the provider.** A cancel wakes the waiting call at once (the cluster lease, which nothing signals, is read once a second), and the provider's stream is cancelled through langchain4j's `StreamingHandle` when the provider hands one out. The handle arrives with the first token; a call given up on before that — cancelled, timed out, or an attempt abandoned for a retry — cancels the handle the moment it arrives, so the provider does not stream a whole answer nobody reads. A provider that hands out no handle is abandoned and its late tokens dropped. A cancel is never retried, never answered with a JSON-format fallback request and never escalates a cascade; the retry loop checks it before every attempt and while it waits out a backoff or a `Retry-After`.
+- **What is charged.** The usage of a call arrives with its completion. A call that was cancelled, timed out or abandoned never completes, so what the provider billed for it is in neither the tenant ledger nor `maxCostPerRun` — both undercount by such calls.
+- **JSON mode.** A JSON-formatted answer of a task without tools, or of a cascade's live final step, is forwarded token by token like any other answer. The tool loop buffers a JSON-formatted round instead: it may turn out to be a tool call, which must not reach the client as text.
+- **The time to the first token** is bounded by the `timeout` model parameter, the backstop (`streamingTimeoutSeconds`) and the agent-timeout watchdog only; the idle limit starts with the first stream event (text, reasoning or tool-call deltas), so a reasoning model that thinks for minutes before answering is not cut off by it — but it does have to answer within the backstop and the agent timeout.
+- **`OTHER` is a finish reason.** langchain4j maps Gemini's `MALFORMED_FUNCTION_CALL` and `RECITATION` to it too, indistinguishable from a provider's benign reason langchain4j does not know, so it counts as complete.
+- **The non-streaming tool loop** (a task with tools that does not stream) records no `finishReason`; the streamed tool loop records its final round's.
+
+Per-task settings (`streaming`, a sibling of `parameters`; every field optional):
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `requireFinishReason` | `eddi.llm.streaming.require-finish-reason`; unset: per provider | `true` fails a stream that ends without a finish reason; `false` accepts it — a connection that closes mid-answer is then stored as a complete answer. Unset, it is `true` for `openai`, `azure-openai`, `anthropic`, `bedrock`, `gemini`, `gemini-vertex`, `mistral` and `jlama` without a `baseUrl`, and `false` for every other type and for any task with its own `baseUrl` (a gateway or self-hosted server); a lenient endpoint is warned about once in the log and counted in `eddi.llm.stream.no_finish_reason_accepted` |
+| `idleTimeoutSeconds` | `eddi.llm.streaming.idle-timeout-seconds` (`30`) | Longest silence after the first stream event; `0` turns it off |
+| `onFailureAfterText` | `fail` | `keepPartial` keeps the text sent before a failure as the answer (no-tools path only; the tool loop always fails such a round) |
+
+```json
+{
+  "id": "localModel",
+  "type": "openai",
+  "streaming": { "requireFinishReason": true, "idleTimeoutSeconds": 60 },
+  "parameters": { "baseUrl": "http://localhost:8000/v1", "modelName": "my-model" }
+}
+```
+
+What a client of `POST /agents/{conversationId}/stream` receives:
+
+| Event | When | Payload |
+| --- | --- | --- |
+| `token` | Each piece of answer text | The text |
+| `task_failed` | A lifecycle task failed (not sent for a cancelled turn) | `taskId`, `taskType`, `durationMs`, `errorType` — the failure class (`RATE_LIMITED`, `TRANSIENT`, `TIMEOUT`, `AUTH`, `BAD_REQUEST`, `QUOTA_EXHAUSTED`, `CONTEXT_TOO_LONG`, `MODEL_NOT_FOUND`, `UNKNOWN`) — and `error`, the redacted sentence the turn's `error.message` carries |
+| `cancelled` | Somebody stopped the turn (`/cancel`, a disconnect that cancels, a GDPR stop); sent just before `done` | `conversationState` (`EXECUTION_INTERRUPTED`), `persisted: false` |
+| `done` | Last, for a turn that ran to its end — answered, failed, paused or cancelled. A turn stopped by the agent-timeout watchdog, a lost cluster lease, the stream's silence backstop or a node shutdown ends with `error` instead (below) | `conversationState`, `conversationOutputs` (not for a cancelled turn — its outputs were discarded), `finishReason` when the answer is not a plain complete one, `error` for a failed turn, `hitlPausedAt` for a pause |
+| `error` | The stream could not run the turn at all (unknown or ended conversation, quota), the turn timed out, or the node is shutting down | `message`, `code`, `retryable` — or an opaque `message` with `code: internal_error` and a `correlationId` |
+
+`finishReason` in `done` (and under the same key in the turn's conversation output, so a reloaded conversation shows it too) is `length` (cut off at the token limit), `content_filter` (filtered by the provider) or `empty` (an LLM task that adds to the output got no text from the model, and nothing else in the turn produced output or quick replies). It is absent for a normal answer.
+
+Timeouts are reported as `error` with `code: turn_timeout`, never as `cancelled`. When the agent-timeout watchdog (or a lost cluster lease) interrupted the turn, the turn was discarded and `retryable` is `true` — send the input again. When the stream itself gave up on a turn that reported nothing for longer than the agent timeout plus one keep-alive interval, `retryable` is `false`: that layer cannot know whether the turn was stored, so read the conversation before sending again. A node that shuts down sends every open agent turn stream `error` with `code: server_shutdown` and `retryable: false` — the node lets in-flight and queued turns finish, so the turn may still be stored: read the conversation before sending again (a group discussion stream gets `retryable: true`). Every stream carries exactly one terminal event (`done` or `error`), whichever path claims it first. The OpenAI-compatible `/v1` endpoint reports the first two as its own `finish_reason`.
+
+What is stored in each case:
+
+| Outcome | Conversation state | Stored answer | Error detail |
+| --- | --- | --- | --- |
+| Success | `READY` | The answer | — |
+| `length` / `content_filter` | `READY` | The answer, plus `finishReason` and `llm:finish_reason` | — |
+| Empty answer | `READY` | None, `finishReason: empty` | — |
+| Failure (before or after text) | `ERROR` | None | `taskErrors` (code, retryable, redacted message); `llm:partial_output:<taskId>` when text had been sent |
+| Cancelled | `EXECUTION_INTERRUPTED` | The turn is discarded | — |
+
+Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.streaming.idle-timeout-seconds` ([configuration reference](configuration-reference.md)). Metrics: `eddi.llm.stream.incomplete{path}`, `eddi.llm.stream.no_finish_reason_accepted{path}`, `eddi.llm.stream.idle_timeouts{path}`, `eddi.llm.stream.timeouts{path}` and `eddi.llm.cancelled{scope="stream"}` ([metrics](metrics.md)). Every `text/event-stream` response carries `Cache-Control: no-cache` and `X-Accel-Buffering: no`, so a buffering proxy passes tokens through as they come.
+
+**The transport.** The agent turn stream, its resume and the group discussion streams share one transport. An open stream holds no thread of its own: writes never wait for the client, and the keep-alive, the silence backstop and disconnect detection run on one scheduler thread for the whole node, which never waits on a stream either. A client that stops reading is disconnected once `eddi.streaming.max-pending-events` events or `eddi.streaming.max-pending-bytes` are waiting for it (reason `backpressure`; the endpoint's disconnect policy then applies) instead of being buffered for — also on a silent stream, where the keep-alive frames fill the bound and the tick closes it; all streams of a node together are held to `eddi.streaming.max-pending-bytes-total`, a soft budget: the write that finds it spent is still admitted, and the shed stream's bytes come back only as its writes already in flight settle, so the total can briefly exceed it. When that budget is spent, the stream holding the most unsent data is closed (reason `backpressure`) and the write that hit the limit goes through; a budget kick never cancels a turn, which finishes and is stored. "Bytes" in these settings are bytes on the wire: an event counts its UTF-8 size plus its SSE framing, and a keep-alive comment counts the same way against the same per-stream limit. `/v1` and A2A streams count against the stream cap but write through a blocking response body — a thread each while they run — and are outside the per-stream and node-wide buffer bounds. A client of one of them that stops reading holds its write, that thread and its stream slot until the HTTP server's idle timeout (`quarkus.http.idle-timeout`, 30 minutes by default) closes the connection; a `/v1` stream also holds one of `eddi.openai-compat.max-concurrent-requests` while it writes, and a node holds at most `eddi.a2a.max-concurrent-requests` A2A streams open, so at most that many of either can be stalled at once. A node accepts `eddi.streaming.max-concurrent-streams` open streams — agent, resume, group, `/v1/chat/completions` with `stream: true` and A2A `message/stream` together; the user-event and admin streams are outside the cap — and refuses the next with `503` and a `Retry-After` of 3 to 8 seconds, before the turn's access check reads the store. A disconnect that cancels raises the turn's cancel flag at once, on the thread that noticed it, so the turn stops spending immediately; the store part of the cancel runs on at most `eddi.streaming.disconnect-concurrency` threads, so a proxy restart that drops thousands of streams queues that work instead of hitting the store with all of it; at most `eddi.streaming.disconnect-queue-capacity` cancels wait, and one past that is dropped and counted (`eddi.streaming.disconnect_dropped`) since its turn already stopped. The store part is bound to the turn the stream followed and does nothing once that turn no longer runs, so it can never reach a later turn or pause of the conversation. Whichever path claims a stream's terminal event (completion, error, the silence backstop, shutdown) writes it and closes the stream; the others leave it alone. The agent's disconnect policy arrives with the turn, so a disconnect reads nothing. A client that leaves after the turn finished generating does not cancel it. Every `error` event of the agent stream carries a stable `code` and `retryable`; the group stream's `group_error` carries only a `message`, except the shutdown one, which adds `code: server_shutdown` and `retryable: false` (the stream is the request that started the discussion, which may have progressed and is stored round by round: read the group conversation instead of sending it again). A group discussion stream gets the same keep-alive but no silence backstop — a member turn may run far longer than the agent timeout — and a client that leaves it does not cancel the discussion, which persists round by round. Meters: `eddi.streaming.active`, `eddi.streaming.closed{reason}`, `eddi.streaming.refused`, `eddi.streaming.first_token` ([metrics](metrics.md)).
 
 ### Provider-Specific Examples
 
@@ -1469,7 +1539,7 @@ These tools are assembled from the conversation or the group rather than from th
 | `group_tasks` | Group task list and bids | The group's `taskListConfig` is set with `allowAgentTaskCreation: true` |
 | `team_handoff` | `handoff_to_team` | The task's `teamHandoff` (or the group's handoff policy) names at least one target; see [Cross-Team Handoff](team-handoff.md) |
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
-| `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted |
+| `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
 
 An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md).
 
@@ -1815,10 +1885,10 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Nothing in the block is available yet.** The block exists in the configuration model so that the shape is stable, but every key is refused when the configuration is saved:
+**Only the delegation-sharing keys are available so far** ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
-langchain.task[0].documents.sharing.delegation is not available in this version
+langchain.task[0].documents.sharing.handoff is not available in this version
 ```
 
 An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
@@ -1854,7 +1924,38 @@ The full shape, with every key at its default:
 
 | Key | Available since |
 |---|---|
-| *(none yet)* | — |
+| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
+
+### Handing files to a delegated agent
+
+With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional argument, `attachments`: names of files of the calling conversation to hand to the agent it talks to. The delegate receives them exactly as if its own user had attached them — its forwarder sends a PDF natively to a model that reads PDFs and extracts its text for one that does not, and it gets `readAttachment` for later turns.
+
+```json
+"documents": {
+  "sharing": { "delegation": true, "maxFilesPerShare": 3, "maxSharesPerTurn": 6, "maxDepth": 2 }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files on. Off: the tool keeps its three arguments |
+| `sharing.maxFilesPerShare` | `5` | Most files one call shares; never more than `eddi.attachments.max-per-turn`, since the delegate's turn takes no more |
+| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn |
+| `sharing.maxDepth` | `3` | How many hops a file may travel: with 3, A→B→C→D works and D cannot pass the file on. A delegate applies the stricter of its own value and the one the file arrived with, so A's 1 stops B even when B sets 3 |
+
+The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
+
+The rules the tool follows:
+
+- **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
+- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it refused the input), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
+- **Only to a conversation this one started.** Files go to the conversation the call starts, or to one this conversation started earlier with `converse_with_agent` (recorded on its own steps under `delegation:started` while `sharing.delegation` is on). Continuing any other conversation — even one of the same user — delivers the message but no file, and the result says why.
+- **The result says what happened**: which files were shared, which were refused and why, then the delegate's answer.
+- **Depth travels with the files** in the reserved context key `attachmentShareDepth`, and the hop limit with it in `attachmentShareDepthMax` (the sharing agent's effective `maxDepth`; the receiver takes the stricter of it and its own, and the strictest a conversation ever received), which clients cannot set ([reserved context keys](passing-context-information.md#reserved-context-keys)). An operator who lists it in `eddi.conversation.client-context.permitted-reserved-keys` lets clients reset it — the warning on that property applies.
+
+- **A continued conversation must still run the named agent.** If `agentId` is not the agent of the `conversationId` given, no file is shared.
+
+A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent. A continued conversation that cannot take the turn now — busy, paused for an approval, ended — gets no file, and the result says so; name the files again once it can. If it turns busy in the moment between that check and the message, the delegate keeps the grant without the turn: it can read the file with `readAttachment`, and its own shares count hops from its memory, which did not see this one. Parts of a file (a chapter, a page range) cannot be handed on yet.
 
 ## Conversation Window Management
 
@@ -1998,7 +2099,7 @@ code and the body, not the headers.
 **EDDI is the only retry loop.** The provider clients are built with `maxRetries(0)` (OpenAI,
 Anthropic, Gemini, Vertex AI Gemini, Mistral, Ollama, Azure OpenAI, Bedrock), so `maxAttempts: 3`
 means three provider calls, not up to nine. The Hugging Face and OCI GenAI clients expose no such
-setting and the streaming clients have none; streaming retries are EDDI's own loop. Helper calls that go straight to a model without a task retry policy (the cascade judge model, the tool-response summariser and the summarisation service) run through the default policy, `RetryConfiguration.executeWithDefaultRetry` (3 attempts, same classification), so every model call has exactly one retry owner.
+setting and the streaming clients have none; streaming calls retry through the same EDDI loop, until the first token reached the client ([the streaming contract](#the-streaming-contract)). Helper calls that go straight to a model without a task retry policy (the cascade judge model, the tool-response summariser and the summarisation service) run through the default policy, `RetryConfiguration.executeWithDefaultRetry` (3 attempts, same classification), so every model call has exactly one retry owner.
 
 If a helper call still fails after the default policy, the tool-response summarizer and the judge fall
 back, and the shared summarizer throws to its caller.
@@ -3395,7 +3496,7 @@ A reply the task cannot use is usually fixed by asking again, and the model that
 
 **Tools are never re-run.** In tool mode only the **final** model call is re-asked, over a transcript that already holds the tool calls and results. A tool request in the re-asked answer is ignored. Truncation and context-too-long retries are not available in tool mode (the loop reports no finish reason, and shrinking the prompt after tools ran would mean replaying them); empty and invalid-JSON re-asks are.
 
-**Streaming.** A task that may re-ask is **buffered**, not streamed: the tokens of an attempt that is then retried cannot be taken back. The final answer reaches the client once. An SSE event `llm_retry` with `{reason, attempt}` (`reason`: `empty`, `truncated`, `content_filter`, `invalid_json`, `schema_mismatch`, `context_too_long`) is sent before each re-ask so a UI can show "retrying…".
+**Streaming.** A task that may re-ask is **buffered**, not streamed: the tokens of an attempt that is then retried cannot be taken back. So is a task whose validation policy can replace the answer with the fallback ([the streaming contract](#the-streaming-contract)). The final answer reaches the client once. An SSE event `llm_retry` with `{reason, attempt}` (`reason`: `empty`, `truncated`, `content_filter`, `invalid_json`, `schema_mismatch`, `context_too_long`) is sent before each re-ask so a UI can show "retrying…".
 
 **Cost.** Every attempt's tokens are summed into the turn's token usage and cost, so re-asks show up in the audit ledger and in `maxCostPerRun`. The step records `llm:retry:<taskId>` = `{reasks, unresolved}`. Metrics: `eddi.llm.recovery{action=retry|escalate, outcome, trigger}` (see [metrics](metrics.md)).
 
