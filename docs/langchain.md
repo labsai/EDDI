@@ -2294,7 +2294,7 @@ default: without it a result is passed through at full length.
 | `headTail` | The first 70% and the last 30% of the limit are kept, with a `[TRUNCATED: …]` note in place of the middle. The end of a result is where exit codes, error messages and totals usually are |
 | `truncate` | Only the start is kept, followed by the note. The default before 6.7; set it explicitly to keep that behaviour                                                              |
 | `paginate` | The first page is returned with a `responseId` the model pages through with `fetch_page`. Falls back to `truncate` outside a conversation or above 500,000 characters        |
-| `summarize`| A summary from `summarizerModel`, charged to the conversation. Falls back to `truncate` when no model is set, the call fails, or the summary does not fit. A task `type` written as `${vars:...}` is resolved first, as for the task itself |
+| `summarize`| A summary from `summarizerModel`, charged to the conversation. Falls back to `truncate` when no model is set, the call fails, or the summary does not fit. A task `type` written as `${vars:...}` is resolved first, as for the task itself, and is not followed onto a restricted provider (`eddi.llm.restricted-providers`). On a restricted task only an administrator may add or change `summarizerModel` |
 
 An unknown strategy name is treated as `truncate`.
 

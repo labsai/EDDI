@@ -417,4 +417,61 @@ class LlmProviderAuthorPolicyTest {
 
         assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(candidate, stored, "langchain"));
     }
+
+    @Nested
+    @DisplayName("models and parameters that run on the task's restricted provider")
+    class InheritedModels {
+
+        private String bedrock(String extra) {
+            return "{\"tasks\":[{\"id\":\"t\",\"type\":\"bedrock\",\"parameters\":{\"modelId\":\"m1\"}" + extra + "}]}";
+        }
+
+        @Test
+        @DisplayName("a tool-response summarizer model runs on the task's Bedrock account: adding or changing it is refused")
+        void summarizerModel() {
+            String stored = bedrock("");
+            String summarizer = ",\"toolResponseLimits\":{\"truncationStrategy\":\"summarize\",\"summarizerModel\":\"big\"}";
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(bedrock(summarizer), stored, "langchain"));
+            String approved = bedrock(summarizer);
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(approved, approved, "langchain"));
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(bedrock(summarizer.replace("big", "bigger")), approved,
+                    "langchain"));
+        }
+
+        @Test
+        @DisplayName("a rolling-summary model without a provider of its own inherits the task's Bedrock account: refused")
+        void summaryModelWithoutProvider() {
+            String stored = bedrock("");
+            for (String provider : new String[]{"", ",\"llmProvider\":\" \""}) {
+                String summary = ",\"conversationSummary\":{\"enabled\":true" + provider + ",\"llmModel\":\"big\"}";
+                assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(bedrock(summary), stored, "langchain"));
+                assertDoesNotThrow(() -> asEditor().requireMayAuthor(bedrock(summary), bedrock(summary), "langchain"));
+            }
+            // A summary that only switches on, keeping the task's own model, re-points
+            // nothing; one naming its own non-restricted provider uses its own account.
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(bedrock(",\"conversationSummary\":{\"enabled\":true}"), stored, "langchain"));
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(
+                    bedrock(",\"conversationSummary\":{\"enabled\":true,\"llmProvider\":\"openai\",\"llmModel\":\"gpt\"}"), stored,
+                    "langchain"));
+        }
+
+        @Test
+        @DisplayName("the same settings on a provider with its own key are not restricted")
+        void unrestrictedTask() {
+            String openAi = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt\"},"
+                    + "\"toolResponseLimits\":{\"summarizerModel\":\"big\"},\"conversationSummary\":{\"enabled\":true,\"llmModel\":\"big\"}}]}";
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(openAi, null, "langchain"));
+        }
+
+        @Test
+        @DisplayName("Vertex's publisher (its legacy location) and OCI's servingType point the provider: changing them is refused")
+        void publisherAndServingType() {
+            String vertex = task("gemini-vertex", "\"modelId\":\"g\",\"project\":\"p\",\"publisher\":\"us-central1\"");
+            assertThrows(ForbiddenException.class,
+                    () -> asEditor().requireMayAuthor(vertex.replace("us-central1", "europe-west4"), vertex, "langchain"));
+            String oci = task("oracle-genai", "\"modelName\":\"m\",\"compartmentId\":\"c\",\"servingType\":\"ON_DEMAND\"");
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(oci.replace("ON_DEMAND", "DEDICATED"), oci, "langchain"));
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(oci, oci, "langchain"));
+        }
+    }
 }

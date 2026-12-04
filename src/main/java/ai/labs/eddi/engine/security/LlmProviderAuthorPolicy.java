@@ -115,9 +115,13 @@ public class LlmProviderAuthorPolicy {
      * name, so {@code modelId}, {@code llmModel}, {@code region},
      * {@code compartmentId} and {@code modelCachePath} all count while
      * {@code systemMessage}, {@code temperature} and {@code maxTokens} do not.
+     * {@code publisher} is Vertex's legacy spelling of {@code location};
+     * {@code servingType} switches OCI between on-demand models and a dedicated
+     * endpoint.
      */
     private static final List<String> POINTING_HINTS = List.of("model", "region", "profile", "compartment", "project", "location",
-            "endpoint", "url", "credential", "path", "directory", "authtoken", "apikey", "accesskey", "secretkey", "servingmode");
+            "endpoint", "url", "credential", "path", "directory", "authtoken", "apikey", "accesskey", "secretkey", "servingmode",
+            "servingtype", "publisher");
 
     private static final ObjectMapper TREE_MAPPER = new ObjectMapper();
 
@@ -248,6 +252,7 @@ public class LlmProviderAuthorPolicy {
         }
         inspect(node, path, facts);
         inspectCascadeSteps(node, path, facts);
+        inspectInheritingModels(node, path, facts);
         Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
         while (fields.hasNext()) {
             var field = fields.next();
@@ -324,6 +329,40 @@ public class LlmProviderAuthorPolicy {
         }
     }
 
+    /**
+     * Two models of an LLM task run on the task's own provider and credentials with
+     * only the model swapped: {@code toolResponseLimits.summarizerModel}
+     * ({@code ToolResponseTruncator}) and the model of a
+     * {@code conversationSummary} that names no provider of its own
+     * ({@code LlmTask.resolveEffectiveSummaryConfig}). Neither object names a
+     * provider, so the scan above would let an editor add either to an
+     * administrator's Bedrock task and run any model on the server's account. On a
+     * restricted task each is a fact of its own, bound to the task.
+     */
+    private void inspectInheritingModels(JsonNode task, String path, Facts facts) {
+        JsonNode taskType = task.get("type");
+        String provider = taskType != null && taskType.isTextual() ? taskType.asText().trim().toLowerCase(Locale.ROOT) : null;
+        if (provider == null || !restrictedProviders.contains(provider)) {
+            return;
+        }
+        JsonNode limits = task.get("toolResponseLimits");
+        JsonNode summarizerModel = limits != null && limits.isObject() ? limits.get("summarizerModel") : null;
+        if (summarizerModel != null && summarizerModel.isValueNode() && !summarizerModel.isNull()
+                && !summarizerModel.asText().isBlank()) {
+            facts.privileged.add("provider|" + provider + "|{summarizerModel=" + summarizerModel.asText() + "}" + AT + path
+                    + "/toolResponseLimits");
+        }
+        JsonNode summary = task.get("conversationSummary");
+        if (summary != null && summary.isObject()) {
+            JsonNode own = summary.get("llmProvider");
+            boolean inherits = own == null || own.isNull() || (own.isValueNode() && own.asText().isBlank());
+            Map<String, String> pointing = pointing(settingsOf(summary));
+            if (inherits && !pointing.isEmpty()) {
+                facts.privileged.add("provider|" + provider + "|" + pointing + AT + path + "/conversationSummary");
+            }
+        }
+    }
+
     /** Separates a fact's value from the path of the element that sets it. */
     private static final String AT = " @ ";
 
@@ -383,14 +422,7 @@ public class LlmProviderAuthorPolicy {
             }
         }
         if (isRestricted(node, provider)) {
-            Map<String, String> pointing = new TreeMap<>();
-            settings.forEach((key, value) -> {
-                String lower = key.toLowerCase(Locale.ROOT);
-                if (POINTING_HINTS.stream().anyMatch(lower::contains)) {
-                    pointing.put(key, value);
-                }
-            });
-            facts.privileged.add("provider|" + provider + "|" + pointing + AT + path);
+            facts.privileged.add("provider|" + provider + "|" + pointing(settings) + AT + path);
         }
     }
 
