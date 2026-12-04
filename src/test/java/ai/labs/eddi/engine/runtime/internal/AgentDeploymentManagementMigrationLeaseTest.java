@@ -66,7 +66,7 @@ class AgentDeploymentManagementMigrationLeaseTest {
     void setUp() throws Exception {
         IRuntime runtime = mock(IRuntime.class);
         when(runtime.getScheduledExecutorService()).thenReturn(mock(ScheduledExecutorService.class));
-        when(deploymentStore.readDeploymentInfos(deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos(deployed)).thenReturn(List.of());
         doAnswer(inv -> {
             ((IMigrationManager.IMigrationFinished) inv.getArgument(0)).onComplete();
             return null;
@@ -111,7 +111,7 @@ class AgentDeploymentManagementMigrationLeaseTest {
         // Startup is not blocked: the legacy migration and the deployment sweep still
         // run.
         verify(migrationManager).startMigrationIfFirstTimeRun(any());
-        verify(deploymentStore).readDeploymentInfos(deployed);
+        verify(deploymentStore).readReadableDeploymentInfos(deployed);
     }
 
     @Test

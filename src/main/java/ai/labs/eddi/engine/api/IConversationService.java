@@ -208,6 +208,15 @@ public interface IConversationService {
         default void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
             onSkipped(snapshot);
         }
+
+        /**
+         * The finished turn had been asked to stop ({@code /cancel}, an end, a GDPR
+         * stop); called before {@link #onComplete}. Default no-op.
+         *
+         * @since 6.7.0
+         */
+        default void onCancelRequested() {
+        }
     }
 
     /**
@@ -290,6 +299,31 @@ public interface IConversationService {
          * Called when an LLM task's input or output guardrail fired. Default no-op.
          */
         default void onGuardrailTriggered(String type, String phase, String action, String taskId) {
+        }
+
+        /**
+         * The turn's agent is resolved; see
+         * {@code ConversationEventSink#onTurnStarted}. Default no-op.
+         */
+        default void onTurnStarted(String streamingClientDisconnect) {
+        }
+
+        /**
+         * The turn this stream follows is about to run: {@code turn} is an opaque
+         * handle of it, for {@link IConversationService#signalLocalTurn} and
+         * {@link IConversationService#cancelLocalTurn}. Reported again, with a new
+         * handle, when a queued turn is rebuilt over a newer document; the latest one
+         * counts. Default no-op.
+         */
+        default void onTurnBound(Object turn) {
+        }
+
+        /** The turn was asked to cancel. Default no-op. */
+        default void onCancelRequested() {
+        }
+
+        /** Every workflow of the turn has run; its write follows. Default no-op. */
+        default void onGenerationFinished() {
         }
 
         void onComplete(SimpleConversationMemorySnapshot snapshot);
@@ -461,6 +495,47 @@ public interface IConversationService {
                                      ControlSignal mode,
                                      String cancelledBy)
             throws ResourceStoreException;
+
+    /**
+     * Raises the cancel flag of the turn of {@code conversationId} running on THIS
+     * node, if any — a map lookup and a flag, no store access. For a caller that
+     * must stop the turn's spending at once and does the store work of
+     * {@link #cancelConversation} afterwards.
+     *
+     * @return true when a running turn was signalled
+     * @since 6.7.0
+     */
+    default boolean signalLocalInFlight(String conversationId) {
+        return false;
+    }
+
+    /**
+     * {@link #signalLocalInFlight(String)} bound to one turn: raises the cancel
+     * flag only while {@code turn} (the handle a streamed turn reports through
+     * {@link StreamingResponseHandler#onTurnBound}) is the turn of
+     * {@code conversationId} running on this node. A later turn of the same
+     * conversation is never touched.
+     *
+     * @return true when that turn was signalled
+     * @since 6.7.0
+     */
+    default boolean signalLocalTurn(String conversationId, Object turn) {
+        return false;
+    }
+
+    /**
+     * The store part of a cancel decided for one turn ({@code turn}, as for
+     * {@link #signalLocalTurn}) and applied later: a no-op
+     * ({@link CancelOutcome#NOTHING_TO_CANCEL}) unless that turn still runs on this
+     * node. It never cancels a pending approval and never asks another node, so a
+     * cancel that waited in a queue cannot reach a turn or a pause that started
+     * after the one it was decided for.
+     *
+     * @since 6.7.0
+     */
+    default CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) throws ResourceStoreException {
+        return CancelOutcome.NOTHING_TO_CANCEL;
+    }
 
     /**
      * Signals the turn running on this node in {@code conversationId} to stop at

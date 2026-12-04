@@ -9,6 +9,7 @@ import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.McpAuthChallengeParser;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.engine.tracing.TracePropagation;
@@ -109,6 +110,15 @@ public class McpToolProviderManager {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Supplies {@code eddi.security.ssrf-protection.allowed-hosts}, matched as
+     * httpcalls match it ({@link OutboundTargetPolicy#isAllowListed(String)}).
+     * Field-injected so the constructors keep their shape; null only in tests that
+     * construct the manager directly, which then have an empty allow-list.
+     */
+    @Inject
+    OutboundTargetPolicy outboundTargetPolicy;
 
     /**
      * Resolves a {@code ${connection:name}} apiKey per request. Null in the
@@ -1808,6 +1818,15 @@ public class McpToolProviderManager {
      * targets are rejected when {@code eddi.security.ssrf-protection.enabled} is
      * on, and a non-http(s) scheme, an unparseable URL or the cloud instance
      * metadata service is rejected whatever the setting.
+     * <p>
+     * With protection on, a server whose host or {@code host:port} is on
+     * {@code eddi.security.ssrf-protection.allowed-hosts} skips the private-address
+     * check — the rule httpcalls apply
+     * ({@code ApiCallExecutor.checkOutboundTarget}) — but still has to be a
+     * well-formed http(s) URL, and is still refused when it is the metadata
+     * service: an entry never lifts that. This method also guards every request the
+     * cached transport sends, and the transport never follows a redirect, so the
+     * allow-list admits exactly the configured server.
      *
      * @throws IllegalArgumentException
      *             if the URL is unusable or targets an internal address
@@ -1817,7 +1836,12 @@ public class McpToolProviderManager {
             throw new IllegalArgumentException("MCP server URL must not be empty");
         }
         if (ssrfProtectionEnabled) {
-            UrlValidationUtils.validateUrl(url);
+            if (outboundTargetPolicy != null && outboundTargetPolicy.isAllowListed(url)) {
+                UrlValidationUtils.validateUrlSyntax(url);
+                UrlValidationUtils.rejectCloudMetadataTarget(url);
+            } else {
+                UrlValidationUtils.validateUrl(url);
+            }
             return;
         }
         // Even with SSRF protection off, a non-http(s) scheme is never a valid MCP
