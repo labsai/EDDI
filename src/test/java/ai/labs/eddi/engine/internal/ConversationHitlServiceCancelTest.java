@@ -36,6 +36,11 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -114,6 +119,113 @@ class ConversationHitlServiceCancelTest {
                 service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
 
         verify(running).setCancelled(true);
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel applied late is a no-op once a later turn owns the conversation")
+    void turnBoundCancelNeverReachesALaterTurn() throws Exception {
+        IConversationMemory earlier = mock(IConversationMemory.class);
+        IConversationMemory later = mock(IConversationMemory.class);
+        inFlight.put(ID, later);
+
+        assertEquals(IConversationService.CancelOutcome.NOTHING_TO_CANCEL, service.cancelLocalTurn(ID, earlier, "client"));
+
+        verify(later, never()).setCancelled(true);
+        verify(earlier, never()).setCancelled(true);
+        verify(conversationService, never()).signalRemoteInFlight(anyString());
+        verify(conversationService, never()).disarmContinuations(anyString());
+        verify(store, never()).getConversationState(anyString());
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel whose turn still runs signals it and withdraws continuations, but writes no state")
+    void turnBoundCancelActsOnItsOwnTurnOnly() throws Exception {
+        IConversationMemory running = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, running, "client"));
+
+        verify(running).setCancelled(true);
+        verify(conversationService).disarmContinuations(ID);
+        // The flagged turn settles its own state as it unwinds; nothing a later turn or
+        // pause could own is written here.
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
+        verify(conversationService, never()).signalRemoteInFlight(anyString());
+    }
+
+    @Test
+    @DisplayName("a later turn cannot register while a turn-bound cancel withdraws continuations")
+    void turnBoundCancelFencesALaterTurnOutOfItsWithdrawal() throws Exception {
+        // The withdrawal deletes by conversation, so a later turn that registered, ran
+        // and armed a continuation between the identity check and the delete would
+        // lose it. Registration comes before a turn's body: holding it off for the
+        // duration of the withdrawal is the fence.
+        IConversationMemory running = mock(IConversationMemory.class);
+        IConversationMemory later = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+        var withdrawing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(conversationService.disarmContinuations(ID)).thenAnswer(inv -> {
+            withdrawing.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return 0;
+        });
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<IConversationService.CancelOutcome> cancel = executor.submit(() -> service.cancelLocalTurn(ID, running, "client"));
+            assertTrue(withdrawing.await(5, TimeUnit.SECONDS));
+            Future<?> laterRegisters = executor.submit(() -> inFlight.put(ID, later));
+
+            assertThrows(TimeoutException.class, () -> laterRegisters.get(200, TimeUnit.MILLISECONDS),
+                    "a later turn must not register while the withdrawal runs");
+            release.countDown();
+            assertEquals(IConversationService.CancelOutcome.CANCELLED, cancel.get(5, TimeUnit.SECONDS));
+            laterRegisters.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+        verify(later, never()).setCancelled(true);
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel of a turn whose lease is lost raises its flag but leaves the shared schedules to the new holder")
+    void turnBoundCancelOfALeaseLostTurnWithdrawsNothing() throws Exception {
+        // This node's turn lost the conversation lease; another node may already run a
+        // later turn and have armed its continuation in the shared schedule store. The
+        // withdrawal deletes by conversation, so it must not run from here.
+        IConversationMemory stale = mock(IConversationMemory.class);
+        when(stale.isLeaseLost()).thenReturn(true);
+        inFlight.put(ID, stale);
+
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, stale, "client"));
+
+        verify(stale).setCancelled(true);
+        verify(conversationService, never()).disarmContinuations(anyString());
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel of a turn that still holds its lease withdraws the conversation's continuations")
+    void turnBoundCancelOfAHeldTurnWithdraws() throws Exception {
+        IConversationMemory running = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, running, "client"));
+
+        verify(running).setCancelled(true);
+        verify(conversationService).disarmContinuations(ID);
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel without a turn cancels nothing")
+    void turnBoundCancelWithoutATurn() throws Exception {
+        inFlight.put(ID, mock(IConversationMemory.class));
+
+        assertEquals(IConversationService.CancelOutcome.NOTHING_TO_CANCEL, service.cancelLocalTurn(ID, null, "client"));
+
+        verify(store, never()).compareAndSetState(anyString(), any(), any());
     }
 
     @Test

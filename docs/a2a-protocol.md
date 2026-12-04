@@ -258,6 +258,15 @@ so a turn that never reports back cannot leak one; a normal release cancels that
 timer. A cancelled turn keeps its
 slot until it actually stops (an in-flight LLM call is not interrupted).
 
+The same number bounds the open `message/stream` responses of a node, which
+also count against `eddi.streaming.max-concurrent-streams`. A stream writes
+through a blocking response body, so a peer that stops reading keeps its stream
+(and a thread) after its turn settled and gave its in-flight slot back, until the
+HTTP idle timeout (`quarkus.http.idle-timeout`) closes the connection. Such
+streams can therefore hold at most that many places, never the node's whole
+stream capacity; one more stream is refused with `503` and a `Retry-After` of 3
+to 8 seconds.
+
 Metrics: `eddi_a2a_requests_total{method,dialect,outcome}` (`outcome=busy` counts
 refusals), `eddi_a2a_tasks_total{state}` and the gauge `eddi_a2a_in_flight` — see
 [Metrics](metrics.md).
