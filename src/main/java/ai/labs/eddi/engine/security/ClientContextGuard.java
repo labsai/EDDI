@@ -68,6 +68,11 @@ public class ClientContextGuard {
      * restrict itself with it, but only EDDI has a reason to set it.
      */
     public static final String KEY_TURN_ORIGIN = TurnOrigin.CONTEXT_KEY;
+    /**
+     * Written by the delegation tool when it hands files on; how many hops a file
+     * has travelled to reach the conversation ({@code documents.sharing.maxDepth}).
+     */
+    public static final String KEY_ATTACHMENT_SHARE_DEPTH = "attachmentShareDepth";
 
     /**
      * Every context key only EDDI itself may set. Case-sensitive names; every
@@ -78,7 +83,7 @@ public class ClientContextGuard {
      */
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
-            KEY_TURN_ORIGIN);
+            KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH);
 
     private final Set<String> permittedReservedKeys;
 
