@@ -361,6 +361,104 @@ class GraphClientTest {
         }
     }
 
+    @Nested
+    class ContentDownload {
+
+        private static final String CDN = "https://contoso.sharepoint.com/sites/HR/_layouts/15/download.aspx?UniqueId=1&tempauth=secret";
+
+        private OutboundResponse<Object> redirect(String location) {
+            return response(302, "", location == null ? Map.of() : Map.of("Location", List.of(location)));
+        }
+
+        private OutboundResponse<Object> bytes(int status, byte[] body) {
+            return new OutboundResponse<>(status, "", Map.of(), URI.create(CDN), List.of(), body, false);
+        }
+
+        @Test
+        void followsTheOneRedirectWithoutTheToken() throws Exception {
+            answer(redirect(CDN), bytes(200, new byte[]{1, 2, 3}));
+
+            byte[] content = client.downloadContent(call(), "/drives/d1/items/i1/content", 1024);
+
+            assertEquals(3, content.length);
+            List<OutboundRequest> requests = sent(2);
+            OutboundRequest graph = requests.get(0);
+            assertEquals(List.of("Bearer app-token"), graph.headers().get("Authorization"));
+            assertEquals(List.of("*/*"), graph.headers().get("Accept"));
+            OutboundRequest download = requests.get(1);
+            assertEquals(URI.create(CDN), download.uri());
+            assertNull(download.headers().get("Authorization"), "the pre-authenticated URL must never see the Graph token");
+            assertEquals(List.of("ISV|AcmeCorp|EDDI/6.6.0"), download.headers().get("User-Agent"));
+            assertEquals(List.of("*/*"), download.headers().get("Accept"));
+            assertEquals(RedirectPolicy.NEVER, download.redirectOverride());
+            verify(resolver, times(1)).resolveService(anyString(), any(), any());
+        }
+
+        @Test
+        void sendsNoHeaderOfTheCallToTheDownloadHost() throws Exception {
+            answer(redirect(CDN), bytes(200, new byte[]{1}));
+
+            client.downloadContent(call().withHeader("Prefer", "x"), "/drives/d1/items/i1/content", 1024);
+
+            assertNull(sent(2).get(1).headers().get("Prefer"));
+        }
+
+        @Test
+        void acceptsTheContentStraightFromGraph() throws Exception {
+            answer(bytes(200, new byte[]{7}));
+
+            assertEquals(1, client.downloadContent(call(), "/drives/d1/items/i1/content", 1024).length);
+            sent(1);
+        }
+
+        @Test
+        void refusesARedirectThatIsNotHttps() throws Exception {
+            answer(redirect("http://contoso.sharepoint.com/file"));
+
+            GraphException e = assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024));
+            assertEquals(GraphException.Kind.POLICY, e.kind());
+            sent(1);
+        }
+
+        @Test
+        void refusesARedirectWithUserInfo() throws Exception {
+            answer(redirect("https://user:pass@contoso.sharepoint.com/file"));
+
+            GraphException e = assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024));
+            assertEquals(GraphException.Kind.POLICY, e.kind());
+            sent(1);
+        }
+
+        @Test
+        void aRedirectWithoutLocationFails() throws Exception {
+            answer(redirect(null));
+
+            GraphException e = assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024));
+            assertEquals(GraphException.Kind.SERVER, e.kind());
+        }
+
+        @Test
+        void aGoneDownloadIsNotFoundAndAThrottledOneIsThrottled() throws Exception {
+            answer(redirect(CDN), bytes(404, null), redirect(CDN), bytes(429, null));
+
+            assertEquals(GraphException.Kind.NOT_FOUND, assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
+            assertEquals(GraphException.Kind.THROTTLED, assertThrows(GraphException.class,
+                    () -> client.downloadContent(call(), "/drives/d1/items/i1/content", 1024)).kind());
+        }
+
+        @Test
+        void otherCallsStillFailOnARedirect() throws Exception {
+            answer(redirect(CDN));
+
+            assertThrows(GraphException.class, () -> client.getBytes(call(), "/drives/d1/items/i1/content", 1024));
+            sent(1);
+        }
+    }
+
     @Test
     void segmentsAreEncoded() {
         assertEquals("a%40b.com", GraphClient.segment("a@b.com"));

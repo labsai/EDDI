@@ -205,6 +205,81 @@ public class GraphClient {
         return send(raw, "GET", pathOrLink, RequestBody.EMPTY, null, BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL)).body();
     }
 
+    /**
+     * GET a file's content, following the one redirect Graph answers it with.
+     *
+     * <p>
+     * {@code /drives/{d}/items/{i}/content} answers 302 to a pre-authenticated
+     * download URL on another host (a SharePoint CDN). That hop is followed here,
+     * once, and only it: with no {@code Authorization} header, since the URL
+     * carries its own short-lived grant and the token is for Graph alone; with no
+     * header of the call but {@code Accept}; over https only; and under the same
+     * outbound SSRF policy as every other request, which refuses a private,
+     * loopback or metadata address. Redirects of that hop are not followed. Graph
+     * answering 200 directly is accepted too.
+     *
+     * @param maxBytes
+     *            the body cap, for both answers
+     */
+    public byte[] downloadContent(GraphCall call, String pathOrLink, long maxBytes) throws GraphException {
+        GraphCall raw = hasHeader(call, "Accept") ? call : call.withHeader("Accept", "*/*");
+        BodyMode<byte[]> mode = BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL);
+        OutboundResponse<byte[]> first = send(raw, "GET", pathOrLink, RequestBody.EMPTY, null, mode, true);
+        if (first.status() >= 200 && first.status() < 300) {
+            return first.body();
+        }
+        URI hop = downloadTarget(call, first);
+        OutboundRequest request = OutboundRequest.builder(Profile.DEFAULT, hop)
+                .method("GET", RequestBody.EMPTY)
+                .timeout(REQUEST_TIMEOUT)
+                .redirects(RedirectPolicy.NEVER)
+                .header("User-Agent", userAgent)
+                .header("Accept", headerValue(raw, "Accept"))
+                .build();
+        OutboundResponse<byte[]> response = exchange(call, request, mode);
+        int status = response.status();
+        if (status >= 200 && status < 300) {
+            count(call, "success");
+            return response.body();
+        }
+        if (status == 429 || status == 503) {
+            throttled(call);
+            count(call, "throttled");
+            Duration wait = retryAfter(response.firstHeader("Retry-After").orElse(null), Instant.now());
+            throw new GraphException(GraphException.Kind.THROTTLED, status, null, wait,
+                    "The download of " + call.operation() + " was throttled (" + status + ").", null);
+        }
+        throw failure(call, response);
+    }
+
+    /**
+     * Where a download redirect points, refused unless it is an absolute https URL
+     * with no user info.
+     */
+    private static URI downloadTarget(GraphCall call, OutboundResponse<?> redirect) throws GraphException {
+        String location = redirect.firstHeader("Location").orElse(null);
+        if (location == null || location.isBlank()) {
+            throw new GraphException(GraphException.Kind.SERVER, redirect.status(), null, null,
+                    "Graph redirected " + call.operation() + " without a Location.", null);
+        }
+        URI hop;
+        try {
+            hop = URI.create(location.strip());
+        } catch (IllegalArgumentException e) {
+            throw new GraphException(GraphException.Kind.POLICY, "Graph redirected " + call.operation() + " to a Location that is not a URI.", e);
+        }
+        if (!"https".equalsIgnoreCase(hop.getScheme()) || hop.getHost() == null || hop.getRawUserInfo() != null) {
+            throw new GraphException(GraphException.Kind.POLICY,
+                    "Refused the download redirect of " + call.operation() + " to " + OutboundHttp.withoutQuery(hop) + ": https only.", null);
+        }
+        return hop;
+    }
+
+    private static String headerValue(GraphCall call, String name) {
+        return call.headers().entrySet().stream().filter(header -> header.getKey().equalsIgnoreCase(name)).map(Map.Entry::getValue).findFirst()
+                .orElse(null);
+    }
+
     private JsonNode json(GraphCall call, OutboundResponse<String> response) throws GraphException {
         String body = response.body();
         if (body == null || body.isBlank()) {
@@ -248,6 +323,17 @@ public class GraphClient {
 
     private <T> OutboundResponse<T> send(GraphCall call, String method, String pathOrLink, RequestBody body, String contentType, BodyMode<T> mode)
             throws GraphException {
+        return send(call, method, pathOrLink, body, contentType, mode, false);
+    }
+
+    /**
+     * @param redirectIsAnswer
+     *            hand a 3xx back to the caller instead of failing on it — only
+     *            {@link #downloadContent} asks
+     */
+    private <T> OutboundResponse<T> send(GraphCall call, String method, String pathOrLink, RequestBody body, String contentType, BodyMode<T> mode,
+                                         boolean redirectIsAnswer)
+            throws GraphException {
         URI target = target(pathOrLink);
         Semaphore semaphore = call.concurrencyKey() == null
                 ? null
@@ -268,7 +354,7 @@ public class GraphClient {
             }
         }
         try {
-            return sendWithRetries(call, method, target, body, contentType, mode);
+            return sendWithRetries(call, method, target, body, contentType, mode, redirectIsAnswer);
         } finally {
             if (semaphore != null) {
                 semaphore.release();
@@ -276,7 +362,8 @@ public class GraphClient {
         }
     }
 
-    private <T> OutboundResponse<T> sendWithRetries(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode)
+    private <T> OutboundResponse<T> sendWithRetries(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode,
+                                                    boolean redirectIsAnswer)
             throws GraphException {
         Duration waited = Duration.ZERO;
         for (int attempt = 0;; attempt++) {
@@ -284,6 +371,9 @@ public class GraphClient {
             int status = response.status();
             if (status >= 200 && status < 300) {
                 count(call, "success");
+                return response;
+            }
+            if (redirectIsAnswer && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
                 return response;
             }
             if (status == 429 || status == 503) {
@@ -327,8 +417,13 @@ public class GraphClient {
         for (var header : call.headers().entrySet()) {
             request.header(header.getKey(), header.getValue());
         }
+        return exchange(call, request.build(), mode);
+    }
+
+    /** One request, its transport failures translated. */
+    private <T> OutboundResponse<T> exchange(GraphCall call, OutboundRequest request, BodyMode<T> mode) throws GraphException {
         try {
-            return http.send(request.build(), mode);
+            return http.send(request, mode);
         } catch (BodyTooLargeException e) {
             count(call, "too_large");
             throw new GraphException(GraphException.Kind.TOO_LARGE, "The response of " + call.operation() + " is larger than " + e.maxBytes()
