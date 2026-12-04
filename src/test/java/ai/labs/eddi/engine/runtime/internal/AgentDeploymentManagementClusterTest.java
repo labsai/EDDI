@@ -504,6 +504,53 @@ class AgentDeploymentManagementClusterTest {
     }
 
     @Test
+    @DisplayName("an unreadable row holds only its own environment; one whose environment cannot be read holds them all")
+    void anUnreadableRowHoldsOnlyItsOwnEnvironment() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.test)).thenReturn(List.of(served));
+        DeploymentInfo inTest = deployed("agent1");
+        inTest.setEnvironment(Environment.test);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(inTest));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        // test/agent1/1 is gone; the same agent version's production row cannot be
+        // read. That row is about production only: it does not hold the test removal.
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent1", 1, "PAUSED"))));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        verify(agentFactory).undeployAgent(Environment.test, "agent1", 1);
+    }
+
+    @Test
+    @DisplayName("a row whose environment cannot be read holds its agent version in every environment")
+    void aRowWithAnUnreadableEnvironmentHoldsEveryEnvironment() throws Exception {
+        clustered(true);
+        IAgent served = mock(IAgent.class);
+        when(served.getAgentId()).thenReturn("agent1");
+        when(served.getAgentVersion()).thenReturn(1);
+        when(agentFactory.getAllDeployedAgents(Environment.test)).thenReturn(List.of(served));
+        DeploymentInfo inTest = deployed("agent1");
+        inTest.setEnvironment(Environment.test);
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(inTest));
+        Instant t0 = Instant.parse("2026-10-03T10:00:00Z");
+        sweepAt(t0);
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("staging", "agent1", 1, "deployed"))));
+        sweepAt(t0.plusSeconds(10));
+        sweepAt(t0.plusSeconds(16));
+        sweepAt(t0.plusSeconds(30));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("an agent deployed without a record (autoDeploy=false) is never taken for one that lost it")
     void unrecordedDeploymentSurvivesTheSweep() throws Exception {
         clustered(true);

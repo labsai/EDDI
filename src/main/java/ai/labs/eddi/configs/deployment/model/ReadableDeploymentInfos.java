@@ -39,6 +39,22 @@ public final class ReadableDeploymentInfos extends AbstractList<DeploymentInfo> 
         boolean isDeployed() {
             return DeploymentInfo.DeploymentStatus.deployed.name().equals(status);
         }
+
+        /**
+         * Whether the row may be {@code deployed}: its status is {@code deployed}, or
+         * one this release cannot read. A row with another known status is not.
+         */
+        public boolean mayBeDeployed() {
+            if (isDeployed()) {
+                return true;
+            }
+            for (DeploymentInfo.DeploymentStatus known : DeploymentInfo.DeploymentStatus.values()) {
+                if (known.name().equals(status)) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     private final List<DeploymentInfo> infos;

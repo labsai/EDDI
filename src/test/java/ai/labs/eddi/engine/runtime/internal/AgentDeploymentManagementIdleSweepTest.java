@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.migration.V6QuteMigration;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
@@ -178,8 +179,49 @@ class AgentDeploymentManagementIdleSweepTest {
             info.setEnvironment(Environment.production);
             info.setAgentId("agent-1");
             info.setAgentVersion(1);
-            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(new ReadableDeploymentInfos(
-                    List.of(info), List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-1", 2, "deployed"))));
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(info),
+                    List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-1", 2, "deployed"))));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), eq(ConversationState.ENDED));
+        }
+
+        /**
+         * The daily job's own read filters on {@code deployed} in the query, so a row
+         * whose status this release does not know never reaches it; the unfiltered read
+         * does report it, and it may be the successor.
+         */
+        @Test
+        @DisplayName("no fallback while a row of the agent has a status this release cannot read")
+        void noFallbackWhileARowOfTheAgentHasAnUnknownStatus() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                    List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent-1", 2, "PAUSED"))));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), eq(ConversationState.ENDED));
+        }
+
+        @Test
+        @DisplayName("an unreadable row with a known non-deployed status is no successor: the fallback still runs")
+        void anUnreadableUndeployedRowHoldsNothing() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                    List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-1", 2, "undeployed"))));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore).compareAndSetState(eq("conv-1"), any(), eq(ConversationState.ENDED));
+        }
+
+        @Test
+        @DisplayName("no fallback while the unfiltered deployment read fails")
+        void noFallbackWhileTheUnfilteredReadFails() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            when(deploymentStore.readReadableDeploymentInfos()).thenThrow(new IResourceStore.ResourceStoreException("down"));
 
             management.manageAgentDeployments();
 

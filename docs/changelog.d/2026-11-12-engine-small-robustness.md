@@ -142,6 +142,27 @@ Three small robustness fixes, independent of each other.
   publishes the count first); and an invalid per-turn `logSizeLimit` falls back to the
   task's own `conversationHistoryLimit`, the operator's explicit setting, even when
   that is wider.
+- **Review follow-up: holds scoped to the row's environment, held tombstones kept,
+  the daily job sees unknown statuses (CodeRabbit).** A skipped row whose stored
+  environment is a known one now holds only its own environment/agent/version; only a
+  row whose environment cannot be read still holds its agent version in every
+  environment, so an unreadable `production` row no longer keeps a peer serving a
+  removed `test` deployment. A tombstone held for an unreadable row or a failed read
+  is now remembered on the node (`heldTombstones`) and applied once the confirmation
+  clears, even after the tombstone itself expired (before, the expired tombstone was
+  forgotten and the node kept serving the withdrawn version); a DEPLOYED record, a
+  persistent record or no longer serving it drops the pending removal, and it is
+  never re-created as an expired record. The daily job's own read filters on
+  `deployed` in SQL, so a row with an unknown status never reached its hold set; the
+  hold set now comes from the unfiltered lenient read, counting rows whose status is
+  `deployed` or unknown (a row with a known other status is no successor), and a
+  failed read holds the fallback for every agent that run. Tests:
+  `AgentDeploymentManagementClusterTest.anUnreadableRowHoldsOnlyItsOwnEnvironment`,
+  `aRowWithAnUnreadableEnvironmentHoldsEveryEnvironment`,
+  `AgentDeploymentManagementTransientTest.heldTombstoneOutlivesItsExpiry`,
+  `heldTombstoneIsDroppedByARedeploy`,
+  `AgentDeploymentManagementIdleSweepTest.noFallbackWhileARowOfTheAgentHasAnUnknownStatus`,
+  `anUnreadableUndeployedRowHoldsNothing`, `noFallbackWhileTheUnfilteredReadFails`.
 
 ### Design decisions
 

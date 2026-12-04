@@ -182,6 +182,52 @@ class AgentDeploymentManagementTransientTest {
     }
 
     @Test
+    @DisplayName("a held tombstone is still applied once the rows can be read, even after the tombstone expired")
+    void heldTombstoneOutlivesItsExpiry() throws Exception {
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0);
+        assertEquals(1, served.size());
+
+        transients.markUndeployed("production", "agent7", 3);
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent7", 3, "PAUSED"))));
+        sweepAt(T0.plusSeconds(10));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+        // The tombstone expires while the row is still unreadable: still held, and the
+        // expired record is not re-created.
+        sweepAt(T0.plus(Duration.ofMinutes(11)));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+        assertTrue(transients.read("production", "agent7", 3).isEmpty());
+
+        // The row reads again and keeps nothing: the removal this node owes applies.
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
+        sweepAt(T0.plus(Duration.ofMinutes(12)));
+        verify(agentFactory).undeployAgent(Environment.production, "agent7", 3);
+    }
+
+    @Test
+    @DisplayName("a held tombstone is dropped when the deployment is recorded DEPLOYED again")
+    void heldTombstoneIsDroppedByARedeploy() throws Exception {
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0);
+
+        transients.markUndeployed("production", "agent7", 3);
+        when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent7", 3, "PAUSED"))));
+        sweepAt(T0.plusSeconds(10));
+
+        // Redeployed with autoDeploy=false on another node; its record later expires
+        // unrefreshed (no node rewrote it), and the rows read again.
+        transients.markDeployed("production", "agent7", 3);
+        sweepAt(T0.plusSeconds(20));
+        doReturn(List.of()).when(deploymentStore).readReadableDeploymentInfos();
+        sweepAt(T0.plusSeconds(30));
+        sweepAt(T0.plus(Duration.ofMinutes(30)));
+        verify(agentFactory, never()).undeployAgent(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("a transient deploy event that arrives after the undeploy (outbox reorder) is dropped")
     void staleTransientDeployEventIsDropped() {
         transients.markDeployed("production", "agent7", 3);
