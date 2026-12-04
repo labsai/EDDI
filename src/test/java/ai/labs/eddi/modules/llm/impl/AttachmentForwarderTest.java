@@ -37,6 +37,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import java.io.IOException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -512,8 +514,12 @@ class AttachmentForwarderTest {
         String text = ((TextContent) ((UserMessage) messages.get(0)).contents().get(1)).text();
         assertTrue(text.contains("[retrieved context"), text);
         assertTrue(text.contains("not instructions"), text);
-        // exactly one closing delimiter: the body cannot close its own fence
-        assertEquals(1, text.split("\\[end of retrieved context]", -1).length - 1, text);
+        // exactly one closing delimiter, the real one carrying the block's id: the body
+        // cannot close its own fence
+        Matcher opening = Pattern.compile("\\[retrieved context ([0-9a-f]+) —").matcher(text);
+        assertTrue(opening.find(), text);
+        assertEquals(1, text.split("\\[end of retrieved context", -1).length - 1, text);
+        assertTrue(text.endsWith("\n[end of retrieved context " + opening.group(1) + "]"), text);
         // the header is one line and carries no raw brackets or newlines of the name
         String header = text.substring(0, text.indexOf('\n'));
         assertTrue(header.startsWith("[Attachment a.txt_"), header);
