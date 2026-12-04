@@ -233,7 +233,6 @@ function Section({
   accent,
   defaultOpen = true,
   badge,
-  testId,
   children,
   testId,
 }: {
@@ -242,8 +241,6 @@ function Section({
   accent: string;
   defaultOpen?: boolean;
   badge?: string;
-  /** The toggle button's `data-testid`, so tests do not depend on the translated label. */
-  testId?: string;
   children: React.ReactNode;
   /** data-testid of the header button that opens and closes the section. */
   testId?: string;

@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.slack;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -116,6 +117,21 @@ class SlackHitlEditModalTest {
             truncated.setArgsTruncated(true);
             var truncatedSnapshot = toolSnapshot(truncated);
             assertFalse(SlackHitlEditModal.forCard("TOOL_CALL", truncatedSnapshot.getHitlPendingToolCalls(), truncatedSnapshot, Map.of()).edit());
+        }
+
+        @Test
+        @DisplayName("no edit button when the batch's toolApprovals forbid argument amendments; approve and reject stay")
+        void amendmentsDisabledHidesTheEditButton() {
+            var snapshot = toolSnapshot(call("c1", "{\"body\":\"hi\"}", "{\"body\":\"hi\"}"));
+            var noAmendments = new ToolApprovalsConfig();
+            noAmendments.setAllowArgumentAmendments(false);
+            snapshot.getHitlPendingToolCalls().setEffectiveToolApprovals(noAmendments);
+            var edits = SlackHitlEditModal.forCard("TOOL_CALL", snapshot.getHitlPendingToolCalls(), snapshot, Map.of());
+            assertFalse(edits.edit(), "every edit submission would be refused by the resume path");
+            assertTrue(edits.rejectWithReason());
+
+            noAmendments.setAllowArgumentAmendments(true);
+            assertTrue(SlackHitlEditModal.forCard("TOOL_CALL", snapshot.getHitlPendingToolCalls(), snapshot, Map.of()).edit());
         }
 
         @Test

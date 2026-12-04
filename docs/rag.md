@@ -402,6 +402,58 @@ Rules enforced when a knowledge base is saved:
 > fails with an index error (reported in the `rag:trace` entry). On the default `eddi_kbid_<id>`
 > collection nothing is filtered, because nothing else can be in it.
 
+### Document index
+
+A **document index** is a RAG configuration that holds the chunks of *users' and conversations'
+documents* — the PDFs the documents feature works with — and never an agent's knowledge base. An agent's
+knowledge base answers every user of the agent; a document belongs to one user, team or conversation.
+So the two are kept apart by a flag, and the flag is enforced in every direction, whichever configuration
+is edited first.
+
+```json
+{
+  "name": "Document index",
+  "embeddingProvider": "openai",
+  "embeddingParameters": { "model": "text-embedding-3-small", "apiKey": "${vault:openai-key}" },
+  "storeType": "pgvector",
+  "storeParameters": { "host": "db", "database": "eddi", "user": "eddi", "password": "${vault:pg-password}" },
+  "documentIndex": true
+}
+```
+
+`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). In this
+version nothing writes document chunks yet and no LLM task can name an index (`documents.index.rag` is not
+available yet, see [langchain.md](langchain.md#documents-documents)); the flag, its refusals and the
+storage rules are in place first, so an index created now is already separated when indexing ships.
+
+**Eligible.** A configuration flagged `documentIndex` must also:
+
+- use `storeNamespace: "id"` (every knowledge base created from 6.6 on does),
+- use a vector store that filters and deletes by metadata: `pgvector`, `elasticsearch`, `qdrant`,
+  `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
+  `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
+  `metadata.documentId` as filter fields — an Atlas default collection is refused,
+- have no ingestion `sources`: an index holds document chunks only.
+
+**Refused, in every direction:**
+
+| When | What is refused |
+| --- | --- |
+| A RAG configuration is created, duplicated or imported | `documentIndex: true` on a configuration that is not eligible (`400`, with the reason); a document index whose server parameters (`host`, `port`, `database`, `serverUrl`, `baseUrl`, `connectionString`, …) hold a `${vars:…}` reference — a global variable changed later would move the index to another server with no change to the configuration. Literal values and `${vault:…}` references are accepted |
+| A RAG configuration is updated | switching `documentIndex` off once it is on; moving a document index's storage (store type, server, layout or location); changing a document index's embedding configuration (provider, model, deployment, endpoint or dimensions — its chunks are not re-embedded; a rotated credential is not a change); making it ineligible (adding `sources`, say); turning `documentIndex` on while its server parameters hold a `${vars:…}` reference, or while the current version of any workflow uses the configuration as a RAG step, in any form the workflow save check accepts — with or without a version, a negative version, extra query parameters — since both read the step with the same parser (the workflows you may view are named, the others counted; if the workflows cannot all be listed and read, the change is refused). An update whose current version cannot be read is refused, and an update is judged against, and written over, one version: `?version=0` is resolved once, so a promotion in between makes the write a `409`, not an overwrite. Delete a document index you no longer want rather than switching it off |
+| A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
+| A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
+| An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
+| EDDI starts | an `eddi.documents.index.default-rag` ([configuration-reference.md](configuration-reference.md#documents)) that names a missing or ineligible configuration: startup fails with the reason |
+| At runtime | retrieval skips a workflow RAG step whose configuration is a document index — at the version the step pins or at its current version (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); a step whose configuration's current version cannot be determined is not searched (a `rag:trace` error entry). Every write of document chunks re-checks eligibility first, and a write into an in-memory index that holds vectors of another embedding configuration (a `${vars:…}` model that changed, say) is refused rather than replacing the store and its other documents |
+
+**How the chunks are kept apart.** A document chunk is written into the index's own store under three
+tags that server code sets and no caller can choose: `kbId = doclib:<ragConfigId>` (never the
+`kbId=<id>` an ordinary knowledge base filters on, so its retrieval, `/ingest` and source runs never see or
+delete one), `sourceKey = doclib|<ownerKey>` (whose document it is) and `documentId` = the stored
+attachment's reference. pgvector's `(documentId, sourceKey)` index serves the owner filter. A document's
+chunks are deleted by `documentId`, whatever their owner, so a change of owner leaves nothing behind.
+
 ## Ingestion Sources
 
 A knowledge base can pull its own documents instead of being fed one at a time. Sources live on the
