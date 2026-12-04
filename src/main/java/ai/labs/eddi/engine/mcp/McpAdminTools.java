@@ -1500,6 +1500,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "run_email_self_test", description = "Run or read the sending-health self-test of an email channel integration. "
             + "Without token: sends one short mail from the integration to its own address through its SMTP relay (platformConfig.smtpHost, "
             + "trigger mode too), S/MIME-signed as emailControl.smime says, and returns {status: 'waiting', token, expiresAt}; the token "

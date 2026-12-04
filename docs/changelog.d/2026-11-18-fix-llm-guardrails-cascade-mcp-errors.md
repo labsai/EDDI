@@ -222,3 +222,5 @@ the caller-facing `create_api_agent` refusal (an admin-only tool; the URL is the
 **Files:** [`McpToolUtils.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpToolUtils.java),
 [`PostgresUserMemoryStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresUserMemoryStore.java),
 [`mcp-server.md`](../mcp-server.md)
+
+- **`run_email_self_test` is audited on refusal (2026-12-04).** main added this tool after the audit-coverage test was written; it is REST-backed (the self-test POST is recorded by `AdminActionAuditFilter`), so it carries `@McpAudited(refusalsOnly = true, target = 0)` like the other channel-integration tools and is listed in `McpToolAuditCoverageTest.REST_BACKED`. The `token` argument is not recorded.
