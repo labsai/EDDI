@@ -606,7 +606,9 @@ public class SlackPauseNotifier {
 
     /**
      * The text that replaces the card's buttons, or {@code null} while the card's
-     * pause is still the subject's current one (or cannot be read).
+     * pause is still the subject's current one, while a conversation is
+     * {@code IN_PROGRESS} (possibly resuming this very pause), or when the subject
+     * cannot be read.
      */
     String resolutionText(SlackApprovalRecord record) {
         String subject = record.subject();
@@ -639,17 +641,31 @@ public class SlackPauseNotifier {
     }
 
     /**
-     * Whether the discussion went on after the card's pause: a transcript entry
-     * written after the pause began. A rejection and a cancel append none, while an
-     * approval resumes the discussion, whose next turns do. A card whose pause
-     * cannot be parsed counts as moved on, so it never claims a terminal outcome.
+     * Whether the discussion went on after the card's pause, so the pause was
+     * approved and a later state is not its outcome: a later pause of the subject
+     * has a card, or the transcript gained a turn after the pause began. A
+     * rejection and a cancel append no turn, while an approval resumes the
+     * discussion, whose next turns do. {@code ERROR} entries do not count: a resume
+     * aborted for config drift appends one and leaves the pause waiting. A card
+     * whose pause cannot be parsed counts as moved on, so it never claims a
+     * terminal outcome. Should an approved pause be followed only by errors and no
+     * carded pause, its card would show the later terminal state.
      */
-    private static boolean movedOnSince(GroupConversation gc, SlackApprovalRecord record) {
+    private boolean movedOnSince(GroupConversation gc, SlackApprovalRecord record) {
         long pauseEpoch;
         try {
             pauseEpoch = Long.parseLong(record.pauseEpoch());
         } catch (NumberFormatException e) {
             return true;
+        }
+        try {
+            for (SlackApprovalRecord other : approvalRecords.findBySubject(record.integrationName(), record.subject())) {
+                if (epochOf(other) > pauseEpoch) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Approval records of %s not read: %s", sanitize(record.subject()), e.getMessage());
         }
         List<GroupConversation.TranscriptEntry> transcript = gc.getTranscript();
         if (transcript == null) {
@@ -657,12 +673,21 @@ public class SlackPauseNotifier {
         }
         synchronized (transcript) {
             for (GroupConversation.TranscriptEntry entry : transcript) {
-                if (entry != null && entry.timestamp() != null && entry.timestamp().toEpochMilli() > pauseEpoch) {
+                if (entry != null && entry.type() != GroupConversation.TranscriptEntryType.ERROR && entry.timestamp() != null
+                        && entry.timestamp().toEpochMilli() > pauseEpoch) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    private static long epochOf(SlackApprovalRecord record) {
+        try {
+            return Long.parseLong(record.pauseEpoch());
+        } catch (NumberFormatException e) {
+            return Long.MIN_VALUE;
+        }
     }
 
     /**

@@ -1009,6 +1009,26 @@ class SlackPauseNotifierTest {
         }
 
         @Test
+        @DisplayName("group cards: an error entry is not a move on, a newer pause's card is")
+        void sweepGroupOutcomeIgnoresErrorsSeesNewerCards() throws Exception {
+            var gc = groupPaused(PAUSED_AT);
+            // a resume aborted for config drift: an ERROR entry, the pause stays, then a
+            // rejection
+            gc.getTranscript().add(new GroupConversation.TranscriptEntry("system", "System", "Resume aborted", 1, "Review",
+                    GroupConversation.TranscriptEntryType.ERROR, PAUSED_AT.plusSeconds(60), "drift", null));
+            gc.setState(GroupConversationState.REJECTED);
+            gc.setPausedAt(null);
+            var notifier = notifier();
+            var card = new SlackApprovalRecord(INT, GROUP_SUBJECT, PAUSE_ID, "c1", "C", PAUSED_AT, PAUSED_AT, TS);
+            assertEquals(SlackPauseNotifier.GROUP_REJECTED_TEXT, notifier.resolutionText(card));
+
+            // a later pause of the same discussion got a card: this one was approved
+            records.tryRecord(INT, GROUP_SUBJECT, HitlDecision.pauseIdOf(PAUSED_AT.plusSeconds(600)), ISlackApprovalRecordStore.newCardId(),
+                    "C_APPROVALS");
+            assertEquals(SlackPauseNotifier.GROUP_DECIDED_TEXT, notifier.resolutionText(card));
+        }
+
+        @Test
         @DisplayName("a card posted by the Slack thread path (no ts) is not touched")
         void untrackedCardsUntouched() {
             records.tryRecord(INT, CONV, PAUSE_ID, ISlackApprovalRecordStore.newCardId(), "C_APPROVALS");

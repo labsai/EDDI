@@ -44,8 +44,9 @@ announces its pauses, and every committed pause gets the same card.
   decided and leaves every other card (and a cancel's, whose event names no pause) to the sweep, so a late event can no
   longer put neutral text on another ended pause's card and erase that pause's own verdict. The sweep keeps a
   conversation's card while the conversation is `IN_PROGRESS` (a resume that fails restores the pause, which needs the
-  card). A group card says "Rejected"/"cancelled" only when the transcript did not grow after its pause — the pause the
-  discussion stopped at; an earlier, approved pause shows as decided. `finalizeCard` counts `resolved` only when Slack
+  card). A group card says "Rejected"/"cancelled" only for the pause the discussion stopped at — no later pause of it
+  has a card and its transcript gained no turn (error entries aside) after it; an earlier, approved pause shows as
+  decided. `finalizeCard` counts `resolved` only when Slack
   confirms the edit (`ok:true`), and keeps the record on a retryable `SlackDeliveryException` so the next sweep retries
   (the sweep's offset steps past kept records, so a page of them cannot hide a later card). Documented limits: a failed
   group resume restores its pause without a card, and a reservation left by an interrupted post (or an unstored `ts`)
