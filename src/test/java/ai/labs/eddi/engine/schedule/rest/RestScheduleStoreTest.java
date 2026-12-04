@@ -2347,6 +2347,22 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void resetConversation_ofACheckBackBookedIntoTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cb");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cb")).thenReturn(stored);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cb").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
     void resetConversation_withoutAPersistentConversation_changesNothing() throws Exception {
         asEditor("editor-1");
         var stored = makeCronSchedule("r-2");

@@ -51,6 +51,7 @@ import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -2703,6 +2704,50 @@ class ScheduleFireExecutorTest {
         s.setNextFire(Instant.now().minusSeconds(60));
         s.setMetadata(RagIngestionSchedules.metadata(ragConfigId, version, sourceId));
         return s;
+    }
+
+    /** Shaped like the schedule FollowUpTools writes for target 'conversation'. */
+    private static ScheduleConfiguration makeCheckBack(String id, String bookedConversationId) {
+        var s = makeCronSchedule(id, "persistent");
+        s.setUserId("user-1");
+        s.setPersistentConversationId(bookedConversationId);
+        s.setMetadata(new LinkedHashMap<>(Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId",
+                bookedConversationId)));
+        return s;
+    }
+
+    @Test
+    void endPersistentConversation_neverEndsTheConversationACheckBackWasBookedInto() throws Exception {
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+
+        assertFalse(executor.endPersistentConversation(makeCheckBack("cb-1", "user-chat")));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void endPersistentConversation_checkBackWithoutRecordedConversation_isNotEnded() throws Exception {
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-2", "user-chat");
+        checkBack.getMetadata().remove("conversationId");
+
+        assertFalse(executor.endPersistentConversation(checkBack));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
+    }
+
+    @Test
+    void endPersistentConversation_endsAConversationTheCheckBacksFirePathCreated() throws Exception {
+        // A rollover moved the check-back to a conversation the fire path created.
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-3", "user-chat");
+        checkBack.setPersistentConversationId("fire-created");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
     }
 
     private static ScheduleConfiguration makeCronSchedule(String id, String strategy) {

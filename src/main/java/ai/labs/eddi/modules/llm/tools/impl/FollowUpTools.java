@@ -65,6 +65,27 @@ public class FollowUpTools {
     static final String METADATA_CONVERSATION = "conversationId";
     static final String NAME_PREFIX = "agent-followup-";
 
+    /**
+     * Whether {@code schedule} is a check-back booked into the conversation it
+     * still points at: the booker's own conversation, which the schedule continues
+     * but does not own. Deleting or resetting such a schedule must never end that
+     * conversation. A check-back whose recorded conversation is unknown counts as
+     * booked into it (fail safe); one the fire path has since moved to a
+     * conversation of its own (a rollover) does not.
+     */
+    public static boolean continuesBookersConversation(ScheduleConfiguration schedule) {
+        if (schedule == null || schedule.getMetadata() == null
+                || !METADATA_TYPE_VALUE.equals(schedule.getMetadata().get(METADATA_TYPE_KEY))) {
+            return false;
+        }
+        String current = schedule.getPersistentConversationId();
+        if (current == null || current.isBlank()) {
+            return false;
+        }
+        Object booked = schedule.getMetadata().get(METADATA_CONVERSATION);
+        return booked == null || current.equals(String.valueOf(booked));
+    }
+
     static final int MIN_LEAD_SECONDS = 60;
     static final int MAX_MESSAGE_CHARS = 2000;
     static final int SCAN_LIMIT = 500;

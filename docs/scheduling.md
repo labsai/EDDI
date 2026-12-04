@@ -327,6 +327,11 @@ resolved. In a cluster the
 end runs under the conversation's lease, with its write fenced like a turn's; against turns
 queued on other nodes the order is the order in which the nodes obtain that lease.
 
+An agent check-back booked into its own conversation (`schedule_followup` with the default
+target `conversation`, metadata `followupType: agent_followup`) points at the user's chat,
+which it continues but did not create. Deleting such a check-back never ends that
+conversation, and `reset-conversation` refuses it with `409`.
+
 ### Who Can See and Manage a Schedule
 
 With authorization on, schedule access follows who the schedule **runs as**:
