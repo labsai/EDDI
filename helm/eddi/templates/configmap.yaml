@@ -394,6 +394,11 @@ data:
     chose explicitly. allowedHosts keeps the Platform Operator's self-call
     (127.0.0.1:7070) and the reference agent (localhost:7070) working. As with the flags above, kindIs "bool" is what lets
     an explicit false survive.
+    The two self-call hosts are also the template's own default whenever
+    allowedHosts is absent: `helm upgrade --reuse-values` from a chart without an
+    ssrfProtection block reuses THAT chart's values, so values.yaml's list never
+    applies while OIDC or an Ingress still turns the protection on. hasKey, not
+    `default`, so an explicit [] or "" stays empty.
   */}}
   {{- $ssrf := .Values.eddi.security.ssrfProtection | default dict }}
   {{- $ssrfOn := or .Values.eddi.oidc.enabled .Values.ingress.enabled }}
@@ -403,7 +408,8 @@ data:
   {{- if kindIs "bool" $ssrf.enabled }}{{ $ssrfOn = $ssrf.enabled }}
   {{- else if $ssrf.enabled }}{{ $ssrfOn = eq (lower (toString (default "" $ssrf.enabled))) "true" }}{{ end }}
   EDDI_SECURITY_SSRF_PROTECTION_ENABLED: {{ $ssrfOn | quote }}
-  {{- $ssrfHosts := $ssrf.allowedHosts | default list }}
+  {{- $ssrfHosts := list "127.0.0.1:7070" "localhost:7070" }}
+  {{- if hasKey $ssrf "allowedHosts" }}{{ $ssrfHosts = $ssrf.allowedHosts | default list }}{{ end }}
   {{- if kindIs "slice" $ssrfHosts }}{{ $ssrfHosts = join "," $ssrfHosts }}{{ end }}
   {{- if $ssrfHosts }}
   EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS: {{ $ssrfHosts | quote }}

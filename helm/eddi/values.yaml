@@ -200,6 +200,10 @@ eddi:
     #                 http://localhost:7070 — entries match the URL's host text
     #                 exactly, so 127.0.0.1 does not admit localhost;
     #                 replace it only if you list that entry yourself.
+    #                 The template uses the same two entries when the key is
+    #                 absent (helm upgrade --reuse-values from a chart before
+    #                 2.15.0 reuses values that have no ssrfProtection block);
+    #                 set allowedHosts: [] to allow none.
     ssrfProtection:
       enabled: ""
       allowedHosts:

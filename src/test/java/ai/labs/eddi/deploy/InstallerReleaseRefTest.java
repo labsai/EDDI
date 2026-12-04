@@ -17,7 +17,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -331,7 +333,9 @@ class InstallerReleaseRefTest {
         AtomicInteger hits = new AtomicInteger();
         HttpServer server;
         try {
-            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            // The literal the request below targets: getLoopbackAddress() may be ::1 on an
+            // IPv6-preferring JVM, where a request to 127.0.0.1 would never arrive.
+            server = HttpServer.create(new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), 0), 0);
         } catch (IOException e) {
             // Some sandboxed agent shells forbid loopback sockets in the JVM; CI has them.
             assumeTrue(false, "no loopback socket available here: " + e.getMessage());
@@ -455,6 +459,109 @@ class InstallerReleaseRefTest {
         assertFalse(offline.output().contains("RESOLVED=main"), "no silent fallback to main: " + offline.output());
         assertTrue(offline.output().contains("FAIL: Could not look up the newest EDDI release")
                 && offline.output().contains("--eddi-branch=main"), offline.output());
+    }
+
+    /**
+     * A checksum mismatch in a LATER download (a monitoring asset, after every
+     * compose file passed) stops {@code eddi update}: no file is replaced, nothing
+     * staged is left behind, and neither the ref nor the version is recorded. The
+     * same update with a matching list goes through.
+     */
+    @Test
+    @DisplayName("eddi update stops on a checksum mismatch after the compose files passed, and changes nothing")
+    void cliUpdateStopsOnAChecksumMismatch() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.monitoring.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        String monitoringCompose = "volumes: [./docs/monitoring/board.json:/etc/board.json]";
+        String composeSums = sha256("stub\n") + "  docker-compose.yml\n" + sha256(monitoringCompose + "\n") + "  docker-compose.monitoring.yml\n";
+        Prepare installed = eddiHome -> Files.writeString(eddiHome.resolve("docker-compose.monitoring.yml"), "services: {}\n",
+                StandardCharsets.UTF_8);
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_HTTP_CODE", "200", "STUB_MONITORING_COMPOSE",
+                monitoringCompose, "STUB_SUMS", composeSums + "0".repeat(64) + "  docs/monitoring/board.json"), false, installed);
+        assertNotEquals(0, refused.exit(), refused.toString());
+        assertTrue(refused.output().contains("Checksum mismatch for docs/monitoring/board.json"), refused.toString());
+        assertFalse(refused.output().contains("Checksum mismatch for docker-compose"), "the compose files must pass: " + refused);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "no compose file may be replaced: " + refused);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.monitoring.yml"), StandardCharsets.UTF_8),
+                "no compose file may be replaced: " + refused);
+        assertFalse(Files.exists(eddiDir.resolve("docs/monitoring/board.json")), "the refused asset must not be installed: " + refused);
+        try (var walk = Files.walk(eddiDir)) {
+            List<String> leftovers = walk.map(f -> f.getFileName().toString())
+                    .filter(n -> n.endsWith(".eddi-old") || n.endsWith(".tmp")).toList();
+            assertEquals(List.of(), leftovers, "nothing staged may be left behind: " + refused);
+        }
+        assertTrue(refused.config().contains("EDDI_BRANCH=main") && !refused.config().contains("EDDI_BRANCH=" + STUB_TAG),
+                "no ref may be recorded: " + refused);
+        assertTrue(refused.env().contains("EDDI_VERSION=latest"), "no version may be recorded: " + refused);
+
+        Run accepted = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), Map.of("STUB_HTTP_CODE", "200", "STUB_MONITORING_COMPOSE",
+                monitoringCompose, "STUB_SUMS", composeSums + sha256("stub\n") + "  docs/monitoring/board.json"), false, installed);
+        assertEquals(0, accepted.exit(), accepted.toString());
+        assertEquals("stub\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8), accepted.toString());
+        assertEquals("stub\n", Files.readString(eddiDir.resolve("docs/monitoring/board.json"), StandardCharsets.UTF_8),
+                accepted.toString());
+        assertTrue(accepted.config().contains("EDDI_BRANCH=" + STUB_TAG), accepted.toString());
+    }
+
+    /**
+     * The GCP startup script (gcp/provision-vm.sh's STARTUP_SCRIPT heredoc) runs
+     * install.sh as root. The block that downloads and checks it is extracted and
+     * expanded the way that unquoted heredoc expands it, then run with a stub curl:
+     * a mismatch stops the script before install.sh is invoked, a match invokes it.
+     */
+    @Test
+    @DisplayName("the GCP startup script runs install.sh only when it matches the release's SHA256SUMS")
+    void provisionerStartupRunsOnlyAVerifiedInstaller() throws Exception {
+        Path bash = locateBash();
+        assumeTrue(bash != null, "no non-WSL bash available; CI's ubuntu-latest runner has one");
+        Path dir = sandbox("provisioner-installer");
+        String sh = Files.readString(Path.of("gcp", "provision-vm.sh"), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        String first = "ALLOW_UNVERIFIED_INSTALLER=\"${p_allow_unverified}\"\n";
+        int from = sh.indexOf(first);
+        assertTrue(from > 0, "gcp/provision-vm.sh no longer sets ALLOW_UNVERIFIED_INSTALLER in the startup script");
+        int to = sh.indexOf("\ntrap - EXIT\n", from);
+        assertTrue(to > from, "the installer block no longer ends with `trap - EXIT`");
+        String block = sh.substring(from, to + "\ntrap - EXIT\n".length());
+        assertTrue(block.contains("bash \"\\${INSTALL_SH}\" ${p_flags}"), "the block no longer runs the downloaded install.sh");
+
+        String installer = "echo INSTALLER_RAN \"$@\"\n";
+        // Stubs first: mktemp ignores the /root path the VM uses, curl serves the
+        // installer and a SHA256SUMS listing STUB_SHA for it.
+        Files.writeString(dir.resolve("stubs.sh"), """
+                #!/usr/bin/env bash
+                set -euo pipefail
+                mktemp() { command mktemp -d "$WORK/eddi-install.XXXXXX"; }
+                curl() {
+                  local out="" url=""
+                  while [[ $# -gt 0 ]]; do
+                    case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac
+                    shift
+                  done
+                  case "$url" in
+                    */install.sh) printf '%s\\n' 'echo INSTALLER_RAN "$@"' > "$out" ;;
+                    */SHA256SUMS) printf '%s  install.sh\\n' "$STUB_SHA" > "$out" ;;
+                    *) return 22 ;;
+                  esac
+                }
+                """, StandardCharsets.US_ASCII);
+        Files.writeString(dir.resolve("gen.sh"), "cat stubs.sh\np_allow_unverified=false\np_flags=--from-provisioner\n"
+                + "cat <<STARTUP_SCRIPT\n" + block + "STARTUP_SCRIPT\n", StandardCharsets.US_ASCII);
+        String base = "cd \"" + slashed(dir) + "\" && bash gen.sh > startup.sh && WORK=\"$PWD\" EDDI_BRANCH=9.8.7 ";
+
+        Run mismatch = execute(bash, base + "STUB_SHA=" + "0".repeat(64) + " bash startup.sh", dir, null);
+        assertNotEquals(0, mismatch.exit(), "a mismatching install.sh must stop the startup script: " + mismatch.output());
+        assertTrue(mismatch.output().contains("does not match the release's SHA256SUMS"), mismatch.output());
+        assertFalse(mismatch.output().contains("INSTALLER_RAN"), "install.sh ran despite the mismatch: " + mismatch.output());
+
+        Run match = execute(bash, base + "STUB_SHA=" + sha256(installer) + " bash startup.sh", dir, null);
+        assertEquals(0, match.exit(), match.output());
+        assertTrue(match.output().contains("INSTALLER_RAN --from-provisioner"), "a matching install.sh must run: " + match.output());
+    }
+
+    private static String sha256(String text) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test
@@ -978,6 +1085,8 @@ class InstallerReleaseRefTest {
                     printf '{\\n  "url": "https://api.github.com/x",\\n  "tag_name": "%s",\\n  "prerelease": false\\n}\\n' "%s" ;;
                   *docker-compose.monitoring.yml)
                     if [[ -n "$out" ]]; then printf '%%s\\n' "${STUB_MONITORING_COMPOSE:-stub}" > "$out"; fi ;;
+                  */SHA256SUMS)
+                    if [[ -n "$out" ]]; then printf '%%s\\n' "${STUB_SUMS:-stub}" > "$out"; fi ;;
                   *) if [[ -n "$out" ]]; then echo stub > "$out"; fi ;;
                 esac
                 if [[ -n "$w" && -n "${STUB_HTTP_CODE:-}" ]]; then printf '%%s' "$STUB_HTTP_CODE"; fi

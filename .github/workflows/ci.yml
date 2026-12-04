@@ -985,6 +985,18 @@ jobs:
             "${optin[@]}")
           grep -qF 'type: Recreate' <<<"$rendered" \
             || { echo "::error::single-node (in-memory) EDDI must roll out with Recreate"; exit 1; }
+          # helm upgrade --reuse-values from a chart before 2.15.0 reuses values with no
+          # ssrfProtection block; the Platform Operator's self-call must stay allowed.
+          echo "--- SSRF allow-list: defaults without the values block, empty when cleared"
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set eddi.security.ssrfProtection=null)
+          grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS: "127.0.0.1:7070,localhost:7070"' <<<"$rendered" \
+            || { echo "::error::without an ssrfProtection block the self-call hosts must still be allowed"; exit 1; }
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set-json 'eddi.security.ssrfProtection.allowedHosts=[]')
+          if grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS' <<<"$rendered"; then
+            echo "::error::an explicitly empty allowedHosts must render no allow-list"; exit 1
+          fi
 
       - name: The chart's guards still fire
         # Every one of these used to render happily and hand the operator a

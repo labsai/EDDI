@@ -49,10 +49,20 @@ class DeploymentHardeningTest {
         throw new AssertionError("no NetworkPolicy " + name + " in " + file);
     }
 
-    private static void assertIsolatesTheEddiPod(JsonNode policy, String where) {
+    /**
+     * The EDDI server pod selector, compared as a whole tree: an added
+     * {@code matchExpressions} that excludes the server fails, a different key
+     * order does not.
+     */
+    private static final String SERVER_POD_SELECTOR = "{\"matchLabels\":{\"app.kubernetes.io/name\":\"eddi\",\"app.kubernetes.io/component\":\"server\"}}";
+
+    private static JsonNode tree(String yamlOrJson) throws IOException {
+        return YAML.readTree(yamlOrJson);
+    }
+
+    private static void assertIsolatesTheEddiPod(JsonNode policy, String where) throws IOException {
         JsonNode spec = policy.path("spec");
-        assertEquals("{\"app.kubernetes.io/name\":\"eddi\",\"app.kubernetes.io/component\":\"server\"}",
-                spec.path("podSelector").path("matchLabels").toString(), where + ": must select the EDDI server pod");
+        assertEquals(tree(SERVER_POD_SELECTOR), spec.path("podSelector"), where + ": must select the EDDI server pod, and only by its labels");
         assertEquals("[\"Ingress\"]", spec.path("policyTypes").toString(), where + ": ingress only");
         assertEquals(1, spec.path("ingress").size(), where + ": exactly one ingress rule");
         JsonNode rule = spec.path("ingress").get(0);
@@ -105,20 +115,55 @@ class DeploymentHardeningTest {
         @DisplayName("the ingress component admits its controller and says that TLS is required with OIDC")
         void ingressComponentKeepsTheControllerReachable() throws IOException {
             assertTrue(read("k8s/overlays/ingress/kustomization.yaml").contains("- ingress-networkpolicy.yaml"));
-            String policy = read("k8s/overlays/ingress/ingress-networkpolicy.yaml");
-            assertTrue(policy.contains("kubernetes.io/metadata.name: ingress-nginx"),
+            JsonNode spec = networkPolicy("k8s/overlays/ingress/ingress-networkpolicy.yaml", "eddi-ingress-controller").path("spec");
+            assertEquals(tree(SERVER_POD_SELECTOR), spec.path("podSelector"), "must admit the controller to the EDDI server pod");
+            assertEquals("[\"Ingress\"]", spec.path("policyTypes").toString(), "ingress only");
+            assertEquals(1, spec.path("ingress").size(), "exactly one ingress rule");
+            // Peer and port on the SAME rule: the controller namespace, selected by the
+            // unforgeable kubernetes.io/metadata.name label, reaches TCP 7070 and nothing
+            // else.
+            JsonNode rule = spec.path("ingress").get(0);
+            assertEquals(tree("[{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}},"
+                    + " podSelector: {matchLabels: {app.kubernetes.io/name: ingress-nginx}}}]"), rule.path("from"),
                     "the controller is selected by the unforgeable namespace label");
+            assertEquals(tree("[{protocol: TCP, port: 7070}]"), rule.path("ports"), "the controller reaches TCP 7070 only");
             assertTrue(read("k8s/overlays/ingress/ingress.yaml").contains("Required once OIDC is on"));
         }
 
         @Test
         @DisplayName("the production component turns SSRF protection on with the Platform Operator self-call allowed")
         void productionComponentEnablesSsrfProtection() throws IOException {
-            String production = read("k8s/overlays/production/kustomization.yaml");
-            assertTrue(production.contains("/data/EDDI_SECURITY_SSRF_PROTECTION_ENABLED"));
-            assertTrue(production.contains("value: \"true\""));
-            assertTrue(production.contains("EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS"));
-            assertTrue(production.contains("127.0.0.1:7070"));
+            JsonNode component = YAML.readTree(read("k8s/overlays/production/kustomization.yaml"));
+            JsonNode configPatch = null;
+            for (JsonNode patch : component.path("patches")) {
+                if ("ConfigMap".equals(patch.path("target").path("kind").asText())
+                        && "eddi-config".equals(patch.path("target").path("name").asText())) {
+                    assertTrue(configPatch == null, "one eddi-config patch, so no later one can undo it");
+                    configPatch = patch;
+                }
+            }
+            assertTrue(configPatch != null, "no patch targets the eddi-config ConfigMap");
+            // Each value is read from the operation that writes that key, so an unrelated
+            // `value: "true"` elsewhere cannot stand in for it.
+            JsonNode enabled = null;
+            JsonNode allowed = null;
+            for (JsonNode op : YAML.readTree(configPatch.path("patch").asText())) {
+                String path = op.path("path").asText();
+                if (path.equals("/data/EDDI_SECURITY_SSRF_PROTECTION_ENABLED")) {
+                    assertTrue(enabled == null, "EDDI_SECURITY_SSRF_PROTECTION_ENABLED is written twice");
+                    enabled = op;
+                } else if (path.equals("/data/EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS")) {
+                    assertTrue(allowed == null, "EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS is written twice");
+                    allowed = op;
+                }
+            }
+            assertTrue(enabled != null && allowed != null, "both SSRF keys must be patched: " + configPatch);
+            assertEquals("add", enabled.path("op").asText());
+            assertTrue(enabled.path("value").isTextual() && enabled.path("value").asText().equals("true"),
+                    "a ConfigMap value is a string, and it must be \"true\": " + enabled);
+            assertEquals("add", allowed.path("op").asText());
+            assertEquals("127.0.0.1:7070,localhost:7070", allowed.path("value").asText(),
+                    "the Platform Operator's and the reference agent's self-calls: " + allowed);
         }
 
         @Test
@@ -156,6 +201,11 @@ class DeploymentHardeningTest {
             assertTrue(configmap.contains("or .Values.eddi.oidc.enabled .Values.ingress.enabled"),
                     "empty must follow OIDC or an Ingress");
             assertTrue(configmap.contains("kindIs \"bool\" $ssrf.enabled"), "an explicit false must survive");
+            // helm upgrade --reuse-values from a chart without the block: the self-call
+            // hosts are the template's own default (ci.yml renders both cases).
+            assertTrue(configmap.contains("{{- $ssrfHosts := list \"127.0.0.1:7070\" \"localhost:7070\" }}"),
+                    "an absent allowedHosts must keep the self-call hosts");
+            assertTrue(configmap.contains("{{- if hasKey $ssrf \"allowedHosts\" }}"), "an explicit [] must stay empty");
 
             String values = read("helm/eddi/values.yaml");
             assertTrue(values.contains("ssrfProtection:"));
@@ -577,6 +627,28 @@ class DeploymentHardeningTest {
             assertBefore(ps, "Initialize-SensitiveFile $configPath", "COMPOSE_FILES=$($ComposeFiles -join",
                     "ordering: " + "Initialize-SensitiveFile $configPath" + " must come before " + "COMPOSE_FILES=$($ComposeFiles -join");
             assertFalse(ps.contains("Set-Content -Path $secretsFile -Value $null"));
+
+            // first-login.txt: positively, from its assignment on, the file is created
+            // owner-only before ANY write names it, whatever cmdlet or operator writes.
+            int assigned = ps.indexOf("$secretsFile = Join-Path");
+            assertTrue(assigned > 0, "missing marker: $secretsFile = Join-Path");
+            int initialised = ps.indexOf("Initialize-SensitiveFile $secretsFile", assigned);
+            assertTrue(initialised > assigned, "first-login.txt must be created owner-only after it is named");
+            Matcher use = Pattern.compile("\\$secretsFile\\b").matcher(ps);
+            use.region(ps.indexOf('\n', assigned), ps.length());
+            assertTrue(use.find(), "first-login.txt is never used");
+            assertEquals(initialised + "Initialize-SensitiveFile ".length(), use.start(),
+                    "the first use of $secretsFile after its assignment must be Initialize-SensitiveFile");
+            Matcher write = Pattern
+                    .compile(
+                            "(Add-Content|Set-Content|Out-File|Write(All)?(Text|Lines|Bytes)|Append(All)?(Text|Lines))[^\n]*\\$secretsFile|>>?\\s*\\$secretsFile")
+                    .matcher(ps);
+            int writes = 0;
+            while (write.find()) {
+                writes++;
+                assertTrue(write.start() > initialised, "first-login.txt written before it was made owner-only: " + write.group());
+            }
+            assertTrue(writes > 0, "no write to first-login.txt found; the matcher no longer sees install.ps1's writes");
         }
     }
 
@@ -761,14 +833,23 @@ class DeploymentHardeningTest {
             // startup-script heredoc, `\\`), whatever its flag order.
             String joined = sh.replaceAll("\\\\{1,2}\n", " ");
             Matcher curl = Pattern.compile("\\bcurl\\b[^\n;|]*").matcher(joined);
+            // A probe is recognised by what it asks for (a health endpoint, or the public
+            // site's root that public_site_answers / public_site_withdrawn poll), not by
+            // its timeout flags, so a probe that lost both flags is still checked.
+            Pattern probeTarget = Pattern.compile("/q/health|health_url|https_health|https://\\\\?\\$\\{EDDI_DOMAIN}/\"");
             int probes = 0;
             while (curl.find()) {
-                if (curl.group().contains("--connect-timeout")) {
+                int lineStart = joined.lastIndexOf('\n', curl.start()) + 1;
+                if (joined.substring(lineStart, curl.start()).contains("echo ")) {
+                    continue; // a command printed for the operator to run, not one this script runs
+                }
+                if (probeTarget.matcher(curl.group()).find() || curl.group().contains("--connect-timeout")) {
                     probes++;
                     assertTrue(curl.group().contains("--max-time"), "unbounded health probe: " + curl.group().strip());
                 }
             }
-            assertTrue(probes > 0, "no health probe found; the matcher no longer sees the script's curl calls");
+            assertTrue(probes >= 8, "expected the 8 health and public-site probes, found " + probes
+                    + "; the matcher no longer sees the script's curl calls");
             assertFalse(Pattern.compile("elapsed\\s*=\\s*\\$\\(\\(\\s*elapsed\\s*\\+").matcher(sh).find(),
                     "a fixed increment of elapsed would let a slow probe stretch the budget");
             assertFalse(Pattern.compile("\\(\\(\\s*elapsed\\s*(\\+=|\\+\\+)").matcher(sh).find(), "a fixed increment of elapsed");

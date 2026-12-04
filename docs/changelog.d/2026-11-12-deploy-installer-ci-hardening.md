@@ -351,6 +351,31 @@ other two are redone here:
   "could be static" code-quality findings do not apply, since JUnit 5 runs only
   non-static `@Nested` classes and a static one would silently drop its tests.
 
+### Review of 3a0ef63 (2026-12-04)
+
+- **`helm upgrade --reuse-values` kept the self-call hosts out.** `--reuse-values`
+  reuses the previous chart's values, which have no `ssrfProtection` block, so
+  `allowedHosts` was empty while OIDC or an Ingress turned the protection on, and the
+  Platform Operator's and the reference agent's calls to EDDI's own API were refused.
+  [`configmap.yaml`](../../helm/eddi/templates/configmap.yaml) now falls back to
+  `127.0.0.1:7070,localhost:7070` whenever the key is absent (`hasKey`, so an explicit
+  `[]` still allows none). The manifest-lint job renders both cases. Chart version stays
+  2.15.0: this PR already moves it from 2.14.4 and 2.15.0 was never released.
+- **Production component on a running install.** The SSRF setting lands in `eddi-config`,
+  which EDDI reads through `envFrom` at container start, so the protection is off until
+  the pods are replaced. [`k8s/overlays/production`](../../k8s/overlays/production/kustomization.yaml)
+  and [`docs/kubernetes.md`](../kubernetes.md) now say to run `kubectl rollout restart`.
+- **Tests that check behaviour, not text.** `InstallerReleaseRefTest` runs `eddi update`
+  with a `SHA256SUMS` that matches the compose files but not a monitoring asset (nothing
+  replaced, staged or recorded; a matching list goes through), and runs the GCP startup
+  script's installer block, expanded as its heredoc expands it, against a mismatching and
+  a matching `install.sh`. `DeploymentHardeningTest` compares whole pod selectors and the
+  controller rule's peer and port as parsed trees, reads each SSRF value from the patch
+  operation that writes it, checks that `first-login.txt` is made owner-only before any
+  write names it, and finds health probes by their endpoint rather than their timeout
+  flags. The PowerShell proxy test binds its listener to `127.0.0.1`, the address the
+  request targets.
+
 ### Not changed
 
 `io.opentelemetry:opentelemetry-api` resolves to 1.62.0 through the Quarkus platform
