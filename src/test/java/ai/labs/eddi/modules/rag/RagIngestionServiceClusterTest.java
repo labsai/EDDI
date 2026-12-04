@@ -46,10 +46,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static ai.labs.eddi.modules.rag.RagIngestionService.METADATA_KB_ID;
 import static ai.labs.eddi.modules.rag.RagIngestionService.METADATA_SOURCE;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -250,6 +252,42 @@ class RagIngestionServiceClusterTest {
         assertTrue(status.startsWith("failed") && status.contains("narrowed"), status);
         assertEquals(1, embedding.getCount(), "nothing was sent to the provider");
         verify(stores, never()).getOrCreateForIngestion(anyString(), any(), any());
+        assertEquals(1, cluster.released.get());
+    }
+
+    @Test
+    @DisplayName("a store grant narrowed while the document was embedded stops the write and keeps the previous version")
+    void storeGrantNarrowedDuringEmbeddingStopsTheWrite() {
+        Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
+        when(stores.bindingOf(any())).thenReturn(builtWith);
+        doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(), eq(builtWith), any());
+        store.add(Embedding.from(new float[]{1f, 0f}), TextSegment.from("Refunds within 30 days.",
+                Metadata.from(METADATA_SOURCE, DOC).put(METADATA_KB_ID, kbId)));
+
+        String status = awaitFinished(instanceA, instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true));
+
+        assertTrue(status.startsWith("failed") && status.contains("store narrowed"), status);
+        assertEquals(0, embedding.getCount(), "the document was embedded before the check");
+        assertEquals(List.of("Refunds within 30 days."), storedTexts(), "nothing written, nothing removed");
+        assertEquals(1, cluster.released.get());
+    }
+
+    @Test
+    @DisplayName("a store grant narrowed while the new version was written stops the removal and says both versions remain")
+    void storeGrantNarrowedDuringTheWriteStopsTheRemoval() {
+        Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
+        when(stores.bindingOf(any())).thenReturn(builtWith);
+        doNothing().doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(), eq(builtWith),
+                any());
+        store.add(Embedding.from(new float[]{1f, 0f}), TextSegment.from("Refunds within 30 days.",
+                Metadata.from(METADATA_SOURCE, DOC).put(METADATA_KB_ID, kbId)));
+
+        String id = instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true);
+        String status = awaitFinished(instanceA, id);
+
+        assertTrue(status.startsWith("failed") && status.contains("store narrowed"), status);
+        assertNotNull(instanceA.getWarning(RAG_ID, id));
+        assertEquals(List.of("Refunds within 30 days.", "Refunds within 47 days."), storedTexts(), "written, then not removed");
         assertEquals(1, cluster.released.get());
     }
 

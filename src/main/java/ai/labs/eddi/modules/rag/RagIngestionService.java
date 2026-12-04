@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.data.document.Document;
@@ -286,7 +287,8 @@ public class RagIngestionService {
                     EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig,
                             KNOWLEDGE_BASE_INGESTION);
                     clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
-                    storeAndReplace(splitter, model, document, store, ragConfigId, kbId, documentName, ingestionId, lease);
+                    storeAndReplace(splitter, model, document, store, storeBinding(ragConfig, store), ragConfig, ragConfigId, kbId,
+                            documentName, ingestionId, lease);
                     return null;
                 });
             } else {
@@ -295,7 +297,8 @@ public class RagIngestionService {
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig,
                         KNOWLEDGE_BASE_INGESTION);
                 clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
-                storeAndReplace(splitter, model, document, store, ragConfigId, kbId, documentName, ingestionId, null);
+                storeAndReplace(splitter, model, document, store, storeBinding(ragConfig, store), ragConfig, ragConfigId, kbId, documentName,
+                        ingestionId, null);
             }
 
             ingestionState.put(statusKey(ragConfigId, ingestionId), "completed");
@@ -329,11 +332,16 @@ public class RagIngestionService {
      * started on a held lease has to finish in.
      */
     private void storeAndReplace(DocumentSplitter splitter, EmbeddingModel model, Document document, EmbeddingStore<TextSegment> store,
-                                 String ragConfigId, String kbId, String documentName, String ingestionId, LeaseHandle lease) {
+                                 Map<String, String> storeBinding, RagConfiguration ragConfig, String ragConfigId, String kbId,
+                                 String documentName, String ingestionId, LeaseHandle lease) {
         List<TextSegment> segments = splitter.split(document);
         if (!segments.isEmpty()) {
             List<Embedding> embeddings = model.embedAll(segments).content();
             requireHeld(lease, documentName, "storing the new version");
+            // The store's grant again, against the binding it was built with: the
+            // embedding call can take long enough for the grant to be narrowed meanwhile
+            // (#1179). A refusal here stores nothing and keeps the previous version.
+            embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
             store.addAll(embeddings, segments);
         }
 
@@ -345,6 +353,9 @@ public class RagIngestionService {
         if (lease != null) {
             try {
                 requireHeld(lease, documentName, "removing the previous version");
+                // And again before the removal: a large addAll takes time too. A refusal
+                // leaves both versions retrievable, which the warning below reports.
+                embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
                 store.removeAll(metadataKey(METADATA_SOURCE).isEqualTo(documentName)
                         .and(metadataKey(METADATA_KB_ID).isEqualTo(kbId))
                         .and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
@@ -355,7 +366,8 @@ public class RagIngestionService {
                 LOGGER.warnf("Ingestion %s for KB '%s': %s", ingestionId, sanitize(kbId), sanitize(warning));
             } catch (RuntimeException e) {
                 // The new chunks are already stored, so a failed delete (pgvector wraps
-                // its SQLException in a RuntimeException), or a lease lost before it,
+                // its SQLException in a RuntimeException), or a lease lost or a grant refused
+                // before it,
                 // leaves both versions retrievable. Still a failure — the operator should
                 // retry, and a retry removes every version but its own — but the status
                 // says what state it left, rather than a bare "failed".
@@ -365,6 +377,27 @@ public class RagIngestionService {
                 throw e;
             }
         }
+    }
+
+    /**
+     * The binding {@code store} was built with, to re-check its grant against: the
+     * factory's own cache key, never a fresh expansion, which a variable repointed
+     * meanwhile could make name another secret than the store's credential. A store
+     * the factory does not cache (in-memory) holds no secret. When the cache entry
+     * changed before it could be read back, a configuration with a credential is
+     * refused rather than checked against a fresh expansion.
+     */
+    private Map<String, String> storeBinding(RagConfiguration ragConfig, EmbeddingStore<TextSegment> store) {
+        Map<String, String> builtWith = embeddingStoreFactory.bindingOf(store);
+        if (builtWith != null) {
+            return builtWith;
+        }
+        Map<String, String> current = embeddingStoreFactory.credentialBinding(ragConfig);
+        if (current == null || current.isEmpty()) {
+            return Map.of();
+        }
+        throw new SecretResolver.SecretNotGrantedException("The credential the vector store of knowledge base '" + sanitize(ragConfig.getName())
+                + "' was built with could not be verified (its cache entry changed while the ingestion started). Retry the ingestion.");
     }
 
     /**

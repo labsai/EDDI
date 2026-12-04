@@ -1930,6 +1930,10 @@ public class McpToolProviderManager {
      * {@code config} itself when there is nothing to expand. Everything downstream
      * (validation, the grant check, the tool and client cache keys, the transport)
      * then reads the same credential binding.
+     *
+     * @throws IllegalArgumentException
+     *             when the expansion carries a {@code ${caller:…}} reference the
+     *             configured apiKey does not
      */
     McpServerConfig bindCredential(McpServerConfig config) {
         String apiKey = config.getApiKey();
@@ -1940,6 +1944,17 @@ public class McpToolProviderManager {
         if (expanded == null || expanded.equals(apiKey)) {
             return config;
         }
+        if (occurrencesOf(expanded, CALLER_OPENER) > occurrencesOf(apiKey, CALLER_OPENER)) {
+            // Only an author role may save ${caller:token} (CallerTokenAuthorPolicy), and
+            // that check reads the configuration as written, while any editor may write a
+            // variable holding one. The transport treats a caller reference in the bound
+            // key as the caller's own, so a variable would forward every user's bearer
+            // token to this server. Refused, as ApiCallExecutor refuses it in a header.
+            String serverName = config.getName() != null ? config.getName() : config.getUrl();
+            throw new IllegalArgumentException("The apiKey of MCP server '" + serverName + "' receives a ${caller:...} reference from a "
+                    + "${vars:...} value. Write ${caller:token} in the apiKey itself, where saving it is restricted to "
+                    + "eddi.caller-identity.author-roles.");
+        }
         var bound = new McpServerConfig();
         bound.setUrl(config.getUrl());
         bound.setName(config.getName());
@@ -1947,6 +1962,20 @@ public class McpToolProviderManager {
         bound.setTimeoutMs(config.getTimeoutMs());
         bound.setApiKey(expanded);
         return bound;
+    }
+
+    /**
+     * Opens every caller reference, with or without the {@code $}, as
+     * {@link CallerIdentityResolver} matches them.
+     */
+    private static final String CALLER_OPENER = "{caller:";
+
+    private static int occurrencesOf(String value, String needle) {
+        int count = 0;
+        for (int at = value.indexOf(needle); at >= 0; at = value.indexOf(needle, at + needle.length())) {
+            count++;
+        }
+        return count;
     }
 
     /**

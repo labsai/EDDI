@@ -608,20 +608,23 @@ public class SecretResolver {
      * {@link #resolveReference}.
      */
     private String resolveOnce(SecretReference ref, String fullMatch, SecretAccess access) {
-        // The grant BEFORE the cache: the cache is keyed on the secret, not on who
-        // asks, so a value one agent put there must not reach another that the
-        // grant leaves out (#1179).
-        if (!grantAdmits(ref, access, null)) {
+        String cacheKey = cacheKey(ref);
+        String resolved = cache.getIfPresent(cacheKey);
+
+        // The grant before anything is released: the cache is keyed on the secret, not
+        // on who asks, so a value one agent put there must not reach another that the
+        // grant leaves out (#1179). A value read from the vault is released on a grant
+        // read from the vault with it, never on a cached one: a value cached here
+        // expires on its own, while a grant cached here may be one that a write on
+        // another node has since narrowed, whose event this node has not received.
+        if (!grantAdmits(ref, access, null, resolved == null)) {
             // Absent secret: left in place exactly as a failed resolution is.
             LOGGER.warnf("Vault reference not found: %s — passing through unchanged", fullMatch);
             resolveErrorCounter.increment();
             return fullMatch;
         }
 
-        String cacheKey = cacheKey(ref);
-
-        // Check cache first — only successful resolutions are cached
-        String resolved = cache.getIfPresent(cacheKey);
+        // Only successful resolutions are cached
         if (resolved != null) {
             cacheHitCounter.increment();
             return resolved;
@@ -765,12 +768,20 @@ public class SecretResolver {
      *             could not be read
      */
     private boolean grantAdmits(SecretReference ref, SecretAccess access, String usedFor) {
+        return grantAdmits(ref, access, usedFor, false);
+    }
+
+    /**
+     * {@link #grantAdmits(SecretReference, SecretAccess, String)}, reading the
+     * grant from the provider rather than the grant cache when {@code fresh}.
+     */
+    private boolean grantAdmits(SecretReference ref, SecretAccess access, String usedFor, boolean fresh) {
         if (grantEnforcement == VaultGrantGate.Mode.OFF || !access.checksGrant()) {
             return true;
         }
         List<String> grant;
         try {
-            grant = grantOf(ref);
+            grant = grantOf(ref, fresh);
         } catch (ISecretProvider.SecretNotFoundException e) {
             return false;
         } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
@@ -809,10 +820,14 @@ public class SecretResolver {
         return "Only a secret granted to every agent (allowedAgents [\"*\"]) may be used here: widen its grant, or use another secret.";
     }
 
-    /** The grant of {@code ref}, from the grant cache or the provider. */
-    private List<String> grantOf(SecretReference ref) throws ISecretProvider.SecretNotFoundException, ISecretProvider.SecretProviderException {
+    /**
+     * The grant of {@code ref}, from the grant cache or the provider; from the
+     * provider only when {@code fresh}.
+     */
+    private List<String> grantOf(SecretReference ref, boolean fresh)
+            throws ISecretProvider.SecretNotFoundException, ISecretProvider.SecretProviderException {
         String key = cacheKey(ref);
-        List<String> grant = grantCache.getIfPresent(key);
+        List<String> grant = fresh ? null : grantCache.getIfPresent(key);
         if (grant != null) {
             return grant;
         }

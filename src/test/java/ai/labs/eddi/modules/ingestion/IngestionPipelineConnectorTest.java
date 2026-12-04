@@ -277,6 +277,23 @@ class IngestionPipelineConnectorTest {
     }
 
     @Test
+    @DisplayName("the embeddings of a document whose superseded-chunk removal fails are paid for")
+    void failedRemovalIsCharged() {
+        embeddingStore.withFailingRemoval();
+        var connector = new Scripted();
+        connector.discovery = context -> context.accept(WorkItem.prefetched(text("a", "Alpha body"), context.partition()));
+        var source = source();
+        source.settings().setCostPerThousandSegments(1000.0);
+
+        IngestionReport report = pipeline(connector).run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertEquals(0, report.documentsIngested(), "a replacement that could not remove what it superseded is not done");
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty(), "addAll ran before the removal failed");
+        assertEquals(embeddingStore.segmentsOf("a").size() * 1.0, report.costUsd(), 1e-9,
+                "the embeddings the provider computed are paid for, removal failure or not");
+    }
+
+    @Test
     @DisplayName("blank text is skipped, not failed")
     void blankTextSkipped() {
         var connector = new Scripted();

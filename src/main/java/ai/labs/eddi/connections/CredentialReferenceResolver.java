@@ -225,6 +225,43 @@ public class CredentialReferenceResolver {
     }
 
     /**
+     * {@link #requireGranted} for a field that must be exactly one vault reference
+     * when it is used ({@link #resolveVaultBacked}): an OAuth client secret or
+     * private key, which mints tokens that are then served from the grant store.
+     * <p>
+     * A token is handed out from that store without the credential being resolved
+     * again, so the grant check before it is all that stands between the token and
+     * an agent. Over a credential that names no secret — a {@code ${vars:…}} an
+     * editor changed to a literal, or a field emptied — that check would pass
+     * vacuously, and a token minted while the credential still named a secret the
+     * agent is not granted would be served. A mint would refuse such a credential;
+     * so is the token minted from its predecessor (#1179).
+     *
+     * @throws ConnectionException
+     *             {@code INVALID_CONFIGURATION} when, for an access the grant
+     *             governs, the field does not expand to one vault reference;
+     *             otherwise as {@link #requireGranted}
+     */
+    public void requireGrantedVaultBacked(String template, SecretAccess access, String connectionName, String what) {
+        if (access != null && access.checksGrant()) {
+            String expanded = expandVariables(template);
+            if (expanded == null || expanded.isBlank()) {
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "The " + what + " for connection '"
+                        + connectionName + "' is empty, so its vault grant cannot be checked and no token minted from it is handed out. "
+                        + "Re-save the connection with a ${vault:…} reference.");
+            }
+            if (!GlobalVariableResolver.containsReference(expanded) && !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+                // A leftover ${vars:…} is refused by requireGranted below, with its own
+                // message.
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                        "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded)
+                                + " Its vault grant cannot be checked, so no token minted from it is handed out.");
+            }
+        }
+        requireGranted(template, access, connectionName, what);
+    }
+
+    /**
      * {@code template} with its {@code ${vars:…}} expanded, as the grant check and
      * the resolution read it; references only, nothing is decrypted. {@code null}
      * stays {@code null}.

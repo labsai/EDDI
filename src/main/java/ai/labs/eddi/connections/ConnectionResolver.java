@@ -776,9 +776,26 @@ public class ConnectionResolver {
         if (connection.getOauth() != null) {
             // The client secret, or for a JWT bearer connection the private key that
             // signs its assertion: whichever mints the token this agent is handed.
-            AuthType authType = connection.getAuthType();
-            credentialReferenceResolver.requireGranted(connection.getOauth().clientCredentialReference(authType), access, connection.getName(),
-                    connection.getOauth().clientCredentialDescription(authType));
+            requireMintingCredentialGranted(connection, access);
+        }
+    }
+
+    /**
+     * The grant check of the credential that mints a connection's OAuth tokens. For
+     * an OAuth auth type that credential must name one vault secret: a token is
+     * served from the grant store without it being resolved again, so a check over
+     * a credential that names none would pass for any agent (#1179). A stale OAuth
+     * block on a STATIC or BASIC connection mints nothing and keeps the plain
+     * check.
+     */
+    private void requireMintingCredentialGranted(ConnectionConfiguration connection, SecretAccess access) {
+        AuthType authType = connection.getAuthType();
+        String credential = connection.getOauth().clientCredentialReference(authType);
+        String what = connection.getOauth().clientCredentialDescription(authType);
+        if (authType != null && authType.isOAuth()) {
+            credentialReferenceResolver.requireGrantedVaultBacked(credential, access, connection.getName(), what);
+        } else {
+            credentialReferenceResolver.requireGranted(credential, access, connection.getName(), what);
         }
     }
 
@@ -798,9 +815,7 @@ public class ConnectionResolver {
         if (connection.getOauth() == null || access == null || !access.checksGrant()) {
             return;
         }
-        AuthType authType = connection.getAuthType();
-        credentialReferenceResolver.requireGranted(connection.getOauth().clientCredentialReference(authType), access, connection.getName(),
-                connection.getOauth().clientCredentialDescription(authType));
+        requireMintingCredentialGranted(connection, access);
     }
 
     private ResolvedCredential resolveCredential(ConnectionConfiguration connection, String principalOverride, URI targetUrl,

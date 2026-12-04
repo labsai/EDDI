@@ -414,6 +414,28 @@ class SecretGrantCallSitesTest {
         }
 
         @Test
+        @DisplayName("a variable cannot hand an MCP server the caller's token: ${caller:...} must be written in the apiKey itself")
+        void callerTokenThroughAVariableIsRefused() {
+            when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+                String value = inv.getArgument(0);
+                return value.equals("${vars:forward}") ? "${caller:token}" : value;
+            });
+            var manager = new McpToolProviderManager(variables, secretResolver);
+            var forwarding = new McpServerConfig();
+            forwarding.setName("forwarding");
+            forwarding.setUrl("https://mcp.example.com/mcp");
+            forwarding.setApiKey("${vars:forward}");
+
+            var e = assertThrows(IllegalArgumentException.class, () -> manager.bindCredential(forwarding));
+            assertTrue(e.getMessage().contains("${caller:token} in the apiKey itself"), e.getMessage());
+
+            var result = manager.discoverTools(List.of(forwarding), SecretAccess.agent(AGENT_A));
+            assertEquals(List.of("forwarding"), result.failures().stream().map(McpToolProviderManager.McpServerFailure::serverName).toList());
+            assertEquals(McpToolProviderManager.McpFailureKind.INVALID_CONFIGURATION, result.failures().get(0).kind());
+            assertThrows(IllegalArgumentException.class, () -> manager.resourceBridgeTools(forwarding, SecretAccess.agent(AGENT_A)));
+        }
+
+        @Test
         void a2aGrantChecked() {
             var manager = new A2AToolProviderManager(variables, secretResolver, false);
             var config = new A2AAgentConfig();

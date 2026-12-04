@@ -152,6 +152,21 @@ class SecretResolverGrantTest {
         }
 
         @Test
+        @DisplayName("a value read from the vault is released on a grant read with it, not on a cached one")
+        void freshValueGetsAFreshGrant() throws Exception {
+            grant(List.of(AGENT_A, AGENT_B));
+            // A pre-cache check caches the grant, and only the grant.
+            resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_B), "test");
+            // B is cut off by a write whose event this node never receives.
+            grant(List.of(AGENT_A));
+
+            assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_B)),
+                    "the value comes from the vault, so the grant must too");
+            verify(provider, never()).resolve(KEY);
+            assertEquals("sk-plaintext", resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
+        }
+
+        @Test
         @DisplayName("the grant is cached too: a hit reads no metadata")
         void grantIsCached() throws Exception {
             resolver.resolveValue(REF, SecretAccess.agent(AGENT_A));

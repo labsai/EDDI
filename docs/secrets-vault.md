@@ -146,6 +146,14 @@ editor writing such a value is refused with `403`. Plain-literal variables are u
 callers on a deployment with authentication disabled are out of scope (there is no editor/admin
 distinction to enforce).
 
+A literal is still a way to empty a reference. An OAuth connection's client secret (or JWT
+private key) that, after `${vars:…}` expansion, is empty or anything but one `${vault:…}`
+reference names no secret whose grant could be checked, so for an agent, or for work that runs
+without one, its tokens are refused (`INVALID_CONFIGURATION`) — including a token still in the
+grant store, minted while the variable named a secret. And an MCP server's `apiKey` may not
+receive a `${caller:…}` reference from a variable, which any editor may write: only an author
+role may save `${caller:token}`, and only where it is written, as in an HTTP call's header.
+
 The auto-vaulted-property case rests on **provenance, not on what the value looks like**. A
 `scope: secret` instruction stores its vault reference as an ordinary conversation property, so the
 string `${vault:<agentId>.u<userHash>.<nonce>.apiKey}` is one anything that can write a property could produce — a
@@ -308,6 +316,8 @@ Every stored secret carries an `allowedAgents` list — the agent IDs permitted 
 The **deploy-time** check runs once, before any user is affected: in `enforce` mode a misconfigured agent simply does not come up — and the API says why (see [When a deploy is refused](#when-a-deploy-is-refused)), not only the server log. It is the one you normally meet.
 
 It cannot be the whole control. On a cluster it reads the shared deployment records and its own node's runtime registry, and two deployments slipped past it ([#1179](https://github.com/labsai/EDDI/issues/1179)): one that passed the gate on another node after the secret's grant was written or narrowed, and one made with `autoDeploy=false` on another node, which no shared record names. An agent deployed before its grant was narrowed also used to keep resolving the secret until it was redeployed. So `SecretResolver` checks the grant **again at every resolution**, for the agent it resolves for, before its own cache and before every cache downstream that holds a client built from a secret — chat and embedding models, embedding stores, MCP sessions, A2A peers and connection tokens are all keyed on the configuration and shared by every agent that uses it. Refused under `enforce`, the resolution fails with a message naming the secret, the asker and what fixes it — the `POST …/grant/agents/{agentId}` call when the asker is an agent, a grant open to every agent (`["*"]`) when it is work that runs without one (knowledge-base ingestion and inspection, group-level models) — and the counter `eddi.vault.grant.refusals` counts it. What that does to the turn depends on what needed the secret: the LLM task, an HTTP call or a connection fails the turn; a cascade step escalates to the next step, and the turn fails only when no step is left; an MCP server or A2A peer is left out of the agent's tools, with the refusal logged; a guardrail whose model is refused cannot decide, so its `failMode` applies and the refusal is logged in full. Under `warn` it is logged (once per secret and agent within an hour) and resolved; under `off` neither check runs. A reference to a secret that **does not exist** is refused under `enforce` and `warn` where a downstream cache would otherwise serve a client built from its old value — as a configuration error (`400` where it reaches a REST caller), not as a grant refusal, and not counted as one. Under `off` nothing is checked. A refusal that escapes a REST endpoint (the knowledge-base inspection, search, evaluation and delete endpoints, a connection used directly) is answered with `403`.
+
+A value the resolver reads from the vault, rather than from its own cache, is released only on a grant read from the vault with it, never on a cached grant: a node that missed the cluster's event for a narrowed grant then holds it only for values it still has cached.
 
 Two differences from the deploy gate, both deliberate: a grant that **cannot be read** is refused at resolution (the deploy gate lets it through, because a refused deployment is an outage while a refused resolution is one failed turn and a leaked key cannot be taken back), and a secret that **does not exist** is left unresolved, as it always was, so the request fails rather than sending the literal reference.
 

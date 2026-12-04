@@ -225,6 +225,41 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a client-secret variable changed to a literal names no secret, so the cached token it minted is not handed out")
+    void cachedTokenRefusedWhenTheCredentialNamesNoSecret() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:exo-secret}");
+        register(connection);
+        // An editor may write a literal into a variable (only a reference needs an
+        // admin). The token in the grant store was minted while it named the secret.
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.equals("${vars:exo-secret}") ? "not-a-reference" : value;
+        });
+        var changed = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        changed.resolutionPrincipalContext = principals;
+
+        var header = assertThrows(ConnectionException.class,
+                () -> changed.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, header.getReason());
+        assertTrue(!header.getMessage().contains("not-a-reference"), "never quotes the expansion: " + header.getMessage());
+        var bare = assertThrows(ConnectionException.class,
+                () -> changed.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, bare.getReason());
+        assertThrows(ConnectionException.class, () -> changed.requireGranted("${connection:exo}", SecretAccess.agent(AGENT_B)));
+        verify(tokens, never()).accessToken(any(), any());
+
+        // An emptied client secret names no secret either.
+        connection.getOauth().setClientSecret("");
+        var emptied = assertThrows(ConnectionException.class,
+                () -> resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, emptied.getReason());
+        verify(tokens, never()).accessToken(any(), any());
+    }
+
+    @Test
     @DisplayName("a token minted after the credential variable was repointed is not released to an agent the new secret leaves out")
     void credentialRepointedDuringTheMintIsCheckedAgain() {
         var connection = oauthService();
