@@ -114,6 +114,6 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 
 **Repo:** EDDI (`feat/email-sender-lists`)
 
-- Entries marked while an Apply is running stay pending, and an Apply that finishes after the page moved on changes nothing on it.
+- The sender editor takes no edits while an Apply is running, and an Apply that finishes after the page moved on changes nothing on it.
 - Loading a version newer than the one a sender change wrote now unblocks Save.
 - A version conflict found only at the store write answers 409 with the current sender lists, like the early check.

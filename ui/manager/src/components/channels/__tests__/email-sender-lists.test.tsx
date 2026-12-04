@@ -150,7 +150,7 @@ describe("EmailSenderListsEditor", () => {
     expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled();
   });
 
-  it("keeps an entry marked while Apply was running", async () => {
+  it("takes no further edits while Apply is running", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     server.use(
@@ -167,11 +167,13 @@ describe("EmailSenderListsEditor", () => {
     await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
     await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
     await user.click(screen.getByTestId("email-senders-apply"));
-    await user.type(screen.getByTestId("email-senders-allow-input"), "carol@partner.com{Enter}");
+    expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled();
+    expect(screen.getByTestId("email-senders-discard")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove alice@partner.com" })).toBeDisabled();
     release();
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(2));
-    await waitFor(() => expect(screen.getByTestId("email-senders-apply")).toBeEnabled());
-    expect(screen.getByText("carol@partner.com")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeEnabled());
+    expect(screen.queryByTestId("email-senders-apply")).toBeNull();
   });
 });

@@ -365,6 +365,9 @@ export function ChannelDetailPage() {
     ? webhookEndpointUrl(window.location.origin, id)
     : `${window.location.origin}/integrations/slack/events`;
 
+  // Which seeding of the form this render shows; a callback created now keeps it.
+  const renderedGeneration = seedGeneration.current;
+
   const handleSave = async () => {
     if (!draft || !id || pendingSenderVersion !== null) return;
     // Bot token and signing secret are references only. A plaintext value is
@@ -643,7 +646,8 @@ export function ChannelDetailPage() {
                   onPendingChange={updateSenderEdits}
                   onChanged={(newVersion) => {
                     // This closure is from when Apply was pressed; the page may show something else now.
-                    if (routeRef.current !== `${id}@${version}`) return;
+                    // The generation also catches a trip to another version and back.
+                    if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
                     setPendingSender({ id, version: newVersion });
                     setSearchParams({ version: String(newVersion) }, { replace: true });
                   }}

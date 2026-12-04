@@ -5,7 +5,7 @@ import { AlertTriangle, Plus, Undo2, X } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
-import { useEmailSenders, useUpdateEmailSenders } from "@/hooks/use-channels";
+import { useEmailSenders, useIsApplyingEmailSenders, useUpdateEmailSenders } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
 import type { EmailSenderChange } from "@/lib/api/channels";
 
@@ -70,6 +70,9 @@ export function EmailSenderListsEditor({
   const uid = useId();
   const { data, isLoading, isError, error, refetch } = useEmailSenders(integrationId);
   const mutation = useUpdateEmailSenders();
+  // No edits while a change is in flight: undoing a sent entry could not be kept.
+  const applying = useIsApplyingEmailSenders(integrationId);
+  const locked = disabled || applying;
   const [drafts, setDrafts] = useState<Record<ListName, string>>({ allow: "", block: "" });
   const [reason, setReason] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -197,7 +200,7 @@ export function EmailSenderListsEditor({
                 <button
                   type="button"
                   className="rounded-full p-0.5 hover:bg-muted disabled:opacity-50"
-                  disabled={disabled}
+                  disabled={locked}
                   aria-label={
                     removed
                       ? t("emailSenders.keep", { entry, defaultValue: "Keep {{entry}}" })
@@ -217,7 +220,7 @@ export function EmailSenderListsEditor({
             data-testid={`email-senders-${list}-input`}
             aria-label={t("emailSenders.addLabel", { list: label, defaultValue: "Add to {{list}}" })}
             value={drafts[list]}
-            disabled={disabled}
+            disabled={locked}
             placeholder={list === "allow" ? "alice@partner.com" : "*@*.spam.example"}
             onChange={(e) => setDrafts((d) => ({ ...d, [list]: e.target.value }))}
             onKeyDown={(e) => {
@@ -227,7 +230,7 @@ export function EmailSenderListsEditor({
               }
             }}
           />
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => addEntry(list)} data-testid={`email-senders-${list}-add`}>
+          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => addEntry(list)} data-testid={`email-senders-${list}-add`}>
             <Plus className="h-3.5 w-3.5" />
             {t("emailSenders.add", "Add")}
           </Button>
@@ -278,12 +281,12 @@ export function EmailSenderListsEditor({
               type="button"
               size="sm"
               data-testid="email-senders-apply"
-              disabled={disabled || mutation.isPending || (emptiesAllowlist && !confirmOpen)}
+              disabled={locked || (emptiesAllowlist && !confirmOpen)}
               onClick={apply}
             >
               {t("emailSenders.apply", "Apply sender changes")}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={reset} data-testid="email-senders-discard">
+            <Button type="button" size="sm" variant="ghost" disabled={applying} onClick={reset} data-testid="email-senders-discard">
               {t("emailSenders.discard", "Discard")}
             </Button>
           </div>
