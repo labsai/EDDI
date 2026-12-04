@@ -390,14 +390,26 @@ class ContinuationFireHandlerTest {
         void adminOwnedChainContinues() throws Exception {
             ownedOnAgent();
             var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
-            when(guard.checkPrincipalUse(eq("agent-1"), eq("owner"), any(), eq(true))).thenReturn(ResourceAccessGuard.UseCheck.ALLOWED);
             turnSettles(ConversationState.READY, false);
 
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, true), "owner", "", TIMEOUT).status());
-            verify(guard).checkPrincipalUse("agent-1", "owner", List.of("team:ops"), true);
+            verify(guard, never()).checkPrincipalUse(any(), any(), any(), anyBoolean());
             ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
             verify(conversationService).say(any(), any(), any(), any(), input.capture(), anyBoolean(), any());
             assertEquals(Boolean.TRUE, input.getValue().getContinuationBookedByAdmin());
+        }
+
+        @Test
+        @DisplayName("a directory outage does not fail an administrator's chain: the exemption applies before the directory is read")
+        void adminOwnedChainSurvivesADirectoryOutage() throws Exception {
+            ownedOnAgent();
+            enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
+            when(handler.userDirectory.findForAccessCheck("owner")).thenThrow(new IllegalStateException("directory down"));
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(booked(1, true), "owner", "", TIMEOUT).status());
+            verify(handler.userDirectory, never()).findForAccessCheck(any());
+            assertEquals(1.0, run());
         }
 
         @Test

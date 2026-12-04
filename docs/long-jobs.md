@@ -144,7 +144,9 @@ access is checked without teams; a denial stops the chain unless the agent is sh
 which cannot be decided without the owner's teams, so that fire is left alone. Like a schedule's
 `creatorAdmin`, the continuation schedule records whether the chain was booked by an administrator in
 their own conversation (`bookedByAdmin`, taken from the live caller and handed on from link to link),
-and such a chain keeps running. A chain booked before this marker existed carries none and is not
+and such a chain keeps running — the directory is not even read for it, so a directory outage does
+not fail it. Each run of a turn records this afresh, so a rerun of an administrator's turn by anybody
+else hands on an ordinary booking. A chain booked before this marker existed carries none and is not
 re-checked, and neither is a chain no person started in a conversation an inbound channel owns — one
 whose first turn ran with no signed-in caller in a conversation owned by the user id a Slack, email or
 webhook channel minted for its sender: that id is no signed-in user, and the integration's creator

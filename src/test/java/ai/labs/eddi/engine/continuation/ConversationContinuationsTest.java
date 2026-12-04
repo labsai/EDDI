@@ -274,6 +274,34 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("a rerun of an administrator's step by an ordinary caller replaces the marker: the chain is re-checked")
+        void rerunByAnOrdinaryCallerReplacesAnAdminMarker() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), true));
+            // the rerun runs on the same step, driven by somebody who is no administrator
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), false));
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a rerun of an administrator's step with no caller bound replaces the marker too")
+        void rerunWithNoCallerReplacesAnAdminMarker() throws Exception {
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), true));
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
+        @DisplayName("a rerun by a person of a channel step no person drove is re-checked: the no-person marker does not stand for it")
+        void rerunByAPersonOfANoPersonStepIsReChecked() throws Exception {
+            var memory = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(memory, null, false);
+            ConversationContinuations.recordBookingCaller(memory, new CallerIdentity(null, "user-1", null, Map.of(), false), false);
+            assertEquals(Boolean.FALSE, bookedMarker(memory));
+        }
+
+        @Test
         @DisplayName("a continuation turn hands on its chain's marker, and a legacy chain stays unmarked")
         void continuationTurnInheritsTheMarker() throws Exception {
             var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);

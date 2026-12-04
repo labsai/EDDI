@@ -412,6 +412,30 @@ class ConversationServiceHitlCoverage2Test {
         }
 
         @Test
+        @DisplayName("a deferred restore that fires between a later resume's claim and its registration leaves that resume's state alone")
+        void deferredRestoreNeverReopensALaterClaim() throws Exception {
+            Runnable retry = failedRestoreDeferred(mock(ScheduledExecutorService.class));
+            // A later decision claims the pause (the failed restore may have committed
+            // before it threw) and has not registered in flight yet when the retry fires.
+            doAnswer(invocation -> {
+                retry.run();
+                verify(conversationMemoryStore, times(1)).compareAndSetState(
+                        CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+                throw new RuntimeException("second hiccup");
+            }).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+
+            // the first resume's failed restore, then the second resume's own restore - the
+            // retry owed to the first one did not touch the state the second one claimed
+            verify(conversationMemoryStore, times(2)).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        }
+
+        @Test
         @DisplayName("a deferred restore that fails again is tried once more, up to the last delay")
         void deferredRestoreFailsAgain_rescheduled() throws Exception {
             var scheduler = mock(ScheduledExecutorService.class);

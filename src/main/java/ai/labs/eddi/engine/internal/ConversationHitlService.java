@@ -143,6 +143,21 @@ class ConversationHitlService {
      * The {@code hitl.approval} audit contract (schema 2) — see HitlApprovalAudit.
      */
     private final HitlApprovalAudit approvalAudit;
+    /**
+     * The failed resume each conversation still owes a pause restore, on this node:
+     * one token per failed resume, registered before its first restore attempt and
+     * dropped once the restore is done or given up. A resume that claims the pause
+     * removes it in the same critical section as its claim, so a deferred retry
+     * restores only the resume it was scheduled for — never one that claimed the
+     * pause after a restore committed (see {@link #deferPauseRestore}).
+     */
+    private final ConcurrentHashMap<String, Object> owedPauseRestores = new ConcurrentHashMap<>();
+    /**
+     * Striped locks that make a resume's claim and a pause restore mutually
+     * exclusive per conversation (by hash of its id).
+     */
+    private final Object[] pauseStateLocks = new Object[PAUSE_STATE_LOCK_STRIPES];
+    private static final int PAUSE_STATE_LOCK_STRIPES = 64;
 
     ConversationHitlService(ConversationService conversationService,
             IConversationMemoryStore conversationMemoryStore, IConversationCoordinator conversationCoordinator,
@@ -167,6 +182,13 @@ class ConversationHitlService {
         this.meterRegistry = meterRegistry;
         this.inFlightConversations = inFlightConversations;
         this.approvalAudit = new HitlApprovalAudit(auditLedgerService);
+        for (int i = 0; i < pauseStateLocks.length; i++) {
+            pauseStateLocks[i] = new Object();
+        }
+    }
+
+    private Object pauseStateLock(String conversationId) {
+        return pauseStateLocks[Math.floorMod(conversationId.hashCode(), pauseStateLocks.length)];
     }
 
     // --- HITL lifecycle ---
@@ -591,8 +613,18 @@ class ConversationHitlService {
                 }
             }
         }
-        if (!conversationMemoryStore.compareAndSetState(conversationId,
-                ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS)) {
+        boolean claimed;
+        synchronized (pauseStateLock(conversationId)) {
+            claimed = conversationMemoryStore.compareAndSetState(conversationId,
+                    ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            if (claimed) {
+                // This resume owns the pause now: a restore still owed to an earlier,
+                // failed resume must not pull the state from under it. Dropped in the
+                // same critical section as the claim, so no retry runs in between.
+                owedPauseRestores.remove(conversationId);
+            }
+        }
+        if (!claimed) {
             ConversationState current = conversationMemoryStore.getConversationState(conversationId);
             // IllegalStateException = wrong-state conflict (REST: 409);
             // ResourceStoreException = infrastructure failure (REST: 500)
@@ -2043,12 +2075,21 @@ class ConversationHitlService {
      * the next restart instead).
      */
     void restorePauseAfterFailedResume(String conversationId, IConversationMemory memory, boolean rearmSchedule) {
-        try {
-            restorePause(conversationId, memory, rearmSchedule);
-        } catch (Exception e) {
-            LOGGER.errorf(e, "Failed to restore pause after failed resume: %s", sanitize(conversationId));
-            deferPauseRestore(conversationId, memory, rearmSchedule, 0);
+        // Registered before the first attempt: a restore that commits and then throws
+        // has already reopened the pause, and a resume that claims it from there must
+        // find this token to cancel the retries.
+        Object owed = new Object();
+        synchronized (pauseStateLock(conversationId)) {
+            owedPauseRestores.put(conversationId, owed);
+            try {
+                restorePause(conversationId, memory, rearmSchedule);
+                owedPauseRestores.remove(conversationId, owed);
+                return;
+            } catch (Exception e) {
+                LOGGER.errorf(e, "Failed to restore pause after failed resume: %s", sanitize(conversationId));
+            }
         }
+        deferPauseRestore(conversationId, owed, memory, rearmSchedule, 0);
     }
 
     /**
@@ -2079,55 +2120,70 @@ class ConversationHitlService {
     /**
      * Tries the failed restore again later, on a single node only.
      * <p>
-     * Fenced twice: the compare-and-set still expects IN_PROGRESS, and an attempt
-     * is dropped while a turn of this conversation is in flight on this node —
-     * every caller removed the failed resume's own entry before restoring, so an
-     * entry means a turn now owns the conversation and the restore must not pull
-     * the state from under it. A new resume cannot slip in between its claim and
-     * its registration: it claims from AWAITING_HUMAN, which only a successful
-     * restore produces, and that ends the retries. In a cluster another node could
-     * own it without this one knowing, so nothing is deferred: the leader's
-     * recovery sweep ({@code ClusterHitlRecovery}) restores a pause no lease holds
-     * once it has stood unchanged for {@code eddi.cluster.hitl-recovery.min-age}.
+     * Fenced three times: the compare-and-set still expects IN_PROGRESS; an attempt
+     * runs only while {@code owed} is still the restore owed for the conversation;
+     * and it is dropped while a turn of this conversation is in flight on this
+     * node. The token is what covers a new resume between its claim and its
+     * in-flight registration: a restore that committed and then threw has reopened
+     * the pause although the retries go on, and a later decision may claim it —
+     * that claim removes the token under the same lock as its compare-and-set, and
+     * each retry checks the token and restores under that lock too, so it can never
+     * reopen a pause a newer resume holds. In a cluster another node could own it
+     * without this one knowing, so nothing is deferred: the leader's recovery sweep
+     * ({@code ClusterHitlRecovery}) restores a pause no lease holds once it has
+     * stood unchanged for {@code eddi.cluster.hitl-recovery.min-age}.
      */
-    private void deferPauseRestore(String conversationId, IConversationMemory memory, boolean rearmSchedule, int attempt) {
+    private void deferPauseRestore(String conversationId, Object owed, IConversationMemory memory, boolean rearmSchedule, int attempt) {
         if (conversationService.leaseManager != null && conversationService.leaseManager.isClustered()) {
+            owedPauseRestores.remove(conversationId, owed);
             LOGGER.warnf("Pause of conversation %s left IN_PROGRESS — the cluster's HITL recovery sweep restores it",
                     sanitize(conversationId));
             return;
         }
         if (attempt >= PAUSE_RESTORE_RETRY_DELAYS_MILLIS.length) {
+            owedPauseRestores.remove(conversationId, owed);
             LOGGER.errorf("Gave up restoring the pause of conversation %s — crash recovery restores it at the next restart",
                     sanitize(conversationId));
             return;
         }
         ScheduledExecutorService scheduler = runtime != null ? runtime.getScheduledExecutorService() : null;
         if (scheduler == null) {
+            owedPauseRestores.remove(conversationId, owed);
             LOGGER.errorf("Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
                     sanitize(conversationId));
             return;
         }
         try {
-            scheduler.schedule(() -> retryPauseRestore(conversationId, memory, rearmSchedule, attempt),
+            scheduler.schedule(() -> retryPauseRestore(conversationId, owed, memory, rearmSchedule, attempt),
                     PAUSE_RESTORE_RETRY_DELAYS_MILLIS[attempt], TimeUnit.MILLISECONDS);
         } catch (RuntimeException e) {
+            owedPauseRestores.remove(conversationId, owed);
             LOGGER.errorf(e, "Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
                     sanitize(conversationId));
         }
     }
 
-    private void retryPauseRestore(String conversationId, IConversationMemory memory, boolean rearmSchedule, int attempt) {
-        if (inFlightConversations.containsKey(conversationId)) {
-            LOGGER.infof("Not restoring the pause of conversation %s: a turn of it is running on this node", sanitize(conversationId));
-            return;
+    private void retryPauseRestore(String conversationId, Object owed, IConversationMemory memory, boolean rearmSchedule, int attempt) {
+        synchronized (pauseStateLock(conversationId)) {
+            if (owedPauseRestores.get(conversationId) != owed) {
+                LOGGER.infof("Not restoring the pause of conversation %s: a later resume claimed it", sanitize(conversationId));
+                return;
+            }
+            if (inFlightConversations.containsKey(conversationId)) {
+                owedPauseRestores.remove(conversationId, owed);
+                LOGGER.infof("Not restoring the pause of conversation %s: a turn of it is running on this node", sanitize(conversationId));
+                return;
+            }
+            try {
+                restorePause(conversationId, memory, rearmSchedule);
+                owedPauseRestores.remove(conversationId, owed);
+                return;
+            } catch (Exception e) {
+                LOGGER.warnf("Retry %d of restoring the pause of conversation %s failed: %s", attempt + 1, sanitize(conversationId),
+                        e.getMessage());
+            }
         }
-        try {
-            restorePause(conversationId, memory, rearmSchedule);
-        } catch (Exception e) {
-            LOGGER.warnf("Retry %d of restoring the pause of conversation %s failed: %s", attempt + 1, sanitize(conversationId),
-                    e.getMessage());
-            deferPauseRestore(conversationId, memory, rearmSchedule, attempt + 1);
-        }
+        deferPauseRestore(conversationId, owed, memory, rearmSchedule, attempt + 1);
     }
 
     /**

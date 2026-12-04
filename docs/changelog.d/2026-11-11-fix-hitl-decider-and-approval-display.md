@@ -141,6 +141,35 @@ replay and self-continuation.
   another node may own the conversation; the leader's HITL recovery sweep already restores a pause no
   lease holds after `eddi.cluster.hitl-recovery.min-age`. (CodeRabbit reviews of `9a0a869` and
   `7e08a24`, the restore item.)
+- CodeRabbit review of `796bcff`:
+  - **A deferred pause restore could reopen a pause a later resume had claimed.** A restore that
+    commits and then throws leaves the pause `AWAITING_HUMAN` with retries still scheduled; a later
+    decision could claim it and, before it registered in flight, a retry's `IN_PROGRESS` →
+    `AWAITING_HUMAN` compare-and-set would match that resume's state. Each failed resume now registers
+    a token (`owedPauseRestores`) before its first restore attempt; a resume that claims the pause
+    removes it in the same critical section as its compare-and-set (striped per-conversation locks),
+    and a retry checks its token and restores under that lock, so it runs only for the resume it was
+    scheduled for.
+  - **Legacy cut pauses lost their journal outcome.** A pause the old writer persisted with a cut
+    shown copy and `argsTruncated=false` may have executed before a crash; `ToolLoopResumer` refused
+    it as `NOT_EXECUTED` before looking at the journal. It now replays an `EXECUTED` entry and reports
+    an `EXECUTING` one as outcome unknown, and refuses only a call with no journal entry.
+  - **A rerun inherited an administrator's booking marker.** A rerun reuses the turn's step, and
+    `recordBookingCaller` wrote `continuation:bookedByAdmin` only for an administrator, so an ordinary
+    caller's rerun of an administrator's turn armed a successor schedule with `bookedByAdmin=true`. It
+    now writes the current caller's classification every time (`false` for anyone else, and for an
+    unbound turn in a person's conversation); a no-person turn in a channel user's conversation
+    replaces a stale marker with `false` too.
+  - **Directory outages failed administrators' chains.** `ContinuationFireHandler` read the user
+    directory before the administrator exemption applied, so a directory that threw failed (and in
+    the end dead-lettered) a chain the check admits anyway. An administrator's chain now returns
+    before the directory is read; ordinary chains keep the fail-closed lookup.
+  - **Slack offered "Edit & approve" when amendments are off.** `SlackHitlEditModal.forCard` now also
+    requires the batch's effective `toolApprovals.allowArgumentAmendments`; Approve and Reject stay
+    ([HITL Review & Audit](../hitl-review-and-audit.md) says so).
+  - [Scheduling](../scheduling.md) now names the three kinds of chain the owner re-check skips, and
+    [Long Jobs](../long-jobs.md) says that an administrator's chain does not read the directory and
+    that a rerun records the booking afresh.
 
 ### Still open
 

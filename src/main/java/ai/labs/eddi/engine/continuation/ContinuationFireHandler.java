@@ -231,10 +231,15 @@ public class ContinuationFireHandler {
         if (bookedByAdmin == null || resourceAccessGuard == null || owner == null || owner.isBlank() || agentId == null || agentId.isBlank()) {
             return null;
         }
+        if (bookedByAdmin) {
+            // checkPrincipalUse admits an administrator's booking before it reads
+            // anything; asking the directory first would only let a directory outage
+            // fail, and in the end stop, a chain the check admits.
+            return null;
+        }
         List<String> teams = ownerTeams(owner);
         boolean teamsKnown = teams != null;
-        ResourceAccessGuard.UseCheck check = resourceAccessGuard.checkPrincipalUse(agentId, owner, teamsKnown ? teams : List.of(),
-                bookedByAdmin);
+        ResourceAccessGuard.UseCheck check = resourceAccessGuard.checkPrincipalUse(agentId, owner, teamsKnown ? teams : List.of(), false);
         if (check == ResourceAccessGuard.UseCheck.DENIED && !teamsKnown && resourceAccessGuard.someTeamMayUse(agentId)) {
             // No directory (or no record of the owner) and the owner's own access is gone,
             // but a team could still admit them: that cannot be decided without their

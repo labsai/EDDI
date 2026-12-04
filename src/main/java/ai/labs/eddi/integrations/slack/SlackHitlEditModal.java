@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.slack;
 
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.review.HitlDecisionValidator;
 import ai.labs.eddi.engine.hitl.review.ReasonCodes;
@@ -95,7 +96,10 @@ public final class SlackHitlEditModal {
                                     Map<String, String> platformConfig) {
         if (SlackHitlSupport.PAUSE_TYPE_TOOL_CALL.equals(pauseType)) {
             var calls = batch != null && batch.getCalls() != null ? batch.getCalls() : List.<PendingToolCallBatch.PendingToolCall>of();
-            if (calls.size() == 1 && calls.get(0) != null && !HitlToolCallPreview.argsTruncated(calls.get(0))) {
+            // toolApprovals.allowArgumentAmendments=false: every edit submission carries
+            // amendedArguments, which the resume path refuses — no Edit button for it
+            boolean amendable = ToolApprovalsConfig.amendmentsAllowed(batch != null ? batch.getEffectiveToolApprovals() : null);
+            if (amendable && calls.size() == 1 && calls.get(0) != null && !HitlToolCallPreview.argsTruncated(calls.get(0))) {
                 // the same pretty-printed text the modal will show, so the button never
                 // appears for a modal that would not open
                 String raw = shownArguments(calls.get(0));

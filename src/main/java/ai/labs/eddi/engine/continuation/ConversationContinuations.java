@@ -507,16 +507,18 @@ public class ConversationContinuations {
      * pipeline's completion callback, after {@code CallerIdentityContext} has
      * restored the previous binding (or on another thread), so reading the live
      * caller there recorded every administrator's booking as an ordinary one. A
-     * non-admin caller records nothing. A {@code null} caller in a conversation
-     * whose owner is a {@linkplain #isChannelUser channel user} records
-     * {@value #STEP_STARTED_BY_NO_PERSON}, unless the turn is itself a continuation
-     * ({@code continuationTurn}): that one runs with no caller by design and
-     * carries its chain's marker instead.
+     * non-admin caller records {@value #STEP_BOOKED_BY_ADMIN} {@code false}: a
+     * rerun reuses the step, so whatever an earlier run recorded on it is replaced
+     * by this caller's classification, never inherited. A {@code null} caller in a
+     * conversation whose owner is a {@linkplain #isChannelUser channel user}
+     * records {@value #STEP_STARTED_BY_NO_PERSON}, unless the turn is itself a
+     * continuation ({@code continuationTurn}): that one runs with no caller by
+     * design and carries its chain's marker instead.
      * <p>
      * A {@code null} caller alone proves nothing about who the chain belongs to: a
      * schedule fire runs unbound in the conversation of the person it runs as, and
      * a schedule a non-admin created may run as {@code system:scheduler}. Such a
-     * chain records nothing and stays re-checked against its owner.
+     * chain records {@code false} and stays re-checked against its owner.
      */
     public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn) {
         IWritableConversationStep step = memory != null ? memory.getCurrentStep() : null;
@@ -524,17 +526,31 @@ public class ConversationContinuations {
             return;
         }
         if (caller == null) {
-            if (!continuationTurn && isChannelUser(memory.getUserId())) {
+            if (continuationTurn) {
+                return;
+            }
+            if (isChannelUser(memory.getUserId())) {
                 var marker = new Data<Object>(STEP_STARTED_BY_NO_PERSON, Boolean.TRUE);
                 marker.setPublic(false);
                 step.storeData(marker);
+                // A rerun reuses the step: a booking marker an earlier run left on it
+                // must not stand for this one, and it is replaced by the re-checked one.
+                if (step.getData(STEP_BOOKED_BY_ADMIN) != null) {
+                    storeBookedByAdmin(step, false);
+                }
+                return;
             }
+            storeBookedByAdmin(step, false);
             return;
         }
-        if (!caller.isAdminActingAs(memory.getUserId())) {
-            return;
-        }
-        var marker = new Data<Object>(STEP_BOOKED_BY_ADMIN, Boolean.TRUE);
+        // Written for every caller, not only an administrator: a rerun reuses the
+        // step, so the classification of an earlier run on it (an administrator's
+        // booking) is replaced by this caller's, never inherited.
+        storeBookedByAdmin(step, caller.isAdminActingAs(memory.getUserId()));
+    }
+
+    private static void storeBookedByAdmin(IWritableConversationStep step, boolean bookedByAdmin) {
+        var marker = new Data<Object>(STEP_BOOKED_BY_ADMIN, bookedByAdmin);
         marker.setPublic(false);
         step.storeData(marker);
     }
@@ -554,12 +570,14 @@ public class ConversationContinuations {
      * honours ({@code ContinuationFireHandler}).
      * <p>
      * Read from the step, never from the live caller: a turn a person drove carries
-     * {@value #STEP_BOOKED_BY_ADMIN} when {@link #recordBookingCaller} saw an
-     * administrator, and a continuation turn carries what the schedule that started
-     * it recorded (set from the schedule by the fire). {@code null} — no marker is
-     * written, so the chain is not re-checked against the owner — for a
-     * continuation of a chain booked before the marker existed, as before, and for
-     * a chain no person started in a conversation no person owns
+     * {@value #STEP_BOOKED_BY_ADMIN} — {@code true} when
+     * {@link #recordBookingCaller} saw an administrator in their own conversation,
+     * {@code false} for anyone else, rewritten on every run of the step so a rerun
+     * never inherits an earlier run's — and a continuation turn carries what the
+     * schedule that started it recorded (set from the schedule by the fire).
+     * {@code null} — no marker is written, so the chain is not re-checked against
+     * the owner — for a continuation of a chain booked before the marker existed,
+     * as before, and for a chain no person started in a conversation no person owns
      * ({@value #STEP_STARTED_BY_NO_PERSON}): its owner is a user id a channel
      * minted, which is no signed-in user and is not what admitted the turn — the
      * integration's creator passed a {@code USE} check on its targets when it was
