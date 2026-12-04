@@ -74,6 +74,8 @@ class ReservedPrincipalsTest {
             Map.entry("openai:", "token-estimator cache key"),
             Map.entry("mandatory:",
                     "gateReason prefix of a call a mandatory-approval rule gated (MandatoryApprovals.GATE_REASON_PREFIX), never a principal"),
+            Map.entry("doclib:",
+                    "kbId chunk tag of a document index (KnowledgeBaseStorage.DOCLIB_KB_ID_PREFIX + RAG configuration id), never a principal"),
             Map.entry("s:", "hash input tag"),
             Map.entry("c:", "hash input tag"),
             Map.entry("h:", "hash input tag"),
@@ -171,6 +173,8 @@ class ReservedPrincipalsTest {
     void matching() {
         assertTrue(ReservedPrincipals.isReserved("SLACK:T1:U2"));
         assertTrue(ReservedPrincipals.isReserved("anonymous"));
+        assertTrue(ReservedPrincipals.isReserved("gdpr-erased"), "the remote log-erasure marker");
+        assertTrue(!ReservedPrincipals.isReserved("gdpr-erased-fan"));
         assertTrue(ReservedPrincipals.isReserved("Unverified:alice"));
         // A dedicated mailbox's grant principal: no signed-in user may carry it, or
         // they could list, overwrite or resolve that mailbox's grant as their own.

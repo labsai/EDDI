@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -115,7 +116,7 @@ class AgentDeploymentManagementRetryTest {
     }
 
     private void deployed(DeploymentInfo... infos) throws Exception {
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(infos));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(infos));
         // The registry holds what a sweep confirmed READY, so it stays tracked. A mock
         // of its own per row: agent's status answers are consumed in sequence.
         List<IAgent> served = new ArrayList<>();
@@ -160,6 +161,24 @@ class AgentDeploymentManagementRetryTest {
 
         sweepAt(Duration.ofSeconds(60));
         verify(agentFactory, times(2)).deployAgent(Environment.production, "agent-a", 1, null);
+    }
+
+    @Test
+    @DisplayName("a deployed record the lenient read left out is reported as in error, not as a clean sweep")
+    void anUnreadableDeployedRowCountsAsInError() throws Exception {
+        deployed(info("agent-a", 1));
+        when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
+        // The skipped row rides on the sweep's own read, not on shared storage state.
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(new ReadableDeploymentInfos(List.of(info("agent-a", 1)),
+                        List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-legacy", 2, "deployed"))));
+
+        sweepAt(Duration.ZERO);
+        assertEquals(List.of("unrestricted/agent-legacy/2"), readiness.getAgentsInError());
+
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info("agent-a", 1)));
+        sweepAt(Duration.ofSeconds(10));
+        assertEquals(List.of(), readiness.getAgentsInError());
     }
 
     @Test
