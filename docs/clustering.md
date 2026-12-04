@@ -352,7 +352,8 @@ cannot be read by a node without it; that node answers an error, so the erasure 
 cluster step incomplete rather than a clean erasure — run it again after the rollout.
 
 While nodes of a release without the erasure drain barrier are still in the cluster, an
-erasure reports `clusterStop` failed (their `gdpr-stop` reply carries no `drained: true`) and
+erasure reports `clusterStop` failed (their `gdpr-stop` reply carries no `drained: true`, or
+its `stopSteps` lack a stop step of the erasing node, such as `logBuffer`) and
 a permanent conversation delete fails (they have no `erasure-drain` handler): neither can be
 guaranteed while such a node may still write a queued row. Re-run them once the rollout
 finished. The reverse — an erasure *run on* an older node, which writes no tombstones — is

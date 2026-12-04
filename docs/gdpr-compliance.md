@@ -166,8 +166,8 @@ each of their conversations, and every node drains its asynchronous writers — 
    out) has no mark, so a log entry it writes for that user afterward reaches the
    database with the raw id. Re-run the erasure if a replica restarted within the
    hour; the persisted-log sweep (step 13) pseudonymises what reached the database.
-   Every replica lists the stop steps it ran (`stopSteps`) in its `gdpr-stop`
-   reply; a reply that lacks one of the erasing node's steps — a replica of an
+   Every replica lists its stop steps (`stopSteps`, a failed one included and
+   reported as an error) in its `gdpr-stop` reply; a reply that lacks one of the erasing node's steps — a replica of an
    older release, which has no `logBuffer` step — fails `clusterStop`, even when it
    is otherwise clean. Re-run such an erasure once every node is upgraded. On the erasing node the replacement is the same keyed pseudonym step 13
    writes; a replica that hears of the erasure by hash writes `gdpr-erased`.
