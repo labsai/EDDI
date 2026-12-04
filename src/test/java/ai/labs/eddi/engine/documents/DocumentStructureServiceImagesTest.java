@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig.ImageMode;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig.PageRender;
 import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
@@ -177,6 +178,21 @@ class DocumentStructureServiceImagesTest {
         String json = new String(store.load(store.derivedRefs(PDF, Derivation.Kind.MANIFEST).getLast(), OWNER),
                 StandardCharsets.UTF_8);
         assertFalse(json.contains(PDF), "the stored manifest holds no storage reference");
+    }
+
+    @Test
+    @DisplayName("a document whose images cannot be counted is recorded so, once, and still read")
+    void censusFailureIsRecordedOnce() {
+        doThrow(new UnreadableDocumentException("too much")).when(extractor).imageCensus(any(), any());
+
+        UnitBlocks first = service.blocks(pages("1-1"), OWNER, SplitConfig.defaults(), ON);
+        service.blocks(pages("2-2"), OWNER, SplitConfig.defaults(), ON);
+
+        assertTrue(imageIds(first).contains("i-1-1"), "without the census the logo is not recognised");
+        verify(extractor, times(1)).imageCensus(any(), any());
+        DocumentManifest manifest = service.manifest(PDF, OWNER, SplitConfig.defaults());
+        assertTrue(manifest.imagesCounted());
+        assertTrue(manifest.warnings().contains(DocumentStructureService.WARNING_IMAGES_NOT_COUNTED), manifest.warnings().toString());
     }
 
     @Test

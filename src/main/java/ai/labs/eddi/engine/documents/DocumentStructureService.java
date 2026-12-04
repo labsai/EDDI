@@ -376,17 +376,21 @@ public class DocumentStructureService {
     /**
      * Counts the document's images once and keeps the result in its manifest:
      * repeated images, and each unit's {@code imageCount}. A document whose images
-     * cannot be counted is read without the repeated-image filter, and counted
-     * again next time.
+     * cannot be counted is recorded as counted with nothing repeated and counts of
+     * 0, with a warning — so a file that defeats the count costs that pass once,
+     * not on every read — and is read without the repeated-image filter.
      */
     private DocumentManifest countImages(IAttachmentStore store, String root, String conversationId, SplitConfig config,
                                          DocumentManifest manifest, byte[] bytes) {
         PdfStructureExtractor.ImageCensus census;
+        String warning = null;
         try {
             census = extractor.imageCensus(bytes, ExtractionLimits.defaults());
+            warning = census.truncated() ? WARNING_IMAGES_PARTLY_COUNTED : null;
         } catch (UnreadableDocumentException e) {
             LOGGER.debugf("The images of a stored PDF could not be counted: %s", LogSanitizer.sanitize(e.getMessage()));
-            return manifest;
+            census = new PdfStructureExtractor.ImageCensus(List.of(), new int[0], true);
+            warning = WARNING_IMAGES_NOT_COUNTED;
         }
         List<DocumentUnit> units = new ArrayList<>(manifest.units().size());
         for (DocumentUnit u : manifest.units()) {
@@ -394,8 +398,8 @@ public class DocumentStructureService {
                     census.figures(u.firstPage(), u.lastPage()), u.tableCount(), u.audioCount()));
         }
         List<String> warnings = new ArrayList<>(manifest.warnings());
-        if (census.truncated()) {
-            warnings.add(WARNING_IMAGES_PARTLY_COUNTED);
+        if (warning != null) {
+            warnings.add(warning);
         }
         DocumentManifest counted = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), units,
                 manifest.embeddedFiles(), warnings, census.repeatedImages());
@@ -415,6 +419,9 @@ public class DocumentStructureService {
 
     static final String WARNING_IMAGES_PARTLY_COUNTED = "Only part of this PDF's images were looked at when its images were "
             + "counted: image counts are low, and an image repeated only further on is not recognised as repeated.";
+
+    static final String WARNING_IMAGES_NOT_COUNTED = "This PDF's images could not be counted: image counts are 0, and "
+            + "logos and other repeated images are not recognised.";
 
     private static String fileName(IAttachmentStore store, String root, String conversationId) {
         try {

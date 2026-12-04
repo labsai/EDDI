@@ -400,7 +400,7 @@
             <artifactId>pdfbox</artifactId>
             <version>3.0.8</version>
         </dependency>
-        <!-- JBIG2 decoding for images embedded in PDFs (docs/document-images.md).
+        <!-- JBIG2 decoding for images embedded in PDFs (docs/security.md, "PDF Image Bounds").
              Apache-2.0, no runtime dependencies. An Image I/O plugin: it registers
              the "JBIG2" reader JVM-wide through the service loader, which only
              PDFBox's JBIG2Decode filter asks for. ImageNormalizer admits a JBIG2
