@@ -18,6 +18,21 @@ public interface IWorkflowStore extends IResourceStore<WorkflowConfiguration> {
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
 
     /**
+     * The workflows whose CURRENT version has a step whose {@code config.uri} names
+     * the RAG configuration {@code ragConfigId} — at any version or none, in
+     * whatever form validation accepts (extra query parameters, a negative or
+     * missing version). Decided by
+     * {@code DocumentIndexEligibility.ragStepReference}, the parser the store's own
+     * save check uses, over every current workflow; exact-match reverse lookups
+     * ({@link #getWorkflowDescriptorsContainingResource}) cannot see those forms.
+     *
+     * @throws IResourceStore.ResourceStoreException
+     *             when the workflows cannot all be listed or read — never an
+     *             incomplete answer
+     */
+    List<DocumentDescriptor> getWorkflowDescriptorsWithRagStep(String ragConfigId) throws IResourceStore.ResourceStoreException;
+
+    /**
      * Every workflow version — current or historical — that references
      * {@code resourceURI} at its version or any earlier one.
      * <p>
