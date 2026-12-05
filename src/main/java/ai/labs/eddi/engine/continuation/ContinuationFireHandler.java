@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
@@ -61,12 +62,17 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * done, nothing is retried) and counted as refused: the conversation ended,
  * waits for a human, no longer exists, or is restricted (GDPR Art. 18); its
  * owner may no longer {@code USE} the agent (enforced workspaces); the
- * continuation already ran; the continuation turn was interrupted (a cancel or
- * the watchdog — the chain stops). Answered {@code FAILED} — retried with the
- * schedule backoff and finally dead-lettered, like any lost turn — when it
- * could not run for a reason that may pass: the agent is not deployed, a quota
- * or capacity refusal, a store failure, a turn that failed, a conversation busy
- * with another turn.
+ * continuation already ran; the stored conversation's pending decision is no
+ * longer the one the schedule was armed for (a newer turn decided again and
+ * that decision carries the job on; this can happen while a recovery sweep was
+ * enabling this one); the continuation turn was interrupted (a cancel or the
+ * watchdog — the chain stops). The decision check reads the stored conversation
+ * before the turn is queued, outside the conversation lease: a newer decision
+ * committed between that read and the turn starting is not caught by it.
+ * Answered {@code FAILED} — retried with the schedule backoff and finally
+ * dead-lettered, like any lost turn — when it could not run for a reason that
+ * may pass: the agent is not deployed, a quota or capacity refusal, a store
+ * failure, a turn that failed, a conversation busy with another turn.
  * <p>
  * The turn runs with no caller identity, like every scheduled turn:
  * {@code ${caller:token}} fails closed in it.
@@ -142,18 +148,21 @@ public class ContinuationFireHandler {
         String conversationId = metadata != null ? asString(metadata.get(ConversationContinuations.METADATA_CONVERSATION_ID_KEY)) : null;
         Integer number = metadata != null ? asInt(metadata.get(ConversationContinuations.METADATA_NUMBER_KEY)) : null;
         Integer max = metadata != null ? asInt(metadata.get(ConversationContinuations.METADATA_MAX_KEY)) : null;
+        String decisionId = metadata != null ? asString(metadata.get(ConversationContinuations.METADATA_DECISION_KEY)) : null;
         if (conversationId == null || number == null || number < 1) {
             return Result.stopped("the schedule names no conversation or continuation number");
         }
-        // Absent on a chain booked before the marker existed: that chain is not
-        // re-checked (see refusalForAccess).
+        // Absent on a chain booked before the marker existed and on a channel chain:
+        // neither is re-checked (see refusalForAccess). A recovered schedule carries
+        // the marker unless its record says the chain is a channel's
+        // (ConversationContinuations#recoveredBookedByAdmin).
         Boolean bookedByAdmin = metadata.get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY) instanceof Boolean b ? b : null;
         try {
-            Result refused = refusalBeforeRun(conversationId, number, scheduleUserId, bookedByAdmin);
+            Result refused = refusalBeforeRun(conversationId, number, decisionId, scheduleUserId, bookedByAdmin);
             if (refused != null) {
                 return refused;
             }
-            return run(conversationId, number, max, scheduleUserId, input, timeout, bookedByAdmin);
+            return run(conversationId, number, decisionId, max, scheduleUserId, input, timeout, bookedByAdmin);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Result.failed("Interrupted while waiting for continuation " + number);
@@ -164,10 +173,12 @@ public class ContinuationFireHandler {
 
     /**
      * The checks that need no turn: the conversation is gone, belongs to someone
-     * other than the schedule's user, ended, paused, or already ran this
-     * continuation. {@code null} when the turn may run.
+     * other than the schedule's user, ended, paused, already ran this continuation,
+     * or has a newer decision than the one this schedule was armed for.
+     * {@code null} when the turn may run.
      */
-    private Result refusalBeforeRun(String conversationId, int number, String scheduleUserId, Boolean bookedByAdmin)
+    private Result refusalBeforeRun(String conversationId, int number, String decisionId, String scheduleUserId,
+                                    Boolean bookedByAdmin)
             throws IResourceStore.ResourceStoreException {
         ConversationMemorySnapshot snapshot;
         try {
@@ -187,11 +198,31 @@ public class ContinuationFireHandler {
         if (ConversationContinuations.ranIn(snapshot, number)) {
             return stop(ConversationContinuations.REASON_DUPLICATE, conversationId, "continuation " + number + " already ran");
         }
+        if (superseded(snapshot.getPendingContinuation(), number, decisionId)) {
+            return stop(ConversationContinuations.REASON_SUPERSEDED, conversationId,
+                    "continuation " + number + "'s decision was replaced by a newer turn's, which carries the job on");
+        }
         Result revoked = refusalForAccess(conversationId, snapshot, bookedByAdmin);
         if (revoked != null) {
             return revoked;
         }
         return refusalForState(conversationId, snapshot.getConversationState());
+    }
+
+    /**
+     * Whether the stored outbox record names a decision other than the one this
+     * schedule was armed for: a newer turn decided again, and that decision carries
+     * the job on. Only a record that is there and differs counts. A record that a
+     * newer turn removed without deciding again (an ordinary user turn between two
+     * continuations) leaves an armed continuation to run, as it always has; a
+     * cancel or an end stops it by other means. A schedule or a record without a
+     * decision id (armed before the id existed) is never fenced.
+     */
+    static boolean superseded(PendingContinuation stored, int number, String decisionId) {
+        if (decisionId == null || stored == null || stored.getDecisionId() == null) {
+            return false;
+        }
+        return stored.getNumber() == null || stored.getNumber() != number || !decisionId.equals(stored.getDecisionId());
     }
 
     /**
@@ -217,7 +248,9 @@ public class ContinuationFireHandler {
      * {@code creatorAdmin} admits a schedule: the schedule records it
      * ({@link ConversationContinuations#METADATA_BOOKED_BY_ADMIN_KEY}). A chain
      * booked before that marker existed carries none and is not re-checked —
-     * stopping it would break long jobs already running. Neither is a chain no
+     * stopping it would break long jobs already running. A schedule the recovery
+     * sweep wrote always carries the marker, except for a channel chain, so a
+     * recovered link of a pre-marker chain is re-checked. Neither is a chain no
      * person started in a conversation a channel minted an owner for (a Slack,
      * email or webhook sender): that owner is no signed-in user, and the
      * integration's creator was checked when it was configured, so it records no
@@ -285,8 +318,8 @@ public class ContinuationFireHandler {
         return null;
     }
 
-    private Result run(String conversationId, int number, Integer max, String scheduleUserId, String input, Duration timeout,
-                       Boolean bookedByAdmin)
+    private Result run(String conversationId, int number, String decisionId, Integer max, String scheduleUserId, String input,
+                       Duration timeout, Boolean bookedByAdmin)
             throws Exception {
         var latch = new CountDownLatch(1);
         var outcome = new AtomicReference<SimpleConversationMemorySnapshot>();
@@ -313,7 +346,7 @@ public class ContinuationFireHandler {
         }
         ConversationState state = outcome.get() != null ? outcome.get().getConversationState() : null;
         if (skipped.get()) {
-            return afterSkip(conversationId, number, scheduleUserId, state, bookedByAdmin);
+            return afterSkip(conversationId, number, decisionId, scheduleUserId, state, bookedByAdmin);
         }
         if (state == ConversationState.ERROR) {
             return Result.failed("Continuation " + number + " failed (state ERROR)");
@@ -365,10 +398,10 @@ public class ContinuationFireHandler {
      * recorded, or a conversation that was paused or busy when the turn's lease
      * came. The stored document decides which.
      */
-    private Result afterSkip(String conversationId, int number, String scheduleUserId, ConversationState skippedIn,
+    private Result afterSkip(String conversationId, int number, String decisionId, String scheduleUserId, ConversationState skippedIn,
                              Boolean bookedByAdmin)
             throws IResourceStore.ResourceStoreException {
-        Result refused = refusalBeforeRun(conversationId, number, scheduleUserId, bookedByAdmin);
+        Result refused = refusalBeforeRun(conversationId, number, decisionId, scheduleUserId, bookedByAdmin);
         if (refused != null) {
             return refused;
         }

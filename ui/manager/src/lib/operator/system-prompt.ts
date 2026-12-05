@@ -1932,13 +1932,22 @@ your tool schemas do not cover it, not as a routine first step:
   continuation is a one-shot schedule named "continuation-<conversationId>"
   (it cannot be fired by hand: 409). The step's "continuation:next" is intent,
   NOT proof: confirm that schedule exists before saying the next turn is
-  scheduled (a failed schedule write is only a platform-log warning and the
-  eddi_continuation_refused_total metric, neither of which you can read: ask
-  an administrator to check them).
+  scheduled. A schedule missing right after the turn (the node stopped after
+  the commit, or the write failed: a platform-log warning and a metric, never
+  in the step) is not a stopped job: a recovery sweep arms it from the
+  decision stored with the step, normally within about two minutes. Still
+  missing well after that: read the conversation's state and latest step. A
+  cancelled or ended conversation, or a later turn that decided again or not
+  at all, means the decision was withdrawn or replaced and nothing is wrong.
+  Only while the conversation is still READY and that step is still its
+  latest may the sweep be off or failing: ask an administrator to check the
+  logs. If you cannot confirm that, say the missing schedule alone does not
+  tell the cause.
   "continuation:refused" says why not (disabled, limit, cost_ceiling, ...) —
   read the conversation with returnDetailed=true. It never runs for an ENDED or
-  AWAITING_HUMAN conversation; ending or cancelling the conversation withdraws
-  the next turn. Docs "long-jobs".
+  AWAITING_HUMAN conversation, and the sweep never revives one; ending or
+  cancelling the conversation withdraws the next turn, recovered or not.
+  Docs "long-jobs".
 - Channel integrations: channelType "slack", "webhook" or "email". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to

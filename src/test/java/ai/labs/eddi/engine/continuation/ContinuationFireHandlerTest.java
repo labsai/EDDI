@@ -14,9 +14,12 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationS
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
+import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -424,6 +428,75 @@ class ContinuationFireHandlerTest {
             assertEquals(1.0, run());
         }
 
+        /**
+         * The metadata of the schedule the recovery sweep writes for this stored record
+         * — through the real {@code recover}, so the fire sees exactly what a recovered
+         * chain carries.
+         */
+        private Map<String, Object> recoveredSchedule(String booking) throws Exception {
+            var scheduleStore = mock(IScheduleStore.class);
+            var recordStore = mock(IConversationMemoryStore.class);
+            var pending = new PendingContinuation(1, 5, "", "production", 1L, "decision-1", booking);
+            var candidate = new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "owner", ConversationState.READY, pending);
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(anyString(), any(), isNull());
+            doReturn(candidate).when(recordStore).readPendingContinuation(CONVERSATION_ID);
+            doReturn(true).when(recordStore).markPendingContinuationHandled(CONVERSATION_ID, 1, "decision-1");
+            var recovering = new ConversationContinuations(scheduleStore, recordStore, meters, Clock.systemUTC());
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate));
+
+            ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            verify(scheduleStore).createScheduleIfAbsent(written.capture());
+            assertEquals("owner", written.getValue().getUserId());
+            return written.getValue().getMetadata();
+        }
+
+        @Test
+        @DisplayName("a recovered chain of an owner whose USE was revoked is refused at fire")
+        void recoveredChainOfARevokedOwnerStops() throws Exception {
+            ownedOnAgent();
+            var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
+
+            var result = handler.fire(recoveredSchedule(PendingContinuation.BOOKING_PERSON), "owner", "", TIMEOUT);
+
+            assertEquals(FireStatus.COMPLETED.name(), result.status());
+            assertTrue(result.error().contains("may no longer use its agent"), result.error());
+            verify(guard).checkPrincipalUse(eq("agent-1"), eq("owner"), any(), eq(false));
+            verifyNoInteractions(conversationService);
+            assertEquals(1.0, refused(ConversationContinuations.REASON_ACCESS_REVOKED));
+        }
+
+        @Test
+        @DisplayName("a recovered record written before the booking existed is re-checked, not run as a legacy chain")
+        void recoveredLegacyRecordIsReChecked() throws Exception {
+            ownedOnAgent();
+            var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
+
+            var result = handler.fire(recoveredSchedule(null), "owner", "", TIMEOUT);
+
+            assertEquals(FireStatus.COMPLETED.name(), result.status());
+            assertTrue(result.error().contains("may no longer use its agent"), result.error());
+            verify(guard).checkPrincipalUse(eq("agent-1"), eq("owner"), any(), eq(false));
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("a recovered administrator's chain keeps its booking: admitted, and the marker is handed on")
+        void recoveredAdminChainKeepsItsBooking() throws Exception {
+            ownedOnAgent();
+            var guard = enforcingGuard(ResourceAccessGuard.UseCheck.DENIED);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(),
+                    handler.fire(recoveredSchedule(PendingContinuation.BOOKING_ADMIN), "owner", "", TIMEOUT).status());
+            verify(guard, never()).checkPrincipalUse(any(), any(), any(), anyBoolean());
+            ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(any(), any(), any(), any(), input.capture(), anyBoolean(), any());
+            assertEquals(Boolean.TRUE, input.getValue().getContinuationBookedByAdmin());
+            assertEquals(1.0, run());
+        }
+
         @Test
         @DisplayName("ENDED: no turn, schedule completes")
         void ended() throws Exception {
@@ -513,6 +586,93 @@ class ContinuationFireHandlerTest {
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(Map.of(), null, "", TIMEOUT).status());
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(null, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService, memoryStore);
+        }
+    }
+
+    @Nested
+    @DisplayName("never runs a decision a newer turn replaced")
+    class Superseded {
+
+        private Map<String, Object> armedFor(int number, String decisionId) {
+            return ConversationContinuations.metadata(CONVERSATION_ID, number, 5, decisionId);
+        }
+
+        private ConversationMemorySnapshot storedWithDecision(Integer pendingNumber, String pendingDecisionId, Integer... ranNumbers) {
+            var snapshot = stored(ConversationState.READY, ranNumbers);
+            snapshot.setPendingContinuation(new PendingContinuation(pendingNumber, 5, "", "production", null, pendingDecisionId));
+            return snapshot;
+        }
+
+        @Test
+        @DisplayName("a schedule whose decision was replaced by a newer one of the same number runs no turn")
+        void replacedBySameNumber() throws Exception {
+            // The recovery sweep enabled decision A's row after a newer turn had stored
+            // decision B; a poller claimed A's row before the sweep could delete it.
+            doReturn(storedWithDecision(2, "decision-B")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            var result = handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT);
+
+            assertEquals(FireStatus.COMPLETED.name(), result.status());
+            assertNotNull(result.error());
+            verifyNoInteractions(conversationService);
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            assertEquals(0.0, run());
+        }
+
+        @Test
+        @DisplayName("a record naming another number is a newer decision too")
+        void replacedByOtherNumber() throws Exception {
+            doReturn(storedWithDecision(3, "decision-B")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            verifyNoInteractions(conversationService);
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+        }
+
+        @Test
+        @DisplayName("the decision the schedule was armed for runs, handled by a sweep or not")
+        void matchingDecisionRuns() throws Exception {
+            doReturn(storedWithDecision(2, "decision-A")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+        }
+
+        @Test
+        @DisplayName("a record removed by a turn that decided nothing leaves the armed continuation to run")
+        void removedRecordRuns() throws Exception {
+            doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+        }
+
+        @Test
+        @DisplayName("a schedule or a record without a decision id is not fenced")
+        void withoutDecisionIdRuns() throws Exception {
+            doReturn(storedWithDecision(2, "decision-B")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), null, "", TIMEOUT).status());
+
+            doReturn(storedWithDecision(2, null)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+
+            assertEquals(2.0, run());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+        }
+
+        @Test
+        @DisplayName("a re-delivery after the turn ran is a duplicate, not superseded, though the record names the next decision")
+        void ranThenRedeliveredIsDuplicate() throws Exception {
+            doReturn(storedWithDecision(3, "decision-C", 2)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            verifyNoInteractions(conversationService);
+            assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
     }
 }
