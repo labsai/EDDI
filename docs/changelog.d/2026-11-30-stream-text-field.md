@@ -192,7 +192,10 @@ and wanted the answer to appear as it is written.
   exception, `guardrail_triggered` precedes the `stream_retracted` it causes,
   `replaced` is documented, and `model-cascade.md` describes the retractable
   `returnBestAcrossSteps` case. The `streamTextField` Javadoc names the
-  commentary exception.
+  commentary exception. `metrics.md` and the Full Metrics dashboard (and its
+  Kubernetes copy, regenerated with `scripts/sync-monitoring-assets.py`) list
+  `replaced` among the `eddi.llm.stream.retracted` reasons, with its causes
+  `parse` and `best_across_steps`.
 
 ### Design decisions
 
