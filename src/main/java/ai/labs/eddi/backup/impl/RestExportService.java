@@ -862,9 +862,10 @@ public class RestExportService extends AbstractBackupService implements IRestExp
     }
 
     /**
-     * A stored agent or workflow document as JSON. One that cannot be serialized is
-     * a problem with that resource, answered like an extension configuration that
-     * cannot be ({@link #convertConfigsToString}): 422, naming it.
+     * A stored agent, workflow, schedule or prompt snippet document as JSON. One
+     * that cannot be serialized is a problem with that resource, answered like an
+     * extension configuration that cannot be ({@link #convertConfigsToString}):
+     * 422, naming it.
      */
     private String serializeStored(Object document, String what) {
         try {
@@ -1268,7 +1269,7 @@ public class RestExportService extends AbstractBackupService implements IRestExp
                         continue;
                     }
 
-                    String json = jsonSerialization.serialize(snippet);
+                    String json = serializeStored(snippet, "the prompt snippet " + resourceId.getId());
                     json = secretScrubber.scrubJson(json);
                     String filename = resourceId.getId() + "." + SNIPPET_EXT + ".json";
                     Path filePath = Paths.get(snippetsDir.toString(), filename);
@@ -1489,7 +1490,9 @@ public class RestExportService extends AbstractBackupService implements IRestExp
                     continue;
                 }
                 exported++;
-                String json = jsonSerialization.serialize(schedule);
+                // A schedule that cannot be serialized is a problem with that schedule
+                // (422, naming it), not a server fault.
+                String json = serializeStored(schedule, "the schedule " + schedule.getId());
                 json = secretScrubber.scrubJson(json);
                 String filename = schedule.getId() + "." + SCHEDULE_EXT + ".json";
                 Path filePath = Paths.get(schedulesDir.toString(), filename);

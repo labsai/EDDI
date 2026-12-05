@@ -258,6 +258,32 @@ class LlmConfigSaveValidatorTest {
     }
 
     @Test
+    @DisplayName("a task value the task's model drops is still checked for a step whose model keeps it")
+    void inheritedValueDroppedByTheTaskModelIsCheckedForTheStep() throws Exception {
+        // o3 drops temperature, so the task check never sees 3; the gpt-4o step
+        // receives it (resolveStepModel merges the original task parameters).
+        String json = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"o3\",\"temperature\":\"3\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"enableInAgentMode\":false,"
+                + "\"steps\":[{\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o\"}}]}}]}";
+        List<String> problems = problems(json);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.getFirst().startsWith("tasks[0].modelCascade.steps[0].parameters.temperature"), problems.getFirst());
+    }
+
+    @Test
+    @DisplayName("the same o3 task passes when the step overrides the value, or its own model drops it too")
+    void inheritedValueOverriddenOrDroppedByTheStepPasses() throws Exception {
+        String overridden = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"o3\",\"temperature\":\"3\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"enableInAgentMode\":false,"
+                + "\"steps\":[{\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o\",\"temperature\":\"0.7\"}}]}}]}";
+        assertEquals(List.of(), problems(overridden));
+        String droppedByStep = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"o3\",\"temperature\":\"3\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"enableInAgentMode\":false,"
+                + "\"steps\":[{\"type\":\"openai\",\"parameters\":{\"modelName\":\"o3-mini\"}}]}}]}";
+        assertEquals(List.of(), problems(droppedByStep));
+    }
+
+    @Test
     @DisplayName("interactive save throws IllegalArgumentException (400); inside LenientConfigWrite it only logs")
     void strictVersusLenient() throws Exception {
         LlmConfiguration config = read(task("nonexistent-provider", "{}"));

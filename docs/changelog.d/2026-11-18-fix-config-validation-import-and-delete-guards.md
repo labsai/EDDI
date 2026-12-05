@@ -219,11 +219,15 @@ Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. CodeRabbit'
   `drop-rejected=false`. The task's own parameters are checked only when the task model can be built (no cascade, or
   `enableInAgentMode: false`); each cascade step is checked with its merged parameters, so a task value every step
   overrides is accepted and one a step inherits is refused under the step's path. This settles the item deferred on
-  2026-11-29; import and upgrade use the same validator.
+  2026-11-29; import and upgrade use the same validator. An inherited value is checked under the step's own model
+  rules even when the task model is checked too: only one the task check already saw unchanged is not reported twice,
+  so an `o3` task's `temperature: 3` (dropped for `o3`) is refused for a `gpt-4o` step that keeps it.
 - **Workflow save checks**: a parser step's `config.uri` is checked when set (`InputParserTask.loadParserDocument` loads
   it); a property step's only when it starts with `eddi`, as `PropertySetterTask.configure` loads it (`"unused"` passes).
-- **Export**: an empty schedule selection reads no schedule; an agent or workflow document that cannot be serialized
-  answers `422` naming it, like an extension configuration.
+  A parser step's whitespace-only `config.uri` is refused (the loader hands it to `ResourceUris.require`, which throws
+  at deploy); an empty one is still an inline parser.
+- **Export**: an empty schedule selection reads no schedule; an agent, workflow, schedule or prompt snippet document
+  that cannot be serialized answers `422` naming it, like an extension configuration.
 - **Deployments**: a failure after the agent is published READY (the READY callback recording it, or the lint) is no
   longer counted in `eddi.deployment.failed`, does not mark the detached placeholder ERROR, and does not call the
   callback again with ERROR.
@@ -234,8 +238,10 @@ Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. CodeRabbit'
   (plain `lazy`, not `lazyPage`: an automatic reload would drop the in-memory question unseen); two `groups.*` keys in
   all eleven locales. The group card's Delete item has a `data-testid`.
 - **Docs**: [agent-sync-guide.md](../agent-sync-guide.md) (a missing secret is an import finding only; the import
-  pre-scan's depth), [deployment-management-of-agents.md](../deployment-management-of-agents.md#delete-guards-409)
-  (cascade, primary reads, canonical agent references, the reload limit of the group question).
+  pre-scan's depth, and that a padded reference nested deeper is kept unreported),
+  [deployment-management-of-agents.md](../deployment-management-of-agents.md#delete-guards-409)
+  (cascade, primary reads, canonical agent references, the reload limit of the group question, and the known limit
+  that a conversation admitted between the open-conversation count and the undeploy is cut off without the override).
 - **Tests**: `LlmConfigSaveValidatorTest`, `ConversationServiceHitlCoverageTest`, `HistorizedResourceStoreTest`,
   `RestVersionInfoTest`, `ResourceInUseGuardTest`, `AgentStoreTest`, `ApiAgentSyncServiceTest`,
   `WorkflowConfigSaveValidatorTest`, `RestExportServiceExtendedBranchTest`, `RestExportServiceCleanupTest`,

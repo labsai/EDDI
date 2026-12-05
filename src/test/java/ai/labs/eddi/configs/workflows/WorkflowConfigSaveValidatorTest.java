@@ -89,6 +89,15 @@ class WorkflowConfigSaveValidatorTest {
     }
 
     @Test
+    @DisplayName("a parser step's whitespace-only uri is refused (loadParserDocument hands it to ResourceUris.require); an empty one is inline")
+    void parserBlankUriIsRefused() throws Exception {
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.parser\",\"config\":{\"uri\":\"  \"}}").getFirst()
+                .contains("config.uri is required for ai.labs.parser"));
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.parser\",\"config\":{\"uri\":\"\"}}").isEmpty(),
+                "InputParserTask treats an empty uri as absent: an inline parser step");
+    }
+
+    @Test
     @DisplayName("a property step's uri is checked only when PropertySetterTask loads it (it starts with eddi)")
     void propertyUriFollowsTheTasksPredicate() throws Exception {
         assertTrue(problems("{\"type\":\"eddi://ai.labs.property\",\"config\":{\"uri\":\"unused\"}}").isEmpty(),

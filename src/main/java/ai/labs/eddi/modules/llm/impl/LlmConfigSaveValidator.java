@@ -137,7 +137,7 @@ public final class LlmConfigSaveValidator {
             }
             boolean taskModelRuns = taskModelCanRun(task);
             if (taskModelRuns) {
-                checkParameters(path + ".parameters", task.getType(), task.getParameters(), null, dropRejected, problems);
+                checkParameters(path + ".parameters", task.getType(), task.getParameters(), null, null, dropRejected, problems);
             }
             checkCascade(path, task, taskModelRuns, dropRejected, problems);
         }
@@ -209,10 +209,13 @@ public final class LlmConfigSaveValidator {
             // vendor-neutral task keys (CascadeCredentialPolicy), so a vendor-specific
             // task value such as gemini's thinkingBudget never reaches the step and is
             // not checked there. The merged map is what the model rules see (the model
-            // name may come from either side). Under the task's provider, when the task
-            // model is checked itself, the values the step inherits were checked there
-            // already and only the step's own are checked here; otherwise every value
-            // the step receives is, so a task value every step overrides is not refused.
+            // name may come from either side). Every value the step receives is checked
+            // under the step's own model rules, so a task value every step overrides is
+            // not refused. Under the task's provider, when the task model is checked
+            // itself, an inherited value that the task check already saw unchanged is
+            // not reported a second time — but one that the task's model rules dropped
+            // or moved (an o3 task drops temperature, a gpt-4o step keeps it) was never
+            // checked there and is checked here.
             Map<String, String> effective = new LinkedHashMap<>();
             if (task.getParameters() != null) {
                 boolean inherit = CascadeCredentialPolicy.sameProvider(task.getType(), step.getType());
@@ -226,8 +229,11 @@ public final class LlmConfigSaveValidator {
                 effective.putAll(step.getParameters());
             }
             boolean inheritedChecked = taskModelRuns && Objects.equals(effectiveType, task.getType());
-            Set<String> ownKeys = !inheritedChecked ? null : step.getParameters() == null ? Set.of() : step.getParameters().keySet();
-            checkParameters(stepPath + ".parameters", effectiveType, effective, ownKeys, dropRejected, problems);
+            Set<String> ownKeys = step.getParameters() == null ? Set.of() : step.getParameters().keySet();
+            Map<String, String> checkedAtTask = inheritedChecked && task.getParameters() != null
+                    ? ModelParameterCatalog.defaultCatalog().adapt(task.getType(), task.getParameters(), dropRejected).parameters()
+                    : null;
+            checkParameters(stepPath + ".parameters", effectiveType, effective, ownKeys, checkedAtTask, dropRejected, problems);
             if (step.getTimeoutMs() != null && step.getTimeoutMs() <= 0) {
                 problems.add(stepPath + ".timeoutMs must be positive, got " + step.getTimeoutMs());
             }
@@ -260,12 +266,17 @@ public final class LlmConfigSaveValidator {
     }
 
     /**
-     * @param onlyKeys
-     *            the keys to check, or null for all; the model rules still see
-     *            every parameter
+     * @param ownKeys
+     *            the keys set by this document itself (null: all of them); only
+     *            used with {@code checkedElsewhere}
+     * @param checkedElsewhere
+     *            the adapted parameters an earlier check already reported on, or
+     *            null; an inherited key (not in {@code ownKeys}) whose adapted
+     *            value is the same there is not reported again. The model rules
+     *            still see every parameter, and every value is checked under them
      */
-    private static void checkParameters(String path, String type, Map<String, String> parameters, Set<String> onlyKeys, boolean dropRejected,
-                                        List<String> problems) {
+    private static void checkParameters(String path, String type, Map<String, String> parameters, Set<String> ownKeys,
+                                        Map<String, String> checkedElsewhere, boolean dropRejected, List<String> problems) {
         if (parameters == null || type == null || isTemplated(type)) {
             return;
         }
@@ -273,19 +284,21 @@ public final class LlmConfigSaveValidator {
         // What the request would carry: a parameter the model rejects is removed (and
         // possibly moved to its replacement key) before the builder sees it.
         ModelParameterCatalog.Adapted adapted = catalog.adapt(type, parameters, dropRejected);
-        Set<String> checked = onlyKeys == null ? null : new HashSet<>(onlyKeys);
-        if (checked != null) {
+        Set<String> own = ownKeys == null ? null : new HashSet<>(ownKeys);
+        if (own != null) {
             for (ModelParameterCatalog.Finding finding : adapted.findings()) {
-                if (finding.migratedTo() != null && checked.contains(finding.key())) {
-                    checked.add(finding.migratedTo());
+                if (finding.migratedTo() != null && own.contains(finding.key())) {
+                    own.add(finding.migratedTo());
                 }
             }
         }
         for (Map.Entry<String, String> entry : adapted.parameters().entrySet()) {
-            if (checked != null && !checked.contains(entry.getKey())) {
+            String value = entry.getValue();
+            if (checkedElsewhere != null && own != null && !own.contains(entry.getKey())
+                    && checkedElsewhere.containsKey(entry.getKey()) && Objects.equals(checkedElsewhere.get(entry.getKey()), value)) {
+                // Inherited unchanged, and the earlier check saw it already.
                 continue;
             }
-            String value = entry.getValue();
             if (value == null || value.isBlank() || isTemplated(value)) {
                 continue;
             }

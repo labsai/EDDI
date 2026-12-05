@@ -39,10 +39,11 @@ import java.util.function.Predicate;
  * (behavior/rules, httpcalls/apicalls, llm/langchain, mcpcalls, rag): a missing
  * or blank {@code config.uri}; for every step: a {@code config.uri} that is not
  * a URI or names no resource id. The value is trimmed first, as
- * {@code ResourceUris.require} does. {@code ai.labs.output} is not on the list:
- * without a uri it is a context-only output step
- * ({@code OutputGenerationTask.configure} returns null and {@code execute}
- * still emits context output and quick replies).</li>
+ * {@code ResourceUris.require} does; for a parser step, a {@code config.uri}
+ * that is whitespace only (an empty one is an inline parser).
+ * {@code ai.labs.output} is not on the list: without a uri it is a context-only
+ * output step ({@code OutputGenerationTask.configure} returns null and
+ * {@code execute} still emits context output and quick replies).</li>
  * </ul>
  * <b>Not checked</b>: that the referenced resource exists — a workflow may be
  * saved before its configs, and deploy reports a missing one — and duplicate
@@ -196,8 +197,11 @@ public class WorkflowConfigSaveValidator {
         if (uri == null || uri.toString().isBlank()) {
             // Absent is fine for output; present but blank is not, because
             // OutputGenerationTask hands any non-null uri to ResourceUris.require.
+            // The parser treats only an empty uri as absent (an inline parser) and
+            // hands a whitespace-only one to ResourceUris.require, which throws.
             boolean refused = stepHost != null
-                    && (NEEDS_RESOURCE_URI.contains(stepHost) || uri != null && "ai.labs.output".equals(stepHost));
+                    && (NEEDS_RESOURCE_URI.contains(stepHost) || uri != null && "ai.labs.output".equals(stepHost)
+                            || uri != null && !uri.toString().isEmpty() && "ai.labs.parser".equals(stepHost));
             if (refused) {
                 problems.add(path + ".config.uri is required for " + stepHost + ": point it at a saved configuration");
             }

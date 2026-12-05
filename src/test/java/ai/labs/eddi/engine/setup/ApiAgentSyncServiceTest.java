@@ -253,10 +253,14 @@ class ApiAgentSyncServiceTest {
             }
         };
 
+        // SPEC_V3 adds a tag group, so the sync creates an apicalls config before the
+        // LLM conflict: the rollback has something to remove.
         var failure = assertThrows(AgentSetupService.AgentSetupInternalException.class,
-                () -> inProcess.sync(AGENT_ID, request(SPEC_V2, null, null)));
+                () -> inProcess.sync(AGENT_ID, request(SPEC_V3, null, null)));
 
         assertTrue(failure.getMessage().contains("was NOT changed"), failure.getMessage());
+        verify(apiCallsStore).createApiCalls(any());
+        verify(apiCallsStore).deleteApiCalls(NEW_GROUP_ID, 1, true);
         verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
     }
 

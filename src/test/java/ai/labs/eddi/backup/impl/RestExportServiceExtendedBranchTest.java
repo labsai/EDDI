@@ -293,6 +293,31 @@ class RestExportServiceExtendedBranchTest {
         }
 
         @Test
+        @DisplayName("a stored snippet that cannot be serialized fails the export with 422, naming it")
+        void unserializableSnippetIs422() throws Exception {
+            Method method = RestExportService.class.getDeclaredMethod(
+                    "exportSnippets", Path.class, Set.class, Set.class);
+            method.setAccessible(true);
+
+            String greetingId = "aabbccddeeff112233445566";
+            DocumentDescriptor greeting = new DocumentDescriptor();
+            greeting.setResource(URI.create("eddi://ai.labs.snippet/snippetstore/snippets/" + greetingId + "?version=1"));
+            when(documentDescriptorStore.readDescriptors(eq("ai.labs.snippet"), anyString(), anyInt(), anyInt(), eq(false), any()))
+                    .thenReturn(List.of(greeting));
+            PromptSnippet snippet = new PromptSnippet();
+            snippet.setName("greeting");
+            when(snippetStore.read(greetingId, 1)).thenReturn(snippet);
+            when(jsonSerialization.serialize(any())).thenThrow(new IOException("cannot write"));
+
+            var failure = assertThrows(InvocationTargetException.class,
+                    () -> method.invoke(exportService, Files.createTempDirectory("test-snippets"), new LinkedHashSet<>(Set.of("greeting")),
+                            null));
+            var response = ((WebApplicationException) failure.getCause()).getResponse();
+            assertEquals(422, response.getStatus());
+            assertTrue(String.valueOf(response.getEntity()).contains("the prompt snippet " + greetingId), String.valueOf(response.getEntity()));
+        }
+
+        @Test
         @DisplayName("an empty snippet selection reads nothing, so an unreadable snippet cannot fail the export")
         void emptySnippetSelectionReadsNothing() throws Exception {
             Method method = RestExportService.class.getDeclaredMethod(
@@ -424,6 +449,26 @@ class RestExportServiceExtendedBranchTest {
             var failure = assertThrows(InvocationTargetException.class,
                     () -> method.invoke(exportService, "agent1", Files.createTempDirectory("test-sched"), null));
             assertEquals(500, ((WebApplicationException) failure.getCause()).getResponse().getStatus());
+        }
+
+        @Test
+        @DisplayName("a stored schedule that cannot be serialized fails the export with 422, naming it")
+        void unserializableScheduleIs422() throws Exception {
+            Method method = RestExportService.class.getDeclaredMethod(
+                    "exportSchedules", String.class, Path.class, Set.class);
+            method.setAccessible(true);
+
+            var broken = new ScheduleConfiguration();
+            broken.setId("aabbccddeeff112233445566");
+            when(scheduleStore.readSchedulesByAgentId("agent1")).thenReturn(List.of(broken));
+            when(resourceAccessGuard.isAdmin()).thenReturn(true);
+            when(jsonSerialization.serialize(any())).thenThrow(new IOException("cannot write"));
+
+            var failure = assertThrows(InvocationTargetException.class,
+                    () -> method.invoke(exportService, "agent1", Files.createTempDirectory("test-sched"), null));
+            var response = ((WebApplicationException) failure.getCause()).getResponse();
+            assertEquals(422, response.getStatus());
+            assertTrue(String.valueOf(response.getEntity()).contains("the schedule " + broken.getId()), String.valueOf(response.getEntity()));
         }
 
         @Test
