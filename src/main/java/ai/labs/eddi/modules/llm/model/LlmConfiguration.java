@@ -796,6 +796,15 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         private Integer streamingTimeoutSeconds;
 
         /**
+         * How a streamed model call is judged complete, how long it may go silent, and
+         * what a failure after text reached the client does. Absent means the
+         * deployment defaults ({@code eddi.llm.streaming.*}) and the default contract:
+         * a stream succeeds only when the provider names a finish reason, and a stream
+         * that fails after forwarding text fails the turn. See {@link StreamingConfig}.
+         */
+        private StreamingConfig streaming;
+
+        /**
          * Per-task multimodal capability overrides. Each of {@code vision},
          * {@code documents}, {@code audio} may be {@code "auto"} (defer to
          * deployment/built-in defaults), {@code "on"} (force enabled) or {@code "off"}
@@ -1474,6 +1483,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setStreamingTimeoutSeconds(Integer streamingTimeoutSeconds) {
             this.streamingTimeoutSeconds = streamingTimeoutSeconds;
+        }
+
+        public StreamingConfig getStreaming() {
+            return streaming;
+        }
+
+        public void setStreaming(StreamingConfig streaming) {
+            this.streaming = streaming;
         }
 
         public MultimodalOverride getMultimodal() {
@@ -2997,6 +3014,30 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setDefaultScore(Double defaultScore) {
             this.defaultScore = defaultScore;
+        }
+
+        /**
+         * What the cascade does when it gets <b>no usable confidence</b>. Despite the
+         * name, this covers every such case, not only a missing judge: a
+         * {@code judge_model} cascade with no judge (none configured, no {@code type},
+         * it failed to build), a judge call that fails, a judge reply without a usable
+         * confidence, and a {@code structured_output} wrapper whose {@code confidence}
+         * is present but unusable ({@code null}, {@code "high"}, {@code 7.5}). Default
+         * {@code false}: the answer scores 0.0, so the step escalates — the heuristic's
+         * default score accepts, and falling back to it would let every such answer
+         * through unjudged. {@code true} scores it with this heuristic instead. A
+         * structured-output reply with no wrapper at all (the model ignored the format)
+         * is scored by the heuristic either way. Each case is counted in
+         * {@code eddi.llm.confidence.unusable}.
+         */
+        private Boolean fallbackWhenJudgeUnavailable;
+
+        public Boolean getFallbackWhenJudgeUnavailable() {
+            return fallbackWhenJudgeUnavailable;
+        }
+
+        public void setFallbackWhenJudgeUnavailable(Boolean fallbackWhenJudgeUnavailable) {
+            this.fallbackWhenJudgeUnavailable = fallbackWhenJudgeUnavailable;
         }
     }
 
