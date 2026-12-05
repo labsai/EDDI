@@ -5682,7 +5682,28 @@
       "title": "Execução de teste",
       "turn": "Turno {{index}}",
       "repetition": "Repetição {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} aprovadas (necessárias: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} aprovadas (necessárias: {{needed}})",
+      "callArguments": "Argumentos",
+      "approvals": "Aprovações",
+      "captured": "Capturado",
+      "argumentsOmitted": "(argumentos não registados)",
+      "argumentsTruncated": "(cortado)",
+      "approvalUndecided": "não decidido",
+      "value": {
+        "APPROVED": "Aprovado",
+        "REJECTED": "Rejeitado",
+        "TIMEOUT": "Tempo esgotado",
+        "MOCKED": "Simulado",
+        "LIVE": "Real",
+        "NOT_EXECUTED": "Não executado",
+        "BLOCKED": "Bloqueado",
+        "TOOL_CALL": "Chamada de ferramenta",
+        "RULE": "Regra",
+        "WAIT_INDEFINITELY": "Aguardar indefinidamente",
+        "AUTO_APPROVE": "Aprovar automaticamente",
+        "AUTO_REJECT": "Rejeitar automaticamente",
+        "ABORT": "Cancelar"
+      }
     },
     "suiteVersion": "suíte v{{version}}",
     "status": {

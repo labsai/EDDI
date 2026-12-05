@@ -5627,7 +5627,28 @@
       "title": "Testlauf",
       "turn": "Runde {{index}}",
       "repetition": "Wiederholung {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})",
+      "callArguments": "Argumente",
+      "approvals": "Freigaben",
+      "captured": "Erfasst",
+      "argumentsOmitted": "(Argumente nicht aufgezeichnet)",
+      "argumentsTruncated": "(gekürzt)",
+      "approvalUndecided": "nicht entschieden",
+      "value": {
+        "APPROVED": "Genehmigt",
+        "REJECTED": "Abgelehnt",
+        "TIMEOUT": "Zeitüberschreitung",
+        "MOCKED": "Gemockt",
+        "LIVE": "Echt",
+        "NOT_EXECUTED": "Nicht ausgeführt",
+        "BLOCKED": "Blockiert",
+        "TOOL_CALL": "Tool-Aufruf",
+        "RULE": "Regel",
+        "WAIT_INDEFINITELY": "Unbegrenzt warten",
+        "AUTO_APPROVE": "Automatisch genehmigen",
+        "AUTO_REJECT": "Automatisch ablehnen",
+        "ABORT": "Abbrechen"
+      }
     },
     "suiteVersion": "Suite v{{version}}",
     "status": {
