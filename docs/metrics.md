@@ -793,6 +793,16 @@ eddi_http_outbound_bytes_total              # Response body bytes read into memo
 
 Target hosts are never a tag: most targets are chosen by a user or a model, and a tag per URL would be unbounded. A rising `reason="ssrf"` rate means something keeps steering tools at internal addresses.
 
+### TLS Key Exchange Metrics
+
+Read once at startup from the JVM's default TLS parameters, which every client that leaves the named groups at the JDK default uses (see [cryptography.md → TLS key exchange](cryptography.md#tls-key-exchange)).
+
+```text
+eddi_tls_hybrid_kex_available               # 1 when the default named groups include a hybrid post-quantum group (name contains MLKEM), 0 when not (gauge, 1|0)
+```
+
+It says what EDDI **offers**, not what a peer chose: a server without the hybrid group still gets a classical one. `0` means the JDK has no hybrid group (a run outside the production image) or a `jdk.tls.namedGroups` setting dropped it; the startup log names the effective list.
+
 ### HITL Metrics
 
 Full guide: [hitl.md](hitl.md).
