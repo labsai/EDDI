@@ -1099,7 +1099,8 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
-                if (writeOwed && property.equals(longTermAtTurnStart.get(propertyEntry.getKey()))) {
+                boolean makeUp = writeOwed && property.equals(longTermAtTurnStart.get(propertyEntry.getKey()));
+                if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been
                     // written since by another conversation of this user — then that newer
@@ -1125,7 +1126,23 @@ public class Conversation implements IConversation {
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
                 UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
-                store.upsert(entry);
+                if (makeUp) {
+                    // Only if the slot still holds what was read (null: it was empty): a value
+                    // another conversation wrote between the read and this write is newer
+                    // than the owed one, so it stands — a plain upsert here overwrote it. An
+                    // entry deleted in between (by the user, an erasure, retention) stays
+                    // deleted: writing it back could restore erased data. The slot is looked
+                    // up by the entry's own key, the one the store checks.
+                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
+                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
+                        propertiesHandler.countLongTermWrite("skipped_newer");
+                        pending.remove(propertyEntry.getKey());
+                        continue;
+                    }
+                } else {
+                    store.upsert(entry);
+                }
                 pending.remove(propertyEntry.getKey());
                 written.add(propertyEntry.getKey());
             }
@@ -1161,16 +1178,8 @@ public class Conversation implements IConversation {
             return false;
         }
         long since = changedAt != null ? changedAt : 0L;
-        for (UserMemoryEntry entry : stored) {
-            if (entry == null || !key.equals(entry.key())) {
-                continue;
-            }
-            boolean sameSlot = visibility == Visibility.global
-                    ? entry.visibility() == Visibility.global
-                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
-            if (!sameSlot) {
-                continue;
-            }
+        UserMemoryEntry entry = slotEntry(stored, key, visibility, agentId);
+        if (entry != null) {
             // Scalars are compared as text (the stores decode numbers to whatever type
             // they like); lists and maps as decoded values, since ["a, b"] and
             // ["a", "b"] print alike.
@@ -1186,6 +1195,30 @@ public class Conversation implements IConversation {
             return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;
         }
         return false;
+    }
+
+    /**
+     * The entry among {@code stored} that a write of {@code key} with
+     * {@code visibility} by {@code agentId} replaces — the shared global one for a
+     * global write, the agent's own non-global one otherwise (the stores' upsert
+     * identity) — or {@code null} if there is none.
+     */
+    static UserMemoryEntry slotEntry(List<UserMemoryEntry> stored, String key, Visibility visibility, String agentId) {
+        if (stored == null) {
+            return null;
+        }
+        for (UserMemoryEntry entry : stored) {
+            if (entry == null || !key.equals(entry.key())) {
+                continue;
+            }
+            boolean sameSlot = visibility == Visibility.global
+                    ? entry.visibility() == Visibility.global
+                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
+            if (sameSlot) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     /**

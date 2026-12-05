@@ -635,8 +635,10 @@ failed after its answer) mean the turn *may* have been stored.
 writes that failed after their turn was stored (the next turn tries to make them
 up, which can fail again while the long-term store is unavailable);
 `outcome="discarded"` counts writes dropped with a turn that was not stored;
-`outcome="skipped_newer"` counts make-up writes left out because a newer value was
-already stored by another conversation.
+`outcome="skipped_newer"` counts make-up writes left out because the stored entry is
+newer (another conversation wrote it, possibly between the make-up write's read of the
+entry and its conditional write), already holds the same value, or was removed after
+that read.
 
 ### Pipeline Metrics
 
