@@ -480,20 +480,41 @@ public class SchedulePollerService {
     /**
      * One fire handed to the executor: it releases its slot and its bookkeeping
      * exactly once, whether it ended normally or was cut off by the watchdog.
+     * <p>
+     * Whoever wins {@link #finished} owns the outcome. The worker wins it by ending
+     * ({@link #finish}); the watchdog wins it by timing the fire out
+     * ({@link #claimTimeout}), and then counts the timeout <em>before</em> it
+     * interrupts the worker and frees the slot. (It used to interrupt first and
+     * count afterwards, so the interrupted worker's own {@code finish()} could free
+     * the slot before the timeout was counted; and a fire that ended between an
+     * {@code isDone()} check and the cancel was counted as timed out.)
      */
     private final class InFlightFire {
         private final AtomicBoolean finished = new AtomicBoolean();
         private volatile ScheduledFuture<?> deadline;
 
+        /** The fire ended on its own; a no-op once the watchdog has claimed it. */
         void finish() {
             if (finished.compareAndSet(false, true)) {
-                ScheduledFuture<?> watch = deadline;
-                if (watch != null) {
-                    watch.cancel(false);
-                }
-                inFlight.remove(this);
-                fireSlots.release();
+                release();
             }
+        }
+
+        /**
+         * The watchdog's claim on the outcome: {@code true} only if the fire had not
+         * ended yet, in which case the caller must {@link #release} it.
+         */
+        boolean claimTimeout() {
+            return finished.compareAndSet(false, true);
+        }
+
+        void release() {
+            ScheduledFuture<?> watch = deadline;
+            if (watch != null) {
+                watch.cancel(false);
+            }
+            inFlight.remove(this);
+            fireSlots.release();
         }
     }
 
@@ -529,15 +550,17 @@ public class SchedulePollerService {
             // grace): ScheduleFireExecutor counts its give-up time from here.
             schedule.setDispatchedAt(Instant.now());
             fire.deadline = fireWatchdog.schedule(() -> {
-                if (!task.isDone()) {
-                    task.cancel(true);
+                if (fire.claimTimeout()) {
+                    // Counted before the slot is freed: whatever sees the slot back
+                    // sees the timeout too.
                     fireTimedOutCounter.increment();
+                    task.cancel(true);
                     LOGGER.errorf("[SCHEDULE] A fire exceeded eddi.schedule.fire-timeout (%s, plus %s grace) and was interrupted. "
                             + "If it honours the interrupt it is recorded FAILED and retried with backoff; if it ignores it, nothing "
                             + "is recorded until its %s lease expires, and the re-claim then counts it as a failed attempt. Raise "
                             + "eddi.schedule.fire-timeout for jobs that legitimately run longer (the lease follows it).", fireTimeout,
                             batchGrace, effectiveLeaseTimeout);
-                    fire.finish();
+                    fire.release();
                 }
             }, Math.max(deadline.toNanos(), 1_000_000L), TimeUnit.NANOSECONDS);
             fireWorkers.execute(task);
