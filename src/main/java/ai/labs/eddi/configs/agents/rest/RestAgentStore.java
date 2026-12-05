@@ -19,6 +19,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -95,6 +96,13 @@ public class RestAgentStore implements IRestAgentStore {
      */
     @Inject
     AgentCallOversightGuard oversightGuard;
+
+    /**
+     * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
+    @Inject
+    SlackNotifyAccess slackNotifyAccess;
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -240,6 +248,7 @@ public class RestAgentStore implements IRestAgentStore {
         // able to use as an oracle for arbitrary workflow ids — and the signing-key
         // check asks the vault about this agent's key.
         restVersionInfo.requireEditAccess(id);
+        requireSlackNotifyUse(agentConfiguration);
         // An agent's own call (marked X-EDDI-Agent-Call) may not change any agent's
         // oversight policy — sampled audit and earned autonomy are a human's to set.
         // version 0 means "current". Resolved once, here, and used for the oversight
@@ -439,6 +448,7 @@ public class RestAgentStore implements IRestAgentStore {
         RatingConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
         requireMayAuthorProvider(agentConfiguration, null);
+        requireSlackNotifyUse(agentConfiguration);
         // A new agent's identity is not the caller's to declare either: no vault key
         // can exist for an id that does not exist yet, so any key in the body is one
         // whose private half someone else holds. See updateAgent.
@@ -1285,6 +1295,12 @@ public class RestAgentStore implements IRestAgentStore {
      * @throws WebApplicationException
      *             503, if the vault could not answer
      */
+    private void requireSlackNotifyUse(AgentConfiguration config) {
+        if (slackNotifyAccess != null && config != null && config.getHitlConfig() != null) {
+            slackNotifyAccess.requireUseAtSave(config.getHitlConfig().getNotify());
+        }
+    }
+
     private void validateSecurityFlags(String agentId, AgentConfiguration config) {
         if (config.getSecurity() == null || !config.getSecurity().isSignInterAgentMessages()) {
             return;

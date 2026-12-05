@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.attachments.DerivedCaps;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -56,6 +57,28 @@ class DocumentSettingsDefaultsTest {
         assertEquals(0, new BigDecimal("10").compareTo(bounds.boundFor("sharing.maxSharesPerTurn").orElseThrow()));
         assertEquals(0, new BigDecimal("3").compareTo(bounds.boundFor("sharing.maxDepth").orElseThrow()));
         assertTrue(bounds.boundFor("split.maxUnitTokens").isEmpty());
+    }
+
+    // --- WP-2a.2 ---
+
+    @Test
+    @DisplayName("derived-blob caps: the design's defaults, from the deployment's configuration")
+    void derivedCaps() {
+        var expected = new DerivedCaps.Limits(200, 52_428_800L, 20, 52_428_800L, 209_715_200L);
+        assertEquals(expected, DocumentSettings.none().derivedCaps());
+        assertEquals(expected, new DocumentSettings().derivedCaps(), "no property set in the test configuration");
+    }
+
+    @Test
+    @DisplayName("derived-blob caps: explicit settings keep the built-in caps, even with null bounds and an operator cap set")
+    void derivedCaps_explicitSettingsIgnoreTheDeploymentsCaps() {
+        System.setProperty("eddi.attachments.derived.max-per-source", "1");
+        try {
+            assertEquals(1, new DocumentSettings().derivedCaps().maxPerSource(), "the deployment's cap is read");
+            assertEquals(DerivedCaps.Limits.defaults(), DocumentSettings.of(Map.of(), null).derivedCaps());
+        } finally {
+            System.clearProperty("eddi.attachments.derived.max-per-source");
+        }
     }
 
     @Test
