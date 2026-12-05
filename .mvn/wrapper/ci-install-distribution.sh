@@ -109,7 +109,8 @@ else
 fi
 
 # Whatever is in the Maven home is discarded, cache hit or not: mvnw would run it unchecked.
-rm -rf -- "$mavenHome"
+rm -rf -- "$mavenHome" || fail "cannot remove the existing Maven home $mavenHome"
+[ ! -e "$mavenHome" ] || fail "the existing Maven home $mavenHome is still there after removal"
 unpackDir="$(mktemp -d "$distsDir/unpack.XXXXXX")" || fail "cannot create a temporary directory in $distsDir"
 trap 'rm -rf -- "$unpackDir"' EXIT
 unzip -q "$zip" -d "$unpackDir" || fail "cannot unzip $zip"

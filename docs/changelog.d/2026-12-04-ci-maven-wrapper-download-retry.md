@@ -30,5 +30,6 @@ The jobs are the seven in `ci.yml` (Maven Cache, Build & Test, Integration Tests
 - a wrong `distributionSha256Sum`: the download was rejected and the job exited 1 without retrying, leaving no zip and no Maven home. A missing `distributionSha256Sum` exits 1 before downloading.
 - `MVNW_REPOURL=http://127.0.0.1:9`: three attempts, then exit 1 with an `::error::` annotation.
 - Maven that cannot start (`JAVA_HOME` pointing nowhere): the Maven home was removed and the job exited 1. The next run rebuilt it and passed.
+- the removal of the existing Maven home failing (a `rm` stub that refuses that path): the job exits 1 with an `::error::` instead of unpacking into the surviving directory. The script does not use `errexit`, so the removal now has an explicit `|| fail` and a check that the directory is gone.
 
 PyYAML parses all four workflows, step ids are unique per job, and in every job that calls the wrapper the restore, install and save steps come after `setup-java` and before the first `./mvnw`. This PR's own CI run is the real test.
