@@ -74,6 +74,10 @@ public final class ProviderTypes {
      * reads them: the default when unset, none when set empty.
      */
     static Set<String> restricted(Config config) {
-        return LlmProviderAuthorPolicy.configuredProviders(config, RESTRICTED_PROVIDERS_PROPERTY, DEFAULT_RESTRICTED_PROVIDERS);
+        if (config == null) {
+            return LlmProviderAuthorPolicy.configuredProviders(() -> null, DEFAULT_RESTRICTED_PROVIDERS);
+        }
+        return LlmProviderAuthorPolicy.configuredProviders(() -> config.getConfigValue(RESTRICTED_PROVIDERS_PROPERTY),
+                DEFAULT_RESTRICTED_PROVIDERS);
     }
 }

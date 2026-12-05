@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -148,8 +149,9 @@ public class LlmProviderAuthorPolicy {
             @ConfigProperty(name = CONTENT_LOGGING_EDITORS_PROPERTY, defaultValue = "false") boolean contentLoggingEditorsAllowed,
             @ConfigProperty(name = JlamaModelDirectory.PROPERTY) Optional<String> jlamaModelDir) {
         this(identity, jsonSerialization, authorizationEnabled,
-                List.copyOf(configuredProviders(config, RESTRICTED_PROVIDERS_PROPERTY, DEFAULT_RESTRICTED_PROVIDERS)),
-                List.copyOf(configuredProviders(config, RESTRICTED_EMBEDDING_PROVIDERS_PROPERTY, DEFAULT_RESTRICTED_EMBEDDING_PROVIDERS)),
+                List.copyOf(configuredProviders(() -> config.getConfigValue(RESTRICTED_PROVIDERS_PROPERTY), DEFAULT_RESTRICTED_PROVIDERS)),
+                List.copyOf(configuredProviders(() -> config.getConfigValue(RESTRICTED_EMBEDDING_PROVIDERS_PROPERTY),
+                        DEFAULT_RESTRICTED_EMBEDDING_PROVIDERS)),
                 contentLoggingEditorsAllowed, jlamaModelDir);
     }
 
@@ -173,14 +175,23 @@ public class LlmProviderAuthorPolicy {
      * ({@code ProviderTypes}), so both read the setting the same way.
      */
     public static Set<String> configuredProviders(Config config, String property, String defaults) {
-        String raw = null;
-        if (config != null) {
-            try {
-                ConfigValue value = config.getConfigValue(property);
-                raw = value != null ? value.getRawValue() : null;
-            } catch (RuntimeException e) {
-                raw = null;
-            }
+        return configuredProviders(config == null ? () -> null : () -> config.getConfigValue(property), defaults);
+    }
+
+    /**
+     * {@link #configuredProviders(Config, String, String)} over a raw read the
+     * caller writes out, {@code () -> config.getConfigValue(SOME_PROPERTY)}, so the
+     * property name stands at the read, where
+     * {@code ConfigurationReferenceCoverageTest} looks for it. A read that fails or
+     * finds nothing gives {@code defaults}.
+     */
+    public static Set<String> configuredProviders(Supplier<ConfigValue> rawRead, String defaults) {
+        String raw;
+        try {
+            ConfigValue value = rawRead.get();
+            raw = value != null ? value.getRawValue() : null;
+        } catch (RuntimeException e) {
+            raw = null;
         }
         return normalise(Arrays.asList((raw != null ? raw : defaults).split(",")));
     }
