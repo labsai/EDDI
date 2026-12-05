@@ -129,9 +129,10 @@ and wanted the answer to appear as it is written.
     `stream_retracted`. Without that, the per-task observer would have switched
     retraction off. The cascade's live step counts only text its filter showed as
     having reached the client.
-  - The two dashboard panels this branch added were renumbered to ids 480 and
-    481, because `main` had taken 469 and 470 in the meantime. The Kubernetes
-    copies were regenerated.
+  - The two dashboard panels this branch added were renumbered to ids 482 and
+    483, because `main` had taken 469 and 470 in the meantime and the open
+    Agent Health PR (#1388) uses 480 and 481. The Kubernetes copies were
+    regenerated.
   - Known limitation: on the plain path the bridge sees the raw tokens before the
     filter. A provider failure after held-back JSON, with no field text shown, is
     therefore not retried; the turn fails instead.
