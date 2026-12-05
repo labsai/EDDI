@@ -79,6 +79,12 @@ When strict write discipline is enabled and a task fails:
 3. An error digest replaces the raw output
 4. A `task_failed_<taskId>` action is emitted for behavior rule routing
 
+One reader makes a deliberate exception: an LLM task's [cross-turn tool context](langchain.md#tool-activity-from-earlier-turns-toolcontext)
+(`toolContext`) leaves a failed turn's tool calls out like the rest of its output, but still shows a
+**pinned write whose own outcome was ok** — by default an http POST, PUT, PATCH or DELETE — marked
+`(the turn failed afterwards)`. The write really happened; hiding it invites the agent to make it a
+second time.
+
 `<taskId>` is the id of the **lifecycle task** that failed — the workflow step type without its `eddi://` prefix, such as `ai.labs.httpcalls`, `ai.labs.mcpcalls` or `ai.labs.llm` — not the name of the HTTP call, tool or LLM task configured inside it. Every failure of that step type emits the same action: `task_failed_ai.labs.httpcalls` does not say which of the configured calls failed.
 
 ## Error Digest Format
