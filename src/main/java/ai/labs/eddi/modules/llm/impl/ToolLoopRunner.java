@@ -901,11 +901,12 @@ class ToolLoopRunner {
             throw e;
         } catch (LifecycleException.LifecycleInterruptedException e) {
             // Deliberately NOT unchanged: see wrapLoopFailure.
-            throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+            throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
         } catch (LifecycleException e) {
-            throw withRunSpend(e, tokenHolder, prices, runSpend);
+            // The calls that ran before the failure travel with it (UnrecordedToolTrace).
+            throw UnrecordedToolTrace.attach(withRunSpend(e, tokenHolder, prices, runSpend), trace);
         } catch (Exception e) {
-            throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+            throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
         } finally {
             if (unrecorded != null) {
                 unrecorded.close();
