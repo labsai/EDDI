@@ -329,6 +329,27 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                                     String lastModified) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET content_hash = ?, etag = ?, last_modified = ?
+                 WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, contentHash);
+            statement.setString(2, etag);
+            statement.setString(3, lastModified);
+            statement.setString(4, sourceId);
+            statement.setString(5, documentId);
+            statement.setString(6, runId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a document's content version", e);
+        }
+    }
+
+    @Override
     public void markTombstoned(String sourceId, List<String> documentIds) {
         if (documentIds == null || documentIds.isEmpty()) {
             return;
