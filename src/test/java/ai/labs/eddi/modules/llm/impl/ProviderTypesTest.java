@@ -5,8 +5,14 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
+import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,6 +47,17 @@ class ProviderTypesTest {
 
         assertEquals("openai", ProviderTypes.resolve(resolver, "${vars:provider}"));
         assertEquals("bedrock", ProviderTypes.resolve(resolver, "bedrock"));
+    }
+
+    @Test
+    @DisplayName("set empty, the run-time check restricts nothing too; unset, it keeps the default list")
+    void emptyListRestrictsNothing() {
+        Config empty = new SmallRyeConfigBuilder()
+                .withSources(new PropertiesConfigSource(Map.of(ProviderTypes.RESTRICTED_PROVIDERS_PROPERTY, ""), "test", 500)).build();
+        Config unset = new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(Map.of(), "test", 500)).build();
+
+        assertEquals(Set.of(), ProviderTypes.restricted(empty));
+        assertEquals(Set.of("bedrock", "gemini-vertex", "oracle-genai", "jlama"), ProviderTypes.restricted(unset));
     }
 
     @Test

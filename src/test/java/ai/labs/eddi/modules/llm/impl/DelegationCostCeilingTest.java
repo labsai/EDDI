@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
+import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -84,7 +85,18 @@ class DelegationCostCeilingTest {
         var config = new DynamicAgentConfig();
         config.setEnabled(true);
         config.setAllowDelegation(true);
-        return new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory));
+        return new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory), null);
+    }
+
+    @Test
+    @DisplayName("a literal null file-sharing binding as the eighth argument still compiles: no eight-argument budget twin")
+    void nullShareBindingIsUnambiguous() {
+        var config = new DynamicAgentConfig();
+        config.setEnabled(true);
+        // Ambiguous, and so a compile error, while an eight-argument constructor
+        // taking a DelegationBudget existed next to the one taking a binding.
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, TurnCounter.local(), null);
+        assertNotNull(tool);
     }
 
     private void spent(double usd) {
@@ -269,7 +281,7 @@ class DelegationCostCeilingTest {
         running.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.1));
         when(conversationService.getConversationMemorySnapshot("conv-b"))
                 .thenReturn(new ConversationMemorySnapshot(), ConversationMemoryUtilities.convertConversationMemory(running));
-        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory), null);
 
         String result = tool.converseWithAgent("agent-b", "hello", null);
 
@@ -351,7 +363,7 @@ class DelegationCostCeilingTest {
         // Read after the start (0.20 spent), then when the caller gives up (0.25
         // spent).
         when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.2), spentSoFar(0.25));
-        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory), null);
 
         tool.converseWithAgent("agent-b", "hello", null);
 

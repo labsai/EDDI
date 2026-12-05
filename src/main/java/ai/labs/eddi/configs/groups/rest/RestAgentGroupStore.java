@@ -245,6 +245,10 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     }
     @Override
     public Response updateGroup(String id, Integer version, AgentGroupConfiguration groupConfiguration) {
+        // EDIT first: the team-budget and carry-over checks below read the stored
+        // version, and their answers would otherwise tell a caller with no rights
+        // here what it holds.
+        restVersionInfo.requireEditAccess(id);
         // A document read through the redacted view must not be stored with the
         // marker in place of the credential.
         RedactionMarkerGuard.requireNone(groupConfiguration);

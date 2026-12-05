@@ -14,6 +14,8 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.Config;
+import org.eclipse.microprofile.config.ConfigValue;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.net.URLEncoder;
@@ -22,6 +24,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -133,14 +136,26 @@ public class LlmProviderAuthorPolicy {
     private final boolean contentLoggingEditorsAllowed;
     private final Optional<Path> jlamaBase;
 
+    /**
+     * The two provider lists are read raw from {@code config}
+     * ({@link #configuredProviders}), not injected: an injected list cannot be set
+     * empty, since an explicitly empty value counts as missing and fails startup
+     * instead of restricting nothing.
+     */
     @Inject
     public LlmProviderAuthorPolicy(SecurityIdentity identity, IJsonSerialization jsonSerialization,
-            @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authorizationEnabled,
-            @ConfigProperty(name = RESTRICTED_PROVIDERS_PROPERTY, defaultValue = DEFAULT_RESTRICTED_PROVIDERS) List<String> restrictedProviders,
-            @ConfigProperty(name = RESTRICTED_EMBEDDING_PROVIDERS_PROPERTY,
-                            defaultValue = DEFAULT_RESTRICTED_EMBEDDING_PROVIDERS) List<String> restrictedEmbeddingProviders,
+            @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authorizationEnabled, Config config,
             @ConfigProperty(name = CONTENT_LOGGING_EDITORS_PROPERTY, defaultValue = "false") boolean contentLoggingEditorsAllowed,
             @ConfigProperty(name = JlamaModelDirectory.PROPERTY) Optional<String> jlamaModelDir) {
+        this(identity, jsonSerialization, authorizationEnabled,
+                List.copyOf(configuredProviders(config, RESTRICTED_PROVIDERS_PROPERTY, DEFAULT_RESTRICTED_PROVIDERS)),
+                List.copyOf(configuredProviders(config, RESTRICTED_EMBEDDING_PROVIDERS_PROPERTY, DEFAULT_RESTRICTED_EMBEDDING_PROVIDERS)),
+                contentLoggingEditorsAllowed, jlamaModelDir);
+    }
+
+    public LlmProviderAuthorPolicy(SecurityIdentity identity, IJsonSerialization jsonSerialization, boolean authorizationEnabled,
+            List<String> restrictedProviders, List<String> restrictedEmbeddingProviders, boolean contentLoggingEditorsAllowed,
+            Optional<String> jlamaModelDir) {
         this.identity = identity;
         this.jsonSerialization = jsonSerialization;
         this.authorizationEnabled = authorizationEnabled;
@@ -148,6 +163,26 @@ public class LlmProviderAuthorPolicy {
         this.restrictedEmbeddingProviders = normalise(restrictedEmbeddingProviders);
         this.contentLoggingEditorsAllowed = contentLoggingEditorsAllowed;
         this.jlamaBase = JlamaModelDirectory.base(jlamaModelDir == null ? null : jlamaModelDir.orElse(null));
+    }
+
+    /**
+     * A comma-separated provider list from {@code config}: {@code defaults} when
+     * {@code property} is not set, and nothing when it is set empty — the
+     * documented way to restrict no provider. Read raw because the typed lookups
+     * treat an empty value as missing. Shared with the run-time check
+     * ({@code ProviderTypes}), so both read the setting the same way.
+     */
+    public static Set<String> configuredProviders(Config config, String property, String defaults) {
+        String raw = null;
+        if (config != null) {
+            try {
+                ConfigValue value = config.getConfigValue(property);
+                raw = value != null ? value.getRawValue() : null;
+            } catch (RuntimeException e) {
+                raw = null;
+            }
+        }
+        return normalise(Arrays.asList((raw != null ? raw : defaults).split(",")));
     }
 
     private static Set<String> normalise(List<String> values) {

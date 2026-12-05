@@ -228,24 +228,10 @@ public class ConverseWithAgentTool {
     }
 
     /**
-     * The constructor taking a {@link DelegationBudget} and no file sharing. A
-     * seven-argument twin of it would make a literal {@code null} last argument
-     * ambiguous with the {@link TurnCounter} one above.
-     *
-     * @param delegationCount
-     *            see the seven-argument constructor taking it
-     * @param budget
-     *            the delegating conversation's cost ceiling
-     *            ({@link DelegationBudget}); {@code null} means none — no ceiling
-     *            is passed down and nothing is charged back
-     */
-    public ConverseWithAgentTool(IConversationService conversationService, String userId, DynamicAgentConfig config, int currentDepth,
-            BiPredicate<String, String> useCheck, Integer inheritedMaxDepth, TurnCounter delegationCount, DelegationBudget budget) {
-        this(conversationService, userId, config, currentDepth, useCheck, inheritedMaxDepth, delegationCount, budget, null);
-    }
-
-    /**
-     * The constructor taking file sharing and no {@link DelegationBudget}.
+     * The constructor taking file sharing and no {@link DelegationBudget}. There is
+     * deliberately no eight-argument twin taking a budget: a literal {@code null}
+     * last argument would then be ambiguous between the two. A budget goes through
+     * the nine-argument constructor.
      *
      * @param shareBinding
      *            see the widest constructor

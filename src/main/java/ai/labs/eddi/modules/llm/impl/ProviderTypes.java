@@ -5,13 +5,13 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
+import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -60,14 +60,20 @@ public final class ProviderTypes {
     }
 
     static Set<String> restricted() {
-        String configured;
+        Config config;
         try {
-            configured = ConfigProvider.getConfig().getOptionalValue(RESTRICTED_PROVIDERS_PROPERTY, String.class)
-                    .orElse(DEFAULT_RESTRICTED_PROVIDERS);
+            config = ConfigProvider.getConfig();
         } catch (RuntimeException e) {
-            configured = DEFAULT_RESTRICTED_PROVIDERS;
+            config = null;
         }
-        return Arrays.stream(configured.split(",")).map(String::trim).filter(s -> !s.isEmpty()).map(s -> s.toLowerCase(Locale.ROOT))
-                .collect(Collectors.toUnmodifiableSet());
+        return restricted(config);
+    }
+
+    /**
+     * The restricted providers {@code config} names, read as the authoring policy
+     * reads them: the default when unset, none when set empty.
+     */
+    static Set<String> restricted(Config config) {
+        return LlmProviderAuthorPolicy.configuredProviders(config, RESTRICTED_PROVIDERS_PROPERTY, DEFAULT_RESTRICTED_PROVIDERS);
     }
 }

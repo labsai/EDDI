@@ -14,6 +14,7 @@ import ai.labs.eddi.backup.model.ImportPreview.ResourceDiff;
 import ai.labs.eddi.backup.model.UpgradeResult;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
@@ -52,6 +53,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -148,6 +150,47 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType()) && f.reason().contains("refused")),
                 "a refused agent write must be reported, got: " + result.failures());
         verify(agentStore).updateAgent(eq(AGENT_ID), eq(1), any(), any());
+    }
+
+    @Test
+    @DisplayName("the preflight compares against the stored agent unredacted, as the agent store's own check does")
+    void preflightReadsTheStoredAgentUnredacted() throws Exception {
+        RestAgentStore restAgentStore = mock(RestAgentStore.class);
+        executor = new UpgradeExecutor(restAgentStore, mock(IRestWorkflowStore.class), mock(IRestPromptSnippetStore.class), jsonSerialization,
+                structuralMatcher, descriptorStore, mock(BackupMetrics.class), mock(ResourceAccessGuard.class));
+        executor.useLlmProviderAuthorPolicy(policy);
+        var settings = new AgentConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(settings);
+        // What an editor reads (credentials replaced by the marker) and what is stored.
+        var redacted = new AgentConfiguration();
+        var stored = new AgentConfiguration();
+        lenient().when(restAgentStore.readAgent(AGENT_ID, 1)).thenReturn(redacted);
+        when(restAgentStore.readUnredacted(AGENT_ID, 1)).thenReturn(stored);
+        doThrow(forbidden()).when(policy).requireMayAuthor(any(), any(), eq("agent"));
+        givenPreview(List.of(agentUpdate()));
+        var source = source(List.of());
+
+        assertThrows(ForbiddenException.class, () -> withStoresInCdi(Map.of(), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+
+        verify(policy).requireMayAuthor(same(settings), same(stored), eq("agent"));
+    }
+
+    @Test
+    @DisplayName("a target the preflight cannot read is checked with no carry-over, so a refusal still comes before any write")
+    void unreadableTargetIsCheckedWithoutCarryOver() throws Exception {
+        var settings = new AgentConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(settings);
+        when(agentStore.readAgent(AGENT_ID, 1)).thenThrow(new IllegalStateException("store blip"));
+        doThrow(forbidden()).when(policy).requireMayAuthor(same(settings), isNull(), eq("agent"));
+        var wfStore = mock(IWorkflowStore.class);
+        givenPreview(List.of(agentUpdate(), new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0)));
+        var source = source(List.of());
+
+        assertThrows(ForbiddenException.class,
+                () -> withStoresInCdi(Map.of(IWorkflowStore.class, wfStore), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+
+        verify(wfStore, never()).create(any());
+        verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
     }
 
     // ==================== fixtures ====================

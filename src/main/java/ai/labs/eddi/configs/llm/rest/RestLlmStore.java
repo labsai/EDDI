@@ -138,6 +138,10 @@ public class RestLlmStore implements IRestLlmStore {
 
     @Override
     public Response updateLlm(String id, Integer version, LlmConfiguration llmConfiguration) {
+        // EDIT first: the carry-over check below reads the stored version, and its
+        // answer (pass, or a 403 naming a setting) would otherwise tell a caller with
+        // no rights here what that version holds. patchLlm checks it first as well.
+        restVersionInfo.requireEditAccess(id);
         // Resolved once: the version the carry-over check reads is the version updated.
         final Integer target = restVersionInfo.validateParameters(id, version);
         requireMayAuthorCallerToken(llmConfiguration);

@@ -1972,7 +1972,8 @@ public class UpgradeExecutor {
      * written last, after every snippet, extension and workflow, so a refusal there
      * left those behind, referenced by nothing, on every retry.
      * {@link #updateAgentConfig} checks again through the agent store on what it
-     * actually writes. A target that cannot be read here is left to that write.
+     * actually writes. A target that cannot be read here is checked with no stored
+     * version to carry settings over from.
      */
     private void requireMayAdoptAgentSettings(ImportPreview preview, Set<String> selectedSourceIds, String agentId) {
         if (llmProviderAuthorPolicy == null) {
@@ -1990,19 +1991,32 @@ public class UpgradeExecutor {
         if (!adopted) {
             return;
         }
-        AgentConfiguration current;
         AgentConfiguration settings;
         try {
-            Integer version = resolveLatestVersion(agentId);
-            current = version != null ? agentStore.readAgent(agentId, version) : null;
             settings = jsonSerialization.deserialize(agentDiff.sourceContent(), AgentConfiguration.class);
         } catch (Exception e) {
-            LOGGER.debugf("Could not read the settings of agent %s ahead of the upgrade; the agent write checks them: %s",
+            LOGGER.debugf("Could not read the settings agent %s would adopt ahead of the upgrade; the agent write checks them: %s",
                     LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
             return;
         }
         if (settings == null) {
             return;
+        }
+        AgentConfiguration current;
+        try {
+            Integer version = resolveLatestVersion(agentId);
+            // Unredacted, as the agent store reads it for its own check: an editor's
+            // redacted copy carries the marker in place of a stored credential, which
+            // would make an unchanged restricted Dream setting look changed.
+            current = version != null ? RestAgentStore.readUnredacted(agentStore, agentId, version) : null;
+        } catch (Exception e) {
+            // Checked against no stored version, i.e. with no carry-over: a caller who
+            // may author these settings outright passes, anyone else is refused here,
+            // before anything is written — not by the agent write at the end, after
+            // the workflows and extensions it would have left behind.
+            LOGGER.debugf("Could not read agent %s ahead of the upgrade; its settings are checked without carry-over: %s",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
+            current = null;
         }
         if (current != null) {
             // What updateAgentConfig binds to this instance whatever the source says.

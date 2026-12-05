@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.llm.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -27,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -40,12 +43,13 @@ class RestLlmStoreProviderAuthorTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private ILlmStore llmStore;
+    private ResourceAccessGuard accessGuard;
     private RestLlmStore rest;
 
     @BeforeEach
     void setUp() throws Exception {
         llmStore = mock(ILlmStore.class);
-        var accessGuard = mock(ResourceAccessGuard.class);
+        accessGuard = mock(ResourceAccessGuard.class);
         rest = new RestLlmStore(llmStore, mock(IDocumentDescriptorStore.class), mock(IJsonSchemaCreator.class), accessGuard);
         var identity = mock(SecurityIdentity.class);
         when(identity.hasRole("eddi-editor")).thenReturn(true);
@@ -60,6 +64,17 @@ class RestLlmStoreProviderAuthorTest {
         String json = "{\"tasks\":[{\"id\":\"t1\",\"actions\":[\"help\"],\"type\":\"bedrock\",\"parameters\":{\"modelId\":\"" + modelId
                 + "\",\"systemMessage\":\"" + prompt + "\"}}]}";
         return mapper.readValue(json, LlmConfiguration.class);
+    }
+
+    @Test
+    @DisplayName("a caller without EDIT is refused before the stored version is read: the carry-over check is no oracle")
+    void editAccessCheckedBeforeTheBaselineRead() throws Exception {
+        doThrow(new ForbiddenException("no access")).when(accessGuard).requireAccess(eq("abc"), eq(AccessLevel.EDIT), anyString());
+        var config = bedrock("m1", "hi");
+
+        assertThrows(ForbiddenException.class, () -> rest.updateLlm("abc", 1, config));
+        verify(llmStore, never()).read(anyString(), any());
+        verify(llmStore, never()).update(anyString(), any(), any());
     }
 
     @Test

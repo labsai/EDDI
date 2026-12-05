@@ -7,7 +7,10 @@ package ai.labs.eddi.engine.security;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import io.quarkus.security.identity.SecurityIdentity;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import jakarta.ws.rs.ForbiddenException;
+import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -15,9 +18,12 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -49,6 +55,10 @@ class LlmProviderAuthorPolicyTest {
                 loggingAllowed, Optional.ofNullable(jlamaDir));
     }
 
+    static Config config(Map<String, String> values) {
+        return new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(values, "test", 500)).build();
+    }
+
     private LlmProviderAuthorPolicy asEditor() {
         return policy(editor, true, List.of("bedrock", "gemini-vertex", "oracle-genai", "jlama"), false, null);
     }
@@ -67,6 +77,23 @@ class LlmProviderAuthorPolicyTest {
             var e = assertThrows(ForbiddenException.class,
                     () -> asEditor().requireMayAuthor(task("bedrock", "\"modelId\":\"big-model\",\"region\":\"us-east-1\""), null, "langchain"));
             assertTrue(e.getMessage().contains("bedrock"), e.getMessage());
+        }
+
+        @Test
+        @DisplayName("an explicitly empty eddi.llm.restricted-providers restricts nothing; unset keeps the default list")
+        void emptyListRestrictsNothing() {
+            Config empty = config(Map.of(LlmProviderAuthorPolicy.RESTRICTED_PROVIDERS_PROPERTY, "",
+                    LlmProviderAuthorPolicy.RESTRICTED_EMBEDDING_PROVIDERS_PROPERTY, ""));
+            assertEquals(Set.of(), LlmProviderAuthorPolicy.configuredProviders(empty, LlmProviderAuthorPolicy.RESTRICTED_PROVIDERS_PROPERTY,
+                    LlmProviderAuthorPolicy.DEFAULT_RESTRICTED_PROVIDERS));
+            var unrestricted = new LlmProviderAuthorPolicy(editor, mock(IJsonSerialization.class), true, empty, false, Optional.empty());
+            assertDoesNotThrow(() -> unrestricted.requireMayAuthor(task("bedrock", "\"modelId\":\"m\""), null, "langchain"));
+
+            Config unset = config(Map.of());
+            assertEquals(Set.of("bedrock", "gemini-vertex", "oracle-genai", "jlama"), LlmProviderAuthorPolicy.configuredProviders(unset,
+                    LlmProviderAuthorPolicy.RESTRICTED_PROVIDERS_PROPERTY, LlmProviderAuthorPolicy.DEFAULT_RESTRICTED_PROVIDERS));
+            var defaults = new LlmProviderAuthorPolicy(editor, mock(IJsonSerialization.class), true, unset, false, Optional.empty());
+            assertThrows(ForbiddenException.class, () -> defaults.requireMayAuthor(task("bedrock", "\"modelId\":\"m\""), null, "langchain"));
         }
 
         @Test
