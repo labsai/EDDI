@@ -624,6 +624,9 @@ class SchedulePollerServiceTest {
         });
 
         poller.pollDueSchedules();
+        // Deterministic: the watchdog counts the timeout before it frees the slot, and
+        // the interrupted worker's own finish() is then a no-op, so idle implies
+        // counted.
         assertTrue(poller.awaitIdle(Duration.ofSeconds(5)), "the watchdog must cut the fire off and free its slot");
         assertEquals(1, meterRegistry.counter("eddi.schedule.fire.timedout").count(), "the timeout must be counted");
     }
