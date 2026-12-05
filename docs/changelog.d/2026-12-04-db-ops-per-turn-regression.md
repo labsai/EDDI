@@ -6,6 +6,7 @@
 
 - [`scripts/loadtest/thresholds/db-ops-mongo.json`](../../scripts/loadtest/thresholds/db-ops-mongo.json): `max_ops_per_turn.update` 2.3 → 3.5 (measured 3.2 plus the default 0.3 headroom), and a new `max_collection_ops_per_turn.healthturns.update` of 1.4 (measured 1.1 plus 0.3). The `measured` block was edited by hand for those two counters only (`ops_per_turn.update` 3.2, `per_collection.healthturns.update` 1.1); every other ceiling and measurement is left as it was, so this is not a `gate --record` run, which would have rewritten (and lowered) every ceiling.
 - [`scripts/loadtest/README.md`](../../scripts/loadtest/README.md#regression-gate): the list of per-collection gates names `healthturns`.
+- [`scripts/loadtest/loadtest.py`](../../scripts/loadtest/loadtest.py): `settle()`, which runs before both database snapshots of a measurement, now also waits for every node's `eddi_health_queue_depth` gauge to reach 0 (new helper `queues_drained`). The health rows are written by `HealthTurnRecorder`'s own single-thread worker, not the audit queue the settle already waited for, so a health backlog could otherwise leave `healthturns` upserts outside the final snapshot and let the new 1.4 ceiling pass a run that writes two rows per turn (CodeRabbit on #1599). A node without the gauge yet has no health backlog, so only a non-zero depth holds the snapshot; a missing audit gauge still means a failed scrape. The trailing flush-interval sleep covers the one row the worker may hold after taking it off the queue.
 - [`planning/agent-health-plan.md`](../../planning/agent-health-plan.md): the "Write load — not load-tested yet" risk now carries the measured numbers.
 
 **Design decisions:**
@@ -14,4 +15,4 @@
 - **`healthturns` is gated by name.** It is written once per turn, not on a timer, so it does not belong in the report-only "clock-driven" line. A second write per turn to it now fails the gate on its own counter rather than only on the total.
 - **Not fixed here, reported:** the same window doubled `query` per turn (4.49 → 9.94): the erasure guard on the health worker reads `erasuretombstones` (4.4) and `erasuremeta` (1.1) per turn (#1450). That stays under the 22.7 total ceiling and is left for a separate change.
 
-**Verification:** this PR's own `Load Test DB Ops` run (the workflow triggers on `scripts/loadtest/**`). No Java changed, so there is no unit test to add or mutation-check.
+**Verification:** this PR's own `Load Test DB Ops` run (the workflow triggers on `scripts/loadtest/**`). No Java changed. `queues_drained` was checked with an ad-hoc script (health backlog holds the snapshot, a missing health gauge does not, a failed scrape does), and removing the health check makes that script fail.
