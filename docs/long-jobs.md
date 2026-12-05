@@ -185,11 +185,14 @@ again — and is safe to repeat.
 
 **What the sweep does not decide again.** `maxContinuations`, the cost ceiling and the group-member
 rule were applied by the turn that decided; the sweep arms what it decided. Everything the fire
-checks — a duplicate, the owner, an ended, paused, erased or restricted conversation, an undeployed
-agent, a decision a newer turn replaced — applies to a recovered continuation exactly as to any
-other. The last check covers the one window the sweep cannot fence: a newer turn that decides again
-after the sweep read the record, while it enables the schedule. The sweep then deletes the schedule
-it enabled, but the poller may claim it first; its fire finds the newer decision and runs nothing.
+checks — a duplicate, the owner, the owner's `USE` re-check, an ended, paused, erased or restricted
+conversation, an undeployed agent, a decision a newer turn replaced — applies to a recovered
+continuation exactly as to any other: the recovered schedule carries the chain's `bookedByAdmin`
+booking from the record, never no marker by default (see
+[Only the engine arms a continuation](#only-the-engine-arms-a-continuation)). The last check covers
+the one window the sweep cannot fence: a newer turn that decides again after the sweep read the
+record, while it enables the schedule. The sweep then deletes the schedule it enabled, but the
+poller may claim it first; its fire finds the newer decision and runs nothing.
 
 In a cluster, the sweep holds the `leader.continuation-recovery` lease while it runs, so one node
 does the reads; correctness does not depend on it. `eddi.continuation.recovery.enabled=false`
@@ -228,7 +231,12 @@ webhook channel minted for its sender: that id is no signed-in user, and the int
 passed a `USE` check on its targets when it was configured, so a re-check of the owner would only stop
 every channel chain on its first link. A chain started by a turn with no caller in any other
 conversation — a schedule fire, including one that runs as `system:scheduler` — is re-checked against
-its owner like any other.
+its owner like any other. A continuation the [recovery sweep](#crash-recovery) arms carries the
+booking its deciding turn recorded in the outbox record (`booking`: `admin`, `person` or `channel`),
+so it is re-checked exactly when the turn's own arm would have been; a record without a booking
+(written before it existed) is re-checked, and so is a link of a chain booked before `bookedByAdmin`
+existed — the one case where a recovered link is checked although the turn's own arm would not have
+been. A `channel` booking stays exempt only while the conversation's owner is a channel user.
 
 ### Once only
 

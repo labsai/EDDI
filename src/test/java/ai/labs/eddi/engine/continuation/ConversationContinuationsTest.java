@@ -740,7 +740,8 @@ class ConversationContinuationsTest {
 
             String decision = (String) stepValue(memory, ConversationContinuations.STEP_DECISION);
             assertNotNull(decision, "the step carries the id of its decision");
-            assertEquals(new PendingContinuation(1, 4, "next phase", "production", NOW.toEpochMilli(), decision), memory.getPendingContinuation());
+            assertEquals(new PendingContinuation(1, 4, "next phase", "production", NOW.toEpochMilli(), decision,
+                    PendingContinuation.BOOKING_PERSON), memory.getPendingContinuation());
         }
 
         @Test
@@ -773,7 +774,8 @@ class ConversationContinuationsTest {
 
             ConversationMemorySnapshot stored = ConversationMemoryUtilities.convertConversationMemory(memory);
             assertEquals(new PendingContinuation(1, 4, "go", "test", NOW.toEpochMilli(),
-                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION)), stored.getPendingContinuation());
+                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION), PendingContinuation.BOOKING_PERSON),
+                    stored.getPendingContinuation());
 
             IConversationMemory loaded = ConversationMemoryUtilities.convertConversationMemorySnapshot(stored);
             assertEquals(stored.getPendingContinuation(), loaded.getPendingContinuation(), "a load keeps the record");
@@ -1310,6 +1312,141 @@ class ConversationContinuationsTest {
             assertThrows(IResourceStore.ResourceStoreException.class, () -> recovering.recover(candidate(ConversationState.READY)));
             verify(memoryStore, never()).markPendingContinuationHandled(anyString(), anyInt(), any());
             verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("the booking survives a recovery — a recovered chain keeps the owner's USE re-check")
+    class RecoveredBooking {
+
+        private IConversationMemoryStore memoryStore;
+        private ConversationContinuations recovering;
+
+        @BeforeEach
+        void setUpRecovery() {
+            memoryStore = mock(IConversationMemoryStore.class);
+            recovering = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+        }
+
+        /** The booking {@code decide} stored in the outbox record. */
+        private String decidedBooking(ConversationMemory memory) {
+            assertNotNull(continuations.decide(memory, Environment.production));
+            return memory.getPendingContinuation().getBooking();
+        }
+
+        /**
+         * The {@code bookedByAdmin} metadata of the schedule a recovery of this record
+         * writes, {@code "absent"} when it carries none.
+         */
+        private Object recoveredMarker(String owner, PendingContinuation pending) throws Exception {
+            var candidate = new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", owner, ConversationState.READY, pending);
+            doReturn(candidate).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(anyString(), eq(ConversationContinuations.DISABLED_ARMING), isNull());
+            doReturn(true).when(memoryStore).markPendingContinuationHandled(anyString(), anyInt(), any());
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate));
+
+            var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+            verify(scheduleStore, atLeastOnce()).createScheduleIfAbsent(captor.capture());
+            return captor.getValue().getMetadata().getOrDefault(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY, "absent");
+        }
+
+        private static PendingContinuation record(String booking) {
+            return new PendingContinuation(2, 5, "go on", "production", NOW.minusSeconds(600).toEpochMilli(), "decision-2", booking);
+        }
+
+        @Test
+        @DisplayName("decide records who booked the chain in the outbox record")
+        void decideRecordsTheBooking() {
+            var admin = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(admin, new CallerIdentity(null, "user-1", null, Map.of(), true));
+            assertEquals(PendingContinuation.BOOKING_ADMIN, decidedBooking(admin));
+
+            var person = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(person, new CallerIdentity(null, "user-1", null, Map.of(), false));
+            assertEquals(PendingContinuation.BOOKING_PERSON, decidedBooking(person));
+
+            var channel = memoryOf("slack:T1:U2", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordBookingCaller(channel, null, false);
+            assertEquals(PendingContinuation.BOOKING_CHANNEL, decidedBooking(channel));
+        }
+
+        @Test
+        @DisplayName("a link of a chain booked before the marker existed is recorded as a person's, not exempt — unless a channel owns it")
+        void unmarkedContinuationTurnIsRecordedAsAPersons() {
+            var legacy = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            var input = new InputData("", Map.of());
+            input.setContinuationNumber(1);
+            ConversationContinuations.recordContinuationTurn(legacy.getCurrentStep(), input);
+            assertEquals(PendingContinuation.BOOKING_PERSON, decidedBooking(legacy));
+
+            // A channel chain's later links carry no marker either: the owner tells them
+            // apart.
+            var channelLink = memoryOf("email:int-1:a@b.c", new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            ConversationContinuations.recordContinuationTurn(channelLink.getCurrentStep(), input);
+            assertEquals(PendingContinuation.BOOKING_CHANNEL, decidedBooking(channelLink));
+        }
+
+        @Test
+        @DisplayName("a person's booking is recovered with bookedByAdmin=false: the owner is re-checked at fire")
+        void personsBookingIsReChecked() throws Exception {
+            assertEquals(Boolean.FALSE, recoveredMarker("user-1", record(PendingContinuation.BOOKING_PERSON)));
+        }
+
+        @Test
+        @DisplayName("an administrator's booking is recovered as one")
+        void adminBookingIsKept() throws Exception {
+            assertEquals(Boolean.TRUE, recoveredMarker("user-1", record(PendingContinuation.BOOKING_ADMIN)));
+        }
+
+        @Test
+        @DisplayName("a record written before the booking existed is re-checked, never exempted")
+        void recordWithoutBookingIsReChecked() throws Exception {
+            assertEquals(Boolean.FALSE, recoveredMarker("user-1", record(null)));
+        }
+
+        @Test
+        @DisplayName("a booking this version does not know is re-checked")
+        void unknownBookingIsReChecked() throws Exception {
+            assertEquals(Boolean.FALSE, recoveredMarker("user-1", record("something-new")));
+        }
+
+        @Test
+        @DisplayName("a channel chain stays exempt; a record claiming a channel booking in a person's conversation does not")
+        void channelExemptionNeedsAChannelOwner() throws Exception {
+            assertEquals("absent", recoveredMarker("slack:T1:U2", record(PendingContinuation.BOOKING_CHANNEL)));
+            reset(scheduleStore);
+            assertEquals(Boolean.FALSE, recoveredMarker("user-1", record(PendingContinuation.BOOKING_CHANNEL)));
+            reset(scheduleStore);
+            assertEquals(Boolean.FALSE, recoveredMarker("slack:T1:U2", record(null)),
+                    "a channel conversation whose record predates the booking is re-checked too");
+        }
+
+        @Test
+        @DisplayName("the turn's own arm and a recovery of the same decision write the same marker")
+        void armAndRecoveryAgree() throws Exception {
+            for (String owner : List.of("user-1", "slack:T1:U2")) {
+                for (Boolean admin : new Boolean[]{Boolean.TRUE, Boolean.FALSE, null}) {
+                    if (admin == null && !owner.startsWith("slack:")) {
+                        continue;
+                    }
+                    reset(scheduleStore);
+                    var memory = memoryOf(owner, new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+                    ConversationContinuations.recordBookingCaller(memory,
+                            admin == null ? null : new CallerIdentity(null, owner, null, Map.of(), admin), false);
+                    assertNotNull(recovering.decide(memory, Environment.production));
+                    PendingContinuation pending = memory.getPendingContinuation();
+                    assertTrue(recovering.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+                    var armed = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+                    verify(scheduleStore).createScheduleIfAbsent(armed.capture());
+                    Object armedMarker = armed.getValue().getMetadata().getOrDefault(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY,
+                            "absent");
+
+                    reset(scheduleStore);
+                    assertEquals(armedMarker, recoveredMarker(owner, pending), owner + " / " + admin);
+                }
+            }
         }
     }
 }

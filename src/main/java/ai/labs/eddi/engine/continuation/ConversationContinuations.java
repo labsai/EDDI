@@ -382,7 +382,7 @@ public class ConversationContinuations {
         decision.setPublic(false);
         step.storeData(decision);
         memory.setPendingContinuation(new PendingContinuation(next, policy.maxContinuations(), policy.input(),
-                environment != null ? environment.toString() : null, clock.millis(), decisionId));
+                environment != null ? environment.toString() : null, clock.millis(), decisionId, bookingOf(step, memory.getUserId())));
         return next;
     }
 
@@ -547,11 +547,7 @@ public class ConversationContinuations {
         try {
             var schedule = schedule(conversationId, memory.getAgentId(), memory.getUserId(),
                     environment != null ? environment.toString() : null, number.intValue(), policy.maxContinuations(), policy.input(),
-                    decisionId);
-            Boolean bookedByAdmin = bookedByAdmin(step, memory.getUserId());
-            if (bookedByAdmin != null) {
-                schedule.getMetadata().put(METADATA_BOOKED_BY_ADMIN_KEY, bookedByAdmin);
-            }
+                    decisionId, bookedByAdmin(step, memory.getUserId()));
             createWithRetry(schedule);
             if (memory.isCancelled()) {
                 // The cancel landed while the schedule was being written: its disarm
@@ -649,10 +645,16 @@ public class ConversationContinuations {
 
     /**
      * The one-shot schedule of continuation {@code number}, due now, under the id
-     * derived from its decision ({@link #scheduleId}).
+     * derived from its decision ({@link #scheduleId}), carrying the chain's
+     * {@link #METADATA_BOOKED_BY_ADMIN_KEY} unless {@code bookedByAdmin} is
+     * {@code null} (a chain whose fires are not re-checked against the owner).
+     * Every writer of a decision's row builds it here — the arm, a recovery and a
+     * cancel's fence — and the first write wins
+     * ({@link IScheduleStore#createScheduleIfAbsent}), so they all stamp the same
+     * marker.
      */
     private ScheduleConfiguration schedule(String conversationId, String agentId, String userId, String environment, int number,
-                                           Integer max, String input, String decisionId) {
+                                           Integer max, String input, String decisionId, Boolean bookedByAdmin) {
         Instant now = clock.instant();
         var schedule = new ScheduleConfiguration();
         schedule.setId(scheduleId(conversationId, number, decisionId));
@@ -668,7 +670,51 @@ public class ConversationContinuations {
         schedule.setEnabled(true);
         schedule.setCreatedAt(now);
         schedule.setMetadata(metadata(conversationId, number, max != null ? max : 0, decisionId));
+        if (bookedByAdmin != null) {
+            schedule.getMetadata().put(METADATA_BOOKED_BY_ADMIN_KEY, bookedByAdmin);
+        }
         return schedule;
+    }
+
+    /**
+     * The booking classification {@link #decide} stores in the outbox record
+     * ({@link PendingContinuation#getBooking()}): what {@link #bookedByAdmin}
+     * answers for the deciding step, so a recovered arm stamps what the turn's own
+     * arm would have. {@code null} from {@link #bookedByAdmin} is recorded as
+     * {@link PendingContinuation#BOOKING_CHANNEL} only while the owner is a
+     * {@linkplain #isChannelUser channel user}; for anybody else it is a chain
+     * booked before the marker existed, and the record says
+     * {@link PendingContinuation#BOOKING_PERSON} — a recovered link of it is
+     * re-checked.
+     */
+    static String bookingOf(IConversationStep step, String owner) {
+        Boolean bookedByAdmin = bookedByAdmin(step, owner);
+        if (Boolean.TRUE.equals(bookedByAdmin)) {
+            return PendingContinuation.BOOKING_ADMIN;
+        }
+        return bookedByAdmin == null && isChannelUser(owner) ? PendingContinuation.BOOKING_CHANNEL : PendingContinuation.BOOKING_PERSON;
+    }
+
+    /**
+     * The {@link #METADATA_BOOKED_BY_ADMIN_KEY} of the schedule a recovery writes
+     * from a stored outbox record — never more lenient than the record allows:
+     * {@code true} for {@link PendingContinuation#BOOKING_ADMIN}; {@code null} (no
+     * re-check) only for {@link PendingContinuation#BOOKING_CHANNEL} in a
+     * conversation whose owner is a {@linkplain #isChannelUser channel user};
+     * {@code false} — the owner is re-checked at every fire — for everything else,
+     * a record written before the classification existed and one this version does
+     * not know included. A schedule without the marker is what the fire handler
+     * exempts, so a recovered chain must never end up without it by accident.
+     */
+    static Boolean recoveredBookedByAdmin(PendingContinuation pending, String owner) {
+        String booking = pending != null ? pending.getBooking() : null;
+        if (PendingContinuation.BOOKING_ADMIN.equals(booking)) {
+            return Boolean.TRUE;
+        }
+        if (PendingContinuation.BOOKING_CHANNEL.equals(booking) && isChannelUser(owner)) {
+            return null;
+        }
+        return Boolean.FALSE;
     }
 
     /**
@@ -959,7 +1005,8 @@ public class ConversationContinuations {
                 PendingContinuation pending = stored != null ? stored.pending() : null;
                 if (pending != null && pending.getNumber() != null) {
                     var marker = schedule(conversationId, stored.agentId(), stored.userId(), pending.getEnvironment(), pending.getNumber(),
-                            pending.getMaxContinuations(), pending.getInput(), pending.getDecisionId());
+                            pending.getMaxContinuations(), pending.getInput(), pending.getDecisionId(),
+                            recoveredBookedByAdmin(pending, stored.userId()));
                     marker.setEnabled(false);
                     marker.setNextFire(null);
                     marker.setDisabledReason(DISABLED_WITHDRAWN);
@@ -1100,6 +1147,14 @@ public class ConversationContinuations {
      * method enables the row. The row is then enabled, and step 5 deletes it, but a
      * poller may claim it first; its fire finds the newer decision and runs nothing
      * ({@code superseded}).
+     * <p>
+     * The owner's {@code USE} re-check applies too: the row carries the booking the
+     * deciding turn recorded in the record ({@link #recoveredBookedByAdmin}) — an
+     * administrator's booking stays admitted, a channel chain stays exempt only
+     * while its owner is a channel user, and everything else, a record written
+     * before the booking was recorded included, is re-checked. A recovered row is
+     * never left without the marker by default, which the fire would read as a
+     * chain booked before the marker existed and not re-check.
      *
      * @throws Exception
      *             when the schedule store or the memory store fails; the record
@@ -1116,8 +1171,10 @@ public class ConversationContinuations {
                     candidate.state());
             return Recovery.NOT_READY;
         }
+        // The booking the deciding turn recorded, so the recovered chain keeps the
+        // owner's USE re-check at fire time (a record without one is re-checked).
         var schedule = schedule(conversationId, candidate.agentId(), candidate.userId(), pending.getEnvironment(), number,
-                pending.getMaxContinuations(), pending.getInput(), decisionId);
+                pending.getMaxContinuations(), pending.getInput(), decisionId, recoveredBookedByAdmin(pending, candidate.userId()));
         // Written disabled: nothing can fire it until the record has been seen to
         // still name this decision — after the row exists, so a cancel that removes
         // the record later finds the row and fences it.

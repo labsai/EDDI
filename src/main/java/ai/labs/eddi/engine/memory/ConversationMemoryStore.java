@@ -1522,7 +1522,8 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 record.get("input") instanceof String input ? input : null,
                 record.get("environment") instanceof String environment ? environment : null,
                 record.get("decidedAt") instanceof Number decidedAt ? decidedAt.longValue() : null,
-                record.get("decisionId") instanceof String decisionId ? decisionId : null);
+                record.get("decisionId") instanceof String decisionId ? decisionId : null,
+                record.get("booking") instanceof String booking ? booking : null);
     }
 
     private static ConversationState conversationStateOf(Object value) {

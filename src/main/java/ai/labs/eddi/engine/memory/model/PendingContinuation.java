@@ -26,6 +26,25 @@ import java.util.Objects;
  */
 public class PendingContinuation {
 
+    /**
+     * {@link #getBooking()}: the chain was booked by an administrator acting in
+     * their own conversation — the fire admits it as {@code creatorAdmin} admits a
+     * schedule.
+     */
+    public static final String BOOKING_ADMIN = "admin";
+    /**
+     * {@link #getBooking()}: the chain is re-checked against its owner at every
+     * fire. What a record without a booking (or with one this version does not
+     * know) is treated as.
+     */
+    public static final String BOOKING_PERSON = "person";
+    /**
+     * {@link #getBooking()}: no person started the chain in a conversation an
+     * inbound channel minted the owner for (a Slack, email or webhook sender); its
+     * fires are not re-checked against that owner, which is no signed-in user.
+     */
+    public static final String BOOKING_CHANNEL = "channel";
+
     private Integer number;
     private Integer maxContinuations;
     private String input;
@@ -33,6 +52,7 @@ public class PendingContinuation {
     /** Epoch milliseconds — a number in both stores, so it can be range-queried. */
     private Long decidedAt;
     private String decisionId;
+    private String booking;
 
     public PendingContinuation() {
     }
@@ -43,12 +63,18 @@ public class PendingContinuation {
 
     public PendingContinuation(Integer number, Integer maxContinuations, String input, String environment, Long decidedAt,
             String decisionId) {
+        this(number, maxContinuations, input, environment, decidedAt, decisionId, null);
+    }
+
+    public PendingContinuation(Integer number, Integer maxContinuations, String input, String environment, Long decidedAt,
+            String decisionId, String booking) {
         this.number = number;
         this.maxContinuations = maxContinuations;
         this.input = input;
         this.environment = environment;
         this.decidedAt = decidedAt;
         this.decisionId = decisionId;
+        this.booking = booking;
     }
 
     /** The number of the continuation to run. */
@@ -113,6 +139,23 @@ public class PendingContinuation {
         this.decisionId = decisionId;
     }
 
+    /**
+     * Who booked the chain this decision continues, as the turn that decided
+     * classified it: {@link #BOOKING_ADMIN}, {@link #BOOKING_PERSON} or
+     * {@link #BOOKING_CHANNEL}. The recovery sweep stamps it on the schedule it
+     * writes, so a recovered continuation gets the same fire-time {@code USE}
+     * re-check of its owner as one the turn armed itself. {@code null} on a record
+     * written before it existed — re-checked, like {@link #BOOKING_PERSON}, never
+     * exempted.
+     */
+    public String getBooking() {
+        return booking;
+    }
+
+    public void setBooking(String booking) {
+        this.booking = booking;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -123,17 +166,18 @@ public class PendingContinuation {
         }
         return Objects.equals(number, that.number) && Objects.equals(maxContinuations, that.maxContinuations)
                 && Objects.equals(input, that.input) && Objects.equals(environment, that.environment)
-                && Objects.equals(decidedAt, that.decidedAt) && Objects.equals(decisionId, that.decisionId);
+                && Objects.equals(decidedAt, that.decidedAt) && Objects.equals(decisionId, that.decisionId)
+                && Objects.equals(booking, that.booking);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(number, maxContinuations, input, environment, decidedAt, decisionId);
+        return Objects.hash(number, maxContinuations, input, environment, decidedAt, decisionId, booking);
     }
 
     @Override
     public String toString() {
         return "PendingContinuation{number=" + number + ", max=" + maxContinuations + ", decidedAt=" + decidedAt + ", decisionId=" + decisionId
-                + "}";
+                + ", booking=" + booking + "}";
     }
 }

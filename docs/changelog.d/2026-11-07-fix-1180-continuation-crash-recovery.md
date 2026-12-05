@@ -138,6 +138,32 @@ without deciding again, and a schedule or record without a decision id, are not 
 runs before the turn is queued, outside the conversation lease, so a newer decision committed in
 that moment is not caught by it. Tests: the `Superseded` group of `ContinuationFireHandlerTest`.
 
+### A recovered chain keeps the owner's USE re-check (security follow-up, 2026-12-05)
+
+Main's #1396 re-checks a continuation's owner for `USE` at every fire and exempts a schedule that
+carries no `bookedByAdmin` marker, which it reads as a chain booked before the marker existed. The
+schedules `recover` wrote carried no marker, so every recovered chain escaped the re-check: an
+owner whose access was revoked kept a recovered job running. The deciding turn now records the
+chain's booking in the outbox record — `PendingContinuation.booking`: `admin`, `person` or
+`channel`, classified by the same `bookedByAdmin(step, owner)` the arm uses — and every writer of a
+decision's row (the arm, a recovery, a cancel's fence) stamps the marker through the one
+`schedule(...)` builder, so the arm and a recovery of the same decision write the same marker.
+`recoveredBookedByAdmin` fails safe: `admin` becomes `true`; `channel` stays unmarked (exempt, as
+#1396 exempts channel chains) only while the conversation's owner is a `slack:`/`email:`/
+`email-anon:`/`webhook:` user; everything else — `person`, a record written before the field
+existed, an unknown value — becomes `false` and is re-checked. One deliberate difference from the
+turn's own arm: a recovered link of a person's chain booked before #1396's marker is re-checked
+(the turn's arm would have left it unmarked). The field round-trips through both stores (MongoDB
+reads the record by hand in `pendingContinuationOf`, PostgreSQL through Jackson).
+
+Tests: the `RecoveredBooking` group of `ConversationContinuationsTest` (classification at decide,
+the marker of each recovered booking, arm/recovery parity); `ContinuationFireHandlerTest` feeds the
+schedule the real `recover` writes into a fire — a revoked owner's recovered chain and a recovered
+record without a booking are refused (`access_revoked`), a recovered administrator's chain is
+admitted and hands its marker on; `PendingContinuationStoreParityTest.bookingRoundTrips` reads the
+booking back through the loader, the sweep's query, the fence's read and after a mark, on MongoDB
+and PostgreSQL. Docs: [`long-jobs.md`](../long-jobs.md), [`scheduling.md`](../scheduling.md).
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record

@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.mongo.MongoScheduleStore;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -44,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -118,6 +120,25 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
     }
 
     /**
+     * {@link #storeDecidingTurn}, driven by {@code caller}, with the booking the
+     * record carries then replaced by {@code booking} when it is not
+     * {@code "as decided"} — {@code null} writes a record as it was stored before
+     * the booking existed.
+     */
+    private String storeDecidingTurn(IConversationMemoryStore store, CallerIdentity caller, String booking) throws Exception {
+        var memory = new ConversationMemory(null, "agent-pc", 1, "user-pc");
+        memory.setConversationState(ConversationState.READY);
+        memory.setContinuationPolicy(POLICY);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(List.of(IConversation.CONTINUE_CONVERSATION))));
+        ConversationContinuations.recordBookingCaller(memory, caller);
+        assertEquals(1, continuations.decide(memory, Environment.production));
+        if (!"as decided".equals(booking)) {
+            memory.getPendingContinuation().setBooking(booking);
+        }
+        return store.storeConversationMemorySnapshot(convertConversationMemory(memory));
+    }
+
+    /**
      * Loads the conversation and commits one more turn on it, as a say turn does.
      */
     private void storeNextTurn(IConversationMemoryStore store, String conversationId, boolean continues) throws Exception {
@@ -184,6 +205,33 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
 
         storeNextTurn(store, id, false);
         assertNull(stored(store, id), backend + ": an appended turn that does not continue removes it");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("the chain's booking round-trips through the loader, the sweep's query, the fence's read and a mark")
+    void bookingRoundTrips(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        IConversationMemoryStore store = factory.get();
+        String admin = storeDecidingTurn(store, new CallerIdentity(null, "user-pc", null, Map.of(), true), "as decided");
+        String person = storeDecidingTurn(store, new CallerIdentity(null, "user-pc", null, Map.of(), false), "as decided");
+        String old = storeDecidingTurn(store, new CallerIdentity(null, "user-pc", null, Map.of(), true), null);
+
+        assertEquals(PendingContinuation.BOOKING_ADMIN, stored(store, admin).getBooking(), backend + ": the loader reads the booking");
+        assertEquals(PendingContinuation.BOOKING_PERSON, stored(store, person).getBooking(), backend);
+        assertNull(stored(store, old).getBooking(), backend + ": a record without a booking reads back without one");
+
+        PendingContinuationCandidate swept = awaitCandidate(store, admin);
+        assertNotNull(swept, backend + ": the query lists the stored decision");
+        assertEquals(PendingContinuation.BOOKING_ADMIN, swept.pending().getBooking(), backend + ": the sweep's query reads the booking");
+        assertEquals(PendingContinuation.BOOKING_PERSON, candidate(store, person).pending().getBooking(), backend);
+        assertNull(candidate(store, old).pending().getBooking(), backend);
+        assertEquals(PendingContinuation.BOOKING_ADMIN, store.readPendingContinuation(admin).pending().getBooking(),
+                backend + ": the fence's read reads the booking");
+        assertNull(store.readPendingContinuation(old).pending().getBooking(), backend);
+
+        assertTrue(store.markPendingContinuationHandled(admin, 1, swept.pending().getDecisionId()));
+        assertEquals(PendingContinuation.BOOKING_ADMIN, store.readPendingContinuation(admin).pending().getBooking(),
+                backend + ": marking the record handled keeps the booking");
     }
 
     @ParameterizedTest(name = "{0}")

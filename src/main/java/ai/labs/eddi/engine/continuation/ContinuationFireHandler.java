@@ -152,8 +152,10 @@ public class ContinuationFireHandler {
         if (conversationId == null || number == null || number < 1) {
             return Result.stopped("the schedule names no conversation or continuation number");
         }
-        // Absent on a chain booked before the marker existed: that chain is not
-        // re-checked (see refusalForAccess).
+        // Absent on a chain booked before the marker existed and on a channel chain:
+        // neither is re-checked (see refusalForAccess). A recovered schedule carries
+        // the marker unless its record says the chain is a channel's
+        // (ConversationContinuations#recoveredBookedByAdmin).
         Boolean bookedByAdmin = metadata.get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY) instanceof Boolean b ? b : null;
         try {
             Result refused = refusalBeforeRun(conversationId, number, decisionId, scheduleUserId, bookedByAdmin);
@@ -246,7 +248,9 @@ public class ContinuationFireHandler {
      * {@code creatorAdmin} admits a schedule: the schedule records it
      * ({@link ConversationContinuations#METADATA_BOOKED_BY_ADMIN_KEY}). A chain
      * booked before that marker existed carries none and is not re-checked —
-     * stopping it would break long jobs already running. Neither is a chain no
+     * stopping it would break long jobs already running. A schedule the recovery
+     * sweep wrote always carries the marker, except for a channel chain, so a
+     * recovered link of a pre-marker chain is re-checked. Neither is a chain no
      * person started in a conversation a channel minted an owner for (a Slack,
      * email or webhook sender): that owner is no signed-in user, and the
      * integration's creator was checked when it was configured, so it records no
