@@ -439,6 +439,24 @@ class MongoConversationMemoryStoreTest {
         }
 
         @Test
+        @DisplayName("getStateAndPauseFromPrimary reports the state and the pause bookmark: absent, cleared and set")
+        void stateAndPause() throws Exception {
+            String plainId = store.storeConversationMemorySnapshot(createSnapshot(null, "agent1", 1, "user1", ConversationState.READY));
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.READY, false), store.getStateAndPauseFromPrimary(plainId));
+
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, true),
+                    store.getStateAndPauseFromPrimary(resumingId), "the bookmark is what endIfStateAndNotPaused refuses on");
+
+            store.clearHitlBookmark(resumingId);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, false),
+                    store.getStateAndPauseFromPrimary(resumingId), "a cleared bookmark no longer counts");
+            assertTrue(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS), "and the write agrees with the read");
+        }
+
+        @Test
         @DisplayName("endIfStateAndNotPaused ends only from the expected state and only without a pause bookmark")
         void endIfStateAndNotPaused() throws Exception {
             var plain = createSnapshot(null, "agent1", 1, "user1", ConversationState.READY);
