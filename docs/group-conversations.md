@@ -1340,9 +1340,14 @@ agents that have keys instead.
   configuration naming the calling conversation or its discussion.
   `create_sub_agent` stamps that marker on the agent's first version; an agent a
   person built has none, so it can never be torn down by a tool. Only the engine
-  writes the marker: an agent update (`PUT`, a merge import, an upgrade) keeps the
-  stored value whatever the body says, and a duplicate or a ZIP import that
-  creates a new agent drops it.
+  writes the marker: `POST /agentstore/agents` drops it from every body (a marker
+  naming someone else's conversation would put the agent in that user's sub-agent
+  cap and that conversation's cleanup), an agent update (`PUT`, a merge import, an
+  upgrade) keeps the stored value whatever the body says, and a duplicate or a ZIP
+  import that creates a new agent drops it. `create_sub_agent` creates its agent
+  through that same endpoint and then records the marker in-process, in place on
+  the version it created and before deploying it; if that fails, the agent and
+  everything set up with it are rolled back.
 - End-of-discussion cleanup applies the same marker: it deletes only agents whose
   `dynamicOrigin` names this discussion, leaves agents marked for another one
   alone, and only **undeploys** — never deletes — an agent with no marker (one

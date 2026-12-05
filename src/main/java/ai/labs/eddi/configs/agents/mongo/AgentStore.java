@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.utils.RuntimeUtilities;
@@ -22,6 +23,7 @@ import ai.labs.eddi.utils.RuntimeUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+import java.io.IOException;
 import java.util.Comparator;
 import java.util.LinkedList;
 import java.util.List;
@@ -69,6 +71,34 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         // duplicate or an import — starts its own chain, compatible with nothing.
         agentConfiguration.setCompatibilityGeneration(FIRST_COMPATIBILITY_GENERATION);
         return super.create(agentConfiguration);
+    }
+
+    /**
+     * A same-version replace guarded on {@code version} still being current, so the
+     * marker lands on exactly the version {@code create_sub_agent} created and
+     * deploys — {@link #update} would write version + 1 and leave the deployed
+     * version unmarked.
+     */
+    @Override
+    public void stampDynamicOrigin(String id, Integer version, AgentConfiguration.DynamicOrigin dynamicOrigin)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        RuntimeUtilities.checkNotNull(id, "id");
+        RuntimeUtilities.checkNotNull(version, "version");
+        RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
+        try {
+            // From the primary: this runs right after the create, and a lagging
+            // nearest member would answer "not found" and fail the setup.
+            IResourceStorage.IResource<AgentConfiguration> current = resourceStorage.primaryReads().read(id, version);
+            if (current == null) {
+                throw new IResourceStore.ResourceNotFoundException(
+                        String.format("Agent version not current, cannot record its dynamicOrigin (id=%s, version=%s)", id, version));
+            }
+            AgentConfiguration stored = current.getData();
+            stored.setDynamicOrigin(dynamicOrigin);
+            resourceStorage.storeIfCurrentVersion(resourceStorage.newResource(id, version, stored), version);
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the agent's dynamicOrigin: " + e.getMessage(), e);
+        }
     }
 
     /** A breaking change: every new version is one unless declared compatible. */

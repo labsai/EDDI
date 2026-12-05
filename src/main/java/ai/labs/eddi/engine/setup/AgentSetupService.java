@@ -390,12 +390,14 @@ public class AgentSetupService {
             // leaves the ungated v1 reachable by a redeploy, so a two-step provision would
             // ship an agent that can be returned to an ungated state.
             agentConfig.setHitlConfig(request.hitlConfig());
-            // On v1 for the same reason as the gate: teardown reads the current version.
-            agentConfig.setDynamicOrigin(dynamicOrigin);
+            // dynamicOrigin is NOT sent: the create endpoint drops it from every body,
+            // since this POST travels the REST loopback like any client's. It is
+            // stamped in-process below, on the version just created.
             String agentLocation = writer.createDescribed(createdResources, "agentLocation", AGENT_PREFIX,
                     () -> getRestStore(IRestAgentStore.class).createAgent(agentConfig), request.agentName());
             String agentId = extractIdFromLocation(agentLocation);
             int agentVersion = extractVersionFromLocation(agentLocation);
+            stampDynamicOrigin(agentId, agentVersion, dynamicOrigin);
 
             // --- Step 8: Deploy ---
             var resultBuilder = SetupResult.builder().action("setup_complete").agentId(agentId != null ? agentId : "unknown")
@@ -421,6 +423,28 @@ public class AgentSetupService {
             writer.rollback(createdResources, request.agentName(), e);
             throw AgentSetupInternalException.internalFailure("Failed to set up agent", e);
         }
+    }
+
+    /**
+     * Records {@code create_sub_agent}'s provenance on the agent version setup just
+     * created, before it is deployed — on that version for the same reason as the
+     * HITL gate: teardown reads the current version, and a later update would leave
+     * the deployed one unmarked. Through the in-process store, never the REST body,
+     * which drops the field for every caller.
+     * <p>
+     * A failure throws, inside the setup's {@code try}, so the agent and everything
+     * created before it are rolled back: an unmarked sub-agent would escape both
+     * the caller's cap and its conversation's cleanup.
+     */
+    private void stampDynamicOrigin(String agentId, int agentVersion, AgentConfiguration.DynamicOrigin dynamicOrigin) throws Exception {
+        if (dynamicOrigin == null) {
+            return;
+        }
+        if (agentStore == null || agentId == null) {
+            throw new IllegalStateException("Cannot record the sub-agent's dynamicOrigin: "
+                    + (agentStore == null ? "no in-process agent store" : "the created agent's id is unknown"));
+        }
+        agentStore.stampDynamicOrigin(agentId, agentVersion, dynamicOrigin);
     }
 
     /**
@@ -467,6 +491,7 @@ public class AgentSetupService {
             }
         }
         Collections.reverse(locations);
+        boolean agentSurvives = false;
         for (String uri : locations) {
             if (uri.isBlank()) {
                 continue;
@@ -476,7 +501,23 @@ public class AgentSetupService {
             } catch (Exception e) {
                 LOGGER.warnf("Rollback could not delete '%s': %s — it is orphaned and must be removed manually",
                         LogSanitizer.sanitize(uri), LogSanitizer.sanitize(e.getMessage()));
+                if (uri.contains("/agentstore/")) {
+                    // The agent is created last, so it is deleted first. A refused delete
+                    // (typically stale: another writer saved a newer version) means the
+                    // agent survives, and that version may reference the workflow and the
+                    // extension documents below. Their permanent deletes check only their
+                    // own version, not who refers to them, so carrying on would leave a
+                    // live agent pointing at deleted documents. An orphan is the
+                    // recoverable failure of the two; stop here.
+                    agentSurvives = true;
+                    break;
+                }
             }
+        }
+        if (agentSurvives) {
+            LOGGER.warnf("Rollback for '%s' kept the dependent documents and the vaulted secret: the agent could not be deleted and may still "
+                    + "reference them", LogSanitizer.sanitize(agentName));
+            return;
         }
 
         // The auto-vaulted secret is created BEFORE the LLM document, so a later
