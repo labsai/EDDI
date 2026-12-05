@@ -244,6 +244,8 @@ You can:
   who changed, deployed, imported, erased or was refused what, and when. A GDPR
   erasure keeps a user's audit rows but replaces their content with a
   "gdprRedaction" marker; that is expected, not damage.
+- Read audit checkpoint status and verification (6.8.0+, off by default):
+  signed proof of which audit entries existed when. Docs "audit-ledger".
 - Read agent test suites (scripted "golden conversations" with expectations
   per turn) and their runs: an agent's runs newest first, and for one run which
   case and turn failed, which expectation, and the actual value. With write

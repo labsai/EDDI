@@ -1204,10 +1204,18 @@ eddi_audit_entries_dropped_total            # Audit entries dropped (compliance-
 eddi_audit_sequence_collisions_total        # Chain positions allocated by another replica
 eddi_audit_queue_depth                      # Entries waiting to be written to the audit store (gauge)
 eddi_audit_queue_capacity                   # eddi.audit.max-queue-size (gauge)
+eddi_audit_checkpoint_runs_total            # Audit checkpoint runs; tag: outcome (created|idle|lost_race|failed)
+eddi_audit_checkpoint_entries_total         # Ledger entries covered by checkpoints written on this node
+eddi_audit_checkpoint_run_duration_seconds  # Duration of a checkpoint run (timer)
+eddi_audit_checkpoint_last_created_seconds  # Signing time of the newest checkpoint this node has seen, epoch seconds (gauge; 0 until its first run)
 ```
 
 The drop counter moves only once the queue is already full. Depth against
 capacity is the warning before it — `EddiAuditQueueFilling` fires at half.
+
+The checkpoint meters exist only to be alerted on: `outcome="failed"` rising, or `eddi_audit_checkpoint_last_created_seconds`
+falling more than a few intervals behind the clock while the ledger is being written, means entries are accumulating
+without a [checkpoint](audit-ledger.md#checkpoints). A failed run never affects ledger writes.
 
 `eddi_audit_sequence_collisions_total` is non-zero only on a multi-replica deployment
 without conversation affinity, where two nodes allocate the same per-conversation chain

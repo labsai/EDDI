@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
@@ -132,6 +134,9 @@ public class ScheduleFireExecutor {
 
     @Inject
     HitlAutonomyMaintenanceService hitlAutonomyMaintenanceService;
+
+    @Inject
+    AuditCheckpointService auditCheckpointService;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -280,6 +285,10 @@ public class ScheduleFireExecutor {
             // HITL oversight maintenance fast-path (sample expiry, earned-autonomy
             // evaluation, retention) — a system job like alert maintenance.
             return fireHitlAutonomyMaintenance(schedule, instanceId, attemptNumber);
+        }
+        if (AuditCheckpointSchedules.isCheckpoint(md)) {
+            // Audit checkpoint fast-path — a system job like the two above.
+            return fireAuditCheckpoint(schedule, instanceId, attemptNumber);
         }
         if (ConversationContinuations.isContinuationSchedule(md)) {
             // Self-continuation fast-path: the next turn of one conversation, armed by
@@ -1118,6 +1127,26 @@ public class ScheduleFireExecutor {
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "hitl oversight maintenance",
                 false);
+    }
+
+    /**
+     * One audit checkpoint run; a run that wrote nothing leaves no fire log. A
+     * failed run is logged FAILED but returned as completed, for the reason
+     * {@link AuditCheckpointSchedules} gives: it must never be dead-lettered.
+     */
+    private ScheduleFireLog fireAuditCheckpoint(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String completed = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        try {
+            if (auditCheckpointService.run(null).checkpoints() > 0) {
+                return recordFire(null, schedule, startedAt, completed, instanceId, null, null, attemptNumber, 0.0, "audit checkpoint", false);
+            }
+        } catch (Exception e) {
+            LOGGER.warnf(e, "[SCHEDULE] Audit checkpoint run failed (schedule %s); the next heartbeat retries", schedule.getId());
+            recordFire(null, schedule, startedAt, ScheduleConfiguration.FireStatus.FAILED.name(), instanceId, null, failureMessage(e), attemptNumber,
+                    0.0, "audit checkpoint", false);
+        }
+        return fireLogOf(null, schedule, startedAt, completed, instanceId, null, null, attemptNumber, 0.0);
     }
 
     /**
