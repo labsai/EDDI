@@ -10,6 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
@@ -159,6 +160,45 @@ public interface IngestionCursorStoreContract {
         store().purgeSource(CURSOR_SOURCE);
         assertTrue(store().cursors(CURSOR_SOURCE).isEmpty(), "purgeSource");
         assertEquals(1, store().cursors(CURSOR_OTHER_SOURCE).size(), "a purge must not touch another source");
+    }
+
+    @Test
+    @DisplayName("spend: added per source and month, zero for a month with none")
+    default void spendAccumulatesPerSourceAndMonth() {
+        YearMonth december = YearMonth.of(2026, 12);
+        assertEquals(0.0, store().monthlySpend(CURSOR_SOURCE, december));
+
+        store().addSpend(CURSOR_SOURCE, december, 0.25);
+        store().addSpend(CURSOR_SOURCE, december, 0.5);
+        store().addSpend(CURSOR_SOURCE, december.plusMonths(1), 1.0);
+        store().addSpend(CURSOR_OTHER_SOURCE, december, 2.0);
+
+        assertEquals(0.75, store().monthlySpend(CURSOR_SOURCE, december), 1e-9);
+        assertEquals(1.0, store().monthlySpend(CURSOR_SOURCE, december.plusMonths(1)), 1e-9);
+        assertEquals(2.0, store().monthlySpend(CURSOR_OTHER_SOURCE, december), 1e-9);
+    }
+
+    @Test
+    @DisplayName("spend: ignores nothing-spent and nonsense amounts")
+    default void spendIgnoresNonPositiveAmounts() {
+        YearMonth december = YearMonth.of(2026, 12);
+        store().addSpend(CURSOR_SOURCE, december, 0.0);
+        store().addSpend(CURSOR_SOURCE, december, -5.0);
+        store().addSpend(CURSOR_SOURCE, december, Double.NaN);
+        store().addSpend(CURSOR_SOURCE, december, Double.POSITIVE_INFINITY);
+        assertEquals(0.0, store().monthlySpend(CURSOR_SOURCE, december));
+    }
+
+    @Test
+    @DisplayName("spend: survives a purge, so purging and re-ingesting cannot reset the monthly ceiling")
+    default void spendSurvivesPurge() {
+        YearMonth december = YearMonth.of(2026, 12);
+        store().addSpend(CURSOR_SOURCE, december, 3.0);
+
+        store().purgeSource(CURSOR_SOURCE);
+        store().invalidateContent(CURSOR_SOURCE);
+
+        assertEquals(3.0, store().monthlySpend(CURSOR_SOURCE, december), 1e-9);
     }
 
     @Test

@@ -1257,17 +1257,25 @@ eddi_ingestion_files_rejected_total         # Files an upload source refused, wi
 eddi_ingestion_files_deleted_total          # Files removed from an upload source
 eddi_ingestion_cursor_resets_total          # Partitions listed in full instead of resuming their change cursor, by reason
 eddi_ingestion_cursor_held_total            # Runs whose change cursor stayed at its last checkpoint
+eddi_ingestion_throttled_total              # Runs that stopped because the provider throttled past the retry budget
+eddi_ingestion_budget_exhausted_total       # Runs stopped by a cost ceiling, by scope
 ```
 
-The two cursor meters carry `knowledgeBase` and `source` too, and the resets a `reason`:
+Every meter above that a run records (all but the three `files` meters) carries `knowledgeBase`,
+`source` and `sourceType` (`web`, `upload`, …). `budget_exhausted` adds `scope`: `sourceMonthly`
+(the source's `maxCostPerMonthUsd`) or `tenantMonthly` (the tenant's budget). A throttled or
+budget-stopped run is not a failure: its stop reason says which, nothing is deleted, and the next
+run resumes.
+
+The cursor resets also carry a `reason`:
 `invalid` (the provider rejected the cursor, so the partition was listed again in the same
 run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
 a partition), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
 held on every run has a document that fails transiently each time; see
 [rag.md](rag.md#source-connectors-for-contributors).
 
-The first two carry `knowledgeBase` (the RAG configuration's name) and `source` (the
-ingestion source's name). Unchanged pages are not counted, so a scheduled re-crawl of a
+`knowledgeBase` is the RAG configuration's name and `source` the ingestion source's name. For the
+first two, unchanged pages are not counted, so a scheduled re-crawl of a
 static site stores nothing.
 
 The three `files` counters carry `source` alone and belong to sources of type `upload`.

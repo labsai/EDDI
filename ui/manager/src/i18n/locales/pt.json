@@ -2544,7 +2544,18 @@
       "switchTypeTitle": "Transformar em uma fonte de site?",
       "switchTypeDescription": "Ao salvar, os arquivos enviados desta fonte e tudo o que a base de conhecimento aprendeu com eles são excluídos. Isso não pode ser desfeito.",
       "switchTypeConfirm": "Mudar para site",
-      "filesLoadFailed": "Não foi possível carregar os arquivos: {{error}}"
+      "filesLoadFailed": "Não foi possível carregar os arquivos: {{error}}",
+      "typeSitemap": "Mapa do site",
+      "typeSitemapHint": "Ler exatamente as páginas listadas nos mapas do site, sem seguir nenhum link",
+      "pathPrefixSitemapHint": "Ler apenas as páginas listadas sob este caminho",
+      "maxUrls": "Máx. de páginas",
+      "maxUrlsHint": "Páginas lidas por execução, no máximo 5000",
+      "maxCostPerMonth": "Limite mensal de custo (USD)",
+      "maxCostPerMonthHint": "Uma execução para antes do embedding que o ultrapassaria; vazio significa sem limite para esta fonte",
+      "noCeiling": "Sem limite",
+      "sitemapUrlsSitemapHint": "Obrigatório, separados por vírgulas. O site é a origem do primeiro mapa; os mapas do robots.txt e os índices também são lidos",
+      "switchTypeTitleOther": "Alterar o tipo desta fonte?",
+      "switchTypeConfirmOther": "Alterar tipo"
     },
     "chunkStrategyLegacy": "{{value}} (salvo como Recursivo)",
     "saveBeforeIngest": "Salve suas alterações primeiro — os documentos são ingeridos com o armazenamento e o modelo de embeddings da base de conhecimento salva, não com as edições na tela.",
@@ -2602,7 +2613,9 @@
       "stopCancelled": "Parou antes — cancelada, substituída ou atingiu o orçamento de fragmentos",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
-      "seconds": "{{seconds}} s"
+      "seconds": "{{seconds}} s",
+      "stopThrottled": "Em pausa: o provedor pediu para reduzir o ritmo; a próxima execução continua e nada foi tratado como excluído",
+      "stopBudgetExhausted": "Em pausa: um limite mensal de custo foi atingido; o restante aguarda uma execução posterior e nada foi tratado como excluído"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",

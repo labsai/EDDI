@@ -27,8 +27,13 @@ import java.util.List;
  *            {@link Politeness#defaults()}
  * @param sitemapUrls
  *            sitemaps to seed from in addition to those robots.txt advertises
+ * @param sitemapOnly
+ *            fetch exactly the pages the sitemaps list: the seed is not a page,
+ *            and no link is followed. The seed still names the site (its host
+ *            scopes the crawl and its robots.txt is read)
  */
-public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politeness politeness, List<String> sitemapUrls) {
+public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politeness politeness, List<String> sitemapUrls,
+        boolean sitemapOnly) {
 
     public CrawlRequest {
         if (seedUrl == null || seedUrl.isBlank()) {
@@ -38,6 +43,11 @@ public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politenes
         limits = limits == null ? Limits.defaults() : limits;
         politeness = politeness == null ? Politeness.defaults() : politeness;
         sitemapUrls = sitemapUrls == null ? List.of() : List.copyOf(sitemapUrls);
+    }
+
+    /** A crawl that follows links from the seed. */
+    public CrawlRequest(String seedUrl, Scope scope, Limits limits, Politeness politeness, List<String> sitemapUrls) {
+        this(seedUrl, scope, limits, politeness, sitemapUrls, false);
     }
 
     /** A crawl that discovers sitemaps only through robots.txt. */

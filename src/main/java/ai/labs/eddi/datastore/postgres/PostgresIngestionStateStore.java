@@ -21,6 +21,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -112,6 +113,19 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             )
             """;
 
+    /**
+     * Spend per source and calendar month (UTC). Not removed by a purge — see
+     * {@code IIngestionStateStore#addSpend}.
+     */
+    private static final String CREATE_SPEND_TABLE = """
+            CREATE TABLE IF NOT EXISTS rag_ingestion_spend (
+                source_id TEXT NOT NULL,
+                month CHAR(7) NOT NULL,
+                usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                PRIMARY KEY (source_id, month)
+            )
+            """;
+
     private static final String CREATE_RUNS_SOURCE_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_runs_source ON rag_ingestion_runs (source_id, started_at DESC)";
 
     /** One in-flight run per source — see the class comment. */
@@ -163,6 +177,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.execute(CREATE_RUNS_TABLE);
             statement.execute(CREATE_SOURCES_TABLE);
             statement.execute(CREATE_CURSORS_TABLE);
+            statement.execute(CREATE_SPEND_TABLE);
             for (String alter : ADD_FENCING_COLUMNS) {
                 statement.execute(alter);
             }
@@ -410,6 +425,40 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a source's store fingerprint", e);
+        }
+    }
+
+    @Override
+    public double monthlySpend(String sourceId, YearMonth month) {
+        String sql = "SELECT usd FROM rag_ingestion_spend WHERE source_id = ? AND month = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, month.toString());
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getDouble("usd") : 0.0;
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read a source's spend", e);
+        }
+    }
+
+    @Override
+    public void addSpend(String sourceId, YearMonth month, double usd) {
+        if (!(usd > 0) || !Double.isFinite(usd)) {
+            return;
+        }
+        // One statement: two instances adding at once both land.
+        String sql = """
+                INSERT INTO rag_ingestion_spend (source_id, month, usd) VALUES (?, ?, ?)
+                ON CONFLICT (source_id, month) DO UPDATE SET usd = rag_ingestion_spend.usd + EXCLUDED.usd
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, month.toString());
+            statement.setDouble(3, usd);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a source's spend", e);
         }
     }
 

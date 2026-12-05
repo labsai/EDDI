@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -227,6 +228,21 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void recordStoreFingerprint(String sourceId, String fingerprint) {
         storeFingerprints.put(sourceId, fingerprint);
+    }
+
+    /** Per source and month; not touched by purgeSource, as in production. */
+    private final Map<String, Double> spend = new HashMap<>();
+
+    @Override
+    public synchronized double monthlySpend(String sourceId, YearMonth month) {
+        return spend.getOrDefault(key(sourceId, month.toString()), 0.0);
+    }
+
+    @Override
+    public synchronized void addSpend(String sourceId, YearMonth month, double usd) {
+        if (usd > 0 && Double.isFinite(usd)) {
+            spend.merge(key(sourceId, month.toString()), usd, Double::sum);
+        }
     }
 
     /** Per source, per partition. */

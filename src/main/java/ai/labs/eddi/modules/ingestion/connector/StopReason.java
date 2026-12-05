@@ -26,5 +26,17 @@ public enum StopReason {
     /** The run's time budget was spent. */
     TIME_LIMIT,
     /** The framework asked discovery to stop, or the source could not be read. */
-    CANCELLED
+    CANCELLED,
+    /**
+     * The provider kept answering 429 or 503 past the retry budget. A clean stop,
+     * not a failure: nothing is concluded deleted, the cursor stays at its last
+     * checkpoint, and the next run resumes. A connector reports it by throwing
+     * {@link SourceError.Throttled} from discovery.
+     */
+    THROTTLED,
+    /**
+     * A cost ceiling was reached — the source's {@code maxCostPerMonthUsd} or the
+     * tenant's monthly budget. Set by the framework, never by a connector.
+     */
+    BUDGET_EXHAUSTED
 }

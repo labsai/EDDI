@@ -28,6 +28,7 @@ import org.bson.Document;
 import org.bson.conversions.Bson;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -73,6 +74,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     static final String RUNS_COLLECTION = "rag_ingestion_runs";
     /** One row per source, for what is about the source rather than a document. */
     static final String SOURCES_COLLECTION = "rag_ingestion_sources";
+    /** Spend per source and month; deliberately outside what a purge removes. */
+    static final String SPEND_COLLECTION = "rag_ingestion_spend";
+    private static final String FIELD_MONTH = "month";
+    private static final String FIELD_USD = "usd";
 
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
@@ -122,12 +127,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private final MongoCollection<Document> documents;
     private final MongoCollection<Document> runs;
     private final MongoCollection<Document> sources;
+    private final MongoCollection<Document> spend;
 
     @Inject
     public MongoIngestionStateStore(MongoDatabase database) {
         this.documents = database.getCollection(DOCUMENTS_COLLECTION);
         this.runs = database.getCollection(RUNS_COLLECTION);
         this.sources = database.getCollection(SOURCES_COLLECTION);
+        this.spend = database.getCollection(SPEND_COLLECTION);
+        this.spend.createIndex(Indexes.ascending(FIELD_SOURCE_ID, FIELD_MONTH),
+                new IndexOptions().name("idx_ingestion_spend").unique(true).background(true));
 
         this.sources.createIndex(Indexes.ascending(FIELD_SOURCE_ID),
                 new IndexOptions().name("idx_ingestion_source").unique(true).background(true));
@@ -321,6 +330,35 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public double monthlySpend(String sourceId, YearMonth month) {
+        return translating("read a source's spend", () -> {
+            Document found = spend.find(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_MONTH, month.toString())))
+                    .first();
+            Number usd = found == null ? null : found.get(FIELD_USD, Number.class);
+            return usd == null ? 0.0 : usd.doubleValue();
+        });
+    }
+
+    @Override
+    public void addSpend(String sourceId, YearMonth month, double usd) {
+        if (!(usd > 0) || !Double.isFinite(usd)) {
+            return;
+        }
+        Bson filter = Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_MONTH, month.toString()));
+        translating("record a source's spend", () -> {
+            try {
+                spend.updateOne(filter, Updates.inc(FIELD_USD, usd), new UpdateOptions().upsert(true));
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+                // Two first writes for one month raced on the upsert; the row exists now.
+                spend.updateOne(filter, Updates.inc(FIELD_USD, usd));
+            }
+        });
     }
 
     @Override

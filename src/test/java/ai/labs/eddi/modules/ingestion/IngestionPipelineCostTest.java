@@ -1,0 +1,280 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.ingestion;
+
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
+import ai.labs.eddi.modules.ingestion.connector.Coverage;
+import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
+import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
+import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
+import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
+import ai.labs.eddi.modules.ingestion.connector.SourceContext;
+import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
+import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
+import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
+import ai.labs.eddi.modules.ingestion.connector.StopReason;
+import ai.labs.eddi.modules.ingestion.connector.WorkItem;
+import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
+import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
+import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.model.embedding.EmbeddingModel;
+import dev.langchain4j.model.embedding.request.EmbeddingInputType;
+import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.store.embedding.EmbeddingStore;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Embedding cost in {@link IngestionPipeline}: priced from tokens, counted per
+ * source and month, and stopped at the source's and the tenant's monthly
+ * ceilings before the provider is paid.
+ */
+class IngestionPipelineCostTest {
+
+    private static final String KB = "5a8b1c2d3e4f5a6b7c8d9e0f";
+    /**
+     * USD per million tokens: one dollar per token, so costs read as token counts.
+     */
+    private static final double PRICE = 1_000_000.0;
+    private static final String BODY = "abcd".repeat(25);
+
+    private InMemoryIngestionStateStore stateStore;
+    private RecordingEmbeddingStore embeddingStore;
+    private EmbeddingStoreFactory storeFactory;
+    private EmbeddingModelFactory modelFactory;
+    private EmbeddingModel model;
+    private SimpleMeterRegistry meters;
+    private Integer reportedTokens;
+
+    @BeforeEach
+    void setUp() {
+        stateStore = new InMemoryIngestionStateStore();
+        embeddingStore = new RecordingEmbeddingStore();
+        storeFactory = mock(EmbeddingStoreFactory.class);
+        modelFactory = mock(EmbeddingModelFactory.class);
+        model = mock(EmbeddingModel.class);
+        meters = new SimpleMeterRegistry();
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(model.embedAll(any())).thenAnswer(invocation -> {
+            List<TextSegment> segments = invocation.getArgument(0);
+            var embeddings = segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList();
+            return reportedTokens == null ? Response.from(embeddings) : Response.from(embeddings, new TokenUsage(reportedTokens));
+        });
+    }
+
+    /** Hands over its documents as prefetched text, listing in full. */
+    private static class Texts implements SourceConnector {
+        List<String> ids = List.of("a", "b");
+
+        @Override
+        public String type() {
+            return IngestionSource.TYPE_WEB;
+        }
+
+        @Override
+        public DiscoveryResult discover(DiscoveryContext context) {
+            for (String id : ids) {
+                if (context.isCancelled()) {
+                    return DiscoveryResult.of(StopReason.CANCELLED, Coverage.PARTIAL);
+                }
+                context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text(BODY + " " + id), null, null, false,
+                        Map.of(SourceMetadataKeys.TITLE, id, SourceMetadataKeys.CITATION_URL, "doc:" + id)), context.partition()));
+            }
+            return DiscoveryResult.of(StopReason.COMPLETED, Coverage.FULL_LISTING);
+        }
+
+        @Override
+        public SourceDocument fetch(WorkItem item, SourceContext context) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private IngestionPipeline pipeline(Texts connector) {
+        return new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
+                new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory, meters);
+    }
+
+    private static RagConfiguration knowledgeBase() {
+        var config = new RagConfiguration();
+        config.setName("kb");
+        config.setChunkSize(400);
+        config.setChunkOverlap(0);
+        return config;
+    }
+
+    private static IngestionSource source(Double pricePerMillion, Double monthlyCap) {
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://example.com/");
+        var source = new IngestionSource();
+        source.setId("src-1");
+        source.setName("costed");
+        source.setWeb(web);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setTombstoneAfterMissedRuns(1);
+        settings.setCostPerMillionTokens(pricePerMillion);
+        settings.setMaxCostPerMonthUsd(monthlyCap);
+        source.setSettings(settings);
+        return source;
+    }
+
+    private static String key() {
+        return IngestionPipeline.stateKey(KB, source(null, null));
+    }
+
+    private static YearMonth thisMonth() {
+        return YearMonth.now(ZoneOffset.UTC);
+    }
+
+    /**
+     * What one document costs at {@link #PRICE}, measured by a preview of it alone.
+     */
+    private double costOfOneDocument() {
+        var one = new Texts();
+        one.ids = List.of("a");
+        return pipeline(one).run(KB, knowledgeBase(), source(PRICE, null), Mode.PREVIEW).costUsd();
+    }
+
+    @Test
+    @DisplayName("a priced run reports what it spent, and records it against the source's month")
+    void spendIsRecordedPerMonth() {
+        double perDocument = costOfOneDocument();
+        assertTrue(perDocument > 0, "the preview projects a cost");
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(2 * perDocument, report.costUsd(), 1e-6, "the run cost what the preview projected");
+        assertEquals(report.costUsd(), stateStore.monthlySpend(key(), thisMonth()), 1e-6);
+    }
+
+    @Test
+    @DisplayName("a preview projects the cost without recording any spend")
+    void previewRecordsNoSpend() {
+        IngestionReport preview = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, null), Mode.PREVIEW);
+
+        assertTrue(preview.costUsd() > 0);
+        assertEquals(0.0, stateStore.monthlySpend(key(), thisMonth()));
+    }
+
+    @Test
+    @DisplayName("the monthly ceiling stops the run before the embedding that would cross it")
+    void monthlyCeilingStopsBeforePaying() {
+        double perDocument = costOfOneDocument();
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, perDocument * 1.5), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), "a budget stop is not a failure");
+        assertEquals(1, report.documentsIngested());
+        assertTrue(embeddingStore.segmentsOf("b").isEmpty(), "b was not embedded, so not paid for");
+        assertEquals(perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6);
+        assertTrue(report.tombstoningSkipped(), "a budget stop concludes nothing about deletions");
+        assertEquals(1.0, meters.find("eddi.ingestion.budget.exhausted").tag("scope", "sourceMonthly").counter().count());
+    }
+
+    @Test
+    @DisplayName("what earlier runs spent this month counts against the ceiling")
+    void earlierSpendCounts() {
+        double perDocument = costOfOneDocument();
+        stateStore.addSpend(key(), thisMonth(), perDocument * 2);
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, perDocument * 2.5), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(0, report.documentsIngested());
+    }
+
+    @Test
+    @DisplayName("the tenant's budget is checked before each embedding and charged after it")
+    void tenantBudget() {
+        double perDocument = costOfOneDocument();
+        var tenant = mock(TenantQuotaService.class);
+        when(tenant.getDefaultTenantId()).thenReturn("t1");
+        when(tenant.checkCostBudget(eq("t1"), anyDouble()))
+                .thenReturn(QuotaCheckResult.OK)
+                .thenReturn(QuotaCheckResult.denied("monthly budget reached"));
+        var pipeline = pipeline(new Texts());
+        pipeline.setTenantQuotaService(tenant);
+
+        IngestionReport report = pipeline.run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertEquals(1, report.documentsIngested());
+        verify(tenant).recordCost(eq("t1"), eq(perDocument));
+        assertEquals(1.0, meters.find("eddi.ingestion.budget.exhausted").tag("scope", "tenantMonthly").counter().count());
+    }
+
+    @Test
+    @DisplayName("an unpriced model checks no budget and keeps reporting the per-segment rate")
+    void unpricedModelUsesTheSegmentRate() {
+        var tenant = mock(TenantQuotaService.class);
+        var source = source(null, 0.0);
+        source.settings().setCostPerThousandSegments(1000.0);
+        var pipeline = pipeline(new Texts());
+        pipeline.setTenantQuotaService(tenant);
+
+        IngestionReport report = pipeline.run(KB, knowledgeBase(), source, Mode.INGEST);
+
+        assertEquals(2, report.documentsIngested(), "a zero ceiling does not stop a run that costs nothing it can price");
+        assertEquals(report.segmentsStored(), report.costUsd(), 1e-6, "one dollar per segment");
+        verify(tenant, never()).checkCostBudget(anyString(), anyDouble());
+    }
+
+    @Test
+    @DisplayName("an embedding the provider was paid for is charged even when storing its vectors fails")
+    @SuppressWarnings("unchecked")
+    void paidEmbeddingIsChargedWhenTheStoreFails() {
+        double perDocument = costOfOneDocument();
+        EmbeddingStore<TextSegment> failing = mock(EmbeddingStore.class);
+        when(failing.addAll(any(), any())).thenThrow(new IllegalStateException("store unavailable"));
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(failing);
+
+        IngestionReport report = pipeline(new Texts()).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(2, report.documentsFailed());
+        assertEquals(2 * perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6, "both embeddings were paid for");
+    }
+
+    @Test
+    @DisplayName("the provider's token count is charged when it reports one")
+    void reportedTokensArePriced() {
+        reportedTokens = 7;
+        var one = new Texts();
+        one.ids = List.of("a");
+
+        IngestionReport report = pipeline(one).run(KB, knowledgeBase(), source(PRICE, null), Mode.INGEST);
+
+        assertEquals(7.0, report.costUsd(), 1e-9);
+    }
+}

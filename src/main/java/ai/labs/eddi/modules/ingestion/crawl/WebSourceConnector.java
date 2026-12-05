@@ -117,8 +117,11 @@ public class WebSourceConnector implements SourceConnector {
     }
 
     static CrawlRequest toCrawlRequest(IngestionSource source) {
-        IngestionSource.WebSource web = source.getWeb();
-        IngestionSource.IngestionSettings settings = source.settings();
+        return toCrawlRequest(source.getWeb(), source.settings(), false);
+    }
+
+    /** A crawl of {@code web}, under the source's {@code settings}. */
+    static CrawlRequest toCrawlRequest(IngestionSource.WebSource web, IngestionSource.IngestionSettings settings, boolean sitemapOnly) {
 
         var scope = new CrawlRequest.Scope(
                 web.isSameSiteOnly(),
@@ -141,11 +144,11 @@ public class WebSourceConnector implements SourceConnector {
                 web.getUserAgent(),
                 web.isRespectRobots());
 
-        return new CrawlRequest(web.getStartUrl(), scope, limits, politeness, web.getSitemapUrls());
+        return new CrawlRequest(web.getStartUrl(), scope, limits, politeness, web.getSitemapUrls(), sitemapOnly);
     }
 
     /** The crawler's callbacks, forwarded to the framework one for one. */
-    private record ContextSink(DiscoveryContext context, Partition partition) implements CrawlSink {
+    record ContextSink(DiscoveryContext context, Partition partition) implements CrawlSink {
 
         @Override
         public ConditionalHeaders conditionalFor(String documentId) {

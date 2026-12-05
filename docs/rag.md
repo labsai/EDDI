@@ -409,14 +409,15 @@ knowledge base (`sources[]` on the RAG configuration), because the vector store 
 knowledge base — a source that named its target by string could, and in an earlier draft did, write to
 one table while retrieval read another.
 
-There are two kinds, set by `type`:
+There are three kinds, set by `type`:
 
 | `type` | Where documents come from | Config block |
 | --- | --- | --- |
 | `web` (default) | A crawl of a website | `web` |
 | `upload` | Files an operator uploaded, held by EDDI | `upload` (optional) |
+| `sitemap` | Exactly the pages a site's sitemaps list, no link followed ([below](#sitemap-only-type-sitemap)) | `sitemap` |
 
-Everything that is not about *fetching* is the same for both: `settings`, `cron`, run history,
+Everything that is not about *fetching* is the same for all of them: `settings`, `cron`, run history,
 preview, purge, and the deletion rules below.
 
 ```json
@@ -501,7 +502,9 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `maxContentLength` | `100000` | Characters kept per document after conversion to Markdown. A longer page is truncated, never split across documents |
 | `maxBytesPerPage` | `5242880` | Cap on one response body. Must be positive — a non-positive value would read as "no cap" |
 | `maxSegmentsPerRun` | `20000` | Hard ceiling on embedded chunks per run: the cost control. Checked before a document is embedded: a document that would cross it waits for the next run, and one that alone needs more chunks than the ceiling is reported as failed rather than embedded in part |
-| `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history |
+| `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history, when the embedding model has no token price (below) |
+| `costPerMillionTokens` | unset | The embedding model's price in USD per million input tokens, for this source. Unset means the [model price catalog](model-pricing.md#the-deployment-price-catalog)'s input price for the knowledge base's `embeddingProvider` and `embeddingParameters.model`; with neither, the run is unpriced and only `costPerThousandSegments` reports a cost. Zero for a local model |
+| `maxCostPerMonthUsd` | unset | The most this source may spend on embedding in one calendar month (UTC). Checked before each document is embedded; a run that would cross it stops with stop reason `BUDGET_EXHAUSTED`, and the remaining documents wait for a later run. Purging the source does not reset it. It needs a price (`costPerMillionTokens` or a catalog entry for the model): with none, it cannot be applied and a warning is logged once per run. The check uses an estimate of four characters to a token and the charge uses the provider's count when it reports one, so a single document can overshoot it by the difference |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
 | `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Ignored by `web` and `upload`, which list in full every run |
@@ -667,6 +670,50 @@ run, so its chunks stayed retrievable with nothing left to list or delete them.
 the knowledge base it names, and a fire refuses a schedule whose name does not match that metadata.
 Without those, anyone who could create a schedule could have the server crawl, re-embed and delete from
 a knowledge base they have no access to.
+
+### Sitemap only (`type: "sitemap"`)
+
+A `sitemap` source ingests exactly the pages a site's sitemaps list and follows no link. On a site
+with generated or faceted navigation, following links is how a crawl multiplies into thousands of
+near-identical URLs; a sitemap is the site's own list of what it holds.
+
+```json
+{
+  "name": "product-docs",
+  "type": "sitemap",
+  "sitemap": {
+    "sitemapUrls": ["https://docs.example.com/sitemap.xml"],
+    "pathPrefix": "/docs/",
+    "excludePatterns": ["/docs/archive/**"],
+    "maxUrls": 2000
+  },
+  "settings": { "timeBudgetMinutes": 30 },
+  "cron": "0 3 * * *"
+}
+```
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `sitemapUrls` | — | Required, 1–20 http(s) URLs. The sitemaps robots.txt names are read too. The site is the origin of the first one: its host scopes the run and its robots.txt is read, but it is not itself a page unless a sitemap lists it. Put a sitemap on the site's own host first: one on a CDN host would scope the run to the CDN |
+| `pathPrefix`, `excludePatterns`, `sameSiteOnly`, `includeSubdomains` | as for `web` | The same scope a crawled link is held to; a sitemap is written by the site, not by the operator |
+| `maxUrls` | `2000` | Pages one run reads, at most 5,000 (the most the crawler takes from sitemaps) |
+| `requestDelayMs`, `timeoutSeconds`, `userAgent`, `respectRobots` | as for `web` | Politeness, unchanged |
+
+It is the web crawler with its seed page, its link-following and its `rel=canonical` deferral turned off: a listed page is stored under the URL the sitemap lists. Every sitemap form in
+[Sitemaps](#sitemaps) is read, a page is re-fetched with a conditional request when it has validators,
+and its text is compared by hash.
+
+**Deletions.** The sitemaps are an authoritative listing. A run that read every one completely and
+within its limits treats a page no longer listed as missing; `tombstoneAfterMissedRuns` such runs
+remove it. A run concludes nothing when:
+
+- a sitemap could not be read, answered 404, came back empty, or was cut short or capped;
+- a limit was reached;
+- the sitemaps listed no page at all. An empty listing is far likelier a sitemap that moved or now
+  answers 404 than a site with no pages, and believing it would empty the knowledge base.
+
+A sitemap's `<lastmod>` is not used yet. The conditional request and the content hash decide
+whether a page changed.
 
 ### Uploaded files (`type: "upload"`)
 
@@ -1063,8 +1110,8 @@ Each source `type` is served by one **source connector**, a CDI bean implementin
 same for every source: run claims, change detection, text extraction, embedding, chunk replacement,
 deletion reconciliation, budgets and run history. It never names a provider. A connector owns how to
 list the source, how to read one document, and what the provider's failures mean. `web`
-(`WebSourceConnector`, around the crawler) and `upload` (`UploadSourceConnector`, over the file store)
-are the two today. A new source type is one bean: `SourceConnectors` collects them by `type()` and
+(`WebSourceConnector`, around the crawler), `sitemap` (`SitemapSourceConnector`, the crawler without links)
+and `upload` (`UploadSourceConnector`, over the file store) are built in. A new source type is one bean: `SourceConnectors` collects them by `type()` and
 refuses two beans for one type at startup.
 
 | Part | What it is |
@@ -1080,7 +1127,7 @@ refuses two beans for one type at startup.
 | `checkpoint(String)` | Called by a connector after each listing or change-feed page, once every document of the page went through `accept`; `DiscoveryResult.nextCursor` is the final one. Makes a backfill longer than one run resumable |
 
 The connector chooses its own discovery style: (A) a listing plus a change feed, (B) a single delta
-call, or (C) a listing only, as `web` and `upload` do. The framework depends only on the coverage the
+call, or (C) a listing only, as `web`, `sitemap` and `upload` do. The framework depends only on the coverage the
 connector reports.
 
 **How the framework treats a cursor.**

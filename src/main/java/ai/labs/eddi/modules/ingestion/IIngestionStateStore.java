@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Optional;
 
@@ -316,6 +317,24 @@ public interface IIngestionStateStore {
      * clear the cursors themselves.
      */
     void clearCursors(String sourceId);
+
+    /**
+     * What a source has spent on embedding in one calendar month (UTC), in USD.
+     * Zero for a month with no spend.
+     */
+    double monthlySpend(String sourceId, YearMonth month);
+
+    /**
+     * Adds to a source's spend for a month, in one atomic increment, so two
+     * instances embedding for one source never lose each other's cost.
+     *
+     * <p>
+     * Not fenced: the money was spent whichever run spent it. And kept apart from
+     * everything {@link #purgeSource} removes, so purging a source and re-ingesting
+     * it does not reset its monthly ceiling — a purge followed by a full backfill
+     * is exactly the spend the ceiling exists for.
+     */
+    void addSpend(String sourceId, YearMonth month, double usd);
 
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);

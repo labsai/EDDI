@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -35,6 +36,9 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
+import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
+import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
+import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.Metadata;
@@ -52,6 +56,8 @@ import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -108,6 +114,52 @@ public class IngestionPipeline {
     static final String CURSOR_RESET_RESYNC = "resync";
     static final String CURSOR_RESET_PARTITION_REMOVED = "partition_removed";
     static final String CURSOR_RESET_OPERATOR = "operator";
+
+    /**
+     * The {@code scope} tag of {@code eddi.ingestion.budget.exhausted}: which cost
+     * ceiling stopped a run.
+     */
+    static final String BUDGET_SOURCE_MONTHLY = "sourceMonthly";
+    static final String BUDGET_TENANT_MONTHLY = "tenantMonthly";
+
+    /**
+     * The tenant's budget, when the deployment has one: checked before each
+     * embedding and charged after it. Null when the pipeline is built by hand
+     * (tests).
+     */
+    private TenantQuotaService tenantQuota;
+
+    @Inject
+    void setTenantQuotaService(TenantQuotaService tenantQuota) {
+        this.tenantQuota = tenantQuota;
+    }
+
+    /**
+     * Tokens a batch of segments is charged as when the provider reports none: four
+     * characters to a token, rounded up per segment — the estimate the large-scale
+     * ingestion plan prices text with.
+     */
+    static long estimateTokens(List<TextSegment> segments) {
+        long tokens = 0;
+        for (TextSegment segment : segments) {
+            String text = segment.text();
+            tokens += text == null ? 0 : (text.length() + 3) / 4;
+        }
+        return tokens;
+    }
+
+    /**
+     * The knowledge base's embedding model name, under either key it may be set
+     * with.
+     */
+    static String embeddingModelName(RagConfiguration knowledgeBase) {
+        Map<String, String> parameters = knowledgeBase.getEmbeddingParameters();
+        if (parameters == null) {
+            return null;
+        }
+        String model = parameters.get(EmbeddingParameters.MODEL);
+        return model != null && !model.isBlank() ? model : parameters.get(EmbeddingParameters.MODEL_NAME);
+    }
 
     /** Runs since a purge beyond which the sweep declines to guess. */
     private static final int SWEEP_RUN_LIMIT = 1000;
@@ -744,12 +796,23 @@ public class IngestionPipeline {
             releaseClaim(ragConfigId, source, claim.get());
         }
         meterRegistry.counter("eddi.ingestion.cursor.resets",
-                Tags.of("knowledgeBase", knowledgeBase.getName() != null ? knowledgeBase.getName() : ragConfigId, "source",
-                        String.valueOf(source.getName()), "reason", CURSOR_RESET_OPERATOR))
+                meterTags(knowledgeBase.getName() != null ? knowledgeBase.getName() : ragConfigId, source).and(
+                        "reason", CURSOR_RESET_OPERATOR))
                 .increment();
         LOGGER.infof("The change cursors of source '%s' were reset; its next run lists it in full",
                 LogSanitizer.sanitize(source.getName()));
         return true;
+    }
+
+    /**
+     * The tags every {@code eddi.ingestion.*} meter of a run carries. One builder
+     * for all of them, because Prometheus rejects a second registration of a meter
+     * name with a different set of tag keys, and a simple registry in a test does
+     * not.
+     */
+    static Tags meterTags(String knowledgeBaseId, IngestionSource source) {
+        String type = source.getType() == null || source.getType().isBlank() ? IngestionSource.TYPE_WEB : source.getType();
+        return Tags.of("knowledgeBase", String.valueOf(knowledgeBaseId), "source", String.valueOf(source.getName()), "sourceType", type);
     }
 
     /**
@@ -866,6 +929,21 @@ public class IngestionPipeline {
                 result = discoverPartition(connector, context, partition, stored.get(partition.id()), runStart,
                         deadline, mode, collector);
             } catch (SourceException e) {
+                if (e.error() instanceof SourceError.Throttled throttled) {
+                    // The provider asked us to come back later, past every retry. Not a
+                    // failure: a clean stop like a budget, with the cursor at its last
+                    // checkpoint, nothing concluded deleted, and no further partition
+                    // asked of a provider that is already pushing back.
+                    collector.throttled();
+                    LOGGER.infof("Source '%s' was throttled on partition '%s' and stops here; the next run resumes (%s)",
+                            LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(partition.id()),
+                            LogSanitizer.sanitize(throttled.reason()));
+                    partial = true;
+                    covered = false;
+                    stopReason = StopReason.THROTTLED;
+                    first = first == null ? DiscoveryResult.of(StopReason.THROTTLED, Coverage.PARTIAL) : first;
+                    break;
+                }
                 if (partitions.size() == 1) {
                     throw new IllegalStateException(e.getMessage(), e);
                 }
@@ -913,6 +991,16 @@ public class IngestionPipeline {
             coverage = Coverage.INCREMENTAL;
         } else {
             coverage = first.coverage();
+        }
+        if (collector.costCeiling != null) {
+            // The connector saw only "stop" and reports CANCELLED — or, when the last
+            // document was the one deferred, nothing at all. The run history says which
+            // it was, so an operator looks at the budget, not at the source; and a
+            // budget stop concludes nothing about deletions, whatever the connector
+            // reported.
+            stopReason = StopReason.BUDGET_EXHAUSTED;
+            coverage = Coverage.PARTIAL;
+            covered = false;
         }
         return new SourceRun(WebCrawler.StopReason.valueOf(stopReason.name()), coverage, covered, incompleteReason);
     }
@@ -1335,7 +1423,7 @@ public class IngestionPipeline {
             this.mode = mode;
             // Tagged by source: a single global error counter tells an operator that
             // something is failing but not which source, which is the part they need.
-            this.metricTags = Tags.of("knowledgeBase", knowledgeBaseId, "source", String.valueOf(source.getName()));
+            this.metricTags = meterTags(knowledgeBaseId, source);
         }
 
         EmbeddingStore<TextSegment> store() {
@@ -1380,6 +1468,10 @@ public class IngestionPipeline {
 
         void cursorHeld() {
             meterRegistry.counter("eddi.ingestion.cursor.held", metricTags).increment();
+        }
+
+        void throttled() {
+            meterRegistry.counter("eddi.ingestion.throttled", metricTags).increment();
         }
 
         boolean isCancelled() {
@@ -1458,9 +1550,143 @@ public class IngestionPipeline {
             }
         }
 
+        /**
+         * What the run has cost: priced from tokens when the embedding model has a
+         * price (spent, or in a preview projected), otherwise the old per-segment rate.
+         */
         private double currentCost() {
+            if (pricePerMillionTokens() != null) {
+                return tokenSpend;
+            }
             Double rate = source.settings().getCostPerThousandSegments();
             return rate != null && rate > 0 ? ((segments + discardedSegments) / 1000.0) * rate : 0.0;
+        }
+
+        /** USD the run spent on embedding, or in a preview would spend; from tokens. */
+        private double tokenSpend;
+        /**
+         * The source's month-to-date spend before this run, per month it was read for.
+         */
+        private YearMonth spendMonth;
+        private double spendBeforeRun;
+        private double spendThisMonthByRun;
+        /**
+         * Which ceiling stopped the run, for the stop reason and the log; null while
+         * none has.
+         */
+        private String costCeiling;
+        private boolean priceResolved;
+        private boolean unpricedCeilingWarned;
+        private Double price;
+
+        /**
+         * The embedding price in USD per million tokens: the source's own
+         * {@code costPerMillionTokens}, else the model price catalog's input price for
+         * the knowledge base's embedding model, else null — unpriced, and only the
+         * segment rate reports a cost.
+         */
+        Double pricePerMillionTokens() {
+            if (!priceResolved) {
+                priceResolved = true;
+                Double configured = source.settings().getCostPerMillionTokens();
+                if (configured != null) {
+                    price = configured;
+                } else {
+                    String model = embeddingModelName(knowledgeBase);
+                    price = model == null
+                            ? null
+                            : ModelPriceResolver.resolve(knowledgeBase.getEmbeddingProvider(), model)
+                                    .map(ModelPriceEntry::inputPricePer1M).orElse(null);
+                }
+                if (price != null && (!Double.isFinite(price) || price < 0)) {
+                    // A catalog entry that is not a price prices nothing, rather than turning
+                    // every cost into NaN.
+                    price = null;
+                }
+            }
+            return price;
+        }
+
+        private double priceOf(long tokens) {
+            Double perMillion = pricePerMillionTokens();
+            return perMillion == null ? 0.0 : tokens / 1_000_000.0 * perMillion;
+        }
+
+        /**
+         * Whether embedding a document that costs {@code estimate} keeps the source and
+         * the tenant within their monthly ceilings. Checked before the provider is
+         * paid. A refusal stops the run like the segment budget: the document is not
+         * embedded, not recorded, and holds the cursor — see {@link #deferForCost}.
+         */
+        private String ceilingCrossedBy(double estimate) {
+            if (estimate <= 0) {
+                if (source.settings().getMaxCostPerMonthUsd() != null && pricePerMillionTokens() == null && !unpricedCeilingWarned) {
+                    unpricedCeilingWarned = true;
+                    LOGGER.warnf("Source '%s' has a maxCostPerMonthUsd, but its embedding model has no price (set "
+                            + "costPerMillionTokens or add the model to the price catalog), so the ceiling cannot be applied",
+                            LogSanitizer.sanitize(source.getName()));
+                }
+                return null;
+            }
+            Double cap = source.settings().getMaxCostPerMonthUsd();
+            if (cap != null) {
+                YearMonth month = YearMonth.now(ZoneOffset.UTC);
+                if (!month.equals(spendMonth)) {
+                    spendMonth = month;
+                    spendBeforeRun = stateStore.monthlySpend(sourceKey, month);
+                    spendThisMonthByRun = 0.0;
+                }
+                if (spendBeforeRun + spendThisMonthByRun + estimate > cap) {
+                    return BUDGET_SOURCE_MONTHLY;
+                }
+            }
+            if (tenantQuota != null && !tenantQuota.checkCostBudget(tenantQuota.getDefaultTenantId(), estimate).allowed()) {
+                return BUDGET_TENANT_MONTHLY;
+            }
+            return null;
+        }
+
+        /** Records what an embedding call cost, wherever it is counted. */
+        private void charge(double usd) {
+            if (!(usd > 0) || !Double.isFinite(usd)) {
+                return;
+            }
+            tokenSpend += usd;
+            YearMonth month = YearMonth.now(ZoneOffset.UTC);
+            if (!month.equals(spendMonth)) {
+                spendMonth = month;
+                spendBeforeRun = stateStore.monthlySpend(sourceKey, month);
+                spendThisMonthByRun = 0.0;
+            }
+            spendThisMonthByRun += usd;
+            try {
+                stateStore.addSpend(sourceKey, month, usd);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not record the embedding spend of source '%s'", LogSanitizer.sanitize(source.getName()));
+            }
+            if (tenantQuota != null) {
+                tenantQuota.recordCost(tenantQuota.getDefaultTenantId(), usd);
+            }
+        }
+
+        /**
+         * A document whose embedding would cross a cost ceiling: the run stops here,
+         * exactly as at the segment budget, and the document waits for the next run —
+         * next month for a monthly ceiling.
+         */
+        private void deferForCost(String documentId, boolean known, String ceiling) {
+            if (known) {
+                stateStore.recordUnreachable(sourceKey, documentId, runId);
+            }
+            unsettled++;
+            budgetExhausted = true;
+            if (costCeiling == null) {
+                costCeiling = ceiling;
+                meterRegistry.counter("eddi.ingestion.budget.exhausted", metricTags.and("scope", ceiling)).increment();
+                LOGGER.warnf("Ingestion of source '%s' stopped: its %s cost ceiling is reached; the remaining documents wait",
+                        LogSanitizer.sanitize(source.getName()),
+                        BUDGET_SOURCE_MONTHLY.equals(ceiling) ? "monthly (maxCostPerMonthUsd)" : "tenant's monthly");
+            }
         }
 
         /**
@@ -1794,6 +2020,11 @@ public class IngestionPipeline {
 
             if (mode == Mode.PREVIEW) {
                 ingested++;
+                if (pricePerMillionTokens() != null) {
+                    // What the run would pay: splitting is local and free, so a preview
+                    // can price exactly what it would send.
+                    tokenSpend += priceOf(estimateTokens(split(documentId, url, title, markdown)));
+                }
                 return;
             }
             if (!stillOwnsRun(true)) {
@@ -1811,6 +2042,11 @@ public class IngestionPipeline {
                 // documented as a hard ceiling, and a check after embedding let the
                 // document that crossed it through whole.
                 deferOverBudget(documentId, existing.isPresent(), textSegments.size(), budget);
+                return;
+            }
+            String ceiling = ceilingCrossedBy(priceOf(estimateTokens(textSegments)));
+            if (ceiling != null) {
+                deferForCost(documentId, existing.isPresent(), ceiling);
                 return;
             }
 
@@ -1948,7 +2184,13 @@ public class IngestionPipeline {
             // reverted was reported "unchanged" for ever with nothing in the store. A
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
-            var embeddings = model().embedAll(textSegments).content();
+            var response = model().embedAll(textSegments);
+            var embeddings = response.content();
+            // The provider's count when it reports one; many embedding APIs do not.
+            Integer reported = response.tokenUsage() == null ? null : response.tokenUsage().inputTokenCount();
+            // Charged the moment the provider has answered: paid for whether or not the
+            // vectors are then kept, and before anything below can throw past it.
+            charge(priceOf(reported != null && reported > 0 ? reported : estimateTokens(textSegments)));
             // Ownership is asked again after the provider answers. An embedding call
             // can stall past the claim's deadline; meanwhile the run is reaped and
             // the file deleted, vectors and all. Publishing now would make that

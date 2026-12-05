@@ -681,8 +681,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - A knowledge base is its own versioned document in the \`rag\` store. It holds
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
-  parameters, and any ingestion \`sources\` (a crawled website or uploaded
-  files, each with an \`id\` and an optional \`cron\`).
+  parameters, and any ingestion \`sources\` (\`type\` \`web\`: a crawled website;
+  \`sitemap\`: exactly the pages a site's sitemaps list; \`upload\`: uploaded
+  files — each with an \`id\` and an optional \`cron\`).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -744,7 +745,12 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   that source's run history: the knowledge base id, the source's \`id\` (or its
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
-  segments stored, cost and any error. No runs means it was never run.`;
+  segments stored, cost and any error. No runs means it was never run.
+- A run whose stopReason is THROTTLED or BUDGET_EXHAUSTED paused on purpose and
+  is not a failure: the provider asked it to slow down, or a monthly cost
+  ceiling was reached (the source's \`settings.maxCostPerMonthUsd\`, or the
+  tenant's budget). Nothing was treated as deleted, and the next run resumes —
+  after a ceiling, once the month or the ceiling changes.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 

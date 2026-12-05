@@ -515,6 +515,7 @@ public class RagSourceIngestionService {
         capped.setType(source.getType());
         capped.setWeb(source.getWeb());
         capped.setUpload(source.getUpload());
+        capped.setSitemap(source.getSitemap());
         capped.setCron(null);
 
         var settings = new IngestionSource.IngestionSettings();
@@ -523,6 +524,10 @@ public class RagSourceIngestionService {
         settings.setMaxBytesPerPage(original.getMaxBytesPerPage());
         settings.setTombstoneAfterMissedRuns(original.getTombstoneAfterMissedRuns());
         settings.setMaxSegmentsPerRun(original.getMaxSegmentsPerRun());
+        settings.setFullResyncEveryDays(original.getFullResyncEveryDays());
+        // So the preview projects the cost the run would have.
+        settings.setCostPerThousandSegments(original.getCostPerThousandSegments());
+        settings.setCostPerMillionTokens(original.getCostPerMillionTokens());
         settings.setTimeBudgetMinutes(Math.min(original.timeBudgetMinutesOrDefault(), PREVIEW_TIME_BUDGET_MINUTES));
         capped.setSettings(settings);
         return capped;

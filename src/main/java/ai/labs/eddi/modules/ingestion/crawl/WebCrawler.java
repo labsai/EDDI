@@ -275,7 +275,7 @@ public class WebCrawler {
         // links this crawl would not follow anyway. Above the depth limit a 304 hides
         // the page's links, and every page reachable only through it is reported
         // missing and, a couple of runs later, deleted.
-        boolean linksWanted = candidate.depth() < request.scope().maxDepth();
+        boolean linksWanted = !request.sitemapOnly() && candidate.depth() < request.scope().maxDepth();
         ConditionalHeaders conditional = linksWanted
                 ? ConditionalHeaders.none()
                 : sink.conditionalFor(candidate.canonicalId());
@@ -362,7 +362,9 @@ public class WebCrawler {
             enqueueLinks(document, candidate.depth() + 1, seedHost, request, excludes, frontier, counters);
         }
 
-        String canonical = candidate.ignoreCanonical()
+        // A sitemap-only crawl ingests what the sitemaps list, under the URL they list
+        // it as: following a canonical link would fetch a page nobody listed.
+        String canonical = candidate.ignoreCanonical() || request.sitemapOnly()
                 ? null
                 : canonicalTarget(document, finalUrl, documentId, seedHost, request, excludes);
         if (canonical != null) {
@@ -486,8 +488,12 @@ public class WebCrawler {
                               List<UrlPattern> excludes) {
 
         String seedId = CrawlUrls.canonicalize(request.seedUrl());
-        frontier.queued.add(seedId);
-        frontier.queue.add(new Candidate(CrawlUrls.stripFragment(request.seedUrl()), seedId, 0, false));
+        // A sitemap-only crawl reads the pages the sitemaps list and nothing else: the
+        // seed names the site, and is a page only when a sitemap lists it.
+        if (!request.sitemapOnly()) {
+            frontier.queued.add(seedId);
+            frontier.queue.add(new Candidate(CrawlUrls.stripFragment(request.seedUrl()), seedId, 0, false));
+        }
 
         // Sitemaps are the cheapest and most reliable discovery there is: the site
         // lists its own pages, so nothing depends on link structure or on a page
@@ -541,6 +547,13 @@ public class WebCrawler {
             String sitemapUrl = sitemapQueue.poll();
             Sitemap sitemap = fetchSitemap(sitemapUrl, request, counters);
             if (!sitemap.complete()) {
+                counters.discoveryIncomplete = true;
+            }
+            if (request.sitemapOnly() && sitemap.pageUrls().isEmpty() && sitemap.childSitemaps().isEmpty()) {
+                // For a crawl, a 404 sitemap is a definite "no sitemap here" and links
+                // still find the pages. For a sitemap-only source the sitemaps ARE the
+                // listing: one that moved, now answers 404 or came back empty would read
+                // as every page it used to list being gone.
                 counters.discoveryIncomplete = true;
             }
             String indexHost = CrawlUrls.host(sitemapUrl).orElse(null);
@@ -1120,7 +1133,15 @@ public class WebCrawler {
          * The queue emptied — the whole scope was covered. Also the reason reported for
          * an unusable seed URL (see {@link CrawlSummary#coveredWholeSource()}).
          */
-        COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED
+        COMPLETED, PAGE_LIMIT, FETCH_LIMIT, BYTE_LIMIT, TIME_LIMIT, CANCELLED,
+        /**
+         * The provider throttled the source past its retry budget. Never reported by
+         * the crawler itself; a connector source reaches it through the same run
+         * history.
+         */
+        THROTTLED,
+        /** A cost ceiling — the source's monthly one or the tenant's — was reached. */
+        BUDGET_EXHAUSTED
     }
 
     /**
@@ -1149,6 +1170,9 @@ public class WebCrawler {
      *            a sitemap was cut at a cap or could not be read, so pages it lists
      *            may never have been queued — the same reason as a limit not to
      *            read absence as deletion
+     * @param sitemapPages
+     *            page URLs the sitemaps listed that the crawl queued — for a
+     *            sitemap-only crawl, the size of the listing
      */
     public record CrawlSummary(
             int pagesFetched,
@@ -1160,7 +1184,15 @@ public class WebCrawler {
             long bytesDownloaded,
             Duration duration,
             StopReason stopReason,
-            boolean discoveryIncomplete) {
+            boolean discoveryIncomplete,
+            int sitemapPages) {
+
+        /** A summary that does not say how many pages the sitemaps listed. */
+        public CrawlSummary(int pagesFetched, int pagesUnchanged, int pagesSkipped, int errors, int unreachableErrors,
+                int fetchAttempts, long bytesDownloaded, Duration duration, StopReason stopReason, boolean discoveryIncomplete) {
+            this(pagesFetched, pagesUnchanged, pagesSkipped, errors, unreachableErrors, fetchAttempts, bytesDownloaded,
+                    duration, stopReason, discoveryIncomplete, 0);
+        }
 
         /**
          * A summary whose discovery was complete — every source that has no sitemaps.
@@ -1209,7 +1241,7 @@ public class WebCrawler {
         CrawlSummary summarize(Instant start, StopReason stopReason) {
             return new CrawlSummary(pagesFetched, unchanged, skipped, errors, unreachable, fetchAttempts,
                     bytesDownloaded,
-                    Duration.between(start, Instant.now()), stopReason, discoveryIncomplete);
+                    Duration.between(start, Instant.now()), stopReason, discoveryIncomplete, sitemapPages);
         }
     }
 }

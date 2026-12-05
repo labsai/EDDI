@@ -7,6 +7,7 @@ import {
   Eye,
   FolderUp,
   Globe,
+  ListTree,
   Loader2,
   Play,
   Plus,
@@ -32,7 +33,7 @@ import { RunHistory, RunProgress } from "@/components/editors/ingestion-run-hist
 import { CronField, ScheduleStatus } from "@/components/editors/ingestion-schedule";
 import { SourceContents } from "@/components/editors/ingestion-source-contents";
 import { describeCron } from "@/lib/ingestion-schedule";
-import type { IngestionReport, IngestionSource } from "@/lib/api/ingestion-sources";
+import type { IngestionReport, IngestionSource, WebSource } from "@/lib/api/ingestion-sources";
 
 export interface IngestionSourcesPanelProps {
   sources: IngestionSource[];
@@ -48,6 +49,14 @@ export interface IngestionSourcesPanelProps {
    */
   hasUnsavedChanges?: boolean;
 }
+
+/** The source types, in the order the type choice shows them and the arrow keys move. */
+const SOURCE_TYPES = ["web", "upload", "sitemap"];
+
+/** What a web and a sitemap source share. */
+type CrawlPatch = Partial<
+  Pick<WebSource, "sitemapUrls" | "excludePatterns" | "pathPrefix" | "respectRobots" | "includeSubdomains">
+>;
 
 /** The server's default `settings.timeBudgetMinutes` (`IngestionSource.Settings`). */
 const DEFAULT_TIME_BUDGET_MINUTES = 10;
@@ -107,6 +116,14 @@ export function IngestionSourcesPanel({
     );
   };
 
+  const updateSitemap = (index: number, patch: Partial<NonNullable<IngestionSource["sitemap"]>>) => {
+    onChange(
+      sources.map((source, i) =>
+        i === index ? { ...source, sitemap: { ...source.sitemap, ...patch } } : source,
+      ),
+    );
+  };
+
   const addSource = () => {
     onChange([...sources, { ...DEFAULT_SOURCE, web: { ...DEFAULT_SOURCE.web } }]);
     setExpanded(String(sources.length));
@@ -147,6 +164,7 @@ export function IngestionSourcesPanel({
             onChange={(patch) => update(index, patch)}
             onChangeWeb={(patch) => updateWeb(index, patch)}
             onChangeUpload={(patch) => updateUpload(index, patch)}
+            onChangeSitemap={(patch) => updateSitemap(index, patch)}
             onRemove={() => removeSource(index)}
             kbId={kbId}
             version={version}
@@ -174,6 +192,7 @@ function SourceCard({
   onChange,
   onChangeWeb,
   onChangeUpload,
+  onChangeSitemap,
   onRemove,
   kbId,
   version,
@@ -187,6 +206,7 @@ function SourceCard({
   onChange: (patch: Partial<IngestionSource>) => void;
   onChangeWeb: (patch: Partial<NonNullable<IngestionSource["web"]>>) => void;
   onChangeUpload: (patch: Partial<NonNullable<IngestionSource["upload"]>>) => void;
+  onChangeSitemap: (patch: Partial<NonNullable<IngestionSource["sitemap"]>>) => void;
   onRemove: () => void;
   kbId?: string;
   version: number;
@@ -197,7 +217,8 @@ function SourceCard({
   const { t } = useTranslation();
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [confirmTypeSwitch, setConfirmTypeSwitch] = useState(false);
+  /** The type an upload source is about to become, while the operator confirms. */
+  const [pendingType, setPendingType] = useState<string | null>(null);
   const [preview, setPreview] = useState<IngestionReport | null>(null);
   // A preview describes the configuration it ran against. Once that changes, it is
   // a claim about something that no longer exists.
@@ -208,9 +229,34 @@ function SourceCard({
   }, [hasUnsavedChanges]);
 
   const isUpload = source.type === "upload";
+  const isSitemap = source.type === "sitemap";
+  const isWeb = !isUpload && !isSitemap;
+  const currentType = isUpload ? "upload" : isSitemap ? "sitemap" : "web";
+  // The scope and politeness fields a web and a sitemap source share, read from and
+  // written to whichever block the type uses.
+  const crawl = isSitemap ? source.sitemap : source.web;
+  const onChangeCrawl = (patch: CrawlPatch) => (isSitemap ? onChangeSitemap(patch) : onChangeWeb(patch));
 
   // Runtime actions need a saved source: the id is what the endpoints address.
   const isSaved = Boolean(kbId && source.id);
+
+  /** What a type starts with when a source is switched to it. */
+  const switchTo = (next: string) => {
+    onChange(
+      next === "sitemap" && !source.sitemap
+        ? {
+            type: next,
+            // A website source's sitemaps carry over: they are exactly what this type reads.
+            sitemap: {
+              sitemapUrls: source.web?.sitemapUrls ?? [],
+              pathPrefix: source.web?.pathPrefix ?? "/",
+              maxUrls: 2000,
+              respectRobots: source.web?.respectRobots ?? true,
+            },
+          }
+        : { type: next },
+    );
+  };
 
   /**
    * A saved upload source that stops being one loses its files: on save the
@@ -218,13 +264,13 @@ function SourceCard({
    * (`RagSourceIngestionService.discardRemovedSources`). Removing the source
    * already asked first; switching its type did the same damage silently.
    */
-  const requestType = (next: IngestionSource["type"]) => {
-    if (next === source.type) return;
+  const requestType = (next: string) => {
+    if (next === currentType) return;
     if (isUpload && source.id) {
-      setConfirmTypeSwitch(true);
+      setPendingType(next);
       return;
     }
-    onChange({ type: next });
+    switchTo(next);
   };
 
   // Not `isSaved && isOpen`: a disabled query keeps its cached data, so collapsing
@@ -261,6 +307,8 @@ function SourceCard({
         >
           {isUpload ? (
             <FolderUp className="h-4 w-4 shrink-0 text-sky-500" />
+          ) : isSitemap ? (
+            <ListTree className="h-4 w-4 shrink-0 text-sky-500" />
           ) : (
             <Globe className="h-4 w-4 shrink-0 text-sky-500" />
           )}
@@ -309,7 +357,9 @@ function SourceCard({
             hint={
               isUpload
                 ? t("ragEditor.sources.typeUploadHint", "Read files you upload here")
-                : t("ragEditor.sources.typeWebHint", "Crawl a website")
+                : isSitemap
+                  ? t("ragEditor.sources.typeSitemapHint", "Read exactly the pages a site's sitemaps list, following no link")
+                  : t("ragEditor.sources.typeWebHint", "Crawl a website")
             }
           >
             <div
@@ -320,16 +370,20 @@ function SourceCard({
                 // A radiogroup moves between its options with the arrow keys.
                 // Without this the only way to change the type is a pointer.
                 if (readOnly) return;
-                if (["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) {
+                const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+                if (forward || event.key === "ArrowLeft" || event.key === "ArrowUp") {
                   event.preventDefault();
-                  requestType(isUpload ? "web" : "upload");
+                  const at = SOURCE_TYPES.indexOf(currentType);
+                  requestType(
+                    SOURCE_TYPES[(at + (forward ? 1 : SOURCE_TYPES.length - 1)) % SOURCE_TYPES.length] ?? "web",
+                  );
                 }
               }}
             >
               <TypeChoice
                 label={t("ragEditor.sources.typeWeb", "Website")}
                 icon={Globe}
-                selected={!isUpload}
+                selected={isWeb}
                 disabled={readOnly}
                 onSelect={() => requestType("web")}
                 testId={`${testId}-type-web`}
@@ -341,6 +395,14 @@ function SourceCard({
                 disabled={readOnly}
                 onSelect={() => requestType("upload")}
                 testId={`${testId}-type-upload`}
+              />
+              <TypeChoice
+                label={t("ragEditor.sources.typeSitemap", "Sitemap")}
+                icon={ListTree}
+                selected={isSitemap}
+                disabled={readOnly}
+                onSelect={() => requestType("sitemap")}
+                testId={`${testId}-type-sitemap`}
               />
             </div>
           </Field>
@@ -369,7 +431,7 @@ function SourceCard({
               }
               testId={testId}
             />
-            {!isUpload && (
+            {isWeb && (
               <>
                 <Field label={t("ragEditor.sources.startUrl", "Start URL")}>
                   <Input
@@ -415,6 +477,55 @@ function SourceCard({
                 </Field>
               </>
             )}
+            {isSitemap && (
+              <>
+                <Field
+                  label={t("ragEditor.sources.pathPrefix", "Path prefix")}
+                  hint={t("ragEditor.sources.pathPrefixSitemapHint", "Only read listed pages under this path")}
+                >
+                  <Input
+                    value={source.sitemap?.pathPrefix ?? "/"}
+                    onChange={(e) => onChangeSitemap({ pathPrefix: e.target.value })}
+                    disabled={readOnly}
+                    data-testid={`${testId}-sitemap-path-prefix`}
+                  />
+                </Field>
+                <Field
+                  label={t("ragEditor.sources.maxUrls", "Max pages")}
+                  hint={t("ragEditor.sources.maxUrlsHint", "Pages one run reads, at most 5000")}
+                >
+                  <Input
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={source.sitemap?.maxUrls ?? 2000}
+                    onChange={(e) => onChangeSitemap({ maxUrls: numberOrUndefined(e.target.value) })}
+                    disabled={readOnly}
+                    data-testid={`${testId}-max-urls`}
+                  />
+                </Field>
+              </>
+            )}
+            <Field
+              label={t("ragEditor.sources.maxCostPerMonth", "Monthly cost ceiling (USD)")}
+              hint={t(
+                "ragEditor.sources.maxCostPerMonthHint",
+                "A run stops before the embedding that would cross it; empty means no ceiling for this source",
+              )}
+            >
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                value={source.settings?.maxCostPerMonthUsd ?? ""}
+                onChange={(e) =>
+                  onChange({ settings: { ...source.settings, maxCostPerMonthUsd: numberOrUndefined(e.target.value) } })
+                }
+                disabled={readOnly}
+                placeholder={t("ragEditor.sources.noCeiling", "No ceiling")}
+                data-testid={`${testId}-max-cost-per-month`}
+              />
+            </Field>
             {isUpload && (
               <>
                 <Field
@@ -486,15 +597,15 @@ function SourceCard({
                     "ragEditor.sources.respectRobotsHint",
                     "Turn off only for a site you own",
                   )}
-                  checked={source.web?.respectRobots !== false}
-                  onChange={(checked) => onChangeWeb({ respectRobots: checked })}
+                  checked={crawl?.respectRobots !== false}
+                  onChange={(checked) => onChangeCrawl({ respectRobots: checked })}
                   disabled={readOnly}
                   testId={`${testId}-respect-robots`}
                 />
                 <Toggle
                   label={t("ragEditor.sources.includeSubdomains", "Include subdomains")}
-                  checked={source.web?.includeSubdomains === true}
-                  onChange={(checked) => onChangeWeb({ includeSubdomains: checked })}
+                  checked={crawl?.includeSubdomains === true}
+                  onChange={(checked) => onChangeCrawl({ includeSubdomains: checked })}
                   disabled={readOnly}
                   testId={`${testId}-include-subdomains`}
                 />
@@ -511,8 +622,8 @@ function SourceCard({
               )}
             >
               <PatternListInput
-                patterns={source.web?.excludePatterns ?? []}
-                onCommit={(patterns) => onChangeWeb({ excludePatterns: patterns })}
+                patterns={crawl?.excludePatterns ?? []}
+                onCommit={(patterns) => onChangeCrawl({ excludePatterns: patterns })}
                 disabled={readOnly}
                 testId={`${testId}-exclude-patterns`}
               />
@@ -522,14 +633,21 @@ function SourceCard({
           {!isUpload && (
             <Field
               label={t("ragEditor.sources.sitemapUrls", "Sitemaps")}
-              hint={t(
-                "ragEditor.sources.sitemapUrlsHint",
-                "Sitemap URLs to discover pages from, comma separated. Only needed when robots.txt does not list them; sitemap indexes are followed",
-              )}
+              hint={
+                isSitemap
+                  ? t(
+                      "ragEditor.sources.sitemapUrlsSitemapHint",
+                      "Required, comma separated. The site is the first sitemap's origin; robots.txt sitemaps and sitemap indexes are read too",
+                    )
+                  : t(
+                      "ragEditor.sources.sitemapUrlsHint",
+                      "Sitemap URLs to discover pages from, comma separated. Only needed when robots.txt does not list them; sitemap indexes are followed",
+                    )
+              }
             >
               <PatternListInput
-                patterns={source.web?.sitemapUrls ?? []}
-                onCommit={(urls) => onChangeWeb({ sitemapUrls: urls })}
+                patterns={crawl?.sitemapUrls ?? []}
+                onCommit={(urls) => onChangeCrawl({ sitemapUrls: urls })}
                 disabled={readOnly}
                 testId={`${testId}-sitemap-urls`}
               />
@@ -742,19 +860,30 @@ function SourceCard({
       />
 
       <AlertDialog
-        open={confirmTypeSwitch}
-        onOpenChange={setConfirmTypeSwitch}
-        title={t("ragEditor.sources.switchTypeTitle", "Turn this into a website source?")}
+        open={pendingType !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingType(null);
+        }}
+        title={
+          pendingType === "web"
+            ? t("ragEditor.sources.switchTypeTitle", "Turn this into a website source?")
+            : t("ragEditor.sources.switchTypeTitleOther", "Change this source's type?")
+        }
         description={t(
           "ragEditor.sources.switchTypeDescription",
           "When you save, this source's uploaded files and everything the knowledge base learned from them are deleted. This cannot be undone.",
         )}
-        confirmLabel={t("ragEditor.sources.switchTypeConfirm", "Switch to website")}
+        confirmLabel={
+          pendingType === "web"
+            ? t("ragEditor.sources.switchTypeConfirm", "Switch to website")
+            : t("ragEditor.sources.switchTypeConfirmOther", "Change type")
+        }
         cancelLabel={t("common.cancel", "Cancel")}
         variant="destructive"
         onConfirm={() => {
-          setConfirmTypeSwitch(false);
-          onChange({ type: "web" });
+          const next = pendingType;
+          setPendingType(null);
+          if (next) switchTo(next);
         }}
       />
 

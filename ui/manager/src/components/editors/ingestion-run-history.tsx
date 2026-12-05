@@ -353,6 +353,16 @@ function stopReasonText(t: TFunction, reason: string): string {
         "ragEditor.runs.stopCancelled",
         "Stopped early — cancelled, superseded, or its chunk budget was reached",
       );
+    case "THROTTLED":
+      return t(
+        "ragEditor.runs.stopThrottled",
+        "Paused — the provider asked to slow down; the next run resumes, nothing was treated as deleted",
+      );
+    case "BUDGET_EXHAUSTED":
+      return t(
+        "ragEditor.runs.stopBudgetExhausted",
+        "Paused — a monthly cost ceiling was reached; the rest waits for a later run, nothing was treated as deleted",
+      );
     default:
       return reason;
   }

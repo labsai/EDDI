@@ -24,6 +24,7 @@ import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
+import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
@@ -35,6 +36,8 @@ import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheus.PrometheusConfig;
+import io.micrometer.prometheus.PrometheusMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -163,6 +167,11 @@ class IngestionPipelineCursorTest {
         boolean swallowItemErrors;
         /** Checkpoints a cursor longer than the store keeps. */
         boolean oversizedCursors;
+        /**
+         * Throws THROTTLED when discovery reaches this page index of a partition;
+         * negative for never.
+         */
+        int throttleAtPage = -1;
 
         private String cursorFor(int next) {
             return oversizedCursors ? "x".repeat(IIngestionStateStore.MAX_CURSOR_LENGTH + 1) : String.valueOf(next);
@@ -199,6 +208,9 @@ class IngestionPipelineCursorTest {
             for (int i = start; i < feed.size(); i++) {
                 if (context.isCancelled()) {
                     return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, null);
+                }
+                if (i == throttleAtPage) {
+                    throw new SourceException(new SourceError.Throttled("429 past the retry budget", Duration.ofSeconds(60)));
                 }
                 for (Entry entry : feed.get(i)) {
                     try {
@@ -607,6 +619,52 @@ class IngestionPipelineCursorTest {
 
         assertNull(storedCursor("default"));
         assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
+    }
+
+    @Test
+    @DisplayName("throttling past the retry budget is a clean partial stop: cursor kept, nothing deleted, no more partitions")
+    void throttledIsACleanStop() {
+        var feed = new Feed().page("p1", Entry.upsert("a")).page("p1", Entry.upsert("b")).page("p2", Entry.upsert("c"));
+        feed.partitions = List.of(new Partition("p1", null), new Partition("p2", null));
+        run(feed);
+        feed.cursorsSeen.clear();
+        stateStore.clearCursors(key());
+        feed.throttleAtPage = 1;
+
+        IngestionReport report = run(feed);
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(WebCrawler.StopReason.THROTTLED, report.stopReason());
+        assertEquals(0, report.documentsFailed(), "a throttle is not a failed document");
+        assertEquals("1", storedCursor("p1"), "the page before the throttle is kept");
+        assertEquals(List.of("p1=none"), feed.cursorsSeen, "p2 is not asked while the provider pushes back");
+        assertFalse(tombstoned("c"), "p2 was not looked at");
+        assertTrue(report.tombstoningSkipped());
+        assertEquals(1.0, meters.find("eddi.ingestion.throttled").counter().count());
+    }
+
+    @Test
+    @DisplayName("every ingestion meter name keeps one set of tag keys, which Prometheus requires")
+    void meterTagKeysAreConsistentForPrometheus() {
+        var prometheus = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        IngestionPipeline pipeline = new IngestionPipeline(SourceConnectors.of(feed), new HtmlToMarkdownConverter(), stateStore,
+                new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory, prometheus);
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+        feed.expiredCursors.add("default");
+        feed.transientIds.add("b");
+        feed.page("default", Entry.upsert("b"));
+        // A pipeline reset (invalid cursor), an operator reset, an error and a held
+        // cursor
+        // register under their names from two different code paths.
+        assertDoesNotThrow(() -> pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST));
+        assertDoesNotThrow(() -> pipeline.resetCursors(KB_RESOURCE_ID, knowledgeBase(), source()));
+
+        String scrape = prometheus.scrape();
+        assertTrue(scrape.contains("eddi_ingestion_cursor_resets_total{knowledgeBase=\"kb\",reason=\"operator\",source=\"feed\",sourceType=\"web\""),
+                scrape);
+        assertTrue(scrape.contains("reason=\"invalid\""), scrape);
+        assertTrue(scrape.contains("eddi_ingestion_errors_total{knowledgeBase=\"kb\",source=\"feed\",sourceType=\"web\""), scrape);
     }
 
     @Test
