@@ -569,6 +569,16 @@ Full guide: [attachments-guide.md](attachments-guide.md).
 | `eddi.attachments.extraction.max-chars` | `50000` | Cap on text extracted from a document |
 | `eddi.attachments.extraction.max-pages` | `500` | Cap on PDF pages extracted before truncation, bounding a many-page document — for a page range (`readAttachment`, `PdfReaderTool`) too, counted from its first page. Every PDF read for an attachment or a tool also runs under the ingestion path's decode budgets: one compressed stream may expand to at most 64 MB and the whole document to 128 MB |
 
+Per-source caps on **derived files** — the views EDDI stores of an uploaded file (structure, page text, images, slices). Only images, tables, audio and embedded files count toward the owner's byte quotas above; text views and slices never do. `0` or a negative value disables a cap. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.attachments.derived.max-per-source` | `200` | Images, tables, audio and embedded files of one uploaded file together; the next one is refused |
+| `eddi.attachments.derived.max-total-bytes-per-source` | `52428800` (50 MB) | The same four kinds, in bytes |
+| `eddi.attachments.derived.max-text-bytes-per-source` | `209715200` (200 MB) | Text views of one uploaded file (structure, page text, summaries, descriptions) |
+| `eddi.attachments.derived.max-slices-per-source` | `20` | Page-range PDF slices of one uploaded file. A rebuildable cache: at the cap the least recently used slice is deleted to make room |
+| `eddi.attachments.derived.max-slice-bytes-per-source` | `52428800` (50 MB) | The same slices in bytes, evicted the same way; a single slice larger than this is refused |
+
 > The upload cap and the forward cap are different numbers on purpose: a 20 MB
 > PDF may be stored and read on demand via the `readAttachment` tool without
 > being inlined into every prompt.
@@ -679,6 +689,8 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.slack.max-concurrent-events` | `32` | How many inbound Slack events are processed at once, across all workspaces. Further accepted events wait for a slot. Zero/negative falls back to `32` |
 | `eddi.slack.max-queued-events` | `256` | How many accepted events may wait for a processing slot. Past running plus waiting, the Events API webhook answers `503` with `Retry-After: 1` instead of `200`, so Slack redelivers the event (it retries up to three times, backing off over minutes) rather than EDDI dropping it. Negative falls back to `256` |
 | `eddi.slack.hitl.approval-record-retention` | `30d` | How long a posted HITL approval card's binding record is kept. A decision (Approve/Reject) on a card older than this is refused; the pause can still be resolved via REST/MCP, and a new message in the thread posts a fresh card. Zero/negative falls back to `30d` |
+| `eddi.slack.hitl.notify.default-integration` | unset | Name of the Slack channel integration that posts the approval card for every pause whose agent or group sets no `hitlConfig.notify.slack` — scheduled runs, team cadences, webhook-triggered agents, REST/MCP conversations included. Unset = no additional cards: only agents and groups that name an integration get them, while a pause a Slack message started still gets its card through the integration it came through, as before. See [hitl.md → Slack cards for pauses started anywhere](hitl.md#slack-cards-for-pauses-started-anywhere) |
+| `eddi.slack.hitl.notify.sweep-interval` | `60s` | How often each instance replaces the buttons of tracked approval cards whose pause ended elsewhere (Manager, REST, MCP, timeout, cancel) |
 | `eddi.slack.max-body-bytes` | `1048576` | Largest body, in bytes, the Slack webhooks (`POST /integrations/slack/events`, `/interactive`) accept (413 above). A declared length over it is refused before the body is read; otherwise at most this much is read, before the signature is checked. Slack's own payloads are a few KB |
 | `eddi.webhook.max-body-bytes` | `262144` | Largest body, in bytes, the signed inbound webhook endpoint (`POST /integrations/webhook/{integrationId}`) reads before answering 413. The cap is applied to the raw bytes before the signature is checked, so it also bounds what an unauthenticated caller can make EDDI buffer |
 | `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
