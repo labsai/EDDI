@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.extract;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * What one page's laid-out lines say about its layout: the body font size,
@@ -59,6 +60,13 @@ final class PageLayout {
      *            {@link BoundedTextStripper.LineListener#line} reports them
      */
     record Line(String text, float x, float xEnd, float top, float fontSize, float[] segments) {
+
+        Line {
+            Objects.requireNonNull(segments, "segments");
+            if (segments.length % 2 != 0) {
+                throw new IllegalArgumentException("segments are left and right edges in pairs, got " + segments.length + " values");
+            }
+        }
 
         /** A line of one run, {@code x} to {@code xEnd}. */
         Line(String text, float x, float xEnd, float top, float fontSize) {
@@ -161,14 +169,14 @@ final class PageLayout {
     private static void addSpans(Line line, List<Span> body) {
         float[] segments = line.segments();
         boolean columns = segments.length > 2;
-        for (int i = 0; columns && i < segments.length; i += 2) {
+        for (int i = 0; columns && i + 1 < segments.length; i += 2) {
             columns = segments[i + 1] - segments[i] >= MIN_COLUMN_WIDTH;
         }
         if (!columns) {
             body.add(new Span(line.x(), line.xEnd()));
             return;
         }
-        for (int i = 0; i < segments.length; i += 2) {
+        for (int i = 0; i + 1 < segments.length; i += 2) {
             body.add(new Span(segments[i], segments[i + 1]));
         }
     }

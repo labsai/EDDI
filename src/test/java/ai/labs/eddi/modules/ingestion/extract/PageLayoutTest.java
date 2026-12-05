@@ -13,6 +13,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("PageLayout")
@@ -20,6 +21,14 @@ class PageLayoutTest {
 
     private static Line line(String text, float x, float top, float size) {
         return new Line(text, x, x + text.length() * size / 2, top, size);
+    }
+
+    @Test
+    @DisplayName("refuses run edges that do not come in pairs")
+    void segmentsComeInPairs() {
+        assertThrows(IllegalArgumentException.class, () -> new Line("odd", 50, 300, 10, 10, new float[]{50, 120, 200}));
+        assertThrows(NullPointerException.class, () -> new Line("none", 50, 300, 10, 10, null));
+        assertEquals(4, new Line("pair", 50, 300, 10, 10, new float[]{50, 120, 200, 300}).segments().length);
     }
 
     @Test

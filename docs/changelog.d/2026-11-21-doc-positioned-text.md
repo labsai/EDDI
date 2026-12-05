@@ -50,6 +50,10 @@
 - **Deadline.** Checked before every page in a one-pass read, and once more after the work of `manifest` and `blocks` finishes, so a read the deadline overtook in its last step returns nothing.
 - **Cross-reference cap and named destinations.** `BoundedPdfLoader` in the text and attachment extractors and the charged, cursor-walked name tree came over from `main` unchanged.
 
+### Review follow-up (2026-12-05)
+
+- `PageLayout.Line` checks its run edges come in pairs (an odd count or `null` is refused at construction), and `addSpans` reads a pair only while both edges exist. `BoundedTextStripper` always reports pairs, so no layout changes; the check makes the invariant the column test relies on explicit instead of an `ArrayIndexOutOfBoundsException` waiting for a new caller. Test: `PageLayoutTest.segmentsComeInPairs`.
+
 ### Not done here
 
 - **`docs/document-handover.md`** ("split strategies") is created by WP-2a.6, which is not on this branch. Its `HEADINGS` and `AUTO` text is left for that page.
