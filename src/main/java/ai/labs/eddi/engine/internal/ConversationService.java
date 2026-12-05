@@ -818,6 +818,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             var conversationMemory = conversation.getConversationMemory();
             conversationMemory.setResolutionProvenance(resolutionPrincipal.provenance());
+            ConversationContinuations.recordBookingCaller(conversationMemory, startCaller);
             // Settle point of the CONVERSATION_START turn, which runs inline and never
             // reaches admitTurn's completion callback (an LLM greeting costs too).
             meterTurnCost(conversationMemory);
@@ -1043,6 +1044,7 @@ public class ConversationService implements IConversationService, UserErasurePar
      *
      * @return true when a running turn was signalled
      */
+    @Override
     public boolean signalLocalInFlight(String conversationId) {
         var inFlightMemory = conversationId == null ? null : inFlightConversations.get(conversationId);
         if (inFlightMemory == null) {
@@ -1050,6 +1052,26 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
         inFlightMemory.setCancelled(true);
         return true;
+    }
+
+    /**
+     * {@link #signalLocalInFlight(String)} for one turn only: {@code turn} is the
+     * memory the turn reported through {@code onTurnBound} (every turn loads its
+     * own), so a later turn of the conversation is never signalled.
+     */
+    @Override
+    public boolean signalLocalTurn(String conversationId, Object turn) {
+        var inFlightMemory = conversationId == null || turn == null ? null : inFlightConversations.get(conversationId);
+        if (inFlightMemory == null || inFlightMemory != turn) {
+            return false;
+        }
+        inFlightMemory.setCancelled(true);
+        return true;
+    }
+
+    @Override
+    public CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) throws ResourceStoreException {
+        return conversationHitlService.cancelLocalTurn(conversationId, turn, cancelledBy);
     }
 
     /**
@@ -1315,6 +1337,22 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * Records, while the turn's caller is still bound, whether an administrator
+     * acting in their own conversation drove it, or no person did in a conversation
+     * no person owns — what a continuation this turn arms carries as
+     * {@code bookedByAdmin}
+     * ({@code ConversationContinuations#recordBookingCaller}). Runs inside the
+     * identity-bound execution: the arm itself runs from the completion callback,
+     * where the binding has already been restored. Never throws.
+     */
+    void recordBookingCaller(IConversationMemory memory, InputData inputData) {
+        if (callerIdentityContext != null) {
+            ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current(),
+                    inputData != null && inputData.getContinuationNumber() != null);
+        }
+    }
+
+    /**
      * After the turn was committed: arms the continuation
      * {@link #decideContinuation} recorded. Never throws.
      */
@@ -1403,6 +1441,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                     @Override
                     public void callerGone(SimpleConversationMemorySnapshot snapshot) {
                         responseHandler.onCallerGone(snapshot);
+                    }
+
+                    @Override
+                    public void cancelRequested() {
+                        responseHandler.onCancelRequested();
                     }
                 });
     }
@@ -1513,6 +1556,18 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         /**
+         * The finished turn had been asked to stop; reported before {@link #completed}.
+         * A streamed turn tells its stream (which then says {@code cancelled}, not
+         * "timed out").
+         */
+        default void cancelRequested() {
+            ConversationEventSink sink = eventSink();
+            if (sink != null) {
+                sink.onCancelRequested();
+            }
+        }
+
+        /**
          * Cluster mode: the turn was stopped because this node lost the conversation's
          * lease (see {@link #stoppedByLeaseLoss}); the snapshot is marked
          * {@code IN_PROGRESS}. A plain turn is answered as skipped — busy, 409 with
@@ -1579,6 +1634,26 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
                 streamingHandler.onGuardrailTriggered(type, phase, action, taskId);
+            }
+
+            @Override
+            public void onTurnStarted(String streamingClientDisconnect) {
+                streamingHandler.onTurnStarted(streamingClientDisconnect);
+            }
+
+            @Override
+            public void onTurnBound(Object turn) {
+                streamingHandler.onTurnBound(turn);
+            }
+
+            @Override
+            public void onCancelRequested() {
+                streamingHandler.onCancelRequested();
+            }
+
+            @Override
+            public void onGenerationFinished() {
+                streamingHandler.onGenerationFinished();
             }
 
             @Override
@@ -1784,6 +1859,12 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // LifecycleManager and the tasks read.
                 if (listener.eventSink() != null) {
                     memory.setEventSink(listener.eventSink());
+                    // The stream learns the agent's disconnect policy now, so a vanished
+                    // client costs no store read.
+                    listener.eventSink().onTurnStarted(agent.getStreamingClientDisconnect());
+                    // This memory is the turn's identity (each turn loads its own): a
+                    // disconnect cancel is bound to it, never to "whatever runs now".
+                    listener.eventSink().onTurnBound(memory);
                 }
                 // Always assigned: a memory reused across turns must not keep the
                 // previous turn's observer.
@@ -1823,6 +1904,12 @@ public class ConversationService implements IConversationService, UserErasurePar
                             }
                             recordAgentVersionMove(returnConversationMemory, storedVersion);
                             recordMetrics(timerConversationProcessing, counterConversationProcessing, startTime);
+                            // Read from the memory, not only from the sink's announce: a cancel
+                            // that arrived before the sink was set, or whose announce has not
+                            // run yet, still makes the stream say "cancelled", never "timeout".
+                            if (returnConversationMemory.isCancelRequested()) {
+                                listener.cancelRequested();
+                            }
                             completeTurn(processingTurn, conversationId, memorySnapshot, listener::completed, listener::notStored);
                         });
 
@@ -1836,6 +1923,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                         try {
                             contextLogger.setLoggingContext(loggingContext);
                             conversation.rerun(inputData.getContext());
+                            recordBookingCaller(memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
                             LOGGER.error(e.getLocalizedMessage(), e);
                             // After the (deferred) snapshot, as before the delivery waited for the write.
@@ -1848,6 +1936,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                         try {
                             contextLogger.setLoggingContext(loggingContext);
                             conversation.say(inputData.getInput(), inputData.getContext());
+                            recordBookingCaller(memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
                             LOGGER.error(e.getLocalizedMessage(), e);
                             // After the (deferred) snapshot, as before the delivery waited for the write.
@@ -2432,6 +2521,15 @@ public class ConversationService implements IConversationService, UserErasurePar
                 }
 
                 @Override
+                public void done(SimpleConversationMemorySnapshot answer, boolean cancelRequested) {
+                    // A duplicate of a turn somebody stopped hears so, as the owner did.
+                    if (cancelRequested) {
+                        responseHandler.onCancelRequested();
+                    }
+                    responseHandler.onComplete(answer);
+                }
+
+                @Override
                 public void skipped(SimpleConversationMemorySnapshot answer) {
                     responseHandler.onSkipped(answer);
                 }
@@ -2444,9 +2542,18 @@ public class ConversationService implements IConversationService, UserErasurePar
             // First sight of the key: this request runs the turn, and everything it
             // hands back is remembered for the duplicates.
             handler = new ConversationResponseHandler() {
+                /** See IdempotentStreamingHandler#cancelRequested. */
+                private volatile boolean cancelRequested;
+
+                @Override
+                public void onCancelRequested() {
+                    cancelRequested = true;
+                    responseHandler.onCancelRequested();
+                }
+
                 @Override
                 public void onComplete(SimpleConversationMemorySnapshot answer) {
-                    turnIdempotency.complete(conversationId, key, new TurnIdempotencyService.Outcome(answer, false));
+                    turnIdempotency.complete(conversationId, key, new TurnIdempotencyService.Outcome(answer, false, cancelRequested));
                     responseHandler.onComplete(answer);
                 }
 
@@ -2584,6 +2691,17 @@ public class ConversationService implements IConversationService, UserErasurePar
                 }
 
                 @Override
+                public void done(SimpleConversationMemorySnapshot answer, boolean cancelRequested) {
+                    // The turn this request duplicates was cancelled: told before the
+                    // snapshot, as the owner's stream is, so an interrupted turn reads as
+                    // "cancelled", not as a retryable timeout.
+                    if (cancelRequested) {
+                        streamingHandler.onCancelRequested();
+                    }
+                    streamingHandler.onComplete(answer);
+                }
+
+                @Override
                 public void skipped(SimpleConversationMemorySnapshot answer) {
                     streamingHandler.onSkipped(answer);
                 }
@@ -2662,8 +2780,36 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         @Override
+        public void onTurnStarted(String streamingClientDisconnect) {
+            delegate.onTurnStarted(streamingClientDisconnect);
+        }
+
+        @Override
+        public void onTurnBound(Object turn) {
+            delegate.onTurnBound(turn);
+        }
+
+        @Override
+        public void onCancelRequested() {
+            cancelRequested = true;
+            delegate.onCancelRequested();
+        }
+
+        @Override
+        public void onGenerationFinished() {
+            delegate.onGenerationFinished();
+        }
+
+        /**
+         * Somebody asked this turn to stop. Reported before {@code onComplete}, and
+         * handed to the requests waiting on the same key with the outcome, so they tell
+         * an explicit cancel from a turn that timed out, as the owner does.
+         */
+        private volatile boolean cancelRequested;
+
+        @Override
         public void onComplete(SimpleConversationMemorySnapshot snapshot) {
-            idempotency.complete(conversationId, key, new TurnIdempotencyService.Outcome(snapshot, false));
+            idempotency.complete(conversationId, key, new TurnIdempotencyService.Outcome(snapshot, false, cancelRequested));
             delegate.onComplete(snapshot);
         }
 
