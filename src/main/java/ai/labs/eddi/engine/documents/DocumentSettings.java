@@ -277,4 +277,30 @@ public class DocumentSettings {
                 Duration.ofSeconds(config.getOptionalValue(DocumentJobLimits.HEARTBEAT_STALE_SECONDS, Long.class)
                         .orElse(DocumentJobLimits.DEFAULT_HEARTBEAT_STALE_SECONDS)));
     }
+
+    // --- WP-2a.6: the document tools ---
+
+    /** Most {@code readDocumentUnit} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_READS_PER_TURN = "eddi.documents.tools.max-reads-per-turn";
+
+    /** {@link #TOOLS_MAX_READS_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_READS_PER_TURN = 10;
+
+    /**
+     * {@link #TOOLS_MAX_READS_PER_TURN}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings ({@link #of}, {@link #none}) return
+     * the default.
+     */
+    public int toolsMaxReadsPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_TOOLS_MAX_READS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_READS_PER_TURN, Integer.class).filter(reads -> reads > 0)
+                    .orElse(DEFAULT_TOOLS_MAX_READS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_READS_PER_TURN;
+        }
+    }
 }

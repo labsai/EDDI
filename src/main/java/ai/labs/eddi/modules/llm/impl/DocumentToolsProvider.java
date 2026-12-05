@@ -1,0 +1,146 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.tools.TurnCounter;
+import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
+import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
+import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
+import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
+import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
+import org.jboss.logging.Logger;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * {@code describeDocument} and {@code readDocumentUnit} — the document tools of
+ * an LLM task whose {@code documents.structure} is not {@code OFF}.
+ * <p>
+ * <b>Gated by absence (I8).</b> The tools are assembled only when the task's
+ * effective {@code documents.structure} is not {@code OFF} <em>and</em> the
+ * conversation's memory shows a stored PDF on this turn or an earlier one. The
+ * gate reads configuration and memory only — a turn without a PDF never reaches
+ * the attachment store or the structure service. Like {@code readAttachment},
+ * the tools are part of document support, not a configurable built-in: neither
+ * {@code enableBuiltInTools} nor the whitelist governs them.
+ * <p>
+ * A per-turn provider like {@link AttachmentToolsProvider}, not an entry of
+ * {@link BuiltinToolsProvider}'s catalog: that catalog holds stateless
+ * singletons, and these tools are bound to one conversation. Assembled just
+ * before {@link AttachmentToolsProvider}, which stays the last of the
+ * conversation-file sources. Its source tag is {@code builtin}, so a tool of
+ * the same name from an httpcall, MCP or A2A source — merged later — is dropped
+ * with a WARN by the registry's first-wins rule.
+ * <p>
+ * The unit ids the tools show belong to the task's split configuration, the
+ * same {@link DocumentStructureService#splitConfig} that
+ * {@code converseWithAgent} shares parts under.
+ *
+ * @since 6.7.0
+ */
+class DocumentToolsProvider implements ToolSourceProvider {
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentToolsProvider.class);
+
+    private static final String PDF = "application/pdf";
+
+    private final IAttachmentStore attachmentStore;
+    private final DocumentStructureService structureService;
+    private final AttachmentTextExtractor textExtractor;
+    private final DocumentSettings settings;
+
+    /**
+     * Any {@code null} collaborator means no document tools: direct construction in
+     * tests, or a deployment without an attachment store.
+     */
+    DocumentToolsProvider(IAttachmentStore attachmentStore, DocumentStructureService structureService,
+            AttachmentTextExtractor textExtractor, DocumentSettings settings) {
+        this.attachmentStore = attachmentStore;
+        this.structureService = structureService;
+        this.textExtractor = textExtractor;
+        this.settings = settings;
+    }
+
+    @Override
+    public String source() {
+        return "builtin";
+    }
+
+    @Override
+    public ToolContribution contribute(ToolAssemblyContext ctx) {
+        List<Object> tools = new ArrayList<>();
+        addDocumentToolsIfEnabled(tools, ctx.task(), ctx.memory());
+        if (tools.isEmpty()) {
+            return ToolContribution.empty();
+        }
+        var reflected = ToolObjectReflector.reflect(tools);
+        return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(),
+                List.of(), reflected.toolCanonicalNames());
+    }
+
+    /**
+     * Adds the document tools when the gate holds; otherwise adds nothing.
+     */
+    void addDocumentToolsIfEnabled(List<Object> tools, LlmConfiguration.Task task, IConversationMemory memory) {
+        if (attachmentStore == null || structureService == null || textExtractor == null || task == null || memory == null
+                || memory.getCurrentStep() == null) {
+            return;
+        }
+        EffectiveDocumentsConfig effective;
+        try {
+            effective = EffectiveDocumentsConfig.resolve(task.getDocuments(), settings != null ? settings : DocumentSettings.none());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The documents block of LLM task '%s' could not be resolved (%s); no document tools this turn",
+                    sanitize(String.valueOf(task.getId())), e.getClass().getSimpleName());
+            return;
+        }
+        if (effective.structure() == EffectiveDocumentsConfig.Structure.OFF || !hasPdf(memory)) {
+            return;
+        }
+        int maxReads = settings != null ? settings.toolsMaxReadsPerTurn() : DocumentSettings.DEFAULT_TOOLS_MAX_READS_PER_TURN;
+        String taskId = task.getId() != null ? task.getId() : "default";
+        tools.add(new DocumentTools(memory, attachmentStore, structureService, textExtractor,
+                DocumentStructureService.splitConfig(effective.split()), TurnCounter.onStep(memory, DocumentTools.KEY_READS_PREFIX + taskId),
+                maxReads));
+    }
+
+    /**
+     * Whether memory shows a stored PDF on this turn or an earlier one — the
+     * memory-only scan {@code readAttachment} uses, narrowed to PDFs. Files of a
+     * turn an input guardrail refused do not count.
+     */
+    static boolean hasPdf(IConversationMemory memory) {
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null) {
+            // Exact-match read: "attachments" is a prefix of attachments:extracts etc.
+            IData<List<?>> current = currentStep.getData(MemoryKeys.ATTACHMENTS);
+            if (current != null && AttachmentContextExtractor.attachmentsFrom(current.getResult()).stream()
+                    .anyMatch(DocumentToolsProvider::isStoredPdf)) {
+                return true;
+            }
+        }
+        return AttachmentContextExtractor.attachmentsFromPreviousTurns(memory).stream().anyMatch(DocumentToolsProvider::isStoredPdf);
+    }
+
+    private static boolean isStoredPdf(Attachment attachment) {
+        return attachment.getStorageRef() != null && attachment.getMimeType() != null
+                && attachment.getMimeType().strip().toLowerCase(Locale.ROOT).startsWith(PDF);
+    }
+}

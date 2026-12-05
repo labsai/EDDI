@@ -153,6 +153,21 @@ class ContentTypeMatcherTest {
 
     // ─── Execution: No mimeType ─────────────────────────────────
 
+    @Test
+    @DisplayName("a part a tool recorded on this step (doc.derived) is not an attachment of the input")
+    void recordedPartDoesNotMatch() {
+        matcher.setConfigs(Map.of("mimeType", "application/pdf"));
+        var recorded = new Attachment("application/pdf", "book.pdf — u3, p.7–9", 1, "6560a1b2c3d4e5f6a7b8c9d0");
+        recorded.getMetadata().put("doc.derived", "true");
+        recorded.getMetadata().put("doc.pages", "7-9");
+        stubAttachmentList(recorded);
+
+        assertEquals(FAIL, matcher.execute(memory, List.of()));
+
+        stubAttachmentList(recorded, new Attachment("application/pdf", "book.pdf", 1, "6560a1b2c3d4e5f6a7b8c9d0"));
+        assertEquals(SUCCESS, matcher.execute(memory, List.of()));
+    }
+
     @Nested
     @DisplayName("Execution — no mimeType configured")
     class NoMimeType {

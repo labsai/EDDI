@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -932,15 +933,16 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         if (fileSharing == null || fileSharing.service() == null || fileSharing.store() == null) {
             return null;
         }
-        EffectiveDocumentsConfig.Sharing sharing;
+        EffectiveDocumentsConfig effective;
         try {
-            sharing = EffectiveDocumentsConfig
-                    .resolve(documents, fileSharing.settings() != null ? fileSharing.settings() : DocumentSettings.none()).sharing();
+            effective = EffectiveDocumentsConfig.resolve(documents,
+                    fileSharing.settings() != null ? fileSharing.settings() : DocumentSettings.none());
         } catch (RuntimeException e) {
             LOGGER.warnf("[DYNAMIC] The documents block could not be resolved (%s); converseWithAgent shares no files",
                     e.getClass().getSimpleName());
             return null;
         }
+        EffectiveDocumentsConfig.Sharing sharing = effective.sharing();
         if (!sharing.delegation()) {
             return null;
         }
@@ -956,9 +958,11 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         if (inheritedCeiling != null) {
             maxDepth = Math.min(maxDepth, inheritedCeiling);
         }
+        // A chapter named by its unit id (report.pdf#u3) is resolved under this
+        // task's split, the one its describeDocument shows.
         var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), maxDepth,
                 resolveAttachmentShareDepth(memory), Set.of(),
-                TurnCounter.onStep(memory, KEY_SHARES));
+                TurnCounter.onStep(memory, KEY_SHARES), DocumentStructureService.splitConfig(effective.split()));
         return new AttachmentShareBinding(memory, fileSharing.service(), fileSharing.store(), policy);
     }
 
