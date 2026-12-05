@@ -91,8 +91,10 @@ The realm seeds three accounts, **none of them with a password**:
 | Username | Role |
 |----------|------|
 | `eddi` | `eddi-admin`, `eddi-editor`, `eddi-viewer` |
-| `viewer` | `eddi-viewer` (read-only) |
+| `viewer` | `eddi-viewer` (cluster console and documentation), plus the inherited `eddi-user` (Workforce, its own approvals and its own user data); no access to agents or configuration |
 | `user` | `eddi-user` |
+
+Every account also inherits `eddi-user` from the realm's default roles (`default-roles-eddi`).
 
 Set a password for the one you need in the admin console (Users → *name* →
 Credentials → Set password). `install.sh --with-auth` does it for `eddi` and
