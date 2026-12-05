@@ -2291,16 +2291,21 @@ current turn so the model can tell how old each entry is.
 
 **A failed turn's calls.** When a task fails and [strict write discipline](memory-policy.md) or
 `onError: fallback` marks its data uncommitted, that turn's tool calls are left out of the block like
-the rest of its output. The one exception is a pinned write (by default an http POST, PUT, PATCH or
+the rest of its output. This holds also when the model phase itself fails after its tools ran — a
+later model round, a rejected answer or every step of a cascade: the calls that ran travel with the
+failure and are stored uncommitted, whether the failure is rethrown or answered with the fallback. The one exception is a pinned write (by default an http POST, PUT, PATCH or
 DELETE) whose own outcome was ok: it really happened, and hiding it invites the agent to make it
 again. It is shown with its result and marked `(the turn failed afterwards)`.
 
 **Budget and limits.** The block sits in the system message next to the rolling summary, so — like
 the summary — it is outside `maxSystemPromptChars`; its own ceiling is `maxTokens`. When the provider
 refuses a prompt as too long and `responseValidation.onContextTooLong` retries with a smaller window,
-the retry is built without the block. Only calls that are in the window or pinned are parsed to work
-out their outcome, so the cost of building the block does not grow with the length of the
-conversation.
+the retry is built without the block (also when the history window is already one step and cannot be
+halved). The block is bounded by `maxTokens` and `maxPinned`, but building it is not free: every
+earlier step's trace is read, and every call in the window or matching `pin` is parsed to work out its
+outcome — before `maxPinned` is applied. With the default pins (every successful write), that cost
+grows with the length of the conversation; on very long conversations narrow `pin` or turn it off
+(`pin: []`).
 
 **Security.** The block enters the system role, so it is always wrapped in the
 `[retrieved context — source 'tool-activity' …]` envelope, even when `markRagProvenance` is false, and
@@ -2322,10 +2327,10 @@ instruction-like text can influence later turns; the provenance envelope marks i
 may still follow it, so keep tools that return untrusted text in `argumentsOnly`. Which calls `pin`,
 `exclude` and `argumentsOnly` match in earlier turns depends on addresses reconstructed from the stored
 trace (older traces carry no `source`/`endpoint`), and a HITL resume annotates a call with the tool
-catalog of the time of the resume, not of the original call. And a turn that fails *inside the model
-phase* after a tool call succeeded stores no trace at all, so a write made in that turn is not shown to
-the next one; the pinned-write exception covers only turns whose trace was stored and later marked
-uncommitted.
+catalog of the time of the resume, not of the original call. One case still loses a failed turn's
+calls: a [cascade](model-cascade.md) step that times out. Its tool loop is abandoned, not ended, so no
+trace comes back from it (the calls it completed are still carried to the next step); a step that
+fails with an error does keep its calls.
 
 **Counting.** Each turn with `toolContext` records `llm:toolContext:<taskId>` on its step — the number
 of calls shown, the block's tokens and the calls dropped, never content — and the metrics

@@ -380,4 +380,34 @@ class CascadingModelExecutorPartialExchangeTest {
         assertEquals(0.11, spend.llmCostUsd(), 1e-9);
         assertEquals(2_000_000L, ((Number) spend.tokenUsage().get("inputTokens")).longValue());
     }
+
+    // === Trace of a failed step (review: a failed turn's pinned writes) ===
+
+    private static long toolCalls(List<Map<String, Object>> trace) {
+        return trace.stream().filter(e -> "tool_call".equals(e.get("type"))).count();
+    }
+
+    @Test
+    @DisplayName("a step that fails after one tool: that call is in the run's tool trace, though the step returned nothing")
+    void failedStepToolIsInTheRunTrace() throws Exception {
+        scriptModel(SecondRequest.FAILS, false);
+
+        var result = run(twoStepCascade());
+
+        assertEquals(1, result.stepUsed());
+        var trace = result.agentResult().trace();
+        assertEquals(1, toolCalls(trace), "the order the failed step placed is in the trace: " + trace);
+        assertEquals("placeOrder", trace.getFirst().get("tool"), trace.toString());
+    }
+
+    @Test
+    @DisplayName("a cascade whose every step fails carries the tool calls of all of them on its failure")
+    void exhaustedCascadeCarriesItsTrace() {
+        scriptPricedModel(SecondRequest.FAILS, true);
+
+        var failure = assertThrows(LifecycleException.class, () -> run(pricedTwoStepCascade()));
+
+        var trace = UnrecordedToolTrace.drain(failure);
+        assertEquals(2, toolCalls(trace), "one placeOrder per step: " + trace);
+    }
 }

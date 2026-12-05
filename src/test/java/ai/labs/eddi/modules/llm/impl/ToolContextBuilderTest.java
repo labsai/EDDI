@@ -252,6 +252,20 @@ class ToolContextBuilderTest {
         }
 
         @Test
+        @DisplayName("a failed turn's pinned call that never got a result (the phase failed mid-call) stays hidden")
+        void uncommittedCallWithoutResult() {
+            var create = call("c1", "create_item", "{\"title\":\"half-written\"}");
+            create.put("source", "http");
+            create.put("endpoint", "post:/items");
+            var data = new Data<>("langchain:trace:openai:taskA", trace(create), null, new Date(T0));
+            data.setCommitted(false);
+            memory.getCurrentStep().storeData(data);
+            memory.startNextStep();
+
+            assertFalse(String.valueOf(block()).contains("half-written"), "a write with no outcome is not shown as made: " + block());
+        }
+
+        @Test
         @DisplayName("a call id reused in a later turn is another call, not a replay")
         void callIdReusedAcrossTurns() {
             var create = call("0", "create_item", "{\"title\":\"A\"}");

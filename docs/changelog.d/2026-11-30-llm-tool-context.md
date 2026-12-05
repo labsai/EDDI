@@ -23,7 +23,9 @@ reported them as "not found". Planning item D6, history half.
   reused in another turn is another call), keeps pinned calls beyond `maxTurns`, packs
   pinned-first then newest-first to `maxTokens` with the task's token estimator, and renders one
   line per call plus one indented result line. Only calls in the window or pinned are classified
-  (classifying parses the result), so the cost does not grow with the conversation. A turn whose
+  (classifying parses the result): the block itself is bounded, but building it reads every
+  earlier step's trace and classifies every pinned call, so that cost grows with the conversation
+  (by default every successful write is pinned). A turn whose
   data strict write discipline / `onError: fallback` marked uncommitted is left out, except a
   pinned write whose own outcome was ok, shown marked "(the turn failed afterwards)". Results a
   tool-result guardrail warned about or redacted, and `argumentsOnly` tools, are shown without
@@ -76,6 +78,37 @@ plain, streaming, agent and cascade-agent paths, the shared history budget, the
 `onContextTooLong` retry without the block, provenance, recall advert), `ContextualToolsProviderRecallAdvertTest`,
 `LlmStoreToolContextValidationTest`, `ToolTraceAddressesTest`, `ToolContextPersistenceTest`
 (MongoDB and PostgreSQL round trip), and the Manager's `task-tool-context-section.test.tsx`.
+
+**A failed model phase keeps its tool calls (review follow-up).** A turn whose model phase failed
+after a tool call succeeded used to store no trace at all — the trace was a local list of the tool
+loop, returned only on success — so the next turn's block could not show a pinned write that had
+really been made, and the model might repeat it. The loop now attaches its trace to the failure
+(`UnrecordedToolTrace`, a suppressed-throwable carrier built like `UnrecordedSpend` and drained at
+most once); `CascadingModelExecutor` drains a failed step's trace into the run's trace and attaches
+the run's trace wherever the cascade finally throws (`failRun`); and `LlmTask.recordFailedPhase`
+stores what reaches it under the task's `langchain:trace:` key, **uncommitted**, on the rethrow path
+as well as the `onError` fallback path, live and resumed. A rejected answer (response validation or a
+failed guardrail reprompt) has its trace in hand: rethrown, it is stored uncommitted before the
+throw; absorbed by the fallback, the trace stored with the turn is now uncommitted too. The builder's
+existing rule then shows only a pinned call whose own outcome was ok. The one case left is a cascade
+step that *times out* (its loop is abandoned and returns nothing; its completed exchange is still
+carried to the next step) — documented in [`langchain.md`](../langchain.md#tool-activity-from-earlier-turns-toolcontext).
+Tests: `LlmTaskFailedPhaseTraceTest`, `ToolLoopRunnerRunSpendTest.failureCarriesTheToolTrace`,
+`CascadingModelExecutorPartialExchangeTest` (failed step's call in the run trace; an exhausted cascade
+carries every step's calls), `ToolContextBuilderTest.uncommittedCallWithoutResult`.
+
+**Second review round (2026-12-05).** `onContextTooLong` with a history window of one (or a token
+budget too small to halve) returned no retry even when the tool block could still be dropped; all
+three "nothing to halve" exits now rebuild without history and without the block when there is a
+block (`LlmTask.rebuildWithoutHistory`; `LlmTaskToolContextTest.shrinkDropsTheBlockWithAWindowOfOne`).
+The docs no longer claim building the block costs the same on any conversation length: the block is
+bounded, but every earlier trace is read and every pinned call classified before `maxPinned`
+applies. Panel 469 ("Tool-context block size") overlapped panels 153 and 154; it now sits below the
+row's other panels, in the source dashboard and in the split Kubernetes part. In the Manager, a
+pattern half-typed into one of the tool-context lists was lost by Ctrl/Cmd+S (the shortcut neither
+blurs nor waits); the list now commits it first and sends the shortcut on once the draft holds it.
+`EditorSection` takes an optional `testId` for its header button, and the section's tests select by
+test id and check accessible names without English text.
 
 **Next.** Out of scope and tracked separately: MongoDB document growth from tool payloads stored
 several times per step; prompt and model evaluation on staging; the in-turn half of D6.
