@@ -17,9 +17,10 @@ unauthenticated administrator and that NetworkPolicy needs an enforcing CNI. The
 one-file quickstart MongoDB stays unauthenticated: the authenticated pattern in
 `overlays/mongodb` needs a separately created Secret, an init container and a
 second config file, which does not fit one `kubectl apply -f`.
-`create-secrets.sh` and `create-secrets.ps1` print the generated vault master key
-only to a terminal; with output redirected they name the Secret instead of
-putting the key in a CI log.
+`create-secrets.sh` and `create-secrets.ps1` hide the generated vault master key by
+default, on a terminal as much as in a CI log, and name the Secret instead; they print
+it only when the operator opts in with `--show-key` / `-ShowKey`, and then also into
+captured or redirected output.
 
 **SSRF protection.** The application default stays off (compose service names and
 a local Ollama are private addresses). The Helm chart now has
@@ -381,6 +382,46 @@ other two are redone here:
   write names it, and finds health probes by their endpoint rather than their timeout
   flags. The PowerShell proxy test binds its listener to `127.0.0.1`, the address the
   request targets.
+
+### Review of e6a59a2 (2026-12-05)
+
+- **MCP and A2A honour the allow-list since #1592.** The merge of `main` brought
+  `McpToolProviderManager` and `A2AToolProviderManager` matching
+  `eddi.security.ssrf-protection.allowed-hosts`, while this branch still said both ignore
+  it (the merge-gate entry above). No release carries that yet: 6.6.0 (the chart's
+  `appVersion` and the `k8s/base` pin), 6.7.0 and 6.7.1 do not. The SSRF table and the
+  upgrade notes in [`docs/security.md`](../security.md#ssrf-protection--urlvalidationutils),
+  the two rows in [`docs/kubernetes.md`](../kubernetes.md), `helm/eddi/values.yaml`,
+  `k8s/overlays/production` and `.env.example` now say which images ignore the list for
+  MCP and A2A (up to and including 6.7.1) and that newer ones honour it.
+  `AuthStartupGuard`'s production WARN describes the build it runs in, so it no longer
+  says MCP and A2A URLs ignore the list.
+- **`ssrfProtection.enabled: 0` was accepted.** The chart validated the value after
+  `default ""`, which maps a numeric 0 or an empty map to "", so either rendered as
+  "follow the install". The template now checks the kind first: unset, a boolean, or the
+  strings "", "true", "false" (any case); anything else fails the render naming the value
+  and its kind. `ci.yml` asserts the refusal of `0`, `{}` and `no` by message and renders a
+  quoted `TRUE` as on. No `values.schema.json`: the chart has none, and the template
+  guards are where every other value is checked.
+- **Production NetworkPolicy and the allow-list.** The `k8s/overlays/production` comment
+  says that listing an in-cluster host only satisfies the application check: on an
+  enforcing CNI the component's NetworkPolicy still needs its own egress rule for that
+  target (an Ollama on TCP 11434, an internal API, an MCP server); the shipped PostgreSQL
+  on 5432 is already covered.
+- **`eddi update` without a hash tool, before 6.6.0.** [`docs/security.md`](../security.md)
+  now names the one unverified path: the bash CLI updating to a release older than 6.6.0
+  on a host with neither `sha256sum` nor `shasum` warns and installs without checksums.
+- **Tests.** `DeploymentHardeningTest` parses the `resources` list of `k8s/base` and the
+  `ingress` component instead of searching the text (a commented-out entry passed), and
+  checks the Maven cache key in `.yaml` workflows as well as `.yml`.
+  `InstallerReleaseRefTest`'s proxy-bypass test sets the lower-case `http_proxy`,
+  `https_proxy` and `no_proxy` too, so an inherited lower-case `no_proxy` cannot let a plain
+  `Invoke-RestMethod` pass it. The secret-helper summary at the top of this entry now
+  states the `--show-key` / `-ShowKey` opt-in rule.
+- **Not changed: no lock around `eddi update`.** Two concurrent updates of one install are
+  documented as unsupported ([`docs/security.md`](../security.md)); a lock on the bash,
+  `eddi.cmd` and PowerShell paths needs stale-lock recovery of its own and is left for a
+  separate change.
 
 ### Not changed
 

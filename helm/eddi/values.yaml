@@ -185,13 +185,16 @@ eddi:
     # allowedHosts: an httpcall to http://my-api.ns.svc, an Ollama at
     # http://ollama.ns.svc:11434, this chart's PostgreSQL used as a pgvector
     # store. UPGRADING an install with an Ingress or OIDC turns it on, so list
-    # those hosts before you upgrade. MCP server and A2A peer URLs ignore
-    # allowedHosts: an in-cluster MCP server or A2A peer stays refused while
-    # protection is on, so such an install needs enabled=false (or a public
+    # those hosts before you upgrade. MCP server and A2A peer URLs honour
+    # allowedHosts only on images newer than 6.7.1. Images up to and including
+    # 6.7.1 (this chart's default appVersion, 6.6.0, among them) ignore it for
+    # them: an in-cluster MCP server or A2A peer stays refused while protection
+    # is on, so on those images such an install needs enabled=false (or a public
     # address for that server). Set enabled=false only if every agent author is
     # as trusted as the operator.
     #   allowedHosts: internal hosts that stay reachable for httpcalls, LLM,
-    #                 embedding, vector-store and spec targets — host or host:port,
+    #                 embedding, vector-store and spec targets (and MCP servers and
+    #                 A2A peers on images newer than 6.7.1) — host or host:port,
     #                 exact, case-insensitive, no wildcards (a list or one
     #                 comma-separated string). The cloud-metadata check still
     #                 applies to them. The default keeps the Platform Operator's

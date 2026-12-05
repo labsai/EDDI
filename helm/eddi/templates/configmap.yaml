@@ -399,11 +399,17 @@ data:
     ssrfProtection block reuses THAT chart's values, so values.yaml's list never
     applies while OIDC or an Ingress still turns the protection on. hasKey, not
     `default`, so an explicit [] or "" stays empty.
+    enabled is checked by kind before it is read: unset, a boolean, or one of the
+    strings "", "true", "false". Anything else (0, {}, a list) is refused, never
+    passed through `default`, which turns every empty value, numeric 0 included,
+    into "" and so into "follow the install".
   */}}
   {{- $ssrf := .Values.eddi.security.ssrfProtection | default dict }}
   {{- $ssrfOn := or .Values.eddi.oidc.enabled .Values.ingress.enabled }}
-  {{- if not (or (kindIs "invalid" $ssrf.enabled) (kindIs "bool" $ssrf.enabled) (has (lower (toString (default "" $ssrf.enabled))) (list "" "true" "false"))) }}
-  {{- fail (printf "eddi.security.ssrfProtection.enabled must be true, false or empty (follow the install), not %q." (toString (default "" $ssrf.enabled))) }}
+  {{- $ssrfEnabledOk := or (kindIs "invalid" $ssrf.enabled) (kindIs "bool" $ssrf.enabled) }}
+  {{- if kindIs "string" $ssrf.enabled }}{{ $ssrfEnabledOk = has (lower $ssrf.enabled) (list "" "true" "false") }}{{ end }}
+  {{- if not $ssrfEnabledOk }}
+  {{- fail (printf "eddi.security.ssrfProtection.enabled must be true, false or empty (follow the install), not %v (%s)." $ssrf.enabled (kindOf $ssrf.enabled)) }}
   {{- end }}
   {{- if kindIs "bool" $ssrf.enabled }}{{ $ssrfOn = $ssrf.enabled }}
   {{- else if $ssrf.enabled }}{{ $ssrfOn = eq (lower (toString (default "" $ssrf.enabled))) "true" }}{{ end }}

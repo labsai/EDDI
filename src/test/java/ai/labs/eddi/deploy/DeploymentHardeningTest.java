@@ -71,6 +71,22 @@ class DeploymentHardeningTest {
         assertEquals("[{\"protocol\":\"TCP\",\"port\":7070}]", rule.path("ports").toString(), where + ": TCP 7070 only");
     }
 
+    /**
+     * Fails unless {@code entry} is an active item of the {@code resources} list of
+     * the kustomization (or component) in {@code file}. Parsed, not searched: a
+     * commented-out {@code # - entry} line is text, not a resource.
+     */
+    private static void assertKustomizeResource(String file, String entry) throws IOException {
+        JsonNode resources = YAML.readTree(read(file)).path("resources");
+        assertTrue(resources.isArray(), file + ": no resources list");
+        for (JsonNode resource : resources) {
+            if (entry.equals(resource.asText())) {
+                return;
+            }
+        }
+        throw new AssertionError(file + ": " + entry + " is not an active resources entry: " + resources);
+    }
+
     private static String read(String file) throws IOException {
         return Files.readString(Path.of(file), StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
@@ -104,7 +120,7 @@ class DeploymentHardeningTest {
         @DisplayName("the unauthenticated base and quickstart isolate the EDDI pod to its own namespace")
         void eddiPodHasAnIngressPolicy() throws IOException {
             assertIsolatesTheEddiPod(networkPolicy("k8s/base/eddi-networkpolicy.yaml", "eddi-ingress"), "k8s/base");
-            assertTrue(read("k8s/base/kustomization.yaml").contains("- eddi-networkpolicy.yaml"));
+            assertKustomizeResource("k8s/base/kustomization.yaml", "eddi-networkpolicy.yaml");
 
             String quickstart = read("k8s/quickstart.yaml");
             assertIsolatesTheEddiPod(networkPolicy("k8s/quickstart.yaml", "eddi-ingress"), "k8s/quickstart.yaml");
@@ -114,7 +130,7 @@ class DeploymentHardeningTest {
         @Test
         @DisplayName("the ingress component admits its controller and says that TLS is required with OIDC")
         void ingressComponentKeepsTheControllerReachable() throws IOException {
-            assertTrue(read("k8s/overlays/ingress/kustomization.yaml").contains("- ingress-networkpolicy.yaml"));
+            assertKustomizeResource("k8s/overlays/ingress/kustomization.yaml", "ingress-networkpolicy.yaml");
             JsonNode spec = networkPolicy("k8s/overlays/ingress/ingress-networkpolicy.yaml", "eddi-ingress-controller").path("spec");
             assertEquals(tree(SERVER_POD_SELECTOR), spec.path("podSelector"), "must admit the controller to the EDDI server pod");
             assertEquals("[\"Ingress\"]", spec.path("policyTypes").toString(), "ingress only");
@@ -167,7 +183,7 @@ class DeploymentHardeningTest {
         }
 
         @Test
-        @DisplayName("the secret helpers print the vault key only to a terminal")
+        @DisplayName("the secret helpers print the vault key only when the operator opts in")
         void vaultKeyIsNotPrintedToAPipe() throws IOException {
             String sh = read("k8s/create-secrets.sh");
             String box = between(sh, "# The key is printed only on request", "Next steps:");
@@ -201,6 +217,12 @@ class DeploymentHardeningTest {
             assertTrue(configmap.contains("or .Values.eddi.oidc.enabled .Values.ingress.enabled"),
                     "empty must follow OIDC or an Ingress");
             assertTrue(configmap.contains("kindIs \"bool\" $ssrf.enabled"), "an explicit false must survive");
+            // Checked by kind: `default ""` maps a numeric 0 or an empty map to "", i.e.
+            // to "follow the install", so the old check let both through (ci.yml asserts
+            // the refusal by rendering).
+            assertTrue(configmap.contains("{{- if kindIs \"string\" $ssrf.enabled }}"), "only a string may be compared as text");
+            assertFalse(configmap.contains("(toString (default \"\" $ssrf.enabled))) (list"),
+                    "the validity check must not run the value through default first");
             // helm upgrade --reuse-values from a chart without the block: the self-call
             // hosts are the template's own default (ci.yml renders both cases).
             assertTrue(configmap.contains("{{- $ssrfHosts := list \"127.0.0.1:7070\" \"localhost:7070\" }}"),
@@ -927,7 +949,8 @@ class DeploymentHardeningTest {
             // one: the primary key matches exactly or not at all.
             String keyShape = "key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}";
             try (Stream<Path> workflows = Files.list(Path.of(".github", "workflows"))) {
-                for (Path workflow : workflows.filter(f -> f.toString().endsWith(".yml")).toList()) {
+                // GitHub Actions runs both spellings.
+                for (Path workflow : workflows.filter(f -> f.toString().endsWith(".yml") || f.toString().endsWith(".yaml")).toList()) {
                     for (String line : read(workflow.toString()).split("\n")) {
                         String trimmed = line.trim();
                         if (trimmed.startsWith("key:") && trimmed.contains("maven-v1-")) {

@@ -40,9 +40,19 @@ patches:
   # host text) working; add the in-cluster hosts your httpcalls, LLM, embedding,
   # vector-store and spec targets need (host or host:port, comma-separated) — an
   # Ollama Service, a pgvector PostgreSQL — before applying this component to a
-  # running install. MCP server and A2A peer URLs ignore the list: an in-cluster
-  # MCP server or A2A peer is refused while this is on, so set the flag to "false"
-  # for such an install, or if every agent author is as trusted as you are.
+  # running install. MCP server and A2A peer URLs honour the list only on images
+  # newer than 6.7.1; up to and including 6.7.1 (the 6.6.0 that k8s/base pins among
+  # them) they ignore it, so an in-cluster MCP server or A2A peer is refused while
+  # this is on: set the flag to "false" for such an install on those images, or if
+  # every agent author is as trusted as you are.
+  # The allow-list is the application's check only. The NetworkPolicy this
+  # component adds (network-policy.yaml) still decides what the pod can reach: its
+  # egress admits DNS, the shipped MongoDB, PostgreSQL, NATS and Keycloak pods on
+  # their ports, and HTTPS (443) to public addresses, nothing else. On an enforcing
+  # CNI every other in-cluster target you list (an Ollama on TCP 11434, an internal
+  # API, an MCP server) also needs its own narrow egress rule in that policy, for
+  # those pods and that port; a pgvector store on the shipped PostgreSQL (TCP 5432)
+  # is already covered.
   # EDDI reads eddi-config through envFrom, i.e. once at container start. The
   # first apply of this component also changes the Deployment's resources below,
   # which rolls the pods; a re-apply that changes this value but leaves the pod

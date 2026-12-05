@@ -655,13 +655,14 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > | LLM provider `baseUrl`/`endpoint`/`apiEndpoint` (every builder), embedding endpoints | `OutboundTargetPolicy` | Yes; so does this deployment's own origin (`eddi.self.base-url`) |
 > | Vector-store hosts: pgvector, Qdrant, every host of a MongoDB connection string, Elasticsearch, Chroma | `OutboundTargetPolicy` (`EmbeddingStoreFactory`) | Yes |
 > | OpenAPI spec location (endpoint discovery, MCP API tools) and the setup wizard's `llmBaseUrl` | `OutboundTargetPolicy` | Yes; so does EDDI's own origin |
-> | MCP servers | `McpToolProviderManager` | **No**: an internal MCP server is refused while protection is on |
-> | A2A peers | `A2AToolProviderManager` | **No**: an internal A2A peer is refused while protection is on |
+> | MCP servers | `McpToolProviderManager` | Yes, on images newer than 6.7.1. **No** up to and including 6.7.1 (6.6.0, the chart's default, among them): an internal MCP server is refused while protection is on |
+> | A2A peers | `A2AToolProviderManager` | Yes, on images newer than 6.7.1. **No** up to and including 6.7.1: an internal A2A peer is refused while protection is on |
 >
 > So turning it on for an existing deployment that reaches an Ollama, a pgvector
 > database, an MCP server or an A2A peer on a private address breaks those calls:
-> list the hosts the table allows in `allowed-hosts` first, and keep protection off
-> (or give the server a public address) for an internal MCP server or A2A peer.
+> list those hosts in `allowed-hosts` first. On an image up to and including 6.7.1,
+> where MCP servers and A2A peers ignore the list, keep protection off (or give the
+> server a public address) for an internal MCP server or A2A peer.
 >
 > When enabled, `ApiCallExecutor`, `McpToolProviderManager` and
 > `A2AToolProviderManager` validate the **fully resolved** target — after
@@ -745,8 +746,12 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > chart's PostgreSQL used as a pgvector store. **Upgrading a chart install that has
 > `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 2.15.0), so
 > those calls start failing after the upgrade unless their hosts are listed first.
-> An in-cluster MCP server or A2A peer cannot be listed (see the table above):
-> such an install needs `eddi.security.ssrfProtection.enabled=false`. The
+> An in-cluster MCP server or A2A peer can be listed like any other host on an image
+> that carries the MCP and A2A allow-list support described above. Images up to and
+> including 6.7.1 do not — among them 6.6.0, the chart's default `appVersion` and the
+> tag `k8s/base` pins: there MCP server and A2A peer URLs ignore the list, so an
+> install that uses an in-cluster MCP server or A2A peer needs
+> `eddi.security.ssrfProtection.enabled=false` until it runs a newer image. The
 > `k8s/overlays/production` component sets the same two properties, with the same
 > effect on a running install it is applied to. Docker Compose keeps the application default (service names are
 > its internal APIs). The compose files pass `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
@@ -1311,7 +1316,11 @@ the selected ref answers with HTTP 404 for is skipped, and an installed copy, wh
 from an earlier ref, stays in place; any other failure to fetch one refuses the update. A
 checksum mismatch, a file whose hash cannot be computed, or, when
 `cosign` is installed, a list whose signature does not verify stops the update with nothing
-changed (without `cosign` the unsigned list is used, as described below). If a move fails
+changed (without `cosign` the unsigned list is used, as described below). One case
+installs without any checksum check: on the bash CLI, when the selected release is older
+than 6.6.0 (the first that signs its `SHA256SUMS`) and the host has neither `sha256sum` nor
+`shasum`, the update prints a warning and installs the downloaded files unverified; from
+6.6.0 on the same host is refused. (The Windows path always has `Get-FileHash`.) If a move fails
 part-way, the update tries to restore every file already replaced before it stops. A
 restore can fail too: both update paths then name each file they could not restore, keep
 its original beside it as `<file>.eddi-old` and record no version or ref — move each

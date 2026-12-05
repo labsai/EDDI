@@ -364,10 +364,16 @@ class InstallerReleaseRefTest {
             ProcessBuilder builder = new ProcessBuilder(pwsh.toString(), "-NoProfile", "-NonInteractive", "-File",
                     dir.resolve("driver.ps1").toString());
             builder.redirectErrorStream(true);
-            // A proxy nothing listens on: a request sent through it fails.
-            builder.environment().put("HTTP_PROXY", "http://127.0.0.1:9");
-            builder.environment().put("HTTPS_PROXY", "http://127.0.0.1:9");
+            // A proxy nothing listens on: a request sent through it fails. Both spellings,
+            // because curl and .NET read the lower-case ones first: an inherited
+            // no_proxy=127.0.0.1 would otherwise let a plain Invoke-RestMethod go direct
+            // and pass this test without the helper's bypass.
+            for (String name : List.of("HTTP_PROXY", "HTTPS_PROXY")) {
+                builder.environment().put(name, "http://127.0.0.1:9");
+                builder.environment().put(name.toLowerCase(Locale.ROOT), "http://127.0.0.1:9");
+            }
             builder.environment().put("NO_PROXY", "localhost");
+            builder.environment().put("no_proxy", "localhost");
             Run run = finish(builder.start(), null);
             assertTrue(run.output().contains("RESULT=1"), "the request must reach 127.0.0.1 directly: " + run);
             assertEquals(1, hits.get(), run.toString());

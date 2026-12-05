@@ -997,6 +997,11 @@ jobs:
           if grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS' <<<"$rendered"; then
             echo "::error::an explicitly empty allowedHosts must render no allow-list"; exit 1
           fi
+          echo "--- SSRF switch: a quoted string override is honoured"
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set-string eddi.security.ssrfProtection.enabled=TRUE)
+          grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ENABLED: "true"' <<<"$rendered" \
+            || { echo "::error::a quoted TRUE must turn SSRF protection on"; exit 1; }
 
       - name: The chart's guards still fire
         # Every one of these used to render happily and hand the operator a
@@ -1144,6 +1149,22 @@ jobs:
             --set mongodb.enabled=false --set postgres.enabled=true \
             --set postgres.password=ci-placeholder-pg \
             --set eddi.datastore.externalJdbcUrl=jdbc:postgresql://db.example.com:5432/eddi
+          # `default ""` turns a numeric 0 or an empty map into "", which read as
+          # "follow the install": the override was ignored with no render error.
+          # Asserted on the message, so another guard cannot stand in for this one.
+          for bad in "--set eddi.security.ssrfProtection.enabled=0" \
+                     "--set-json eddi.security.ssrfProtection.enabled={}" \
+                     "--set eddi.security.ssrfProtection.enabled=no"; do
+            # shellcheck disable=SC2086
+            if out=$(helm template eddi helm/eddi "${optin[@]}" --set eddi.vaultMasterKey=$key \
+                --set mongodb.rootPassword=$mongopw $bad 2>&1 >/dev/null); then
+              echo "::error::'$bad' rendered — the ssrfProtection.enabled type check no longer fires"
+              exit 1
+            fi
+            grep -qF 'eddi.security.ssrfProtection.enabled must be true, false or empty' <<<"$out" \
+              || { echo "::error::'$bad' refused, but not by the ssrfProtection.enabled check: $out"; exit 1; }
+            echo "ok: '$bad' is refused"
+          done
 
   # ─── Maven repository cache ─────────────────────────────────────
   # The one writer of the ~/.m2/repository cache. Every other Maven job only

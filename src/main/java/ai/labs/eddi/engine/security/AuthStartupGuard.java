@@ -235,7 +235,8 @@ public class AuthStartupGuard {
                 + "LLM and embedding endpoints, vector stores, MCP servers, A2A peers, OpenAPI specs) may reach loopback and "
                 + "private addresses, including EDDI's own admin API, so anyone who can edit an agent can reach internal services "
                 + "from this host. Set EDDI_SECURITY_SSRF_PROTECTION_ENABLED=true and list the internal hosts your agents need in "
-                + "EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS (host or host:port, comma-separated; MCP and A2A URLs ignore it).");
+                + "EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS (host or host:port, comma-separated; MCP server and A2A peer URLs "
+                + "are matched against it too).");
     }
 
     /**
