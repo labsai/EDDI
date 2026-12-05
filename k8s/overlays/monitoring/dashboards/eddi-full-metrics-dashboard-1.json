@@ -6131,7 +6131,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_llm_answer_tool_total` by outcome: reply, text (answered in plain text, handled by onInvalidJson), duplicate, discarded_by_pause, no_reply, collision_dropped.",
+"description":"`eddi_llm_answer_tool_total` by outcome: reply, text (answered in plain text, handled by onInvalidJson), duplicate, discarded_by_pause, no_reply, collision_dropped, choice_downgraded (a forced Gemini tool call sent as auto), choice_downgrade_retry. Also `eddi_llm_lazy_tools_unloaded_total`: lazily loaded tools evicted to stay within maxToolsInContext.",
 "gridPos":{
 "h":7,
 "w":12,
@@ -6149,6 +6149,17 @@
 "editorMode":"code",
 "range":true,
 "legendFormat":"{{outcome}}"
+},
+{
+"refId":"B",
+"expr":"sum(rate(eddi_llm_lazy_tools_unloaded_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"lazy tools unloaded"
 }
 ],
 "fieldConfig":{

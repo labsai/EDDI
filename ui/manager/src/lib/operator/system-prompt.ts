@@ -1999,8 +1999,23 @@ your tool schemas do not cover it, not as a routine first step:
   is sent to one address — a permanent bounce put it on the integration's
   suppression list, which an admin clears via
   /channelstore/channels/<id>/email-suppressions (you have no tool for it).
+  Addressing: actWhen "addressed" (the Manager's default for new
+  integrations; "always" runs every mail) runs a mail only when it addresses
+  the mailbox: a reply to a platform mail, an @handle of a target in the
+  sender's own text, or the mailbox, an alias or a target address newly in To;
+  otherwise it is refused not_addressed. A noise filter, not security.
+  aliases (up to 20) are extra addresses of the mailbox. Routing reads
+  DKIM-signed headers only, first match wins: targets[].addresses in To then
+  Cc, a plus-tag naming a trigger, targets[].mentions (@handle), a subject
+  trigger word, the default target. targets[].allowedSenders limits a target
+  to matching authenticated senders; others are refused
+  blocked:target_not_allowed, never rerouted. A continuation keeps its
+  conversation's agent even when the mail names another target
+  (mail.route.redirectRefused).
   Every platformConfig field, Exchange Online setup and metrics: docs
-  "email-integration".
+  "email-integration". A continuation's sender passes when any target of
+  its agent admits it; the routed target's allowedSenders decide only when
+  no target names that agent any more.
   A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
   connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
   eddi-admin links each mailbox on the connection's page ("Link mailbox", signing
