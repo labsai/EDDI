@@ -973,7 +973,6 @@ names both grants.
 - **Folder scope.** The whole library is read. On SharePoint, `delta` is offered on a library's root
   only and does not report item paths, so scoping needs a folder index.
 - **Per-user OneDrive.** This needs per-user grants, which phase A adds.
-- **A Manager form.** Configure the source in the knowledge base's JSON.
 - **`captureAcl`.** Retrieval does not yet respect each file's sharing. Seeing sharing changes in the
   change feed needs a far broader permission than the Selected scopes (Microsoft's `delta` page lists
   `Sites.FullControl.All` for it). Before per-document access control is built, choose between
@@ -1030,8 +1029,11 @@ its history and re-embedded everything.
 ### In the Manager
 
 The knowledge-base editor has an **Ingestion Sources** section: add and remove sources, choose between
-**Website** and **Files**, edit the scope and the limits, and for a source that has been saved once,
-**Run now**, **Preview**, **Purge state** and the run history with its counters and errors.
+**Website**, **Files**, **Sitemap** and **SharePoint**, edit the scope, the limits and the monthly cost
+ceiling, and for a source that has been saved once, **Run now**, **Preview**, **Purge state** and the run
+history with its counters and errors. A **SharePoint** source also offers **List in full next run**, the
+[cursor reset](#ingestion-source-endpoints): it asks first, and is refused while a run is in flight or
+the editor has unsaved changes.
 
 A **Files** source shows a drop zone instead of the crawl settings. Files can be dropped or chosen,
 several at once, and each is uploaded on its own request with its own progress bar — so a batch that

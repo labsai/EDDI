@@ -47,6 +47,17 @@ a change cursor (RAG Phase F).
 - The download hop gets 30 s plus 1 s per 256 KB of the cap. A `410` from it is `NOT_FOUND`, not an
   invalid cursor.
 
+**Manager**
+
+- A SharePoint source type with fields for connection, site, library, drive id, start-from-now, max
+  files and max file size. Site and drive id are exclusive: typing a drive id clears the site.
+- The crawl fields are hidden for this type.
+- **List in full next run** (`POST …/reset-cursor`) asks first, and reports a 409 while a run is in
+  flight.
+- 19 strings in all 11 locales.
+- Platform Operator revision 84: the prompt names `microsoft365Files`. This is a serial-landing
+  hotspot after Phase F's revision 83.
+
 **Decisions**
 
 - The whole library, no folder scope. On SharePoint, `delta` runs on a library's root only and reports
@@ -55,10 +66,8 @@ a change cursor (RAG Phase F).
 - `captureAcl` waits for `DOCUMENT_ACL`. The least-privilege conflict is documented: sharing changes
   in delta need `Sites.FullControl.All`. Re-reading `/permissions` on changed items works under the
   Selected scopes but misses changes to permissions alone.
-- No Manager form: on `main`, the sources panel has web and upload only. #1495 reworks it, so the
-  form should follow that PR.
-- Platform Operator unchanged: source configuration is read through the knowledge-base document,
-  and the new type is described in `docs/rag.md`.
+- The Manager form follows the four-type shape the Phase F commit set up (`SOURCE_TYPES`, a block per
+  type), as #1495 does for Drive, so the merge with it is mechanical.
 
 **Not verified (needs a live tenant)**
 

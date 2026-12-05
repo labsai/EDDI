@@ -683,7 +683,9 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   connection parameters, the chunking settings, the default retrieval
   parameters, and any ingestion \`sources\` (\`type\` \`web\`: a crawled website;
   \`sitemap\`: exactly the pages a site's sitemaps list; \`upload\`: uploaded
-  files — each with an \`id\` and an optional \`cron\`).
+  files; \`microsoft365Files\`: a SharePoint document library read through
+  Microsoft Graph with a SERVICE connection, then only what changes — each with
+  an \`id\` and an optional \`cron\`).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
