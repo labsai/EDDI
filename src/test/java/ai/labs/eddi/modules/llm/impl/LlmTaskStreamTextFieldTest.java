@@ -20,6 +20,8 @@ import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
+import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
+import dev.langchain4j.data.message.UserMessage;
 import ai.labs.eddi.modules.apicalls.impl.PrePostUtils;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import ai.labs.eddi.modules.llm.guardrails.impl.RegexFilterGuardrail;
@@ -711,6 +713,36 @@ class LlmTaskStreamTextFieldTest {
             order.verify(sink).onToken("Hel");
             order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "taskA", 3);
             assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_FAILED).counter().count());
+        }
+
+        @Test
+        @DisplayName("a tool call that pauses the turn for approval after the field preview streamed withdraws the preview")
+        void approvalPauseWithdrawsPreview() throws Exception {
+            var current = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> current.get());
+            doAnswer(inv -> {
+                current.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any()))
+                    .thenReturn(new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}")));
+            llmTask.toolLoopStreamingEnabled = true;
+            when(agentOrchestrator.offersTools(any(), any())).thenReturn(true);
+            // The tool round streams its answer field, and asks for a gated tool call.
+            when(agentOrchestrator.executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any())).thenAnswer(inv -> {
+                ChatModel bridge = inv.getArgument(0);
+                bridge.chat(ChatRequest.builder().messages(UserMessage.from("hi")).build());
+                throw new ToolApprovalRequiredException("approval required", null);
+            });
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+
+            assertThrows(ToolApprovalRequiredException.class, () -> run(task));
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("Hel");
+            order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "taskA", 5);
+            assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_PAUSED).counter().count());
         }
 
         @Test

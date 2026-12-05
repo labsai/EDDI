@@ -305,3 +305,26 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   `replaced`, cause `failed`). They reuse `withdrawPreviewOfFailedTurn`, which
   skips cancellation and control flow. Test:
   `LlmTaskStreamTextFieldTest.ReviewRound5.postResponseFailureWithdrawsPreview`.
+
+## 🐛 fix(llm): a preview is withdrawn for an approval pause and an array root — CodeRabbit round on 4c69e60 (2026-12-05)
+
+**Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+
+### What changed
+
+- **An approval pause withdraws the preview.** A tool round can stream its
+  `streamTextField` and also ask for a tool call that needs approval. The turn
+  then pauses, and the resumed turn streams its answer on a new stream that
+  does not know what the paused one showed. `withdrawPreviewOfFailedTurn` now
+  retracts the preview on a pause (`stream_retracted`, reason `replaced`, new
+  cause `paused`, `LiveAnswerStream.CAUSE_PAUSED`), on the live path and when a
+  resume pauses again. A cancel and other control flow still leave it. Test:
+  `LlmTaskStreamTextFieldTest.ReviewRound5.approvalPauseWithdrawsPreview`.
+- **A parsed root array withdraws the preview.** An array has no top-level
+  field, so `LiveAnswerStream.emitFieldOf` treats it like a missing field and
+  retracts what streamed. A raw reply that did not parse (a `String`) still
+  keeps its preview. Test: `LiveAnswerStreamTest`.
+- **Docs:** `langchain.md` says `chars` counts UTF-16 code units (an emoji
+  counts 2), as the REST reference already did. The REST reference, `metrics.md`
+  and the Full Metrics dashboard (and its Kubernetes copy) list the `paused`
+  cause.

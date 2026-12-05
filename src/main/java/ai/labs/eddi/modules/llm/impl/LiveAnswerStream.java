@@ -56,7 +56,8 @@ final class LiveAnswerStream {
      * field differs from the streamed one, a cascade returns an earlier step's
      * answer ({@code returnBestAcrossSteps}), or validation rejected the answer and
      * the turn fails without one ({@link #CAUSE_REJECTED}), or the model call
-     * failed and no fallback is served ({@link #CAUSE_FAILED}).
+     * failed and no fallback is served ({@link #CAUSE_FAILED}), or a tool call
+     * paused the turn for approval ({@link #CAUSE_PAUSED}).
      */
     static final String RETRACT_REPLACED = "replaced";
     /**
@@ -70,6 +71,12 @@ final class LiveAnswerStream {
      * preview.
      */
     static final String CAUSE_FAILED = "failed";
+    /**
+     * {@link #RETRACT_REPLACED}'s cause when a tool round that streamed the field
+     * also asked for a tool call that needs approval: the turn pauses, and the
+     * resumed turn streams its own answer on a new stream.
+     */
+    static final String CAUSE_PAUSED = "paused";
 
     /** {@code eddi.llm.stream.text_field} outcomes. */
     static final String OUTCOME_STREAMED = "streamed";
@@ -342,10 +349,13 @@ final class LiveAnswerStream {
      * holds what streamed, so that preview stays.
      */
     void emitFieldOf(Object parsed) {
-        if (field == null || !(parsed instanceof Map<?, ?> map)) {
+        // A raw reply (unparsed: a String) holds what streamed. A parsed root that is
+        // not an object (an array) has no top-level field: a preview streamed from it
+        // is stale like a missing field.
+        if (field == null || parsed instanceof String) {
             return;
         }
-        String value = map.get(field) instanceof String text && !text.isEmpty() ? text : null;
+        String value = parsed instanceof Map<?, ?> map && map.get(field) instanceof String text && !text.isEmpty() ? text : null;
         boolean stale;
         synchronized (this) {
             stale = roundFieldStreamed && (value == null || extractor == null || !sameText(extractor.fieldText(), value));

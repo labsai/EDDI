@@ -284,7 +284,14 @@ class LiveAnswerStreamTest {
         unparsed.liveSink().onToken("{\"answer\": \"cut");
         unparsed.emitFieldOf("{\"answer\": \"cut");
         verify(sink, never()).onStreamRetracted(anyString(), eq("u"), anyInt());
-        assertEquals(2, count(LiveAnswerStream.METER_RETRACTED, "reason", "replaced", "cause", "parse"));
+
+        // the parsed root is an array: it has no top-level field, so the field that
+        // streamed is withdrawn
+        var array = new LiveAnswerStream(sink, "r", "answer", true, meters);
+        array.liveSink().onToken("{\"answer\": \"hi\"}");
+        array.emitFieldOf(List.of(Map.of("answer", "hi")));
+        verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "r", 2);
+        assertEquals(3, count(LiveAnswerStream.METER_RETRACTED, "reason", "replaced", "cause", "parse"));
     }
 
     @Test

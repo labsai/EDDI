@@ -2733,6 +2733,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             if (rePause.getBatch() != null && rePause.getBatch().getCascadeStepIndex() == null) {
                 rePause.getBatch().setCascadeStepIndex(batch.getCascadeStepIndex());
             }
+            withdrawPreviewOfFailedTurn(liveAnswer, memory, rePause, LiveAnswerStream.CAUSE_PAUSED);
             throw rePause;
         } catch (Exception failure) {
             // onError: fallback (R7) on the resumed model phase. The approved tools
@@ -4330,14 +4331,34 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * {@code rejected}) or the model call failed ({@code failed}): withdrawn
      * ({@code stream_retracted}, reason {@code replaced}), so the client is not
      * left with an unscreened or incomplete answer and an error notice under it. A
-     * pause or a cancel leaves it as it is.
+     * cancel or other control flow leaves it as it is, except a pause for tool
+     * approval ({@code cause} {@code paused}): the resumed turn streams its answer
+     * on a new stream that does not know what this one showed.
      */
     private static void withdrawPreviewOfFailedTurn(LiveAnswerStream liveAnswer, IConversationMemory memory, Exception failure,
                                                     String cause) {
-        if (liveAnswer == null || !liveAnswer.live() || memory.isCancelled() || LlmFallbackHandler.isControlFlow(failure)) {
+        if (liveAnswer == null || !liveAnswer.live() || memory.isCancelled()) {
+            return;
+        }
+        if (isApprovalPause(failure)) {
+            liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, LiveAnswerStream.CAUSE_PAUSED);
+            return;
+        }
+        if (LlmFallbackHandler.isControlFlow(failure)) {
             return;
         }
         liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, cause);
+    }
+
+    private static boolean isApprovalPause(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            if (current instanceof ToolApprovalRequiredException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     /**
