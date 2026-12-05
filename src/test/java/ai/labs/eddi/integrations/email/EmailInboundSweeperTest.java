@@ -126,8 +126,49 @@ class EmailInboundSweeperTest {
                 new EmailIntegration("bad", bad, EmailChannelSettings.from(bad.getPlatformConfig()))));
         when(scheduler.ensure(eq("good"), any())).thenReturn(true);
 
-        assertEquals(1, sweeper.ensureSchedules());
+        assertEquals(1, sweeper.ensureSchedules(directory.scan()));
         verify(scheduler, never()).ensure(eq("bad"), any());
+    }
+
+    @Test
+    @DisplayName("a sweep reads the directory once for schedules and digests; with no integration opted in the digest phase reads nothing")
+    void sweepScansTheDirectoryOnce() throws Exception {
+        var plain = EmailInboundProcessorTest.integration(Map.of());
+        var daily = EmailInboundProcessorTest.integration(Map.of("ownerDigest", "daily", "ownerNotifyAddresses", "ops@contoso.com"));
+        when(directory.scan()).thenReturn(List.of(new EmailIntegration("plain", plain, EmailChannelSettings.from(plain.getPlatformConfig()))));
+
+        sweeper.sweep();
+
+        verify(directory, times(1)).scan();
+        verify(scheduler).ensure(eq("plain"), any());
+        verify(directory, never()).find(any());
+        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any());
+
+        // One opted in: still one scan, and only its fresh re-read before the send.
+        var dailyIntegration = new EmailIntegration("daily", daily, EmailChannelSettings.from(daily.getPlatformConfig()));
+        when(directory.scan()).thenReturn(List.of(new EmailIntegration("plain", plain, EmailChannelSettings.from(plain.getPlatformConfig())),
+                dailyIntegration));
+        when(directory.find("daily")).thenReturn(Optional.of(dailyIntegration));
+
+        sweeper.sweep();
+
+        verify(directory, times(2)).scan();
+        verify(directory, times(1)).find("daily");
+        verify(directory, never()).find("plain");
+        verify(ownerNotifier).sendDigestIfDue(eq("daily"), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a failed directory read skips schedules and digests this tick; stranded turns are still resolved")
+    void sweepSurvivesAFailedScan() throws Exception {
+        submitted("lost", null, now.minusSeconds(1));
+        when(directory.scan()).thenThrow(new EmailIntegrationDirectory.StoreUnavailableException("down", null));
+
+        sweeper.sweep();
+
+        assertEquals(State.REFUSED, ledger.findById("lost").orElseThrow().state());
+        verify(scheduler, never()).ensure(any(), any());
+        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any());
     }
 
     private static SimpleConversationMemorySnapshot conversation(String... mailIds) {

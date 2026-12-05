@@ -12,7 +12,7 @@ import { RefetchErrorNotice } from "@/components/shared/refetch-error-notice";
 import {
   Cable, Save, Trash2, ArrowLeft, Plus, X, Copy, Check,
   Bot, Users, ChevronDown, ChevronUp, Hash,
-  ExternalLink, Star, AlertTriangle, ShieldCheck,
+  ExternalLink, Star, AlertTriangle, ShieldCheck, Inbox,
 } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
@@ -23,9 +23,10 @@ import { plaintextSecretFields, redactPlaintextSecrets } from "@/lib/channel-sec
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
-import { useChannel, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
+import { useChannel, useChannelCurrentVersion, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
+import { EmailMailLog } from "@/components/channels/email-mail-log";
 import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
@@ -94,6 +95,7 @@ function TargetCard({
         type="button"
         className="flex w-full items-center gap-3 px-4 py-3 bg-muted/30 cursor-pointer text-start"
         onClick={() => setExpanded(!expanded)}
+        data-testid={`target-header-${index}`}
         aria-expanded={expanded}
         aria-controls={`${uid}-target-content`}
       >
@@ -289,6 +291,10 @@ export function ChannelDetailPage() {
   const deleteMutation = useDeleteChannel();
 
   const [draft, setDraft] = useState<ChannelIntegrationConfiguration | null>(null);
+  // Which `${id}@${version}` the draft was seeded from. Moving to another channel
+  // (or version) keeps the old draft in state until the new one loads; the
+  // editor, Save and Delete must never act on it under the new identity.
+  const [draftKey, setDraftKey] = useState<string | null>(null);
   // React keys for the target cards, parallel to `draft.targets`. Not on the
   // targets themselves, which are saved verbatim. The cards keep local state
   // (a half-typed trigger, collapsed or not); keyed by index, removing one
@@ -325,17 +331,41 @@ export function ChannelDetailPage() {
   const seedGeneration = useRef(0);
   useEffect(() => {
     const key = `${id}@${version}`;
-    if (config && seededFor.current !== key) {
+    // Not while a versionless link resolves: `version` is a placeholder 1 then.
+    // Seeding from it would replace the draft, and the resolved version reseed it
+    // again from the stored configuration, losing an unsaved edit.
+    if (resolvedVersion !== undefined && config && seededFor.current !== key) {
       seededFor.current = key;
+      setDraftKey(key);
       seedGeneration.current += 1;
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
       setTargetKeys(config.targets.map(() => nextTargetKey()));
     }
-  }, [config, id, version]);
+  }, [config, id, version, resolvedVersion]);
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";
+  // The mail log belongs to the saved version: an unsaved switch to email has
+  // no log yet (and a switch away still has one).
+  // Case-insensitive, as the server's own check is.
+  // The log belongs to the integration as it is NOW: the server checks the
+  // current version's type, so an older email version of a channel that is no
+  // longer email has no log. Case-insensitive, as the server's check is.
+  // Asked only once the page's own version is known: while that lookup fails the
+  // page shows its retry state and reads no channel version at all.
+  const latest = useChannelCurrentVersion(id!, "latest", resolvedVersion !== undefined);
+  const latestConfig = useChannel(id!, latest.data, latest.data !== undefined && latest.data !== version);
+  // If the latest version cannot be resolved, fall back to the loaded version's
+  // type rather than hiding the section the owner digest links to.
+  const currentType = latest.isError
+    ? config?.channelType
+    : latest.data === undefined
+      ? undefined
+      : latest.data === version
+        ? config?.channelType
+        : latestConfig.data?.channelType;
+  const savedIsEmail = currentType?.toLowerCase() === "email";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
     : `${window.location.origin}/integrations/slack/events`;
@@ -396,7 +426,12 @@ export function ChannelDetailPage() {
         const { version: newVersion } = parseChannelResourceUri(location);
         // Following this save's own version is the same document, not another
         // one: mark it seeded so the effect above leaves the newer edit alone.
-        if (editedSinceSent) seededFor.current = `${id}@${newVersion}`;
+        // The draft then belongs to that version too, or the page would wait for a
+        // reseed that never comes.
+        if (editedSinceSent) {
+          seededFor.current = `${id}@${newVersion}`;
+          setDraftKey(`${id}@${newVersion}`);
+        }
         setSearchParams({ version: String(newVersion) }, { replace: true });
       }
       if (!editedSinceSent && toSave !== draft) setDraft(toSave);
@@ -510,7 +545,10 @@ export function ChannelDetailPage() {
   // through editing — trading a stuck skeleton for silent data loss. Once a draft
   // exists the form stays mounted and a refetch failure is surfaced by the banner
   // below instead.
-  if (isError && !draft) {
+  const draftIsCurrent = resolvedVersion !== undefined && draftKey === `${id}@${version}`;
+
+  // A background error for the channel already on screen keeps its draft.
+  if (isError && !draftIsCurrent) {
     return (
       <div data-testid="channel-detail-error">
         <ErrorState
@@ -523,7 +561,7 @@ export function ChannelDetailPage() {
     );
   }
 
-  if (isLoading || !draft) {
+  if (isLoading || !draft || !draftIsCurrent) {
     return (
       <div className="space-y-6" data-testid="channel-detail-loading">
         <div className="h-8 w-48 bg-muted rounded animate-pulse" />
@@ -665,6 +703,14 @@ export function ChannelDetailPage() {
         <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="email-setup-section">
           <h2 className="text-sm font-semibold flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" />{t("emailChannel.setupTitle", "Setup and security")}</h2>
           <EmailSecurityNotes conversation={emailMode(draft?.platformConfig ?? {}) === "conversation"} />
+        </section>
+      )}
+
+      {/* Email: the mail log — why a mail was or was not acted on. The owner digest links here (#mail-log). */}
+      {savedIsEmail && id && (
+        <section id="mail-log" className="rounded-xl border border-border bg-card p-5 space-y-3 scroll-mt-4" data-testid="email-mail-log-section">
+          <h2 className="text-sm font-semibold flex items-center gap-2"><Inbox className="h-4 w-4 text-primary" />{t("emailLog.title", "Mail log")}</h2>
+          <EmailMailLog key={id} channelId={id} />
         </section>
       )}
 
