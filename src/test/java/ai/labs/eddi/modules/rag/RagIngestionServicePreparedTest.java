@@ -26,6 +26,7 @@ import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 
 import java.time.Duration;
 import java.util.List;
@@ -43,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -76,9 +79,10 @@ class RagIngestionServicePreparedTest {
                 return Response.from(segments.stream().map(s -> Embedding.from(new float[]{1f, 0f})).toList());
             }
         };
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(model);
-        when(embeddingStoreFactory.getOrCreateKeepingDocuments(anyString(), any())).thenReturn(store);
-        when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(embeddingModelFactory.getOrCreate(any(), any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION))).thenReturn(model);
+        when(embeddingStoreFactory.getOrCreateKeepingDocuments(anyString(), any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION)))
+                .thenReturn(store);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION))).thenReturn(store);
         service = new RagIngestionService(embeddingModelFactory, embeddingStoreFactory, new CacheFactory());
     }
 
@@ -118,6 +122,17 @@ class RagIngestionServicePreparedTest {
     }
 
     @Test
+    @DisplayName("a store grant narrowed while the chunks were embedded stops the write (#1179)")
+    void grantRefusedAfterEmbeddingStoresNothing() {
+        doThrow(new SecretResolver.SecretNotGrantedException("not granted")).when(embeddingStoreFactory).requireGranted(any(RagConfiguration.class),
+                ArgumentMatchers.<Map<String, String>>any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class,
+                () -> service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("text", null)), OWNER_A, ROOT));
+        assertTrue(all().isEmpty());
+    }
+
+    @Test
     @DisplayName("re-indexing a document replaces its chunks — those of a previous owner too — and nothing else")
     void reindexReplacesTheDocumentOnly() {
         service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("old text", null)), OWNER_A, ROOT);
@@ -146,7 +161,7 @@ class RagIngestionServicePreparedTest {
                 return Response.from(segments.stream().map(s -> Embedding.from(new float[]{1f, 0f})).toList());
             }
         };
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(model);
+        when(embeddingModelFactory.getOrCreate(any(), any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION))).thenReturn(model);
         var withRealStores = new RagIngestionService(embeddingModelFactory, realStores, new CacheFactory());
         var small = index();
         small.setEmbeddingProvider("openai");
@@ -160,7 +175,7 @@ class RagIngestionServicePreparedTest {
         assertThrows(IllegalStateException.class,
                 () -> withRealStores.ingestPrepared(INDEX_ID, large, List.of(new PreparedSegment("document A again", null)), OWNER_A, ROOT));
 
-        var kept = realStores.getOrCreate(INDEX_ID, small);
+        var kept = realStores.getOrCreate(INDEX_ID, small, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
         List<String> texts = kept.search(EmbeddingSearchRequest.builder().queryEmbedding(Embedding.from(new float[]{1f, 0f})).maxResults(100)
                 .minScore(0.0).build()).matches().stream().map(match -> match.embedded().text()).toList();
         assertTrue(texts.contains("document A") && texts.contains("document B"), texts.toString());
@@ -180,7 +195,7 @@ class RagIngestionServicePreparedTest {
         assertThrows(IllegalStateException.class,
                 () -> service.ingestPrepared(INDEX_ID, nameLayout, List.of(new PreparedSegment("text", null)), OWNER_A, ROOT));
 
-        verify(embeddingStoreFactory, never()).getOrCreateKeepingDocuments(anyString(), any());
+        verify(embeddingStoreFactory, never()).getOrCreateKeepingDocuments(anyString(), any(), any());
         assertTrue(all().isEmpty());
     }
 
@@ -289,7 +304,7 @@ class RagIngestionServicePreparedTest {
             assertThrows(LeaseUnavailableException.class,
                     () -> service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A", null)), OWNER_A, ROOT));
             // No store is looked up, or created, before the lease is held.
-            verify(embeddingStoreFactory, never()).getOrCreateKeepingDocuments(anyString(), any());
+            verify(embeddingStoreFactory, never()).getOrCreateKeepingDocuments(anyString(), any(), any());
         } finally {
             release.countDown();
             holder.join();
@@ -301,7 +316,7 @@ class RagIngestionServicePreparedTest {
     void leaseLostDuringEmbeddingStoresNothing() {
         var lost = new AtomicBoolean();
         var embeddingModelFactory = mock(EmbeddingModelFactory.class);
-        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(new EmbeddingModel() {
+        when(embeddingModelFactory.getOrCreate(any(), any(), eq(RagIngestionService.KNOWLEDGE_BASE_INGESTION))).thenReturn(new EmbeddingModel() {
             @Override
             public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
                 // The lease expires during a slow embedding.

@@ -49,7 +49,7 @@ class KnowledgeBaseFailureRedactorTest {
     @BeforeEach
     void setUp() {
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveValue(anyString())).thenAnswer(inv -> {
+        when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> {
             String value = inv.getArgument(0);
             return switch (value) {
                 case "${vault:store-password}" -> PLAINTEXT;

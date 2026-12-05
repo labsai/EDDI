@@ -99,8 +99,8 @@ class CascadingModelExecutorCancelTest {
         when(cheap.chat(anyList())).thenThrow(new CallCancelledException("turn cancelled"));
         ChatModel expensive = mock(ChatModel.class);
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("cheap"), anyMap())).thenReturn(cheap);
-        when(registry.getOrCreate(eq("expensive"), anyMap())).thenReturn(expensive);
+        when(registry.getOrCreate(eq("cheap"), anyMap(), any())).thenReturn(cheap);
+        when(registry.getOrCreate(eq("expensive"), anyMap(), any())).thenReturn(expensive);
         IConversationMemory memory = mock(IConversationMemory.class);
         when(memory.getEventSink()).thenReturn(mock(ConversationEventSink.class));
 
@@ -125,8 +125,8 @@ class CascadingModelExecutorCancelTest {
             return null;
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
-        when(registry.getOrCreate(eq("only"), anyMap())).thenReturn(mock(ChatModel.class));
-        when(registry.getOrCreateStreaming(eq("only"), anyMap())).thenReturn(streaming);
+        when(registry.getOrCreate(eq("only"), anyMap(), any())).thenReturn(mock(ChatModel.class));
+        when(registry.getOrCreateStreaming(eq("only"), anyMap(), any())).thenReturn(streaming);
         IConversationMemory memory = mock(IConversationMemory.class);
         when(memory.getEventSink()).thenReturn(mock(ConversationEventSink.class));
         when(memory.isCancelled()).thenAnswer(inv -> cancelled.get());

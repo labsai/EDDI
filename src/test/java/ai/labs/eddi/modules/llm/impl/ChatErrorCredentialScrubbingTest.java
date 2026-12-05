@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
+
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
@@ -86,7 +88,7 @@ class ChatErrorCredentialScrubbingTest {
                 return Set.of("apiKey", "customQueryParams", "customHeaders");
             }
         });
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> {
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> {
             Map<String, String> resolved = new HashMap<>(inv.getArgument(0));
             resolved.replaceAll((k, v) -> {
                 String out = v;
@@ -110,10 +112,11 @@ class ChatErrorCredentialScrubbingTest {
         SecretResolver secretResolver = mock(SecretResolver.class);
         // A second resolution would see a rotated value: the scrubber must record what
         // the build itself substituted, so it must not ask again.
-        when(secretResolver.resolveValue(anyString())).thenReturn("rotated" + "r".repeat(12));
+        when(secretResolver.resolveValue(anyString(), any())).thenReturn("rotated" + "r".repeat(12));
         var registry = registry(secretResolver, Map.of("${vault:gateway-key}", GATEWAY_VALUE));
 
-        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customQueryParams", "{\"api-key\":\"${vault:gateway-key}\"}"));
+        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customQueryParams", "{\"api-key\":\"${vault:gateway-key}\"}"),
+                SecretAccess.outsideAgentGrants("test"));
 
         assertEquals("{\"api-key\":\"" + GATEWAY_VALUE + "\"}", built.get().get("customQueryParams"));
         String scrubbed = registry.resolvedCredentials.scrub("401: " + GATEWAY_VALUE + " is not valid for this deployment");
@@ -121,7 +124,7 @@ class ChatErrorCredentialScrubbingTest {
         assertTrue(scrubbed.contains("is not valid"), scrubbed);
         // Only what replaced the reference: the JSON around it is not a secret.
         assertEquals("{\"api-key\":", registry.resolvedCredentials.scrub("{\"api-key\":"));
-        verify(secretResolver, never()).resolveValue(anyString());
+        verify(secretResolver, never()).resolveValue(anyString(), any());
     }
 
     @Test
@@ -133,7 +136,8 @@ class ChatErrorCredentialScrubbingTest {
         var registry = registry(mock(SecretResolver.class), Map.of("${vault:headers}", "{\"X-Gateway-Key\":\"" + headerValue + "\"}",
                 "${vault:query}", "{\"api-key\":\"" + queryValue + "\"}"));
 
-        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}", "customQueryParams", " ${vault:query} "));
+        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}", "customQueryParams", " ${vault:query} "),
+                SecretAccess.outsideAgentGrants("test"));
 
         for (String value : List.of(headerValue, queryValue)) {
             String scrubbed = registry.resolvedCredentials.scrub("401: " + value + " is not valid for this deployment");
@@ -151,7 +155,7 @@ class ChatErrorCredentialScrubbingTest {
         var registry = registry(mock(SecretResolver.class),
                 Map.of("${vault:headers}", "{\"Authorization\":\"" + authorization + "\",\"X-Env\":\"prod\"}"));
 
-        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}"));
+        registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}"), SecretAccess.outsideAgentGrants("test"));
 
         assertEquals("production database unreachable", registry.resolvedCredentials.scrub("production database unreachable"));
         String scrubbed = registry.resolvedCredentials.scrub("401: " + authorization + " rejected");
@@ -183,7 +187,7 @@ class ChatErrorCredentialScrubbingTest {
             }
         });
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> {
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> {
             Map<String, String> resolved = new HashMap<>(inv.getArgument(0));
             resolved.replaceAll((k, v) -> v.replace("${vault:headers}", "{\"X-Gateway-Key\":\"" + shortKey + "\"}"));
             return resolved;
@@ -193,8 +197,9 @@ class ChatErrorCredentialScrubbingTest {
         var registry = new ChatModelRegistry(builders, globalVariableResolver, secretResolver, null, mock(VaultHostAllowlist.class));
         registry.resolvedCredentials = credentials;
 
-        ChatModel holder = registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}"));
-        ChatModel other = registry.getOrCreate("openai", Map.of("apiKey", "another-literal"));
+        ChatModel holder = registry.getOrCreate("openai", Map.of("apiKey", "literal", "customHeaders", "${vault:headers}"),
+                SecretAccess.outsideAgentGrants("test"));
+        ChatModel other = registry.getOrCreate("openai", Map.of("apiKey", "another-literal"), SecretAccess.outsideAgentGrants("test"));
 
         RuntimeException failure = assertThrows(RuntimeException.class, () -> holder.chat(REQUEST));
         var wrapped = new RuntimeException("task failed", failure);
@@ -231,7 +236,7 @@ class ChatErrorCredentialScrubbingTest {
         String field = "project" + "p".repeat(12);
         var registry = registry(mock(SecretResolver.class), Map.of("${vault:account}", "{\"project_id\":\"" + field + "\"}"));
 
-        registry.getOrCreate("openai", Map.of("apiKey", "${vault:account}"));
+        registry.getOrCreate("openai", Map.of("apiKey", "${vault:account}"), SecretAccess.outsideAgentGrants("test"));
 
         assertEquals("quota exceeded for " + field, registry.resolvedCredentials.scrub("quota exceeded for " + field));
     }
@@ -247,7 +252,8 @@ class ChatErrorCredentialScrubbingTest {
         var registry = registry(mock(SecretResolver.class),
                 Map.of("${vault:a}", withZero, "${vault:b}", second, "${vault:c}", withColon));
 
-        registry.getOrCreate("openai", Map.of("apiKey", "${vault:a}0${vault:b}", "customHeaders", "${vault:c}:${vault:b}"));
+        registry.getOrCreate("openai", Map.of("apiKey", "${vault:a}0${vault:b}", "customHeaders", "${vault:c}:${vault:b}"),
+                SecretAccess.outsideAgentGrants("test"));
 
         for (String secret : List.of(withZero, withColon)) {
             String scrubbed = registry.resolvedCredentials.scrub("provider rejected " + secret + " for this deployment");
@@ -265,7 +271,7 @@ class ChatErrorCredentialScrubbingTest {
         String two = "g".repeat(9);
         var registry = registry(mock(SecretResolver.class), Map.of("${vault:one}", one, "${vault:two}", two));
 
-        registry.getOrCreate("openai", Map.of("apiKey", "${vault:one}${vault:two}"));
+        registry.getOrCreate("openai", Map.of("apiKey", "${vault:one}${vault:two}"), SecretAccess.outsideAgentGrants("test"));
 
         assertEquals(one + two, built.get().get("apiKey"));
         assertFalse(registry.resolvedCredentials.scrub("rejected " + one + " only").contains(one));
@@ -348,7 +354,7 @@ class ChatErrorCredentialScrubbingTest {
             }
         });
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveSecrets(any())).thenAnswer(inv -> {
+        when(secretResolver.resolveSecrets(any(), any())).thenAnswer(inv -> {
             Map<String, String> resolved = new HashMap<>(inv.getArgument(0));
             resolved.replaceAll((k, v) -> vault.getOrDefault(v, v));
             return resolved;
@@ -405,7 +411,7 @@ class ChatErrorCredentialScrubbingTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var registry = blockingRegistry(vault, credentials, entered, release);
-        ChatModel model = registry.getOrCreate("openai", Map.of("apiKey", "${vault:gateway-key}"));
+        ChatModel model = registry.getOrCreate("openai", Map.of("apiKey", "${vault:gateway-key}"), SecretAccess.outsideAgentGrants("test"));
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<?> request = executor.submit(() -> model.chat(REQUEST));
@@ -436,7 +442,8 @@ class ChatErrorCredentialScrubbingTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var registry = blockingRegistry(vault, credentials, entered, release);
-        StreamingChatModel model = registry.getOrCreateStreaming("openai", Map.of("apiKey", "${vault:gateway-key}"));
+        StreamingChatModel model = registry.getOrCreateStreaming("openai", Map.of("apiKey", "${vault:gateway-key}"),
+                SecretAccess.outsideAgentGrants("test"));
         AtomicReference<Throwable> error = new AtomicReference<>();
         var done = new CountDownLatch(1);
         ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -476,7 +483,7 @@ class ChatErrorCredentialScrubbingTest {
         var credentials = mock(ResolvedCredentials.class);
         registry.resolvedCredentials = credentials;
 
-        var model = registry.getOrCreate("openai", Map.of("apiKey", "${vault:gateway-key}"));
+        var model = registry.getOrCreate("openai", Map.of("apiKey", "${vault:gateway-key}"), SecretAccess.outsideAgentGrants("test"));
 
         verify(credentials).record(same(model), eq(List.of(GATEWAY_VALUE)));
     }
