@@ -308,12 +308,18 @@ class StreamTextFieldExtractorTest {
         @DisplayName("a field inside a root array is never returned, whatever the split, in either mode")
         void nestedFieldNotStreamed() {
             for (String reply : List.of("[{\"answer\": \"nested\"}]", "  \n[{\"answer\": \"nested\"}]",
-                    "```json\n[{\"answer\": \"nested\"}]\n```", "```\n[ {\"answer\": \"nested\"} ]```")) {
+                    "```json\n[{\"answer\": \"nested\"}]\n```", "```\n[ {\"answer\": \"nested\"} ]```", "Here: [{\"answer\": \"nested\"}]",
+                    "Here:\n[\n  {\"answer\": \"nested\"}\n]",
+                    "{\"x\": 1} [{\"answer\": \"nested\"}]")) {
                 for (boolean pass : new boolean[]{false, true}) {
                     for (int i = 0; i <= reply.length(); i++) {
                         var extractor = new StreamTextFieldExtractor("answer", pass);
-                        assertEquals("", feedAll(extractor, List.of(reply.substring(0, i), reply.substring(i))),
-                                reply + " pass=" + pass + " split at " + i);
+                        String shown = feedAll(extractor, List.of(reply.substring(0, i), reply.substring(i)));
+                        // pass mode may show the prose before the array, never the nested field
+                        assertFalse(shown.contains("nested"), reply + " pass=" + pass + " split at " + i + ": " + shown);
+                        if (!pass) {
+                            assertEquals("", shown, reply + " split at " + i);
+                        }
                         assertFalse(extractor.emittedFieldText());
                     }
                 }

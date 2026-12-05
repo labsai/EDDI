@@ -337,10 +337,13 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
 
 - **A root array streams nothing.** `StreamTextFieldExtractor` skipped a
   leading `[` and read the first object inside the array as the root, so
-  `[{"answer":"nested"}]` streamed `nested` before the parse retracted it. A
-  `[` as the first character that is not whitespace or a fence line now ends
-  the scan, in both modes and at any chunk split. A bracket in prose, or inside
-  the root object, does not. Test: `StreamTextFieldExtractorTest.RootArray`.
+  `[{"answer":"nested"}]` streamed `nested` before the parse retracted it. The
+  scan now ends at a `[` that is the first character other than whitespace or a
+  fence line, and at a `[` followed (after whitespace) by `{` anywhere before
+  the root object, as in `Here: [{...}]`, which the parser leaves unparsed and
+  so never retracts. This holds in both modes and at any chunk split. A bracket
+  in prose that opens no object (`[1]`), or one inside the root object, does
+  not end it. Test: `StreamTextFieldExtractorTest.RootArray`.
 - **The one-chunk field waits for `postResponse`.** `finishFieldStream` now runs
   after `postResponse`, on the live path and the resume path. A client that
   cannot take text back gets the field as one chunk, and before this it got

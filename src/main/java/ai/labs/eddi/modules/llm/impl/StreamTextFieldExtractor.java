@@ -29,8 +29,10 @@ package ai.labs.eddi.modules.llm.impl;
  * close; an object with keys is never shown raw, and the whitespace after it
  * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}). A reply
  * whose JSON starts with an array — {@code [} as the first character that is
- * not whitespace or a fence line — has no root object, so nothing in it is
- * returned: the parser keeps the array and selects no field from it.
+ * not whitespace or a fence line, or a {@code [} followed (after whitespace) by
+ * <code>{</code> anywhere before the root object — has no root object, so
+ * nothing in it is returned: the parser selects no field from an array. A
+ * bracket in prose that does not open an object ({@code [1]}) is just prose.
  * <p>
  * Pure and single-threaded: one instance per model call, guarded by its caller.
  * It never throws on malformed input; it simply finds nothing. The complete
@@ -97,6 +99,12 @@ final class StreamTextFieldExtractor {
     private boolean leadingOnly = true;
     /** Backticks of a fence opener seen while still leading (0–3). */
     private int leadingTicks;
+    /**
+     * Before the root object: a {@code [} was the last character that is not
+     * whitespace, so a <code>{</code> now starts an array element, not a root
+     * object.
+     */
+    private boolean bracketOpen;
 
     private boolean found;
     private boolean emitted;
@@ -213,6 +221,12 @@ final class StreamTextFieldExtractor {
     }
 
     private void beforeRoot(char c) {
+        if (c == '{' && bracketOpen) {
+            // an object inside an array: the reply has no root object
+            state = State.DONE;
+            return;
+        }
+        trackBracket(c);
         if (c == '{') {
             leadingOnly = false;
             enterRoot();
@@ -237,7 +251,22 @@ final class StreamTextFieldExtractor {
         }
     }
 
+    /** Notes whether {@code [} was the last character that is not whitespace. */
+    private void trackBracket(char c) {
+        if (c == '[') {
+            bracketOpen = true;
+        } else if (!Character.isWhitespace(c)) {
+            bracketOpen = false;
+        }
+    }
+
     private void prose(char c, StringBuilder out) {
+        if (c == '{' && bracketOpen) {
+            // an object inside an array: the reply has no root object
+            state = State.DONE;
+            return;
+        }
+        trackBracket(c);
         if (holdingWhitespace) {
             // After an object that closed without the field: the line break or blanks
             // that follow a JSON object are shown only in front of more prose, never on
