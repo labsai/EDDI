@@ -496,7 +496,16 @@ public class KnowledgeBaseStorageGuard {
                     continue;
                 }
                 try {
-                    RagConfiguration other = ragStore.read(resourceId.getId(), resourceId.getVersion());
+                    // The current version from the resource store, not the descriptor's,
+                    // as in occupantOf: an update stores the new version before its
+                    // descriptor follows, and a descriptor left behind would compare the
+                    // knowledge base's previous location and miss that it now shares this
+                    // one. A current version that cannot be told is unreadable (fail closed).
+                    IResourceStore.IResourceId current = ragStore.getCurrentResourceId(resourceId.getId());
+                    if (current == null || current.getVersion() == null) {
+                        throw new IllegalStateException("no current version");
+                    }
+                    RagConfiguration other = ragStore.read(resourceId.getId(), current.getVersion());
                     if (location.equals(locator.apply(resourceId.getId(), other))) {
                         String tag;
                         try {

@@ -103,6 +103,36 @@ class VectorSpaceGuardTest {
     }
 
     @Test
+    @DisplayName("a writer records the space its model was built in, not what a ${vars:...} resolves to after it changed")
+    void aWriterRecordsTheSpaceItsModelWasBuiltIn() {
+        // Built while the variable named emb-a; it names emb-b by the time the write
+        // is checked. The vectors are emb-a's.
+        RagConfiguration config = pgvector("${vars:embedding-model}", Map.of());
+        when(variables.resolveAll(any())).thenAnswer(call -> {
+            Map<String, String> resolved = new HashMap<>(call.<Map<String, String>>getArgument(0));
+            resolved.replaceAll((key, value) -> "${vars:embedding-model}".equals(value) ? "emb-b" : value);
+            return resolved;
+        });
+        VectorSpace builtIn = VectorSpace.of(config, Map.of("model", "emb-a"));
+
+        guard.requireCompatibleForWrite(ID, config, builtIn);
+
+        assertEquals("emb-a", guard.status(ID, config).stored().model());
+        // The next write of the new model is refused, not let in over emb-a's vectors.
+        assertThrows(VectorSpaceMismatchException.class, () -> guard.requireCompatibleForWrite(ID, config));
+    }
+
+    @Test
+    @DisplayName("a search that found chunks records the space its query model was built in")
+    void adoptionAfterRetrievalRecordsTheSearchModel() {
+        RagConfiguration config = pgvector("emb-b", Map.of());
+
+        guard.adoptAfterRetrieval(ID, config, VectorSpace.of(config, Map.of("model", "emb-a")));
+
+        assertEquals("emb-a", guard.status(ID, config).stored().model());
+    }
+
+    @Test
     @DisplayName("a changed model is refused, naming the stored and the configured space and the way out")
     void refusesAChangedModel() {
         guard.requireCompatibleForWrite(ID, pgvector("emb-8", Map.of()));

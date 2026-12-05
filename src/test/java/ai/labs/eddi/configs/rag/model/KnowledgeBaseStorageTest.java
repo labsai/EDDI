@@ -207,4 +207,23 @@ class KnowledgeBaseStorageTest {
         assertEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, plain), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, defaulted));
         assertNotEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, plain), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, other));
     }
+
+    @Test
+    @DisplayName("Atlas collections are case-sensitive, so Facts and facts are two vector-space locations; pgvector tables fold")
+    void atlasCollectionCaseIsKept() {
+        var upper = kb("a", "mongodb-atlas", "id");
+        upper.setStoreParameters(Map.of("connectionString", "mongodb+srv://cluster.example.net", "collectionName", "Facts"));
+        var lower = kb("b", "mongodb-atlas", "id");
+        lower.setStoreParameters(Map.of("connectionString", "mongodb+srv://cluster.example.net", "collectionName", "facts"));
+        var upperTable = kb("c", "pgvector", "id");
+        upperTable.setStoreParameters(Map.of("table", "Facts"));
+        var lowerTable = kb("d", "pgvector", "id");
+        lowerTable.setStoreParameters(Map.of("table", "facts"));
+
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, upper), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, lower));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, upperTable), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, lowerTable));
+        // The collision check keeps folding: a false match there only asks for EDIT on
+        // both.
+        assertEquals(KnowledgeBaseStorage.collisionKey(upper, "Facts"), KnowledgeBaseStorage.collisionKey(lower, "facts"));
+    }
 }

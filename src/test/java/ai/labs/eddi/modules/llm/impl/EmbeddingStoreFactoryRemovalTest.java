@@ -27,6 +27,7 @@ import java.util.Map;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -151,6 +152,25 @@ class EmbeddingStoreFactoryRemovalTest {
         absent.removeAll(mock(Filter.class));
         assertThrows(IllegalStateException.class, () -> absent.add(Embedding.from(new float[]{1f})));
         assertThrows(IllegalStateException.class, () -> absent.addAll(List.of(Embedding.from(new float[]{1f}))));
+    }
+
+    @Test
+    @DisplayName("pgvector: a document index's write gets the store that creates its table, not the empty stand-in a read gets")
+    void documentIndexWriteUsesTheWriteLookup() {
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        var config = new RagConfiguration();
+        config.setName("docs");
+        config.setStoreNamespace("id");
+        config.setStoreType("pgvector");
+        config.setEmbeddingProvider("openai");
+        config.setEmbeddingParameters(Map.of("model", "m"));
+        @SuppressWarnings("unchecked")
+        EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
+        // What each lookup returns where the table does not exist yet.
+        doReturn(EmbeddingStoreFactory.ABSENT_TABLE).when(factory).getOrCreate(KB_ID, config, false);
+        doReturn(store).when(factory).getOrCreate(KB_ID, config, true);
+
+        assertSame(store, factory.getOrCreateKeepingDocuments(KB_ID, config));
     }
 
     @Test

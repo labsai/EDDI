@@ -469,8 +469,11 @@ public class EmbeddingStoreFactory {
      * other documents — a document index, whose chunks are prepared text that
      * nothing re-embeds. An in-memory store built under a different embedding
      * configuration is not replaced but refused: replacing it would discard every
-     * other document in the index. The store is left as it is. The same as
-     * {@link #getOrCreate} for an external store.
+     * other document in the index. The store is left as it is. For an external
+     * store this is the write lookup, as in {@link #getOrCreateForIngestion}: a
+     * pgvector document index whose table does not exist yet gets its table, where
+     * the read lookup would hand back {@link #ABSENT_TABLE} and the first indexing
+     * job would fail on every retry.
      *
      * @throws IllegalStateException
      *             when the in-memory store holds vectors of another embedding
@@ -479,7 +482,7 @@ public class EmbeddingStoreFactory {
     public EmbeddingStore<TextSegment> getOrCreateKeepingDocuments(String ragConfigId, RagConfiguration config) {
         requireId(ragConfigId);
         if (!isInMemory(config)) {
-            return getOrCreate(ragConfigId, config);
+            return getOrCreate(ragConfigId, config, true);
         }
         String signature = signatureOf(config);
         return inMemoryStores.compute(inMemoryKey(ragConfigId, config), (key, existing) -> {

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.KvKeys;
@@ -335,12 +336,20 @@ public class RagIngestionService {
         private final EmbeddingModel model;
         private final String ragConfigId;
         private final RagConfiguration ragConfig;
+        /**
+         * The space {@link #model} was built in. The guard judges and records this, not
+         * the configuration resolved again at check time: a {@code ${vars:...}} that
+         * changes while a document is being embedded would otherwise be recorded over
+         * vectors of the model it used to name.
+         */
+        private final VectorSpace embeddedWith;
 
         private Embedder(DocumentSplitter splitter, EmbeddingModel model, String ragConfigId, RagConfiguration ragConfig) {
             this.splitter = splitter;
             this.model = model;
             this.ragConfigId = ragConfigId;
             this.ragConfig = ragConfig;
+            this.embeddedWith = embeddingModelFactory != null ? embeddingModelFactory.spaceOf(model) : null;
         }
 
         void ingest(Document document, EmbeddingStore<TextSegment> store, LeaseHandle lease, String documentName) {
@@ -349,11 +358,18 @@ public class RagIngestionService {
                 return;
             }
             List<Embedding> embeddings = model.embedAll(segments).content();
+            if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
+                // The size first, recording nothing: the check below records the model
+                // for a knowledge base with none, and an embedding of the wrong size
+                // must not leave a model recorded that would refuse the corrected
+                // configuration of a knowledge base that still holds no vectors.
+                vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), false);
+            }
             if (vectorSpaceGuard != null) {
                 // Again, now that the provider has answered: a re-embed may have started
                 // while this document was being embedded — on any node, so the record is
                 // read from the store, not from this node's cache.
-                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig, embeddedWith);
                 // And the re-embed claim, which a re-embed takes before it probes the
                 // model, scans the other knowledge bases and marks the record: a re-embed
                 // that has started but not marked yet is seen here too.
@@ -383,7 +399,7 @@ public class RagIngestionService {
          */
         private void verifyAfterWrite(EmbeddingStore<TextSegment> store, List<TextSegment> segments) {
             try {
-                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig);
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig, embeddedWith);
                 vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
             } catch (RuntimeException refused) {
                 Metadata tags = segments.get(0).metadata();

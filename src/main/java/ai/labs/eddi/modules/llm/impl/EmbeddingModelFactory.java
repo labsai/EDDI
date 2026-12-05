@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionParameterGuard;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
@@ -74,6 +75,12 @@ public class EmbeddingModelFactory {
 
     private final Cache<ModelCacheKey, EmbeddingModel> cache = Caffeine.newBuilder().maximumSize(50).expireAfterAccess(Duration.ofMinutes(30))
             .build();
+    /**
+     * The vector space each model this factory built embeds in, as its parameters
+     * resolved when it was built. Weak keys, so compared by identity and gone with
+     * the model.
+     */
+    private final Cache<EmbeddingModel, VectorSpace> spaces = Caffeine.newBuilder().weakKeys().build();
     private final GlobalVariableResolver globalVariableResolver;
     private final SecretResolver secretResolver;
     /**
@@ -213,9 +220,35 @@ public class EmbeddingModelFactory {
         return cache.get(cacheKey, k -> build(config, inputType));
     }
 
+    /**
+     * The vector space {@code model} embeds in: its configuration's embedding
+     * parameters as they resolved when this factory built it. A {@code ${vars:...}}
+     * in them can change after that — while a document is being embedded, say — and
+     * resolving the configuration again then names a model other than the one that
+     * made the vectors. What judges or records the space of those vectors asks
+     * here.
+     *
+     * @return the space, or {@code null} for a model this factory did not build or
+     *         whose space could not be told (a reference that did not resolve)
+     */
+    public VectorSpace spaceOf(EmbeddingModel model) {
+        return model == null ? null : spaces.getIfPresent(model);
+    }
+
+    private static VectorSpace spaceOrNull(RagConfiguration config, Map<String, String> params) {
+        try {
+            return VectorSpace.ofResolved(config, params);
+        } catch (RuntimeException e) {
+            // Unknown, and then the guard resolves the configuration itself.
+            return null;
+        }
+    }
+
     private EmbeddingModel build(RagConfiguration config, EmbeddingInputType inputType) {
         Map<String, String> rawParams = config.getEmbeddingParameters() != null ? config.getEmbeddingParameters() : Map.of();
         Map<String, String> params = globalVariableResolver.resolveAll(rawParams);
+        // Before vault references are resolved, as VectorSpaceGuard resolves them.
+        VectorSpace space = spaceOrNull(config, params);
         ConnectionParameterGuard.rejectConnectionReferences(params);
         // Trimmed, as RagConfiguration validates it: " openai" must not save and then
         // fail here as an unsupported provider.
@@ -294,6 +327,9 @@ public class EmbeddingModelFactory {
                 resolvedCredentials.record(returned, captured);
                 resolvedCredentials.recordHeld(returned, heldOnly);
             }
+        }
+        if (space != null) {
+            spaces.put(returned, space);
         }
         return returned;
     }

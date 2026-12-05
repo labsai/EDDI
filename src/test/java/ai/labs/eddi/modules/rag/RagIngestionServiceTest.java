@@ -678,7 +678,8 @@ class RagIngestionServiceTest {
     void aKnowledgeBaseWhoseStoreHoldsAnotherEmbeddingSpace_isNotWritten() {
         wireRealStore(embeddingStore);
         VectorSpaceGuard guard = mock(VectorSpaceGuard.class);
-        doThrow(new VectorSpaceMismatchException("holds emb-8, configured other-8")).when(guard).requireCompatibleForWrite(anyString(), any());
+        doThrow(new VectorSpaceMismatchException("holds emb-8, configured other-8")).when(guard).requireCompatibleForWrite(anyString(), any(),
+                any());
         service.vectorSpaceGuard = guard;
 
         String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
@@ -741,6 +742,7 @@ class RagIngestionServiceTest {
         assertTrue(awaitFinished(id).startsWith("failed"));
         verify(guard).requireCompatibleBeforeEmbedding(eq(KB), any());
         verify(guard, never()).requireCompatibleForWrite(anyString(), any());
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any(), any());
         verify(embeddingStore, never()).addAll(anyList(), anyList());
     }
 
@@ -755,8 +757,11 @@ class RagIngestionServiceTest {
         String id = service.ingest(KB, "Refunds within 47 days.", "policy.txt", createConfig());
 
         assertEquals("failed: vectors of 2 dimensions, table made for 1536", awaitFinished(id));
-        // The fake model returns two numbers per segment.
-        verify(guard).verifyDimension(eq(KB), any(), eq(2), eq(true));
+        // The fake model returns two numbers per segment. Checked without recording
+        // anything, before the model is recorded: a refused size leaves no model
+        // record that would refuse the corrected configuration.
+        verify(guard).verifyDimension(eq(KB), any(), eq(2), eq(false));
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any(), any());
         verify(embeddingStore, never()).addAll(anyList(), anyList());
     }
 

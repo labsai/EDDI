@@ -168,6 +168,35 @@ class VisibleTextOnlySettingTest {
     }
 
     @Test
+    @DisplayName("a page whose every word is hidden loses its earlier chunks when visibleTextOnly turns on, not runs later")
+    void aPageThatBecomesBlankLosesItsChunks() {
+        String hiddenOnly = "<html><body><main><p style=\"display:none\">HIDDEN-ONLY-TEXT</p></main></body></html>";
+        EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(model.embedAll(any())).thenAnswer(invocation -> {
+            List<TextSegment> segments = invocation.getArgument(0);
+            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
+        });
+        var hiddenPipeline = new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", hiddenOnly)), new HtmlToMarkdownConverter(),
+                stateStore, fileStore, new DocumentExtractors(List.of(new HtmlDocumentExtractor(new HtmlToMarkdownConverter()))),
+                modelFactory, storeFactory, new SimpleMeterRegistry());
+        hiddenPipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);
+        assertTrue(storedText().contains("HIDDEN-ONLY-TEXT"), "crawled with the default, the hidden text was indexed");
+
+        var source = webSource();
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setVisibleTextOnly(true);
+        source.setSettings(settings);
+        hiddenPipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertFalse(storedText().contains("HIDDEN-ONLY-TEXT"), storedText());
+    }
+
+    @Test
     @DisplayName("turning visibleTextOnly on re-extracts an unchanged page: its hidden text does not stay retrievable")
     void changingThePolicyReExtractsUnchangedContent() {
         var first = pipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);

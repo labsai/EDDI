@@ -280,7 +280,7 @@ public class KnowledgeBaseInspector {
             List<EmbeddingMatch<TextSegment>> matches = store.search(request).matches();
             if (vectorSpaceGuard != null && !matches.isEmpty()) {
                 // The store holds vectors: an unrecorded model is recorded now.
-                vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, knowledgeBase);
+                vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(model));
             }
             return matches;
         } catch (UnsupportedFeatureException e) {

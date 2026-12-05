@@ -57,8 +57,10 @@ off-screen). The crawler keeps hiding-until-script content (accordions, tabs) on
 HTML `display:none` text got through in the live test. Not covered: white-on-white Word text, character
 styles that carry `vanish`, and PDF invisible text (also the text layer of every OCR'd scan).
 
-**Small fixes (H5).** A read no longer runs `CREATE TABLE` / `CREATE EXTENSION` / index DDL on a pgvector
-database: a knowledge base whose table does not exist yet reads as empty, and the first ingestion creates it.
+**Small fixes (H5).** A read of a pgvector knowledge base whose table does not exist yet runs no `CREATE TABLE` /
+`CREATE EXTENSION` / index DDL: it reads as empty, and the first ingestion creates the table. A cold read of an
+existing table whose store is not cached yet (after a restart, say) still builds the store the way a write does,
+which issues `IF NOT EXISTS` DDL, so a read-only database role is not enough for it.
 `GET .../chunks` returns `"truncated": true` when the document has more chunks than were returned.
 
 **Dead code (H6).** `SourceFilters` and `SourcePartitions` (referenced only by their own test and one docs
@@ -368,6 +370,36 @@ this branch.
 - `rag.md`: a re-embed whose process dies gets no answer at all, and what to do after an ambiguous outcome;
   the re-extraction after enabling `visibleTextOnly` removes hidden text only as runs process documents, and
   only what the filters recognise; hand-hidden Excel rows count toward the row limit.
+
+**CodeRabbit round on `4d63892` (2026-12-05):**
+
+- **A pgvector document index's first job creates its table.** `getOrCreateKeepingDocuments` took the read
+  lookup for an external store, which hands back the empty stand-in for a table that does not exist yet, so
+  `addAll` failed on every retry. It takes the write lookup now. Test:
+  `EmbeddingStoreFactoryRemovalTest.documentIndexWriteUsesTheWriteLookup`.
+- **The recorded model is the model that made the vectors.** `EmbeddingModelFactory.spaceOf(model)` returns
+  the space a model's `${vars:...}` resolved to when it was built. The write checks of `POST /ingest` and of
+  a source run, and the adoption after a search (`RagContextProvider`, `KnowledgeBaseInspector`), judge and
+  record that space, not the configuration resolved again at check time: a variable changed while a
+  document was being embedded is no longer recorded over the old model's vectors. Tests:
+  `VectorSpaceGuardTest.aWriterRecordsTheSpaceItsModelWasBuiltIn`, `adoptionAfterRetrievalRecordsTheSearchModel`,
+  `EmbeddingModelFactoryTest.aModelKeepsTheSpaceItWasBuiltIn`.
+- **A wrong vector size no longer pins the model.** Both writers check the first embedding's size (recording
+  nothing) before the model is recorded, so a refused first ingestion leaves an empty knowledge base free to
+  take a corrected model and size. Test: `IngestionPipelineVectorSpaceTest.aRefusedSizeRecordsNoModel`.
+- **The sharer scan reads each knowledge base's current version**, not the one its descriptor names (an
+  update stores the version before the descriptor follows), and counts one whose current version cannot be
+  told as unreadable. Tests: `KnowledgeBaseStorageGuardSharersTest.theCurrentVersionIsCompared`,
+  `anUnknownCurrentVersionMakesTheScanIncomplete`.
+- **Atlas collections keep their case in the vector-space location** (`Facts` and `facts` are two MongoDB
+  collections). The collision check still folds case. Test: `KnowledgeBaseStorageTest.atlasCollectionCaseIsKept`.
+- **Excel: a table part is read once per workbook** however many relationships name it, and counts once.
+  Test: `HiddenContentExtractionTest.aTableNamedManyTimesIsReadOnce`.
+- **A document that now converts to nothing loses its earlier chunks in the same run** (all of a page
+  hidden, once `visibleTextOnly` is on), instead of after `tombstoneAfterMissedRuns` complete runs, and is
+  tombstoned. Test: `VisibleTextOnlySettingTest.aPageThatBecomesBlankLosesItsChunks`.
+- Docs: the `REEMBED_INCOMPLETE` row says when the knowledge base may be unmarked; the known limits name the
+  one that can leave old-model vectors; the H5 entry above limits "no DDL on a read" to an absent table.
 
 ```decision-log
 | 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |

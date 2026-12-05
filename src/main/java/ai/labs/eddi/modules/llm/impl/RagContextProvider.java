@@ -262,7 +262,9 @@ public class RagContextProvider {
                 if (vectorSpaceGuard != null && !relevant.isEmpty()) {
                     // Chunks came back, so the store holds vectors: a knowledge base with no
                     // recorded model is pinned to the configured one now, not before.
-                    vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, ragConfig);
+                    // The space the query model was built in, not the configuration
+                    // resolved again now (see VectorSpaceGuard#requireCompatibleForWrite).
+                    vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, ragConfig, embeddingModelFactory.spaceOf(embeddingModel));
                 }
 
                 LOGGER.debugf("RAG retrieval from KB '%s': %d results (maxResults=%d, minScore=%.2f)", kbName, relevant.size(), maxResults, minScore);

@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +51,9 @@ class KnowledgeBaseStorageGuardSharersTest {
     private KnowledgeBaseStorageGuard guard;
     private VectorSpaceGuard locations;
     private final Map<String, RagConfiguration> byId = new HashMap<>();
+    /** Versions other than the current one, by id and version. */
+    private final Map<String, RagConfiguration> history = new HashMap<>();
+    private final Map<String, Integer> currentVersion = new HashMap<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -65,12 +69,24 @@ class KnowledgeBaseStorageGuardSharersTest {
         });
         locations = new VectorSpaceGuard(mock(IIngestionStateStore.class), variables);
         when(ragStore.read(anyString(), anyInt())).thenAnswer(call -> {
-            RagConfiguration config = byId.get(call.<String>getArgument(0));
+            String id = call.getArgument(0);
+            int version = call.<Integer>getArgument(1);
+            RagConfiguration config = version == currentVersion.getOrDefault(id, 1) ? byId.get(id) : history.get(id + "@" + version);
             if (config == null) {
                 throw new IResourceStore.ResourceNotFoundException("gone");
             }
             return config;
         });
+        when(ragStore.getCurrentResourceId(anyString())).thenAnswer(call -> {
+            String id = call.getArgument(0);
+            if (!byId.containsKey(id)) {
+                throw new IResourceStore.ResourceNotFoundException("gone");
+            }
+            return new ResourceId(id, currentVersion.getOrDefault(id, 1));
+        });
+    }
+
+    private record ResourceId(String getId, Integer getVersion) implements IResourceStore.IResourceId {
     }
 
     private static RagConfiguration kb(String host) {
@@ -125,6 +141,7 @@ class KnowledgeBaseStorageGuardSharersTest {
     @DisplayName("a knowledge base that cannot be read makes the scan incomplete, and is named for the log")
     void unreadableKnowledgeBaseMakesTheScanIncomplete() throws Exception {
         byId.put("65f0aa11bb22cc33dd44ee02", kb("db.internal"));
+        byId.put("65f0aa11bb22cc33dd44ee04", kb("db.internal"));
         when(ragStore.read(eq("65f0aa11bb22cc33dd44ee04"), anyInt())).thenThrow(new IllegalStateException("document is corrupt"));
         listed(SELF, "65f0aa11bb22cc33dd44ee02", "65f0aa11bb22cc33dd44ee04");
 
@@ -151,6 +168,34 @@ class KnowledgeBaseStorageGuardSharersTest {
                 () -> guard.sharersOf(SELF, kb("db.internal"), (id, config) -> id.equals(SELF)
                         ? KnowledgeBaseStorage.vectorSpaceLocation(id, config)
                         : broken.locationOf(id, config)));
+    }
+
+    @Test
+    @DisplayName("a knowledge base whose descriptor still names an older version is compared at its current version")
+    void theCurrentVersionIsCompared() throws Exception {
+        // Version 1 used another host; version 2, the current one, moved to this
+        // location, and its descriptor was not updated (it still says version=1).
+        history.put("65f0aa11bb22cc33dd44ee02@1", kb("other.internal"));
+        byId.put("65f0aa11bb22cc33dd44ee02", kb("db.internal"));
+        currentVersion.put("65f0aa11bb22cc33dd44ee02", 2);
+        listed(SELF, "65f0aa11bb22cc33dd44ee02");
+
+        var sharers = guard.sharersOf(SELF, kb("db.internal"), locations::locationOf);
+
+        assertEquals(List.of(new KnowledgeBaseStorageGuard.Sharer("65f0aa11bb22cc33dd44ee02", "65f0aa11bb22cc33dd44ee02")), sharers);
+    }
+
+    @Test
+    @DisplayName("a knowledge base whose current version cannot be told makes the scan incomplete")
+    void anUnknownCurrentVersionMakesTheScanIncomplete() throws Exception {
+        byId.put("65f0aa11bb22cc33dd44ee02", kb("other.internal"));
+        doReturn(new ResourceId("65f0aa11bb22cc33dd44ee02", null)).when(ragStore).getCurrentResourceId("65f0aa11bb22cc33dd44ee02");
+        listed(SELF, "65f0aa11bb22cc33dd44ee02");
+
+        var incomplete = assertThrows(KnowledgeBaseStorageGuard.SharerScanIncompleteException.class,
+                () -> guard.sharersOf(SELF, kb("db.internal"), locations::locationOf));
+
+        assertEquals(List.of("65f0aa11bb22cc33dd44ee02"), incomplete.unreadable());
     }
 
     @Test

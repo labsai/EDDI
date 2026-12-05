@@ -288,7 +288,21 @@ public final class KnowledgeBaseStorage {
             location.append('|').append(key).append('=')
                     .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim()));
         });
-        return location.append('|').append(canonicalLocation(config.getStoreType(), physical)).toString();
+        return location.append('|').append(spaceLocationName(config.getStoreType(), physical)).toString();
+    }
+
+    /**
+     * The table or collection name as {@link #vectorSpaceLocation} compares it:
+     * {@link #canonicalLocation}, except that a MongoDB Atlas collection keeps its
+     * case. MongoDB collection names are case-sensitive — {@code Facts} and
+     * {@code facts} are two collections, and the store opens each as written — so
+     * folding them would give two knowledge bases with vectors of different sizes
+     * one size record, and refuse one of them. (The collision check,
+     * {@link #collisionKey}, still folds case: there a false match only asks for
+     * EDIT on both knowledge bases.)
+     */
+    static String spaceLocationName(String storeType, String physicalName) {
+        return "mongodb-atlas".equals(storeType) ? physicalName.trim() : canonicalLocation(storeType, physicalName);
     }
 
     /**

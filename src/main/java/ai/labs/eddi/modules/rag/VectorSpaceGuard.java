@@ -269,14 +269,12 @@ public class VectorSpaceGuard {
             if (resolved != null) {
                 params = resolved;
             }
-            for (String key : new String[]{"model", "modelName", "deploymentName", "taskType", "dimensions", "outputDimensionality"}) {
-                String value = params.get(key);
-                if (value != null && value.contains("${")) {
-                    throw unresolved();
-                }
-            }
         }
-        return VectorSpace.of(config, params);
+        VectorSpace space = VectorSpace.ofResolved(config, params);
+        if (space == null) {
+            throw unresolved();
+        }
+        return space;
     }
 
     private static OperatorFailureException unresolved() {
@@ -375,7 +373,25 @@ public class VectorSpaceGuard {
      * lifetime. One state-store read per call.
      */
     public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config) {
-        requireCompatible(ragConfigId, config, true, true);
+        requireCompatibleForWrite(ragConfigId, config, null);
+    }
+
+    /**
+     * {@link #requireCompatibleForWrite} judging, and for a knowledge base with no
+     * record recording, the space the writer's embedding model was built in
+     * ({@code EmbeddingModelFactory#spaceOf}) rather than the configuration as it
+     * resolves now. The two differ when a {@code ${vars:...}} in the embedding
+     * parameters changed while the documents were being embedded: the vectors are
+     * the held model's, and a record of the new value over them would accept every
+     * later write of the new model into a knowledge base that holds the old one's
+     * vectors.
+     *
+     * @param embeddedWith
+     *            the space the vectors were made in; {@code null} when not known,
+     *            and then the configuration is resolved now
+     */
+    public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config, VectorSpace embeddedWith) {
+        requireCompatible(ragConfigId, config, true, true, embeddedWith);
     }
 
     /**
@@ -388,10 +404,15 @@ public class VectorSpaceGuard {
      * back.
      */
     public void requireCompatibleBeforeEmbedding(String ragConfigId, RagConfiguration config) {
-        requireCompatible(ragConfigId, config, true, false);
+        requireCompatible(ragConfigId, config, true, false, null);
     }
 
     private void requireCompatible(String ragConfigId, RagConfiguration config, boolean fresh, boolean adoptIfAbsent) {
+        requireCompatible(ragConfigId, config, fresh, adoptIfAbsent, null);
+    }
+
+    private void requireCompatible(String ragConfigId, RagConfiguration config, boolean fresh, boolean adoptIfAbsent,
+                                   VectorSpace embeddedWith) {
         Identity identity = identityOf(variables, ragConfigId, config);
         if (identity == null) {
             return;
@@ -400,7 +421,7 @@ public class VectorSpaceGuard {
             refused("maintenance");
             throw new VectorSpaceMismatchException(rebuildingMessage(ragConfigId));
         }
-        VectorSpace configured = configured(config);
+        VectorSpace configured = embeddedWith != null ? embeddedWith : configured(config);
         String raw;
         try {
             raw = read(identity.modelKey(), fresh);
@@ -736,12 +757,26 @@ public class VectorSpaceGuard {
      * already answered, and a mismatch found here refuses the next one.
      */
     public void adoptAfterRetrieval(String ragConfigId, RagConfiguration config) {
+        adoptAfterRetrieval(ragConfigId, config, null);
+    }
+
+    /**
+     * {@link #adoptAfterRetrieval} recording the space the search's embedding model
+     * was built in ({@code EmbeddingModelFactory#spaceOf}), not the configuration
+     * as it resolves now — see
+     * {@link #requireCompatibleForWrite(String, RagConfiguration, VectorSpace)}.
+     *
+     * @param searchedWith
+     *            the space the query was embedded in; {@code null} when not known,
+     *            and then the configuration is resolved now
+     */
+    public void adoptAfterRetrieval(String ragConfigId, RagConfiguration config, VectorSpace searchedWith) {
         try {
             Identity identity = identityOf(variables, ragConfigId, config);
             if (identity == null || VectorSpace.decode(read(identity.modelKey(), false)) != null) {
                 return;
             }
-            adopt(ragConfigId, config, identity, configured(config));
+            adopt(ragConfigId, config, identity, searchedWith != null ? searchedWith : configured(config));
         } catch (VectorSpaceMismatchException | OperatorFailureException e) {
             // Refused from the next search on; this one has answered.
         } catch (RuntimeException e) {

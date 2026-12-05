@@ -1563,6 +1563,7 @@ public class IngestionPipeline {
                 // A page of pure navigation converts to nothing; storing an empty
                 // document would only pollute retrieval.
                 skipped++;
+                withdrawBlanked(documentId);
                 return;
             }
 
@@ -1635,6 +1636,43 @@ public class IngestionPipeline {
          * page is, and counted as inconclusive, which also keeps the orphan sweep from
          * running on an incomplete picture.
          */
+        /**
+         * A document this source ingested before whose text now converts to nothing —
+         * every word of it hidden, once {@code visibleTextOnly} is on, say. Its earlier
+         * chunks, hidden text and all, would stay retrievable until reconciliation
+         * tombstoned it after {@code tombstoneAfterMissedRuns} complete runs. They are
+         * removed now and the document tombstoned, vectors first, as for a deleted
+         * document. A removal that fails leaves the row as it is and the run
+         * inconclusive, so the next run tries again.
+         */
+        private void withdrawBlanked(String documentId) {
+            if (mode != Mode.INGEST) {
+                return;
+            }
+            var existing = stateStore.lookup(sourceKey, documentId);
+            if (existing.isEmpty() || existing.get().tombstoned()) {
+                return;
+            }
+            if (!stillOwnsRun(true)) {
+                ownershipUnverified(documentId, true);
+                return;
+            }
+            try {
+                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+            } catch (UnsupportedFeatureException e) {
+                // Reported, as for a replacement: on such a store the chunks stay.
+                replaceUnsupported = true;
+                return;
+            } catch (RuntimeException e) {
+                inconclusive++;
+                LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; the next run tries "
+                        + "again", LogSanitizer.sanitize(source.getName()));
+                return;
+            }
+            stateStore.markTombstoned(sourceKey, List.of(documentId));
+        }
+
         private void ownershipUnverified(String documentId, boolean known) {
             inconclusive++;
             if (known && mode == Mode.INGEST) {
@@ -1735,8 +1773,14 @@ public class IngestionPipeline {
                 // error from the first INSERT.
                 // The model is recorded here, for a knowledge base with none: an
                 // embedding came back, so a failure before this point leaves no record
-                // that would refuse a corrected model.
-                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase);
+                // that would refuse a corrected model. Its size is checked before that,
+                // recording nothing, so an embedding of the wrong size does not leave a
+                // model recorded either.
+                vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), false);
+                // The space the model that made these vectors was built in, not the
+                // configuration resolved again now: a ${vars:...} changed meanwhile
+                // must not be recorded over vectors of the model it used to name.
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(model()));
                 vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), true);
                 dimensionChecked = true;
             }

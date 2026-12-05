@@ -11,6 +11,7 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,11 +68,15 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
         StringBuilder markdown = new StringBuilder();
         int rendered = 0;
+        // Each table part is read once per workbook, however many relationships name
+        // it: a sheet's rels part can list one table thousands of times, and reading
+        // it again for each would stream the same XML over and over.
+        Map<String, int[]> rangeByTablePart = new HashMap<>();
         for (Map.Entry<String, String> sheet : sheets.entrySet()) {
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }
-            List<int[]> tableFilters = limits.visibleTextOnly() ? tableFilterRanges(archive, sheet.getValue()) : List.of();
+            List<int[]> tableFilters = limits.visibleTextOnly() ? tableFilterRanges(archive, sheet.getValue(), rangeByTablePart) : List.of();
             List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, tableFilters,
                     archive.metadataSkipped(), OpenXmlPackage.metadataCeiling(limits));
             rendered++;
@@ -100,13 +105,15 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
      * hidden in the sheet like any other, and only these ranges tell it apart from
      * one hidden by hand. A table without a filter contributes nothing.
      */
-    private static List<int[]> tableFilterRanges(OpenXmlPackage archive, String sheetPart) {
+    static List<int[]> tableFilterRanges(OpenXmlPackage archive, String sheetPart, Map<String, int[]> rangeByTablePart) {
         String fileName = sheetPart.substring(sheetPart.lastIndexOf('/') + 1);
         String relsPart = "xl/worksheets/_rels/" + fileName + ".rels";
         if (!archive.has(relsPart)) {
             return List.of();
         }
         List<int[]> ranges = new ArrayList<>();
+        // A table named twice by one sheet is one table: its range counts once.
+        Set<String> seen = new HashSet<>();
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(relsPart))) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
@@ -118,8 +125,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                         continue;
                     }
                     String tablePart = resolveFrom("xl/worksheets/", target);
-                    if (tablePart != null && archive.has(tablePart)) {
-                        int[] range = tableFilterRange(archive.part(tablePart));
+                    if (tablePart != null && seen.add(tablePart) && archive.has(tablePart)) {
+                        int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part)));
                         if (range[0] > 0) {
                             ranges.add(range);
                         }

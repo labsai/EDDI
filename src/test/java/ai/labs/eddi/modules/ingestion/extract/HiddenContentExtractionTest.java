@@ -10,9 +10,13 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -393,6 +397,34 @@ class HiddenContentExtractionTest {
 
             assertTrue(text.contains("SHOWN-ROW"), text);
             assertTrue(text.contains("HIDDEN-ROW"), "row 3 lies inside the table's filter, read after the sheets: " + text);
+        }
+
+        @Test
+        @DisplayName("a table named by many relationships is read once per workbook and counts once")
+        void aTableNamedManyTimesIsReadOnce() {
+            StringBuilder rels = new StringBuilder("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+            for (int i = 1; i <= 50; i++) {
+                rels.append("<Relationship Id=\"rId").append(i).append("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/")
+                        .append("relationships/table\" Target=\"../tables/table1.xml\"/>");
+            }
+            Map<String, String> parts = workbookHidingRow3(0);
+            parts.put("xl/worksheets/_rels/sheet1.xml.rels", rels.append("</Relationships>").toString());
+            parts.put("xl/tables/table1.xml", "<table xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" id=\"1\" "
+                    + "ref=\"A1:A5\"><autoFilter ref=\"A1:A5\"/></table>");
+            OpenXmlPackage archive = OpenXmlPackage.read(OfficeFixtures.zip(parts), name -> true, VISIBLE_ONLY);
+
+            Map<String, int[]> cache = new HashMap<>();
+            List<int[]> ranges = ExcelTextExtractor.tableFilterRanges(archive, "xl/worksheets/sheet1.xml", cache);
+
+            assertEquals(1, ranges.size(), "fifty relationships to one table are one filter range");
+            assertEquals(Set.of("xl/tables/table1.xml"), cache.keySet());
+            // A part already read for this workbook is not read again: the cached range
+            // is what comes back.
+            cache.put("xl/tables/table1.xml", new int[]{7, 9});
+            List<int[]> again = ExcelTextExtractor.tableFilterRanges(archive, "xl/worksheets/sheet1.xml", cache);
+            assertEquals(1, again.size());
+            assertEquals(7, again.get(0)[0]);
+            assertEquals(9, again.get(0)[1]);
         }
 
         @Test

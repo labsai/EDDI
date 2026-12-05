@@ -522,7 +522,7 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
 | `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
 | `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |
-| `503` `REEMBED_INCOMPLETE` | The removal failed part-way, or the re-embed outlived its claim and another took it over | Some vectors may be gone; **marked "rebuilding"** (refused everywhere) and content hashes forgotten. Re-embed again |
+| `503` `REEMBED_INCOMPLETE` | The removal failed part-way, or the re-embed outlived its claim and another took it over | Some vectors may be gone and content hashes are forgotten. The knowledge base is marked "rebuilding" (refused everywhere), unless another re-embed took over its claim during the removal: then it may be unmarked (see the known limits below). Either way, treat it as possibly incomplete and re-embed again |
 
 The `202` body: `{"status": "started", "kbId", "sources": [{"sourceId", "runId" or null, "note" or null}],
 "notReEmbedded": [text], "tableRecreated": true | false | null (not pgvector), "warnings": []}` — `warnings` is
@@ -581,9 +581,10 @@ model, the re-embed records the model it ran with, and the next search or write 
 refused with `VECTOR_SPACE_MISMATCH` until it is re-embedded again — loud, never mixed vectors. A source the
 save added is not run by that re-embed; run it, as any newly added source.
 
-**Known limits of a re-embed.** None of these mixes old and new vectors; each is a way for a knowledge base
-to end up with fewer of them than its status suggests, and each is put right by running the sources, or by
-re-embedding again.
+**Known limits of a re-embed.** All but one of these are ways for a knowledge base to end up with fewer
+vectors than its status suggests, and running the sources, or re-embedding again, puts them right. The
+exception is *a write whose failure was not one*: it can leave vectors of the old model under the new
+record, next to the new ones. Running the sources does not take those out; only another re-embed does.
 
 - **A late removal that does not come back.** The re-mark after a lost claim runs only when the removal
   returns. A removal that stalls past the lease, then deletes by tag after the successor rebuilt, and then

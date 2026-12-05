@@ -169,6 +169,33 @@ class IngestionPipelineVectorSpaceTest {
     }
 
     @Test
+    @DisplayName("a first run refused for its vector size records no model, so the corrected configuration is accepted")
+    void aRefusedSizeRecordsNoModel() {
+        upload("a.txt", "Refunds within 47 days.");
+        // The table is declared for 1536 numbers; the model returns 2.
+        RagConfiguration wrong = knowledgeBase("emb-8");
+        wrong.setStoreType("pgvector");
+        wrong.setStoreParameters(Map.of("dimension", "1536"));
+
+        IngestionReport refused = pipeline.run(KB_ID, wrong, uploadSource(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.FAILED, refused.outcome());
+        assertTrue(refused.message().contains("2 dimensions"), refused.message());
+        assertEquals(0, embeddingStore.segments().size());
+
+        // The operator fixes both the model and the declared size. Nothing was stored,
+        // so nothing may hold the knowledge base to the model of the refused run.
+        RagConfiguration corrected = knowledgeBase("other-2");
+        corrected.setStoreType("pgvector");
+        corrected.setStoreParameters(Map.of("dimension", "2"));
+
+        IngestionReport report = pipeline.run(KB_ID, corrected, uploadSource(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(1, report.documentsIngested());
+    }
+
+    @Test
     @DisplayName("rejected credentials stop the run at the first document instead of trying every one")
     void rejectedCredentialsStopTheRun() {
         doThrow(new AuthenticationException("401 sk-live-secret")).when(embeddingModel).embedAll(any());

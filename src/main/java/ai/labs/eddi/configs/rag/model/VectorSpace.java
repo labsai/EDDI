@@ -73,6 +73,28 @@ public record VectorSpace(String provider, String model, String deployment, Stri
     }
 
     /**
+     * {@link #of}, or {@code null} when a parameter that decides the space still
+     * holds a global-variable reference ({@code ${...}}) after resolution: a space
+     * judged or recorded on text that is not the configuration's real value would
+     * be wrong either way.
+     */
+    public static VectorSpace ofResolved(RagConfiguration config, Map<String, String> resolved) {
+        if (resolved != null) {
+            for (String key : SPACE_PARAMETERS) {
+                String value = resolved.get(key);
+                if (value != null && value.contains("${")) {
+                    return null;
+                }
+            }
+        }
+        return of(config, resolved);
+    }
+
+    /** The embedding parameters that decide the space. */
+    private static final String[] SPACE_PARAMETERS = {"model", "modelName", "deploymentName", "taskType", "dimensions",
+            "outputDimensionality"};
+
+    /**
      * The parameter the provider's model builder reads the vector size from, or
      * {@code null} where it reads none: a size given anyway is not what the vectors
      * get, so it is left unknown and measured on the first embedding.

@@ -23,6 +23,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
@@ -69,6 +70,25 @@ class EmbeddingModelFactoryTest {
 
         assertTrue(e.getMessage().contains("'apiKey'"), e.getMessage());
         assertTrue(e.getMessage().contains("embedding model 'openai'"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("a model reports the space its ${vars:...} resolved to when it was built, not what it resolves to now")
+    void aModelKeepsTheSpaceItWasBuiltIn() {
+        var config = createConfig("openai", Map.of("model", "${vars:embedding-model}", "apiKey", "test-key"));
+        var current = new String[]{"emb-a"};
+        when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> {
+            Map<String, String> resolved = new HashMap<>(inv.<Map<String, String>>getArgument(0));
+            resolved.replaceAll((key, value) -> "${vars:embedding-model}".equals(value) ? current[0] : value);
+            return resolved;
+        });
+
+        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT);
+        current[0] = "emb-b";
+
+        assertEquals("emb-a", factory.spaceOf(model).model());
+        assertNull(factory.spaceOf(null));
+        assertNull(factory.spaceOf(mock(EmbeddingModel.class)), "a model this factory did not build");
     }
 
     @Test
