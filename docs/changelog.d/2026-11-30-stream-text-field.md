@@ -268,3 +268,23 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   cascade (and now, under `onError: fallback`, the fallback retracts the
   preview); it never silently returns an earlier step's answer, so no extra
   `stream_retracted` case needs documenting there.
+
+## 🐛 fix(llm): a failed model call without a fallback withdraws its preview — CodeRabbit round on f19e772 (2026-12-05)
+
+**Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+
+### What changed
+
+- **A failed model call does not leave its preview on screen.** When the model
+  call fails after a live answer's preview streamed and no `onError` fallback
+  serves the turn, both model-phase catches (live path and HITL resume) now
+  withdraw the preview (`stream_retracted`, reason `replaced`, cause `failed`)
+  before the turn fails, as a rejected answer already was. The helper
+  (`LlmTask.withdrawPreviewOfFailedTurn`) takes the cause; `LiveAnswerStream`
+  gains `CAUSE_FAILED`. Test:
+  `LlmTaskStreamTextFieldTest.ReviewRound5.providerFailureWithoutFallbackWithdrawsPreview`.
+- **Docs:** the REST reference now says a retraction can be followed by a
+  terminal `error` rather than `done` (the answer was rejected or the model
+  call failed and no fallback is configured), so a client waits for either.
+  `metrics.md` and the Full Metrics dashboard (and its Kubernetes copy) list
+  the `failed` cause.

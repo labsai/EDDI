@@ -1265,6 +1265,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE, failureMark);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(e)) {
                 recordFailedPhaseSpend(currentStep, e);
+                withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
                 throw e;
             }
             markUncommitted(currentStep, dataBefore);
@@ -1336,7 +1337,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // The model answered (and was paid) before its answer was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
                     recordFailedPhaseSpend(currentStep, validationFailure);
-                    withdrawRejectedPreview(liveAnswer, memory, validationFailure);
+                    withdrawPreviewOfFailedTurn(liveAnswer, memory, validationFailure, LiveAnswerStream.CAUSE_REJECTED);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
@@ -2661,6 +2662,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     Integer.MAX_VALUE);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(failure)) {
                 recordFailedPhaseSpend(currentStep, failure);
+                withdrawPreviewOfFailedTurn(liveAnswer, memory, failure, LiveAnswerStream.CAUSE_FAILED);
                 throw failure;
             }
             markUncommitted(currentStep, dataBefore);
@@ -2728,7 +2730,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // The resumed answer was paid for before it was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
                     recordFailedPhaseSpend(currentStep, validationFailure);
-                    withdrawRejectedPreview(liveAnswer, memory, validationFailure);
+                    withdrawPreviewOfFailedTurn(liveAnswer, memory, validationFailure, LiveAnswerStream.CAUSE_REJECTED);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
@@ -4223,17 +4225,19 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
-     * A live preview of an answer that validation rejected, on a turn that now
-     * fails (no {@code onError} fallback): withdrawn ({@code stream_retracted},
-     * reason {@code replaced}, cause {@code rejected}), so the client is not left
-     * with a rejected answer and an error notice under it. A pause or a cancel
-     * leaves it as it is.
+     * A live preview of an answer on a turn that now fails without an
+     * {@code onError} fallback — validation rejected the answer ({@code cause}
+     * {@code rejected}) or the model call failed ({@code failed}): withdrawn
+     * ({@code stream_retracted}, reason {@code replaced}), so the client is not
+     * left with an unscreened or incomplete answer and an error notice under it. A
+     * pause or a cancel leaves it as it is.
      */
-    private static void withdrawRejectedPreview(LiveAnswerStream liveAnswer, IConversationMemory memory, Exception failure) {
+    private static void withdrawPreviewOfFailedTurn(LiveAnswerStream liveAnswer, IConversationMemory memory, Exception failure,
+                                                    String cause) {
         if (liveAnswer == null || !liveAnswer.live() || memory.isCancelled() || LlmFallbackHandler.isControlFlow(failure)) {
             return;
         }
-        liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, LiveAnswerStream.CAUSE_REJECTED);
+        liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, cause);
     }
 
     /**

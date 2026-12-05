@@ -677,4 +677,37 @@ class LlmTaskStreamTextFieldTest {
             assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_REJECTED).counter().count());
         }
     }
+
+    @Nested
+    @DisplayName("review round 5")
+    class ReviewRound5 {
+
+        @Test
+        @DisplayName("no fallback: a provider failure after the field preview streamed withdraws the preview before the turn fails")
+        void providerFailureWithoutFallbackWithdrawsPreview() throws Exception {
+            var current = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> current.get());
+            doAnswer(inv -> {
+                current.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            StreamingChatModel model = new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    handler.onPartialResponse("{\"answer\": \"Hel");
+                    handler.onError(new RuntimeException("400 bad request"));
+                }
+            };
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(true, "true");
+            task.setStreamTextField("answer");
+
+            assertThrows(Exception.class, () -> run(task));
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("Hel");
+            order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "taskA", 3);
+            assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_FAILED).counter().count());
+        }
+    }
 }

@@ -55,7 +55,8 @@ final class LiveAnswerStream {
      * The answer that is kept is not the one the preview showed: the parsed reply's
      * field differs from the streamed one, a cascade returns an earlier step's
      * answer ({@code returnBestAcrossSteps}), or validation rejected the answer and
-     * the turn fails without one ({@link #CAUSE_REJECTED}).
+     * the turn fails without one ({@link #CAUSE_REJECTED}), or the model call
+     * failed and no fallback is served ({@link #CAUSE_FAILED}).
      */
     static final String RETRACT_REPLACED = "replaced";
     /**
@@ -63,6 +64,12 @@ final class LiveAnswerStream {
      * turn fails without a fallback: nothing replaces the preview.
      */
     static final String CAUSE_REJECTED = "rejected";
+    /**
+     * {@link #RETRACT_REPLACED}'s cause when the model call failed after the
+     * preview streamed and the turn fails without a fallback: nothing replaces the
+     * preview.
+     */
+    static final String CAUSE_FAILED = "failed";
 
     /** {@code eddi.llm.stream.text_field} outcomes. */
     static final String OUTCOME_STREAMED = "streamed";
