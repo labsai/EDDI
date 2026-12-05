@@ -23,6 +23,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * PostgreSQL implementation of {@link IEmailMessageLedger}.
@@ -85,8 +87,37 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_expires ON email_message_ledger (expires_at)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_message_id ON email_message_ledger (message_id)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_inbound_sender ON email_message_ledger (integration_id, recipient, kind, created_at)",
-            "CREATE INDEX IF NOT EXISTS idx_email_ledger_conversation ON email_message_ledger (conversation_id, kind, created_at)",
-            "CREATE INDEX IF NOT EXISTS idx_email_ledger_thread ON email_message_ledger (integration_id, thread_key, kind, created_at)"};
+            "CREATE INDEX IF NOT EXISTS idx_email_ledger_conversation ON email_message_ledger (conversation_id, kind, created_at)"};
+
+    /**
+     * Indexes that arrived after the table already held production rows, as name
+     * and definition. They are built {@code CONCURRENTLY}, in the background (see
+     * {@link #buildLateIndexes()}): a plain {@code CREATE INDEX} in
+     * {@link #createSchema()} would take a {@code SHARE} lock on a large existing
+     * ledger and block every node's ledger writes for the whole build. Until one is
+     * built, the query it serves ({@link #countByThreadSince}) is answered without
+     * it.
+     */
+    static final List<String[]> LATE_INDEXES = List.<String[]>of(
+            new String[]{"idx_email_ledger_thread", "email_message_ledger (integration_id, thread_key, kind, created_at)"});
+
+    /**
+     * First half of the advisory-lock key of a late index build (ASCII "emle"). The
+     * second half is the index name's hash, so two replicas never build the same
+     * index at once.
+     */
+    private static final int INDEX_LOCK_CLASS = 0x656d6c65;
+
+    /** Delays before the retries of a late-index build that failed transiently. */
+    private static final long[] INDEX_RETRY_DELAYS_MILLIS = {30_000L, 120_000L, 600_000L};
+
+    /**
+     * Where {@link #buildLateIndexes()} runs: a virtual thread in production. A
+     * test swaps it for a no-op to see the ledger work before the index exists.
+     */
+    Consumer<Runnable> indexBuildLauncher = task -> Thread.ofVirtual().name("pg-email-ledger-index-build").start(task);
+
+    private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
 
     /**
      * Resolved lazily: on a MongoDB deployment the datasource bean is inactive, and
@@ -123,6 +154,100 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             LOGGER.errorf(e, "Failed to create the %s schema", TABLE);
             throw e;
         }
+        if (lateIndexBuildStarted.compareAndSet(false, true)) {
+            indexBuildLauncher.accept(this::buildLateIndexesWithRetries);
+        }
+    }
+
+    private void buildLateIndexesWithRetries() {
+        for (int attempt = 0;; attempt++) {
+            try {
+                buildLateIndexes();
+                return;
+            } catch (SQLException e) {
+                if (attempt >= INDEX_RETRY_DELAYS_MILLIS.length) {
+                    LOGGER.warnf("Could not build the email ledger indexes %s (%s). Thread reply caps count without them until the next "
+                            + "restart retries; or build them by hand with CREATE INDEX CONCURRENTLY.", lateIndexNames(), e.getMessage());
+                    return;
+                }
+                LOGGER.infof("Email ledger index build failed (%s, SQLState %s); retrying in %d s", e.getMessage(), e.getSQLState(),
+                        INDEX_RETRY_DELAYS_MILLIS[attempt] / 1000);
+                try {
+                    Thread.sleep(INDEX_RETRY_DELAYS_MILLIS[attempt]);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * Builds every {@link #LATE_INDEXES} entry with {@code CREATE INDEX
+     * CONCURRENTLY}, which does not block writes. Each build holds a session
+     * advisory lock, so replicas starting together do not build the same index
+     * twice (the loser throws and retries later, when the statement is a no-op). An
+     * index an interrupted build left INVALID is dropped and rebuilt, since
+     * {@code IF NOT EXISTS} would skip it for ever while every write still
+     * maintains it; a build that ends INVALID throws, so it is retried.
+     */
+    void buildLateIndexes() throws SQLException {
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            connection.setAutoCommit(true); // CREATE INDEX CONCURRENTLY refuses to run inside a transaction
+            for (String[] index : LATE_INDEXES) {
+                String name = index[0];
+                int key = name.hashCode();
+                if (!tryIndexLock(connection, key)) {
+                    throw new SQLException("another instance is building " + name, "55P03");
+                }
+                try (Statement statement = connection.createStatement()) {
+                    if (Boolean.FALSE.equals(isIndexValid(connection, name))) {
+                        LOGGER.infof("Rebuilding email ledger index %s, left invalid by an interrupted build", name);
+                        statement.execute("DROP INDEX CONCURRENTLY IF EXISTS " + name);
+                    }
+                    statement.execute("CREATE INDEX CONCURRENTLY IF NOT EXISTS " + name + " ON " + index[1]);
+                    if (!Boolean.TRUE.equals(isIndexValid(connection, name))) {
+                        throw new SQLException("index " + name + " is not valid after its build", "55000");
+                    }
+                } finally {
+                    releaseIndexLock(connection, key);
+                }
+            }
+        }
+    }
+
+    /** {@code pg_index.indisvalid} of an index, or null when it does not exist. */
+    static Boolean isIndexValid(Connection connection, String indexName) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass(?)")) {
+            statement.setString(1, indexName);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getBoolean(1) : null;
+            }
+        }
+    }
+
+    private static boolean tryIndexLock(Connection connection, int key) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_try_advisory_lock(?, ?)")) {
+            statement.setInt(1, INDEX_LOCK_CLASS);
+            statement.setInt(2, key);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() && rows.getBoolean(1);
+            }
+        }
+    }
+
+    private static void releaseIndexLock(Connection connection, int key) {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT pg_advisory_unlock(?, ?)")) {
+            statement.setInt(1, INDEX_LOCK_CLASS);
+            statement.setInt(2, key);
+            statement.execute();
+        } catch (SQLException e) {
+            LOGGER.warnf("Could not release the email ledger index lock: %s", e.getMessage());
+        }
+    }
+
+    private static List<String> lateIndexNames() {
+        return LATE_INDEXES.stream().map(index -> index[0]).toList();
     }
 
     @Override

@@ -330,7 +330,7 @@ export function EmailPlatformFields({
               id={`${uid}-act-when`}
               data-testid="email-act-when"
               className={selectClass}
-              value={pc.actWhen || EMAIL_DEFAULTS.actWhen}
+              value={pc.actWhen?.trim().toLowerCase() || EMAIL_DEFAULTS.actWhen}
               onChange={(e) => set("actWhen", e.target.value)}
             >
               {EMAIL_ACT_WHEN.map((m) => (

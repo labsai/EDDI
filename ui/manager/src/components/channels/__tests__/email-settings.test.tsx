@@ -205,6 +205,13 @@ describe("EmailPlatformFields — addressing", () => {
     expect(screen.queryByTestId("email-problem-aliasIsAddress")).toBeNull();
     expect(onChange).toHaveBeenLastCalledWith({ address: "invoices@example.com", actWhen: "addressed", aliases: "ap@example.com" });
   });
+
+  it("shows a stored actWhen the way the backend reads it: case and surrounding spaces ignored", () => {
+    // The backend matches the id case-insensitively after trimming, so " Addressed "
+    // runs as addressed; the selector must not fall back to its first option.
+    renderWithProviders(<EmailPlatformFields advancedOpen platformConfig={{ actWhen: " Addressed " }} onChange={vi.fn()} />);
+    expect(screen.getByTestId("email-act-when")).toHaveValue("addressed");
+  });
 });
 
 describe("EmailTargetRules", () => {

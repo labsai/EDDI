@@ -42,3 +42,13 @@ Repo: EDDI, branch `feat/email-addressing`. Docs only.
 the same authenticated sender. With `threadParticipants: anyAuthenticatedParticipant` an authenticated address a reply
 was sent to may continue it too (the `honorReplyTo` case the threads section already describes); the sentence now
 names both and links there (CodeRabbit).
+
+## 🐛 fix(email): thread index built concurrently, alias plus-address clash, `actWhen` display, operator continuation rule (2026-12-05)
+
+Repo `labsai/EDDI`, branch `feat/email-addressing` (review follow-up, CodeRabbit).
+
+- **`PostgresEmailMessageLedger`**: `idx_email_ledger_thread` is no longer a plain `CREATE INDEX` in the schema setup, which on a large existing ledger took a `SHARE` lock and blocked every node's ledger writes for the build. It is a late index now, built `CREATE INDEX CONCURRENTLY` on a background virtual thread after the schema is set up, as `PostgresAuditStore` does: a session advisory lock per index so replicas do not build it twice, an INVALID leftover of an interrupted build dropped and rebuilt, a build that ends INVALID retried (30 s, 2 min, 10 min), then a warning. `countByThreadSince` answers without the index until it exists. `PostgresEmailMessageLedgerUpgradeIT` holds the build back, checks the ledger works and the schema setup did not build the index, then builds it and checks `indisvalid`. Replaces the follow-up noted above. [`upgrading-from-6.5.md`](../upgrading-from-6.5.md#email-maxrepliesperthreadperhour-counts-the-mail-thread) says so.
+- **`EmailChannelSupport`**: the deployment-wide address check also refuses an alias that is a plus-address of another integration's `address`, and an `address` whose plus-address another integration lists as an alias. Addressing counts a plus-address of the mailbox as addressing it, so both integrations would otherwise have treated the same mail as theirs. Test: `EmailChannelSupportTest.aliasPlusAddressClash`.
+- **Manager**: the `actWhen` selector shows a stored value the way the backend reads it (trimmed, case ignored), so `" Addressed "` no longer displays as "Every mail".
+- **Platform Operator prompt**: a continuation's sender passes when any target of the conversation's agent admits it; the routed target's `allowedSenders` decide only when no target names that agent any more (the prompt said both targets applied, which `EmailInboundProcessor.ownerAdmits` does not do). The branch's revision stays 87 (main is at 86); fingerprint refreshed.
+

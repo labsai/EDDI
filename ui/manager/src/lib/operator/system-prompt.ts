@@ -1982,9 +1982,11 @@ your tool schemas do not cover it, not as a routine first step:
   to matching authenticated senders; others are refused
   blocked:target_not_allowed, never rerouted. A continuation keeps its
   conversation's agent even when the mail names another target
-  (mail.route.redirectRefused), and both targets' allowedSenders apply.
+  (mail.route.redirectRefused).
   Every platformConfig field, Exchange Online setup and metrics: docs
-  "email-integration".
+  "email-integration". A continuation's sender passes when any target of
+  its agent admits it; the routed target's allowedSenders decide only when
+  no target names that agent any more.
   A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
   connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
   eddi-admin links each mailbox on the connection's page ("Link mailbox", signing

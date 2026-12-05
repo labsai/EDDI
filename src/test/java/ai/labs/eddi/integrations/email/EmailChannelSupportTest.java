@@ -145,6 +145,23 @@ class EmailChannelSupportTest {
                 "ffffffffffffffffffffffff"), "an integration never clashes with itself");
     }
 
+    @Test
+    @DisplayName("an alias that is a plus-address of another integration's address, or the reverse, refuses the save")
+    void aliasPlusAddressClash() {
+        when(directory.scan()).thenReturn(List.of(other(Map.of("address", "orders@contoso.com", "aliases", "sales+eu@contoso.com"))));
+
+        var aliasIsOthersPlus = assertThrows(BadRequestException.class,
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", "Orders+Urgent@contoso.com")), null));
+        assertTrue(aliasIsOthersPlus.getMessage().contains("already the address or an alias of another email integration"),
+                aliasIsOthersPlus.getMessage());
+        var othersAliasIsOurPlus = assertThrows(BadRequestException.class,
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("address", "sales@contoso.com")), null));
+        assertTrue(othersAliasIsOurPlus.getMessage().contains("already the address or an alias"), othersAliasIsOurPlus.getMessage());
+        assertDoesNotThrow(
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", "orders-eu@contoso.com")), null),
+                "a different local part is not a plus-address");
+    }
+
     @Nested
     @DisplayName("emailControl.smime against the deployment")
     class Smime {

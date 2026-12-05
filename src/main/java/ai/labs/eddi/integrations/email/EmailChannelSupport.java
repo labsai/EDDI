@@ -162,9 +162,13 @@ public class EmailChannelSupport {
             // mail to it addresses that integration. Two claiming it would each treat the
             // other's mail as their own. Checked both ways: this integration's aliases
             // against the other's address and aliases, and its address against the other's
-            // aliases.
-            boolean clash = settings.aliases().stream().anyMatch(other.settings()::isOwnAddress)
-                    || (settings.address() != null && other.settings().aliases().contains(settings.address()));
+            // aliases. A plus-address of a mailbox address addresses that integration too
+            // (EmailAddressing), so an alias that is one claims it as well.
+            boolean clash = settings.aliases().stream()
+                    .anyMatch(alias -> other.settings().isOwnAddress(alias)
+                            || EmailChannelSettings.isPlusAddressOf(alias, other.settings().address()))
+                    || (settings.address() != null && other.settings().aliases().contains(settings.address()))
+                    || other.settings().aliases().stream().anyMatch(alias -> EmailChannelSettings.isPlusAddressOf(alias, settings.address()));
             if (clash) {
                 errors.add("An address in platformConfig.aliases (or platformConfig.address) is already the address or an alias of "
                         + "another email integration. Each address belongs to one integration.");
