@@ -250,7 +250,9 @@ class ToolLoopRunnerToolPolicyTest {
 
         run(request, Map.of("discover_tools", (req, id) -> json.toString()), memory("conv-1"), true, builtIns, active);
 
-        assertEquals(30, active.size(), "every discovered tool is activated");
+        // Thirty listed, the first maxToolsInContext (default 20) activated: a parse
+        // of the truncated text would have activated none.
+        assertEquals(20, active.size(), "the discovered tools are activated, up to the ceiling");
     }
 
     @Nested
