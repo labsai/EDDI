@@ -682,8 +682,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
             return null;
         }
 
-        return executeWithTools(chatModel, systemMessage, chatMessages, setup, task, memory, effectiveToolApprovals, llmTaskIndex,
-                transcriptMaxBytes, jsonPolicy, exchangeRecorder);
+        // The trace records where each call went, for a later turn's tool context.
+        return ToolTraceAddresses.enrich(executeWithTools(chatModel, systemMessage, chatMessages, setup, task, memory, effectiveToolApprovals,
+                llmTaskIndex, transcriptMaxBytes, jsonPolicy, exchangeRecorder), setup);
     }
 
     /**
@@ -713,10 +714,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
         if (!specs.isEmpty()) {
             requestBuilder.toolSpecifications(specs);
         }
+        // Gemini under a forced call: this request carries every tool of the task
+        // (a LAZY catalog included), so it is the likeliest to be too large.
+        var toolChoiceGuard = GeminiToolChoiceGuard.forRun(task, jsonPolicy != null ? jsonPolicy.provider() : null);
         if (answerToolName != null) {
             // answerMode "tool": the re-ask is answered through the reply tool too, so
             // no response format; the forced call where the provider has one.
-            var toolChoice = AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null);
+            var toolChoice = toolChoiceGuard.choose(AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null), specs);
             if (toolChoice != null) {
                 requestBuilder.toolChoice(toolChoice);
             }
@@ -730,7 +734,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
             requestBuilder.maxOutputTokens(maxOutputTokens);
         }
         ChatRequest request = requestBuilder.build();
-        ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> chatModel.chat(request), task, "Agent final-answer re-ask");
+        ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> toolChoiceGuard.chat(chatModel, request), task,
+                "Agent final-answer re-ask");
         // A tool request is never executed here (that is the point): an answer that
         // asks for one is simply an unusable reply.
         AiMessage answer = response.aiMessage();
@@ -799,8 +804,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // construction, so resolving it there would bypass a spy/override of this
         // method — and the toolRequestResolvers map it produces is what enforces
         // request pinning on resume.
-        return toolLoopResumer.resumeToolLoop(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy,
-                buildToolSetup(task, memory));
+        ToolSetup setup = buildToolSetup(task, memory);
+        return ToolTraceAddresses.enrich(toolLoopResumer.resumeToolLoop(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy,
+                setup), setup);
     }
 
     /** Journal-stored result cap (bytes) — matches the journal store's own cap. */

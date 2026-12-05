@@ -1189,6 +1189,34 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      # The Maven distribution zip that mvnw would otherwise download with one wget
+      # and no retry (a single failed request failed whole jobs, merge-queue runs
+      # included). Only the zip is cached, never the extracted Maven: on every run
+      # the install script checks the zip against distributionSha256Sum from the
+      # checked-out wrapper properties, replaces a zip that does not match, and
+      # unpacks it over whatever is in mvnw's Maven home, which mvnw would
+      # otherwise run unchecked. The zip is saved only on a miss, right after that
+      # check and before any build step runs. See
+      # .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.lookup.outputs.cache-hit != 'true' && steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
+
       - name: Resolve dependencies and plugins
         if: steps.lookup.outputs.cache-hit != 'true'
         run: ./mvnw -B -ntp -DskipUi=true dependency:go-offline
@@ -1295,6 +1323,25 @@ jobs:
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             maven-v1-${{ runner.os }}-
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Build and test
         # -DskipUi=true is belt and braces: `test` stops before prepare-package, where
@@ -1425,6 +1472,25 @@ jobs:
           restore-keys: |
             maven-v1-${{ runner.os }}-
 
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
+
       - name: Run integration tests
         # -DskipUi=true: the ITs are API-level, and ContainerBaseIT's image needs no UI.
         # -DskipUTs=true: Build & Test runs the unit tests on this commit in parallel.
@@ -1488,6 +1554,25 @@ jobs:
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             maven-v1-${{ runner.os }}-
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Download unit-test coverage data
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1662,6 +1747,25 @@ jobs:
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             maven-v1-${{ runner.os }}-
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
@@ -2405,6 +2509,25 @@ jobs:
           restore-keys: |
             maven-v1-${{ runner.os }}-
 
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
+
       - name: Set up Node ${{ env.NODE_VERSION }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -2514,6 +2637,25 @@ jobs:
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             maven-v1-${{ runner.os }}-
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Compute Docker tags
         id: meta

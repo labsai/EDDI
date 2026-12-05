@@ -312,8 +312,13 @@ export function AgentDetailPage() {
   const renameMutation = useUpdateAgentDescriptor();
 
   // ── Draft ──
+  /** Whether the HITL section holds a value (email recipients, Slack name, approval context) that cannot be saved (see `HitlConfigSection`). */
+  const [hitlNotifyInvalid, setHitlNotifyInvalid] = useState(false);
   const editable = draft ?? agent;
-  const isDirty = isAgentDraftDirty(draft, agent);
+  // An unsavable value typed into the HITL section (a Slack name with '|', bad email
+  // recipients) is not in `draft`, but it is an unsaved edit all the same: it must
+  // show as one, enable Discard and trip the leave-page guard.
+  const isDirty = isAgentDraftDirty(draft, agent) || hitlNotifyInvalid;
   const changedFields = useMemo(() => changedAgentFields(draft, agent), [draft, agent]);
   const isSaving = updateAgentMutation.isPending;
   /**
@@ -347,14 +352,14 @@ export function AgentDetailPage() {
   const [ceilingInvalid, setCeilingInvalid] = useState(false);
   /** Whether the max-continuations box holds a count that cannot be saved (see `ContinuationSection`). */
   const [continuationInvalid, setContinuationInvalid] = useState(false);
-  /** Whether the approval-email recipients box holds a list that cannot be saved (see `HitlConfigSection`). */
-  const [hitlNotifyInvalid, setHitlNotifyInvalid] = useState(false);
+  /** Bumped by a discard so sections holding state outside the draft start over. */
+  const [discardCount, setDiscardCount] = useState(0);
   /** Whether the Ratings section holds a value the backend would refuse (see `RatingConfigSection`). */
   const [ratingInvalid, setRatingInvalid] = useState(false);
 
   /** Writes the draft as one new version. Resolves whether it landed. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
-    if (!draft || !isDirty) return true;
+    if (!isDirty) return true;
     // Every save path comes through here — the buttons, the shortcut and the
     // leave-page guard — so this is the one place that can refuse them all.
     if (configPending) {
@@ -379,7 +384,7 @@ export function AgentDetailPage() {
       toast.error(
         t(
           "agentDetail.hitlNotifyFixBeforeSave",
-          "Fix the approval email recipients, or switch email notifications off, before saving.",
+          "Fix the highlighted Human-in-the-Loop settings (approval email recipients, Slack integration name, approval context), or switch them off, before saving.",
         ),
       );
       return false;
@@ -388,6 +393,8 @@ export function AgentDetailPage() {
       toast.error(t("agentDetail.rating.invalid", "Fix the highlighted fields in Ratings before saving."));
       return false;
     }
+    // Only an unsavable HITL value was pending, and it was refused above.
+    if (!draft) return true;
     const sent = draft;
     try {
       const result = await updateAgentMutation.mutateAsync({ id: id!, version: resolvedVersion, agent: sent });
@@ -446,6 +453,8 @@ export function AgentDetailPage() {
 
   function confirmDiscard() {
     setDraft(null);
+    // Section-local state (a retained unsavable draft) is not in `draft`: remount.
+    setDiscardCount((n) => n + 1);
     setShowDiscardDialog(false);
     setShowReviewDialog(false);
   }
@@ -1003,11 +1012,15 @@ export function AgentDetailPage() {
           <p className="flex-1 text-sm text-foreground">
             {t("agentDetail.viewingOldVersion", "You are viewing version {{current}}. Latest is version {{latest}}.", { current: resolvedVersion, latest: latestVersion })}
           </p>
+          {/* Disabled like the version picker: switching remounts the sections and
+              would drop pending edits, an unsavable HITL value outside the draft included. */}
           <Button
             variant="warning"
             size="sm"
             onClick={() => handleVersionChange(latestVersion)}
+            disabled={isDirty || isSaving}
             className="shrink-0"
+            data-testid="switch-to-latest"
           >
             {t("agentDetail.switchToLatest", "Switch to latest")}
           </Button>
@@ -1291,7 +1304,7 @@ export function AgentDetailPage() {
 
       {/* Human-in-the-Loop */}
       <HitlConfigSection
-        key={`hitl-${id}-${resolvedVersion}`}
+        key={`hitl-${id}-${resolvedVersion}-${discardCount}`}
         agent={doc}
         onChange={editAgent}
         disabled={sectionsDisabled}
@@ -1370,9 +1383,17 @@ export function AgentDetailPage() {
         testId="review-changes-dialog"
       >
         <div className="space-y-4 p-5">
+          {hitlNotifyInvalid && (
+            <p className="rounded-md border border-warn-300 bg-warn-50 px-3 py-2 text-xs text-warn-800" data-testid="review-pending-hitl-note">
+              {t(
+                "agentDetail.reviewPendingHitl",
+                "A Human-in-the-Loop value that cannot be saved is pending (see the highlighted field). It is not part of the document below.",
+              )}
+            </p>
+          )}
           <ResourceDiffViewer
             targetContent={agentJson(agent)}
-            sourceContent={agentJson(draft)}
+            sourceContent={agentJson(draft ?? agent)}
             labels={{
               target: t("agentDetail.savedVersion", "Saved v{{version}}", { version: resolvedVersion }),
               source: t("agentDetail.yourChanges", "Your changes"),
