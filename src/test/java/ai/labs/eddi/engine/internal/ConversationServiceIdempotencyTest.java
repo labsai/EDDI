@@ -44,6 +44,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -179,6 +180,32 @@ class ConversationServiceIdempotencyTest {
         verify(duplicate, timeout(2000)).onComplete(duplicated.capture());
         assertSame(answered.getValue(), duplicated.getValue(), "the duplicate gets the very answer of the running turn");
         verify(duplicate, never()).onSkipped(any());
+    }
+
+    @Test
+    @DisplayName("a duplicate of a turn somebody stopped hears the cancel before the answer, as the owner does")
+    void duplicateOfACancelledTurnHearsTheCancel() throws Exception {
+        ConversationResponseHandler first = mock(ConversationResponseHandler.class);
+        ConversationResponseHandler duplicate = mock(ConversationResponseHandler.class);
+        doAnswer(inv -> {
+            IConversationMemory memory = builtOver.getLast();
+            // a cancel lands while the turn runs; the turn still ends and renders
+            memory.setCancelled(true);
+            memory.setConversationState(ConversationState.READY);
+            renderers.getLast().renderOutput(memory);
+            return null;
+        }).when(conversation).say(anyString(), any());
+
+        say("k-c", first);
+        say("k-c", duplicate);
+        runQueuedTurns(1);
+
+        InOrder owner = inOrder(first);
+        owner.verify(first).onCancelRequested();
+        owner.verify(first).onComplete(any());
+        InOrder waiting = inOrder(duplicate);
+        waiting.verify(duplicate, timeout(2000)).onCancelRequested();
+        waiting.verify(duplicate, timeout(2000)).onComplete(any());
     }
 
     @Test

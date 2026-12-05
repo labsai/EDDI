@@ -24,6 +24,7 @@ import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.ChatResponseMetadata;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.TokenUsage;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -277,7 +278,8 @@ class CascadingModelExecutorCoverageTest {
             StreamingChatResponseHandler h = inv.getArgument(1);
             h.onPartialResponse("Hello ");
             h.onPartialResponse("world");
-            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("Hello world")).build());
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("Hello world"))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             return null;
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
@@ -315,7 +317,8 @@ class CascadingModelExecutorCoverageTest {
         doAnswer(inv -> {
             StreamingChatResponseHandler h = inv.getArgument(1);
             h.onPartialResponse("I'm not sure, I don't know."); // hedging → heuristic ~0.4
-            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("I'm not sure, I don't know.")).build());
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("I'm not sure, I don't know."))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             return null;
         }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
@@ -348,7 +351,8 @@ class CascadingModelExecutorCoverageTest {
             StreamingChatResponseHandler h = inv.getArgument(1);
             Thread.sleep(120); // slower than the 5ms per-step timeout
             h.onPartialResponse("streamed answer");
-            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("streamed answer")).build());
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("streamed answer"))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             return null;
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
@@ -468,7 +472,7 @@ class CascadingModelExecutorCoverageTest {
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);
         cascade.setEvaluationStrategy("heuristic");
-        cascade.setMaxTotalDurationMs(60L);
+        cascade.setMaxTotalDurationMs(300L);
 
         var step1 = new CascadeStep();
         step1.setType("a");
@@ -480,17 +484,19 @@ class CascadingModelExecutorCoverageTest {
         step2.setTimeoutMs(5000L);
         cascade.setSteps(List.of(step1, step2));
 
-        // step0 completes but takes ~40ms; step1's remaining budget is tiny → its
-        // model sleeps and times out, so the best (step0) is returned either via the
-        // duration ceiling or the last-step timeout fallback → stepUsed stays 0.
+        // step0 completes but takes ~200ms of the 300ms budget; step1's remaining
+        // budget is small → its model sleeps far past it and times out, so the best
+        // (step0) is returned either via the duration ceiling or the last-step timeout
+        // fallback → stepUsed stays 0. The margins are wide so a slow machine cannot
+        // push step0 itself past the budget.
         ChatModel a = mock(ChatModel.class);
         when(a.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(40);
+            Thread.sleep(200);
             return ChatResponse.builder().aiMessage(AiMessage.from("A decent first answer with enough length to score well.")).build();
         });
         ChatModel b = mock(ChatModel.class);
         when(b.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(500);
+            Thread.sleep(3000);
             return ChatResponse.builder().aiMessage(AiMessage.from("late")).build();
         });
         ChatModelRegistry registry = mock(ChatModelRegistry.class);

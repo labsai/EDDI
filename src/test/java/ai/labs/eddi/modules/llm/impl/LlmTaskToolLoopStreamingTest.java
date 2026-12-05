@@ -29,6 +29,8 @@ import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.ChatResponseMetadata;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -205,7 +207,8 @@ class LlmTaskToolLoopStreamingTest {
             public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
                 handler.onPartialResponse("the whole ");
                 handler.onPartialResponse("agent answer");
-                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(FINAL_ANSWER)).build());
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(FINAL_ANSWER))
+                        .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             }
         };
     }
@@ -215,7 +218,8 @@ class LlmTaskToolLoopStreamingTest {
         return new StreamingChatModel() {
             @Override
             public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
-                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(FINAL_ANSWER)).build());
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(FINAL_ANSWER))
+                        .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             }
         };
     }
@@ -334,6 +338,54 @@ class LlmTaskToolLoopStreamingTest {
         ArgumentCaptor<ChatModel> modelCaptor = ArgumentCaptor.forClass(ChatModel.class);
         verify(agentOrchestrator).resumeToolLoop(modelCaptor.capture(), any(), any(), any(), any(), anyBoolean(), any());
         assertInstanceOf(ToolLoopStreamingChatModel.class, modelCaptor.getValue());
+    }
+
+    private LlmConfiguration.Task toolTaskWithTruncationFallback() {
+        var task = toolTask();
+        var validation = new LlmConfiguration.ResponseValidation();
+        validation.setEnabled(true);
+        validation.setOnTruncation("fallback");
+        task.setResponseValidation(validation);
+        return task;
+    }
+
+    @Test
+    @DisplayName("a validation policy that can replace the answer → no bridge: the tool loop's answer is buffered")
+    void replacingValidationGetsNoBridge() throws Exception {
+        lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(streamingModel());
+        doReturn(new AgentOrchestrator.ExecutionResult(FINAL_ANSWER, new ArrayList<>()))
+                .when(agentOrchestrator).executeIfToolsEnabled(any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any());
+
+        llmTask.execute(memory, new LlmConfiguration(List.of(toolTaskWithTruncationFallback())));
+
+        ArgumentCaptor<ChatModel> modelCaptor = ArgumentCaptor.forClass(ChatModel.class);
+        verify(agentOrchestrator).executeIfToolsEnabled(modelCaptor.capture(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any());
+        assertSame(chatModel, modelCaptor.getValue());
+        // The answer reaches the client once, after validation.
+        verify(eventSink).onToken(FINAL_ANSWER);
+        verify(eventSink, times(1)).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("the resume loop gets no bridge either when a validation policy can replace the answer")
+    void resumeWithReplacingValidationGetsNoBridge() throws Exception {
+        lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(streamingModel());
+        var batch = new PendingToolCallBatch();
+        batch.setLlmTaskId("taskA");
+        batch.setLlmTaskIndex(0);
+        var resumeDecision = new HitlDecision();
+        resumeDecision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        when(memory.getHitlPendingToolCalls()).thenReturn(batch);
+        when(memory.getHitlResumeDecision()).thenReturn(resumeDecision);
+        doReturn(new AgentOrchestrator.ExecutionResult(FINAL_ANSWER, new ArrayList<>()))
+                .when(agentOrchestrator).resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any());
+
+        llmTask.execute(memory, new LlmConfiguration(List.of(toolTaskWithTruncationFallback())));
+
+        ArgumentCaptor<ChatModel> modelCaptor = ArgumentCaptor.forClass(ChatModel.class);
+        verify(agentOrchestrator).resumeToolLoop(modelCaptor.capture(), any(), any(), any(), any(), anyBoolean(), any());
+        assertSame(chatModel, modelCaptor.getValue());
+        verify(eventSink).onToken(FINAL_ANSWER);
     }
 
     @Test

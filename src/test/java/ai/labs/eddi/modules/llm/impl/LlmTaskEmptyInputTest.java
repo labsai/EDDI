@@ -32,7 +32,9 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.ChatResponseMetadata;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.model.output.FinishReason;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -249,7 +251,9 @@ class LlmTaskEmptyInputTest {
             public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
                 streamed.add(request);
                 handler.onPartialResponse("Hi");
-                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("Hi")).build());
+                // A complete stream names its finish reason: openai is strict about it.
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("Hi"))
+                        .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             }
         });
         lenient().when(memory.getEventSink()).thenReturn(mock(ConversationEventSink.class));
