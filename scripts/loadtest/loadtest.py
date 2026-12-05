@@ -505,20 +505,32 @@ def counters_diff(before, after):
 # measurement window could otherwise catch the warm-up's last batch or lose its own (CI saw 3.8 and
 # 2.66 inserts per turn against 3.2). Each snapshot waits until that queue is empty and one more
 # interval has passed, for a batch already taken off the queue but not yet stored.
+# Agent Health turn rows (healthturns, gated per turn) are upserted by their own single-thread
+# worker, so the snapshot also waits for eddi_health_queue_depth to reach 0 on every node; the
+# trailing sleep covers the one row the worker may be writing after taking it off that queue.
 AUDIT_FLUSH_S = float(os.environ.get("LOADTEST_AUDIT_FLUSH_S", "3"))
 
 
+def queues_drained(nodes):
+    """True when every node's audit queue and Agent Health queue are empty."""
+    for node in nodes:
+        audit = [v for k, v in node.items() if k.startswith("eddi_audit_queue_depth")]
+        # No audit gauge means the scrape failed (an empty dict), not an empty queue.
+        if not audit or sum(audit) != 0:
+            return False
+        # The health gauge is registered with the recorder; a node that has not built it yet has no
+        # health backlog either, so only a non-zero depth holds the snapshot back.
+        if sum(v for k, v in node.items() if k.startswith("eddi_health_queue_depth")) != 0:
+            return False
+    return True
+
+
 def settle(timeout=60):
-    def drained():
-        for node in scrape_all():
-            depth = [v for k, v in node.items() if k.startswith("eddi_audit_queue_depth")]
-            # No gauge means the scrape failed (an empty dict), not an empty queue.
-            if not depth or sum(depth) != 0:
-                return False
-        return True
-    if not wait_until(drained, timeout, 0.5):
-        # A snapshot now would miss the queued audit inserts and could pass the gate on a low count.
-        raise SystemExit(f"the audit queue did not drain within {timeout} s; database counts would be incomplete")
+    if not wait_until(lambda: queues_drained(scrape_all()), timeout, 0.5):
+        # A snapshot now would miss queued audit inserts or health upserts and could pass the gate on a
+        # low count.
+        raise SystemExit(f"the audit or Agent Health queue did not drain within {timeout} s; database counts "
+                         "would be incomplete")
     time.sleep(AUDIT_FLUSH_S + 0.5)
 
 
