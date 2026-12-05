@@ -4951,6 +4951,104 @@
 }
 },
 {
+"id":469,
+"type":"timeseries",
+"title":"Tool-context block size (entries, tokens, dropped)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"description":"`eddi_llm_tool_context_entries`, `eddi_llm_tool_context_tokens` and `eddi_llm_tool_context_dropped` (distribution summaries) — per turn, how many earlier tool calls the toolContext block showed, its estimated token cost, and how many calls did not fit. A persistently high dropped average means maxTokens or maxTurns is too small for the agent.",
+"gridPos":{
+"h":7,
+"w":16,
+"x":0,
+"y":89
+},
+"targets":[
+{
+"refId":"A",
+"expr":"sum(rate(eddi_llm_tool_context_entries_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_entries_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"avg entries per turn"
+},
+{
+"refId":"B",
+"expr":"sum(rate(eddi_llm_tool_context_tokens_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_tokens_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"avg tokens per turn"
+},
+{
+"refId":"C",
+"expr":"sum(rate(eddi_llm_tool_context_dropped_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_dropped_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"avg dropped per turn"
+}
+],
+"fieldConfig":{
+"defaults":{
+"unit":"short",
+"color":{
+"mode":"palette-classic"
+},
+"custom":{
+"drawStyle":"line",
+"lineInterpolation":"linear",
+"lineWidth":2,
+"fillOpacity":8,
+"showPoints":"never",
+"spanNulls":false,
+"axisSoftMin":0,
+"stacking":{
+"mode":"none",
+"group":"A"
+},
+"gradientMode":"none",
+"scaleDistribution":{
+"type":"linear"
+}
+},
+"thresholds":{
+"mode":"absolute",
+"steps":[
+{
+"color":"text",
+"value":null
+}
+]
+}
+},
+"overrides":[]
+},
+"options":{
+"legend":{
+"displayMode":"list",
+"placement":"bottom",
+"showLegend":true,
+"calcs":[]
+},
+"tooltip":{
+"mode":"multi",
+"sort":"desc"
+}
+}
+},
+{
 "id":153,
 "type":"timeseries",
 "title":"Cascade executions by agent mode",

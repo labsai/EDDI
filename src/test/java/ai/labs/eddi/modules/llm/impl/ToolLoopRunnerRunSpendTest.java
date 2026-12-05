@@ -127,6 +127,18 @@ class ToolLoopRunnerRunSpendTest {
     }
 
     @Test
+    @DisplayName("a run that fails after tool rounds carries their trace on the failure, so the task can keep the calls that ran")
+    void failureCarriesTheToolTrace() {
+        var failure = assertThrows(LifecycleException.class, () -> runner(null).executeWithTools(failingAfter(2), null,
+                List.of(UserMessage.from("go")), setup, task, memory(null), null, -1, 0, null));
+
+        var trace = UnrecordedToolTrace.drain(failure);
+        assertEquals(2, trace.stream().filter(e -> "tool_call".equals(e.get("type"))).count(), trace.toString());
+        assertEquals(2, trace.stream().filter(e -> "tool_result".equals(e.get("type"))).count(), trace.toString());
+        assertEquals("call_1", trace.getFirst().get("callId"), trace.toString());
+    }
+
+    @Test
     @DisplayName("a run that fails after priced rounds carries their spend on the failure")
     void failureCarriesTheRoundsSpend() {
         task.setInputPricePer1M(0.01);
