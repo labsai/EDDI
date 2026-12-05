@@ -84,6 +84,18 @@ converse_with_agent("summarizer", "Summarize this chapter in 200 words.", null, 
 - **A shared part grants read access to the whole file.** The grant is on the file, not on the pages: the delegate can read any page with `readAttachment`. The part limits what is *sent*, not what may be *read*. Do not hand a part of a file to an agent that must not see the rest of it.
 - All delegation rules apply unchanged: only to a conversation this one started, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth`, and a file of a turn an input guardrail refused is never named, read or shared.
 
+## In the Manager
+
+Open the LLM configuration and expand **Documents (PDF)** on the task:
+
+- **Handling** sets `structure`: *Off* or *On demand*.
+- **May hand files to delegates** sets `sharing.delegation`.
+- **Advanced** holds the split strategy, the four `split.*` numbers and the three `sharing.*` caps. Each empty number shows its built-in default as a hint.
+
+Every control has a *Deployment default* state, and that state leaves the key out of the JSON. The default can then come from `eddi.documents.defaults.<path>`, so the Manager never writes a default value itself. A task you do not touch is saved exactly as it was stored. Keys the section does not show, such as the image keys, are kept as they are, and you edit them in the JSON tab.
+
+When the server refuses a save, for example with "… is not available in this version" or "… above the operator bound of …", the message appears next to the field it names. It also appears at the top of the section if the section has no control for that key.
+
 ## Availability
 
 | Capability | Available when |
@@ -105,4 +117,4 @@ converse_with_agent("summarizer", "Summarize this chapter in 200 words.", null, 
 - **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument` or `readDocumentUnit` is not offered to the model while the document tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
 - **The structure is computed once per file and split** and kept as a derived file of the PDF, owned by the PDF's owner and deleted with it ([Derived files](attachments-guide.md#derived-files)).
 - **A client that sends a unit without pages** (`attachment_0: {storageRef, unit: "u2"}`) gets it resolved at turn intake by the deployment's split (`eddi.documents.defaults.split.*`), not by the agent's own `split` block: the intake runs before any task is known. Clients that need a stable part send `pages`.
-- **Not yet:** figures as images (`extractDocumentImages`), `AUTO_EXPAND`, and the Documents section in the Manager follow in later versions; until then, edit the JSON.
+- **Not yet:** figures as images (`extractDocumentImages`) and `AUTO_EXPAND` follow in later versions.

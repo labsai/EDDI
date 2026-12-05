@@ -1,0 +1,54 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { DOCUMENTS_LIVE_KEYS, isLiveDocumentsKey } from "../live-keys";
+import { DOCUMENTS_BUILT_IN_DEFAULTS } from "../documents-config";
+
+// Resolved from this file (`import.meta.url` is an http:// URL under vitest).
+const VALIDATOR_JAVA = resolve(
+  __dirname,
+  "../../../../../../src/main/java/ai/labs/eddi/modules/llm/model/DocumentsConfigValidator.java",
+);
+
+/** The string literals of the backend's `LIVE_KEYS = Set.of(…)`. */
+function backendLiveKeys(): Set<string> {
+  const java = readFileSync(VALIDATOR_JAVA, "utf-8");
+  const start = java.indexOf("LIVE_KEYS = Set.of(");
+  expect(start, "LIVE_KEYS declaration not found in DocumentsConfigValidator.java").toBeGreaterThan(0);
+  const body = java.slice(start, java.indexOf(");", start));
+  const withoutComments = body.replace(/\/\/[^\n]*/g, "");
+  return new Set([...withoutComments.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string));
+}
+
+describe("documents live keys", () => {
+  it("lists only keys the backend accepts — no control for a key the server refuses", () => {
+    const backend = backendLiveKeys();
+    expect(backend.size).toBeGreaterThan(0);
+    const notLive = [...DOCUMENTS_LIVE_KEYS].filter((k) => !backend.has(k));
+    expect(notLive).toEqual([]);
+  });
+
+  it("leaves out only the backend keys a later Manager package owns", () => {
+    // Shrink this list as the packages that own these controls land (WP-2b.5:
+    // the image options). A backend key missing here AND from live-keys.ts is a
+    // key the Manager forgot.
+    const ownedLater = new Set(["images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"]);
+    const missing = [...backendLiveKeys()].filter((k) => !DOCUMENTS_LIVE_KEYS.has(k) && !ownedLater.has(k));
+    expect(missing).toEqual([]);
+  });
+
+  it("has a placeholder default for every number it renders", () => {
+    for (const path of Object.keys(DOCUMENTS_BUILT_IN_DEFAULTS)) {
+      expect(isLiveDocumentsKey(path), path).toBe(true);
+    }
+  });
+
+  it("reads path=VALUE entries as value restrictions", () => {
+    expect(isLiveDocumentsKey("structure")).toBe(true);
+    expect(isLiveDocumentsKey("structure", "ON_DEMAND")).toBe(true);
+    expect(isLiveDocumentsKey("structure", "AUTO_EXPAND")).toBe(false);
+    expect(isLiveDocumentsKey("split.strategy", "HEADINGS")).toBe(true);
+    expect(isLiveDocumentsKey("library.enabled")).toBe(false);
+    expect(isLiveDocumentsKey("split")).toBe(false);
+  });
+});
