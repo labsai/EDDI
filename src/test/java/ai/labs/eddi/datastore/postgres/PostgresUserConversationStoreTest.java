@@ -104,6 +104,27 @@ class PostgresUserConversationStoreTest extends PostgresTestBase {
             assertNotNull(store.readUserConversation("shared", "user1"));
             assertNotNull(store.readUserConversation("shared", "user2"));
         }
+
+        @Test
+        @DisplayName("confirmThreadParticipation — drops a silent observer's marker and keeps the rest of the mapping")
+        void confirmThreadParticipation() throws Exception {
+            var marked = createUserConversation("observed", "user1", "c1", "a1");
+            marked.setSilentObserver(true);
+            marked.setChannelSigner("integration:app-a");
+            store.createUserConversation(marked);
+            store.createUserConversation(createUserConversation("plain", "user1", "c2", "a1"));
+
+            assertTrue(store.readUserConversation("observed", "user1").getSilentObserver());
+            assertTrue(store.confirmThreadParticipation("observed", "user1"));
+
+            var confirmed = store.readUserConversation("observed", "user1");
+            assertNull(confirmed.getSilentObserver());
+            assertEquals("c1", confirmed.getConversationId());
+            assertEquals("integration:app-a", confirmed.getChannelSigner());
+            assertFalse(store.confirmThreadParticipation("observed", "user1"), "already confirmed");
+            assertFalse(store.confirmThreadParticipation("plain", "user1"), "never marked");
+            assertFalse(store.confirmThreadParticipation("ghost", "nobody"));
+        }
     }
 
     // ─── GDPR ───────────────────────────────────────────────────

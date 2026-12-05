@@ -139,6 +139,19 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
                 KEY_CACHED_CONTENT, KEY_CUSTOM_HEADERS);
     }
 
+    /** langchain4j's endpoint when no {@code baseUrl} is configured. */
+    static final String DEFAULT_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta";
+
+    @Override
+    public Set<String> secretParameters() {
+        return Set.of(KEY_API_KEY, KEY_CUSTOM_HEADERS);
+    }
+
+    @Override
+    public String defaultEndpoint(Map<String, String> parameters) {
+        return ILanguageModelBuilder.unlessSet(parameters, KEY_BASE_URL, DEFAULT_ENDPOINT);
+    }
+
     /**
      * Every setting the builders read; {@code null} leaves the provider default.
      * The request-level ones travel as one
@@ -165,7 +178,7 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
             targetPolicy.validateUrl(baseUrl);
         }
 
-        String level = ModelParameterValues.enumValue(p, KEY_THINKING_LEVEL, List.of("minimal", "low", "medium", "high"));
+        String level = ModelParameterValues.enumValue(p, KEY_THINKING_LEVEL, List.of("minimal", "low", "medium", "high", "xhigh"));
         Integer budget = intValue(p, KEY_THINKING_BUDGET);
         if (level != null && budget != null) {
             LOGGER.warn("Gemini thinkingLevel and thinkingBudget are mutually exclusive - using thinkingLevel.");
@@ -265,8 +278,9 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
         var b = GoogleAiGeminiChatModel.builder().httpClientBuilder(httpClientBuilder).defaultRequestParameters(s.requestParameters());
         if (s.apiKey() != null)
             b.apiKey(s.apiKey());
-        if (s.baseUrl() != null)
-            b.baseUrl(s.baseUrl());
+        // The host defaultEndpoint vets is the host dialled, whatever langchain4j's
+        // own default becomes.
+        b.baseUrl(s.baseUrl() != null ? s.baseUrl() : DEFAULT_ENDPOINT);
         if (s.timeoutMs() != null)
             b.timeout(Duration.ofMillis(s.timeoutMs()));
         if (s.logRequestsAndResponses() != null)
@@ -310,8 +324,9 @@ public class GeminiLanguageModelBuilder implements ILanguageModelBuilder {
                 .defaultRequestParameters(s.requestParameters());
         if (s.apiKey() != null)
             b.apiKey(s.apiKey());
-        if (s.baseUrl() != null)
-            b.baseUrl(s.baseUrl());
+        // The host defaultEndpoint vets is the host dialled, whatever langchain4j's
+        // own default becomes.
+        b.baseUrl(s.baseUrl() != null ? s.baseUrl() : DEFAULT_ENDPOINT);
         if (s.timeoutMs() != null)
             b.timeout(Duration.ofMillis(s.timeoutMs()));
         if (s.logRequestsAndResponses() != null)

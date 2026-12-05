@@ -14,15 +14,26 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link GridFsBlobBackend} against a real MongoDB (Testcontainers): the shared
@@ -94,6 +105,89 @@ class GridFsBlobBackendIT extends MongoTestBase implements BlobBackendContract {
         backend.delete(key);
 
         assertEquals(0, storedRecordCount());
+    }
+
+    /**
+     * Two puts of one absent key both pass the existence check. A blocks in its
+     * source before writing a chunk, B completes, then A's source fails: A stored
+     * nothing, so it must not purge B's object.
+     */
+    @Test
+    void aFailedPutDoesNotRemoveTheObjectACompetingPutCompleted() throws Exception {
+        String key = BlobKeys.random();
+        CountDownLatch inRead = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        InputStream blocked = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                inRead.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new IOException("the source broke");
+            }
+        };
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> first = executor.submit(() -> {
+                backend.put(key, blocked, 10, 10);
+                return null;
+            });
+            assertTrue(inRead.await(30, TimeUnit.SECONDS), "the first put reached its source");
+
+            byte[] winner = {4, 5, 6};
+            backend.put(key, new ByteArrayInputStream(winner), winner.length, winner.length);
+            release.countDown();
+
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> first.get(30, TimeUnit.SECONDS));
+            assertInstanceOf(IOException.class, failed.getCause());
+            try (InputStream in = backend.get(key)) {
+                assertArrayEquals(winner, in.readAllBytes(), "the completed object survives the failed put");
+            }
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * The chunk cursor reads {@code n >= index} with no upper bound. A range over
+     * more chunks than one read batch (four of 1 MiB) must still get back only the
+     * chunks it covers: the server's profiler counts what it returned.
+     */
+    @Test
+    void aRangeOverSeveralBatchesFetchesOnlyItsChunks() throws Exception {
+        int chunk = 1024 * 1024;
+        byte[] object = new byte[8 * chunk];
+        for (int i = 0; i < object.length; i++) {
+            object[i] = (byte) (i * 31 + (i >>> 20));
+        }
+        String key = BlobKeys.random();
+        BlobBackend large = backendWithChunkBytes(chunk);
+        large.put(key, new ByteArrayInputStream(object), object.length, object.length);
+        // From inside chunk 1 to inside chunk 5: five chunks, in batches of four and
+        // one.
+        long offset = chunk + 5L;
+        long length = 4L * chunk + 10;
+
+        String chunksNamespace = getDatabase().getName() + "." + GridFsBlobBackend.BUCKET_NAME + ".chunks";
+        getDatabase().getCollection("system.profile").drop();
+        getDatabase().runCommand(new Document("profile", 2));
+        byte[] read;
+        try (InputStream in = large.getRange(key, offset, length)) {
+            read = in.readAllBytes();
+        } finally {
+            getDatabase().runCommand(new Document("profile", 0));
+        }
+
+        assertArrayEquals(Arrays.copyOfRange(object, (int) offset, (int) (offset + length)), read);
+        long returned = 0;
+        for (Document op : getDatabase().getCollection("system.profile").find(new Document("ns", chunksNamespace))) {
+            returned += op.get("nreturned", Number.class) == null ? 0 : op.get("nreturned", Number.class).longValue();
+        }
+        assertEquals(5, returned, "chunk documents the server returned");
     }
 
     @Test
