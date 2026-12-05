@@ -379,6 +379,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile GuardrailService guardrailService;
 
     /**
+     * Agent Health's {@code report_conversation_outcome}, handed to
+     * {@link BuiltinToolsProvider} through a supplier. Field-injected for the same
+     * reason as the fields above; null under direct construction, where the tool is
+     * never offered.
+     */
+    @Inject
+    volatile ReportConversationOutcomeTool reportConversationOutcomeTool;
+
+    /**
      * Puts an agent's suspended earned-autonomy categories on the gate of a
      * <em>resumed</em> tool loop, as {@code LlmTask} does on the live one.
      * Field-injected for the same reason as the fields above; null under direct
@@ -535,7 +544,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         this.toolLoopResumer = new ToolLoopResumer(this, toolLoopRunner, gateSupport, chatTranscriptCodec, journalStore);
         this.builtinToolsProvider = new BuiltinToolsProvider(calculatorTool, dateTimeTool, webSearchTool,
                 dataFormatterTool, webScraperTool, textSummarizerTool, pdfReaderTool, weatherTool,
-                fetchToolResponsePageTool);
+                fetchToolResponsePageTool, () -> reportConversationOutcomeTool);
     }
 
     /**

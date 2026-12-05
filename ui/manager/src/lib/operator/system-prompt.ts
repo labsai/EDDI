@@ -752,7 +752,7 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 
 /**
  * Agent Health — gated on {@link grantsHealthReads}: every line names one of the
- * five health reads, so the section is absent rather than wrong when they are
+ * seven health reads, so the section is absent rather than wrong when they are
  * not granted. Self-contained on purpose (many changes touch this file).
  */
 const BODY_HEALTH = `Agent Health (usage and quality of an agent over time; measures, thresholds,
@@ -762,8 +762,12 @@ attribution and retention: docs page "agent-health"):
   optionally \`version\` and \`origin\`.
 - Each measure: \`value\`, \`n\`, \`baseline\`, \`delta\`, \`significant\` (a
   real change, not noise), \`band\` (GREY = too little data, see \`hint\`).
-  Null \`status\` and effectiveness measures are expected until health profiles
-  and outcomes exist: say so.
+  Null \`status\` is expected until health profiles exist: say so.
+- Outcomes: \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\`
+  = assumptions; say so. Null rates: suggest a \`healthConfig.outcomes\` mapping
+  from \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
+  \`GET /agents/{agentId}/health/sessions\` needs EDIT and review (403
+  \`reason\`: explain, no retry).
 - "Why is agent X red / worse?": name the RED/AMBER measures and the
   \`significant\` changes the wrong way, with value, baseline and n. Read
   \`/health/series\` for them (\`groupBy=version\` or \`origin\`): a step change
