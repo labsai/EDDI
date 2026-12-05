@@ -680,6 +680,21 @@ describe("send — reconnecting after a dropped stream", () => {
     expect(texts(c)[0]).toBe("question");
   });
 
+  it("does not report as sent a turn whose streamed text was all retracted before the stream closed without its done", async () => {
+    const transport = fakeTransport({
+      stream: vi.fn(() =>
+        events(ev("token", "draft"), ev("stream_retracted", { reason: "guardrail", taskId: "llm", chars: 5 })),
+      ),
+    });
+    const c = await opened(transport);
+    const result = await c.send("question");
+    // Nothing of the answer is on screen and no `done` said how the turn ended.
+    expect(result).toEqual({ outcome: "failed", failure: expect.objectContaining({ partial: true }) });
+    // Tokens arrived, so the turn ran: the question stays consumed.
+    expect(texts(c)[0]).toBe("question");
+    expect(c.getSnapshot().isProcessing).toBe(false);
+  });
+
   it("does not reconnect without the option, or before any of the reply arrived", async () => {
     const transport = dropping();
     const c = await opened(transport);

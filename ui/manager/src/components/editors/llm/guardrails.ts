@@ -186,7 +186,12 @@ export function effectiveAction(g: GuardrailConfig): GuardrailActionName {
  * wait for the screened text. `warn` leaves the text alone and keeps streaming.
  */
 export function outputGuardrailsBuffer(list: GuardrailConfig[] | undefined): boolean {
-  return (list ?? []).some((g) => effectiveAction(g) !== "warn" && g.streaming !== "retract");
+  return (list ?? []).some((g) => effectiveAction(g) !== "warn" && !retractsWhenStreamed(g));
+}
+
+/** Whether `streaming` is `retract` as the engine reads it: trimmed, any case. */
+export function retractsWhenStreamed(g: GuardrailConfig): boolean {
+  return g.streaming?.trim().toLowerCase() === "retract";
 }
 
 /** Sets `streaming`, removing it for the default `buffer`. */

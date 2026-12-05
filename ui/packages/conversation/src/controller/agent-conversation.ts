@@ -1488,11 +1488,14 @@ export class AgentConversation {
     // With NOTHING of the reply it is the same case, and the worse one: the
     // stream ended empty, so the turn may have run, may still run, or never
     // started. That was a silent end; it is now a turn of unknown outcome.
+    // What counts is the reply still on screen (`tokenCount`): a stream whose
+    // text was all retracted leaves nothing to pass for the answer, so it is
+    // that case too — while `tokensReceived` still marks the message consumed.
     if (
       !streamDone &&
       !stopped() &&
       !turn.failure &&
-      (turn.tokensReceived > 0 ? !!this.options.reconnectDelaysMs?.length : true)
+      (turn.tokenCount > 0 ? !!this.options.reconnectDelaysMs?.length : true)
     ) {
       throw new StreamEndedError();
     }

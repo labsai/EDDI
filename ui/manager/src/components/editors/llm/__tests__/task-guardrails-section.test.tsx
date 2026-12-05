@@ -4,7 +4,7 @@ import { screen, fireEvent, within } from "@testing-library/react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import type { ReactElement } from "react";
 import { TaskGuardrailsSection } from "../task-guardrails-section";
-import type { GuardrailConfig, LlmTask } from "@eddi/app-kit/components/editors/llm/types";
+import type { GuardrailConfig, GuardrailStreaming, LlmTask } from "@eddi/app-kit/components/editors/llm/types";
 
 function Harness({
   initial,
@@ -176,6 +176,14 @@ describe("TaskGuardrailsSection", () => {
     it("does not count a retracting guardrail as buffering", () => {
       show(<Harness initial={{ ...base, outputGuardrails: [{ type: "regex-filter", action: "redact", streaming: "retract" }] }} />);
       expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "false");
+    });
+
+    it("reads a saved retract as the engine does: trimmed and in any case", () => {
+      show(<Harness initial={{ ...base, outputGuardrails: [{ type: "regex-filter", action: "warn", streaming: " RETRACT " as GuardrailStreaming }] }} />);
+      expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "false");
+      fireEvent.click(screen.getByTestId("guardrail-edit-output-0"));
+      // shown for warn because it still retracts, and shown as retract
+      expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
     });
 
     it("writes streaming only for retract, offers it only on output, and not on a safety type", () => {

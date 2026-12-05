@@ -33,6 +33,7 @@ import {
   ACTION_TEXT,
   TYPE_TEXT,
   typesForPhase,
+  retractsWhenStreamed,
   withAction,
   withMaxRetries,
   withOnExhausted,
@@ -196,6 +197,8 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
   const known = isKnownGuardrailType(value.type);
   const params = value.parameters ?? {};
   const action = effectiveAction(value);
+  // The engine trims `streaming` and ignores its case.
+  const retracts = retractsWhenStreamed(value);
   const setParam = (key: string, v: string) => onChange(withParameter(value, key, v));
 
   const typeOptions = typesForPhase(phase);
@@ -407,7 +410,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
             </Field>
           )}
 
-          {phase === "output" && (action !== "warn" || value.streaming === "retract") && (
+          {phase === "output" && (action !== "warn" || retracts) && (
             <Field
               label={t("llmEditor.grStreaming", "While the answer streams")}
               htmlFor={id("streaming")}
@@ -418,7 +421,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
             >
               <select
                 id={id("streaming")}
-                value={value.streaming === "retract" ? "retract" : "buffer"}
+                value={retracts ? "retract" : "buffer"}
                 onChange={(e) => onChange(withStreaming(value, e.target.value as GuardrailStreaming))}
                 disabled={readOnly}
                 className={FIELD}
@@ -429,7 +432,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
                   {t("llmEditor.grStreamingRetract", "Stream, then retract if changed")}
                 </option>
               </select>
-              {value.streaming === "retract" && SAFETY_GUARDRAIL_TYPES.includes(value.type) && (
+              {retracts && SAFETY_GUARDRAIL_TYPES.includes(value.type) && (
                 <Warning testId="guardrail-retract-safety">
                   {t(
                     "llmEditor.grRetractSafety",
