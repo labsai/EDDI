@@ -44,6 +44,9 @@ import ai.labs.eddi.datastore.postgres.PostgresUserConversationStore;
 import ai.labs.eddi.datastore.postgres.PostgresUserMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresAgentTriggerStore;
 import ai.labs.eddi.engine.audit.AuditStore;
+import ai.labs.eddi.datastore.mongo.MongoDocumentJobStore;
+import ai.labs.eddi.datastore.postgres.PostgresDocumentJobStore;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
@@ -345,6 +348,12 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IDocumentSpendStore documentSpendStore(Instance<MongoDocumentSpendStore> mongo, Instance<PostgresDocumentSpendStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IDocumentJobStore documentJobStore(Instance<MongoDocumentJobStore> mongo, Instance<PostgresDocumentJobStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
+import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import org.junit.jupiter.api.DisplayName;
@@ -184,5 +185,32 @@ class DocumentSettingsDefaultsTest {
         var expected = new LibraryStoreSupport.Limits(50, 2_147_483_648L, 365, 1000);
         assertEquals(expected, DocumentSettings.none().libraryLimits());
         assertEquals(expected, new DocumentSettings().libraryLimits(), "no property set in the test configuration");
+    }
+
+    // --- WP-4.3a ---
+
+    @Test
+    @DisplayName("document jobs: 2 / 1 / 2 running, 3 / 50 queued, 3 attempts, stale after 300 s")
+    void jobLimits() {
+        var expected = new DocumentJobLimits(2, 1, 2, 3, 50, 3, Duration.ofSeconds(300));
+        assertEquals(expected, DocumentJobLimits.defaults());
+        assertEquals(expected, DocumentSettings.none().jobLimits());
+        assertEquals(expected, new DocumentSettings().jobLimits(), "no property set in the test configuration");
+        assertEquals("eddi.documents.processing.max-concurrent", DocumentJobLimits.MAX_CONCURRENT);
+        assertEquals("eddi.documents.processing.heartbeat-stale-seconds", DocumentJobLimits.HEARTBEAT_STALE_SECONDS);
+    }
+
+    @Test
+    @DisplayName("document jobs: a limit below its minimum reads as the minimum; staleness is at least 30 s")
+    void jobLimitsNormalised() {
+        var limits = new DocumentJobLimits(0, -1, 0, 0, 0, 0, Duration.ofSeconds(1));
+        assertEquals(new DocumentJobLimits(1, 1, 1, 1, 1, 1, Duration.ofSeconds(30)), limits);
+        assertEquals(Duration.ofSeconds(300), new DocumentJobLimits(1, 1, 1, 1, 1, 1, null).heartbeatStale());
+        System.setProperty(DocumentJobLimits.MAX_CONCURRENT, "4");
+        try {
+            assertEquals(4, new DocumentSettings().jobLimits().maxConcurrent());
+        } finally {
+            System.clearProperty(DocumentJobLimits.MAX_CONCURRENT);
+        }
     }
 }

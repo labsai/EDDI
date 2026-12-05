@@ -7,6 +7,9 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobStoreException;
+import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -186,6 +189,29 @@ class ScheduleFireExecutorTest {
         verify(scheduleStore).logFire(any());
 
         when(maintenance.run()).thenThrow(new IllegalStateException("db down"));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void documentJobSweepRunsAsASystemJobBeforeTheCreatorCheckAndLogsOnlyWhenItDidSomething() throws Exception {
+        DocumentJobSweeper sweeper = mock(DocumentJobSweeper.class);
+        setField(executor, "documentJobSweeper", sweeper);
+        var schedule = new ScheduleConfiguration();
+        schedule.setId("document-jobs");
+        schedule.setName(DocumentJobSchedules.SCHEDULE_NAME);
+        schedule.setMetadata(DocumentJobSchedules.sweeperMetadata());
+
+        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 0, 0, 0, 0));
+        ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
+        assertEquals(FireStatus.COMPLETED.name(), idle.status());
+        verify(scheduleStore, never()).logFire(any());
+
+        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 1, 2, 2, 0));
+        executor.fire(schedule, "node-1", 1);
+        verify(scheduleStore).logFire(any());
+
+        when(sweeper.sweep()).thenThrow(new DocumentJobStoreException("db down"));
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
         verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }

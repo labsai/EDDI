@@ -12417,7 +12417,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep).",
+          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep). Also the background document jobs: queued and running as the last sweep counted them (`eddi_document_jobs_queued`, `eddi_document_jobs_running`, deployment-wide, so max across nodes), jobs re-queued after a stale heartbeat, and requests refused by reason.",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -12534,6 +12534,50 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "blob tombstones: {{backend}}"
+            },
+            {
+              "refId": "K",
+              "expr": "max(eddi_document_jobs_queued{job=~\"$job\"}) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document jobs queued"
+            },
+            {
+              "refId": "L",
+              "expr": "max(eddi_document_jobs_running{job=~\"$job\"}) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document jobs running"
+            },
+            {
+              "refId": "M",
+              "expr": "sum(rate(eddi_document_job_requeued_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document jobs re-queued"
+            },
+            {
+              "refId": "N",
+              "expr": "sum by (reason) (rate(eddi_document_job_refused_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document job refused: {{reason}}"
             }
           ],
           "fieldConfig": {
