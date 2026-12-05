@@ -25,6 +25,9 @@ import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter.ResolvedTarget;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -35,6 +38,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -70,7 +77,11 @@ public class SlackEventHandler {
 
     private static final Logger LOGGER = Logger.getLogger(SlackEventHandler.class);
 
-    /** Pattern to strip bot mention: {@code <@U0123BOTID> actual message} */
+    /**
+     * A leading user mention: {@code <@U0123BOTID> actual message}. It cannot tell
+     * the bot from anybody else, so it only strips when the envelope named no bot
+     * id; whether a message mentions THIS bot is {@code mentionsThisBot}.
+     */
     private static final Pattern BOT_MENTION_PATTERN = Pattern.compile("^<@[A-Z0-9]+>\\s*");
 
     /**
@@ -121,6 +132,68 @@ public class SlackEventHandler {
     private final ExecutorService executorService;
 
     /**
+     * Unmentioned thread replies dropped because the bot takes no part in the
+     * thread. Not an error: it is the rule working, and the number tells an
+     * operator how much human-only thread traffic reaches the app.
+     */
+    private final Counter ignoredThreadReplies;
+
+    private final MeterRegistry meterRegistry;
+
+    /**
+     * Turns that outlived the wait and are still being waited for. Bounded by
+     * {@link #MAX_PENDING_LATE_ANSWERS}: each is only a callback on the turn's
+     * future — no thread and no timer of its own — and each is released when the
+     * turn completes, fails or runs out its window.
+     */
+    private final AtomicInteger pendingLateAnswers = new AtomicInteger();
+
+    /**
+     * How many late answers may be pending at once. Past it a turn that outlives
+     * the wait gets the old notice (ask again) instead of a promise EDDI may not
+     * keep.
+     */
+    static final int MAX_PENDING_LATE_ANSWERS = 200;
+
+    /** The longest {@code Retry-After} a post waits out; a longer one is capped. */
+    static final long MAX_RETRY_AFTER_MILLIS = 30_000L;
+
+    /** Posted when a turn failed after the wait gave up. */
+    static final String LATE_ANSWER_FAILED_NOTICE = "⚠️ Sorry, I could not finish that — the agent ran into an error. Please try again.";
+
+    /** Posted when the wait gave up and the answer will follow. */
+    static String lateAnswerPendingNotice(int waitedSeconds) {
+        return "⏳ That is taking longer than " + waitedSeconds
+                + " seconds. I'll post the answer in this thread when it is ready.";
+    }
+
+    /** Posted when a turn was still running after the late-answer window. */
+    static String lateAnswerExpiredNotice(int windowSeconds) {
+        return "⚠️ I stopped waiting for that answer after " + windowSeconds + " more seconds. Please ask again.";
+    }
+
+    /**
+     * Inbound events admitted and not yet finished — running or waiting to run.
+     * Taken on the webhook thread with {@code tryAcquire}, so the HTTP request
+     * never waits for it. The executor creates a virtual thread per task, which
+     * bounds nothing by itself: a burst of events (or of Slack's retries) used to
+     * start as many concurrent turns as there were events.
+     */
+    private final Semaphore admittedEvents;
+
+    /**
+     * Events actually being processed. An admitted event's virtual thread blocks on
+     * this — cheap for a virtual thread — which is what makes the excess of
+     * {@link #admittedEvents} over this a queue.
+     */
+    private final Semaphore runningEvents;
+
+    /** Last time an overload was logged, so a burst logs once, not per event. */
+    private final AtomicLong lastOverloadWarnMillis = new AtomicLong();
+
+    private static final long OVERLOAD_WARN_INTERVAL_MILLIS = 10_000L;
+
+    /**
      * Timeouts and the API retry budget. These were compile-time constants, so an
      * agent whose turn legitimately ran past sixty seconds always failed on Slack
      * and worked over {@code /v1}, with no way to tune it short of a rebuild.
@@ -134,6 +207,15 @@ public class SlackEventHandler {
      * discussion finishes.
      */
     private final ICache<String, GroupFollowUp> activeGroupListeners;
+
+    /**
+     * {@code channel:thread:user} keys of users known to have no part in a thread
+     * (see {@code participatesInThread}): a node-local copy of "the database holds
+     * no mapping", whose removals are announced to the other nodes in cluster mode
+     * ({@code CacheFactory.INVALIDATED}). Bounded by size and
+     * {@link #NON_PARTICIPATION_TTL}.
+     */
+    private final ICache<String, Boolean> nonParticipants;
 
     /**
      * Persisted record of every approval card posted, keyed by
@@ -161,7 +243,7 @@ public class SlackEventHandler {
     @SuppressWarnings("unused")
     private final IUserMemoryStore userMemoryStore;
 
-    @Inject
+    /** With meters kept locally — for tests that do not look at them. */
     public SlackEventHandler(ChannelTargetRouter channelTargetRouter,
             ObserveGate observeGate,
             ToolCostTracker toolCostTracker,
@@ -173,6 +255,27 @@ public class SlackEventHandler {
             SlackConfig slackConfig,
             ISlackApprovalRecordStore approvalRecords,
             IUserMemoryStore userMemoryStore) {
+        this(channelTargetRouter, observeGate, toolCostTracker, slackApi, conversationService, groupConversationService,
+                userConversationStore, cacheFactory, slackConfig, approvalRecords, userMemoryStore,
+                new SimpleMeterRegistry());
+    }
+
+    @Inject
+    public SlackEventHandler(ChannelTargetRouter channelTargetRouter,
+            ObserveGate observeGate,
+            ToolCostTracker toolCostTracker,
+            SlackWebApiClient slackApi,
+            IConversationService conversationService,
+            IGroupConversationService groupConversationService,
+            IUserConversationStore userConversationStore,
+            ICacheFactory cacheFactory,
+            SlackConfig slackConfig,
+            ISlackApprovalRecordStore approvalRecords,
+            IUserMemoryStore userMemoryStore,
+            MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
+        this.ignoredThreadReplies = meterRegistry.counter("eddi.slack.thread.replies.ignored");
+        this.nonParticipants = cacheFactory.getCache(NON_PARTICIPATION_CACHE, NON_PARTICIPATION_TTL);
         this.channelTargetRouter = channelTargetRouter;
         this.observeGate = observeGate;
         this.toolCostTracker = toolCostTracker;
@@ -186,13 +289,46 @@ public class SlackEventHandler {
         this.approvalRecords = approvalRecords;
         this.userMemoryStore = userMemoryStore;
         this.executorService = Executors.newVirtualThreadPerTaskExecutor();
+        int running = Math.max(1, slackConfig.getMaxConcurrentEvents());
+        this.runningEvents = new Semaphore(running);
+        // Summed as a long and saturated: running + queued near Integer.MAX_VALUE
+        // wrapped to a negative permit count, which Semaphore accepts — and then
+        // every event was refused and no worker could ever release a permit.
+        long admitted = (long) running + Math.max(0, slackConfig.getMaxQueuedEvents());
+        this.admittedEvents = new Semaphore((int) Math.min(Integer.MAX_VALUE, admitted));
     }
+
+    /**
+     * What became of an inbound event. Only {@link #OVERLOADED} changes the HTTP
+     * answer: the webhook refuses the delivery with a retryable status so that
+     * Slack sends it again.
+     */
+    public enum Admission {
+        /** Handed to a worker. */
+        ACCEPTED,
+        /** Already seen under the same {@code event_id} — a Slack retry. */
+        DUPLICATE,
+        /**
+         * Every processing slot and queue place is taken. The event's {@code event_id}
+         * is not claimed, so Slack's redelivery is processed rather than taken for a
+         * duplicate.
+         */
+        OVERLOADED
+    }
+
+    /** How long shutdown waits for admitted events before interrupting them. */
+    private static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(10);
 
     @PreDestroy
     void shutdown() {
+        shutdown(SHUTDOWN_GRACE);
+    }
+
+    /** {@link #shutdown()} with the grace period as a parameter, for tests. */
+    void shutdown(Duration grace) {
         executorService.shutdown();
         try {
-            if (!executorService.awaitTermination(10, TimeUnit.SECONDS)) {
+            if (!executorService.awaitTermination(grace.toMillis(), TimeUnit.MILLISECONDS)) {
                 executorService.shutdownNow();
             }
         } catch (InterruptedException e) {
@@ -216,8 +352,8 @@ public class SlackEventHandler {
      *            message addressed to this bot from one that merely mentions
      *            somebody — see {@code handleObservedMessage}.
      */
-    public void handleEventAsync(String eventId, Map<String, Object> event, String botUserId) {
-        handleEventAsync(eventId, event, botUserId, EventOrigin.UNKNOWN);
+    public Admission handleEventAsync(String eventId, Map<String, Object> event, String botUserId) {
+        return handleEventAsync(eventId, event, botUserId, EventOrigin.UNKNOWN);
     }
 
     /**
@@ -265,48 +401,124 @@ public class SlackEventHandler {
      * @param origin
      *            workspace and signing integration established by the webhook — see
      *            {@link EventOrigin}
+     * @return whether the event was handed to a worker, skipped as a duplicate, or
+     *         refused because inbound processing is at capacity
+     *         ({@code eddi.slack.max-concurrent-events} running plus
+     *         {@code eddi.slack.max-queued-events} waiting)
      */
-    public void handleEventAsync(String eventId, Map<String, Object> event, String botUserId, EventOrigin origin) {
+    public Admission handleEventAsync(String eventId, Map<String, Object> event, String botUserId, EventOrigin origin) {
         EventOrigin effectiveOrigin = origin != null ? origin : EventOrigin.UNKNOWN;
         // De-duplicate: Slack retries events up to 3 times. putIfAbsent, not
         // get-then-put:
         // two deliveries racing through the gap were both processed (a double reply).
         // In cluster mode the cache is shared by every node, so a retry that the load
         // balancer sends to another replica is caught too.
-        if (eventDedup.putIfAbsent(eventId, Boolean.TRUE) != null) {
+        //
+        // An event without an event_id is processed without de-duplication. A null
+        // key threw from the node-local cache (so the webhook answered 400 and the
+        // event was never handled), and the shared cache stringified it to "null",
+        // so every id-less event after the first was dropped as a "duplicate".
+        // Slack always sends an event_id on event_callback; a key derived from
+        // channel and ts instead would collapse a message and its app_mention, which
+        // Slack delivers as two events for one ts.
+        //
+        // Capacity is taken before the id is claimed. The other way round, a claim
+        // existed for an event that might still be refused: a retry arriving in that
+        // gap was answered 200 as a duplicate, the first delivery was then refused
+        // with 503 and its claim dropped — and since Slack stops redelivering on the
+        // 200, neither delivery processed the event. Now only an admitted event
+        // holds a claim, so a duplicate is always of an event that was admitted.
+        boolean deduplicated = eventId != null && !eventId.isBlank();
+        if (!admittedEvents.tryAcquire()) {
+            return refuseOverloaded(eventId, false);
+        }
+        if (deduplicated && eventDedup.putIfAbsent(eventId, Boolean.TRUE) != null) {
+            admittedEvents.release();
             LOGGER.debugf("Duplicate Slack event %s — skipping", sanitize(eventId));
+            return Admission.DUPLICATE;
+        }
+        try {
+            executorService.submit(() -> runAdmitted(eventId, event, botUserId, effectiveOrigin));
+        } catch (RejectedExecutionException e) {
+            // Shutting down: same outcome as a full queue, so Slack retries elsewhere.
+            admittedEvents.release();
+            return refuseOverloaded(eventId, deduplicated);
+        }
+        return Admission.ACCEPTED;
+    }
+
+    /**
+     * Refuses an event for want of capacity. An event refused after its id was
+     * claimed (only when the executor rejects it at shutdown) gives the claim back
+     * first: the webhook answers with a retryable status, and the redelivery
+     * carries the same {@code event_id} — left claimed, it would be skipped as a
+     * duplicate and the event lost after all.
+     */
+    private Admission refuseOverloaded(String eventId, boolean claimed) {
+        if (claimed) {
+            eventDedup.remove(eventId);
+        }
+        long now = System.currentTimeMillis();
+        long last = lastOverloadWarnMillis.get();
+        if (now - last >= OVERLOAD_WARN_INTERVAL_MILLIS && lastOverloadWarnMillis.compareAndSet(last, now)) {
+            LOGGER.warnf("Slack inbound events at capacity (%d running, %d queued) — refusing event %s so Slack redelivers it. "
+                    + "Raise eddi.slack.max-concurrent-events / eddi.slack.max-queued-events if this persists.",
+                    slackConfig.getMaxConcurrentEvents(), slackConfig.getMaxQueuedEvents(), sanitize(eventId));
+        }
+        return Admission.OVERLOADED;
+    }
+
+    /** Runs one admitted event once a processing slot is free. */
+    private void runAdmitted(String eventId, Map<String, Object> event, String botUserId, EventOrigin origin) {
+        try {
+            runningEvents.acquire();
+        } catch (InterruptedException e) {
+            // Only shutdownNow() interrupts a waiting worker, once the shutdown grace
+            // period has passed with every slot still taken. Slack was answered 200
+            // when the event was admitted and will not redeliver it, so the event is
+            // lost — say so rather than dropping it silently.
+            LOGGER.warnf("Shutting down — dropping Slack event %s, which was accepted but was still waiting for a processing slot "
+                    + "(eddi.slack.max-concurrent-events). Slack will not redeliver it.", sanitize(eventId));
+            admittedEvents.release();
+            Thread.currentThread().interrupt();
             return;
         }
+        try {
+            handleEventGuarded(eventId, event, botUserId, origin);
+        } finally {
+            runningEvents.release();
+            admittedEvents.release();
+        }
+    }
 
-        executorService.submit(() -> {
-            try {
-                handleEvent(event, botUserId, effectiveOrigin);
-            } catch (Exception e) {
-                LOGGER.errorf(e, "Error handling Slack event %s", sanitize(eventId));
+    private void handleEventGuarded(String eventId, Map<String, Object> event, String botUserId, EventOrigin effectiveOrigin) {
+        try {
+            handleEvent(event, botUserId, effectiveOrigin);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "Error handling Slack event %s", sanitize(eventId));
 
-                // Best-effort error response to user (never leak internal details).
-                // A timeout gets its own notice: the generic line reads as "the agent
-                // broke" when what actually happened is that the turn is still running
-                // and Slack stopped waiting, which is an operator-tunable limit rather
-                // than a fault. Naming the property is the difference between a support
-                // ticket and a one-line config change.
-                String channelId = (String) event.get("channel");
-                String threadTs = getThreadTs(event);
-                if (channelId != null) {
-                    boolean timedOut = hasCause(e, TimeoutException.class);
-                    String notice = timedOut
-                            ? "⏳ That took longer than " + slackConfig.getRequestTimeoutSeconds()
-                                    + " seconds, so I stopped waiting. The agent may still be working — "
-                                    + "ask again in a moment, or raise eddi.slack.request-timeout-seconds."
-                            : "⚠️ Sorry, I encountered an error processing your message. Please try again.";
-                    try {
-                        postMessage(channelId, threadTs, notice, null);
-                    } catch (Exception ignored) {
-                        // Can't post error — nothing more we can do
-                    }
+            // Best-effort error response to user (never leak internal details).
+            // A timeout gets its own notice: the generic line reads as "the agent
+            // broke" when what actually happened is that the turn is still running
+            // and Slack stopped waiting, which is an operator-tunable limit rather
+            // than a fault. Naming the property is the difference between a support
+            // ticket and a one-line config change.
+            String channelId = (String) event.get("channel");
+            String threadTs = getThreadTs(event);
+            if (channelId != null) {
+                boolean timedOut = hasCause(e, TimeoutException.class);
+                String notice = timedOut
+                        ? "⏳ That took longer than " + slackConfig.getRequestTimeoutSeconds()
+                                + " seconds, so I stopped waiting. The agent may still be working — "
+                                + "ask again in a moment, or raise eddi.slack.request-timeout-seconds."
+                        : "⚠️ Sorry, I encountered an error processing your message. Please try again.";
+                try {
+                    postMessage(channelId, threadTs, notice, botTokenFor(channelId, effectiveOrigin));
+                } catch (Exception ignored) {
+                    // Can't post error — nothing more we can do
                 }
             }
-        });
+        }
     }
 
     /**
@@ -351,6 +563,13 @@ public class SlackEventHandler {
             LOGGER.debugf("[SLACK] Ignoring bot message in channel %s", sanitize(String.valueOf(event.get("channel"))));
             return;
         }
+        // The same loop guard for an event that names this app's own user as the
+        // sender without a bot_id: answering it would be the bot talking to itself.
+        if (botUserId != null && !botUserId.isBlank() && botUserId.equals(event.get("user"))) {
+            LOGGER.debugf("[SLACK] Ignoring a message sent by this bot's own user in channel %s",
+                    sanitize(String.valueOf(event.get("channel"))));
+            return;
+        }
 
         // Extract once — used for DM detection in both the message filter and
         // the DM fallback resolution (step 4 below)
@@ -360,8 +579,12 @@ public class SlackEventHandler {
         // For "message" events (from message.channels/groups/im subscriptions):
         // - DMs (channel_type: "im") → always process (no app_mention in DMs)
         // - Top-level channel messages → handled by app_mention, skip here
-        // - Thread replies with @mention → handled by app_mention, skip here
-        // - Thread replies without @mention → process here (thread continuity)
+        // - Thread replies that mention THIS bot → app_mention handles them, skip here
+        // - Thread replies without a mention → answered only in a thread the bot
+        // already takes part in (it was mentioned there, or has spoken there)
+        // The thread lock the participation check read, so routing does not read it a
+        // second time; null when the check did not run or found no lock.
+        ResolvedTarget participationLock = null;
         if ("message".equals(eventType)) {
             if (eventThreadTs == null && !isDirectMessage) {
                 // Top-level channel message. Only app_mention answers these — unless
@@ -374,11 +597,31 @@ public class SlackEventHandler {
                 LOGGER.debugf("[SLACK] Ignoring top-level message event (use @mention)");
                 return;
             }
-            String text = (String) event.get("text");
-            if (text != null && BOT_MENTION_PATTERN.matcher(text).find()) {
-                // Thread reply with @mention — app_mention event will handle it
-                LOGGER.debugf("[SLACK] Ignoring @mentioned thread reply (handled by app_mention)");
-                return;
+            if (!isDirectMessage) {
+                // A DM never gets an app_mention, so the mention test only applies in
+                // a channel: a mention of THIS bot anywhere in the text, not any user's
+                // mention at the start. A message and its app_mention therefore yield
+                // one turn, whichever order the two arrive in. Only a CONFIRMED mention
+                // steps aside: without the bot's id (an envelope with no authorization)
+                // "thanks <@U0ALICE>" would read as the bot's own mention and be
+                // dropped, though Slack sends no app_mention for it. Such a reply goes
+                // on to the participation check, and the per-message de-duplication
+                // below still makes a real mention of the bot one turn.
+                if (botUserId != null && !botUserId.isBlank() && mentionsThisBot((String) event.get("text"), botUserId)) {
+                    LOGGER.debugf("[SLACK] Ignoring a thread reply that mentions the bot (handled by app_mention)");
+                    return;
+                }
+                Participation participation = participatesInThread(eventChannel, eventThreadTs, event, origin);
+                if (participation == null) {
+                    // A human-only thread: the bot was never part of it and the reply is
+                    // addressed to somebody else. Answering would send private team talk
+                    // to the model, at the agent's cost.
+                    ignoredThreadReplies.increment();
+                    LOGGER.debugf("[SLACK] Ignoring a thread reply in channel %s: the bot takes no part in the thread",
+                            sanitize(eventChannel));
+                    return;
+                }
+                participationLock = participation.lock();
             }
         }
 
@@ -396,13 +639,35 @@ public class SlackEventHandler {
         }
         SlackUser user = slackUser(origin, slackUserId);
 
-        // Strip bot mention prefix: "<@U0123BOTID> hello" → "hello"
-        text = stripBotMention(text);
+        // Strip this bot's leading mention: "<@U0123BOTID> hello" → "hello". Another
+        // user's mention is part of the message and stays.
+        text = stripBotMention(text, botUserId);
 
         String threadTs = getThreadTs(event);
 
         if (text.isBlank()) {
-            postHelp(channelId, threadTs, null);
+            if ("message".equals(eventType) && !isDirectMessage) {
+                // A channel thread reply that was only a mention — possible here only
+                // without the bot's id, where any leading mention is stripped. If it
+                // named the bot, its app_mention answers with the help text; if it
+                // named somebody else, help would be noise.
+                return;
+            }
+            postHelp(channelId, threadTs, botTokenFor(channelId, origin));
+            return;
+        }
+
+        // One Slack message, one turn. Slack delivers a message that mentions the bot
+        // as
+        // two events (message + app_mention) with different event ids, which the
+        // event-id de-duplication cannot see are one. The message path already steps
+        // aside for a mention of this bot; this is the net under it for what that test
+        // cannot tell. A DM has no second event, so it is not marked.
+        String messageTs = (String) event.get("ts");
+        if (messageTs != null && !isDirectMessage
+                && eventDedup.putIfAbsent(messageDedupKey(origin, channelId, messageTs), Boolean.TRUE) != null) {
+            LOGGER.debugf("[SLACK] Message %s in channel %s was already handled — skipping", sanitize(messageTs),
+                    sanitize(channelId));
             return;
         }
 
@@ -411,7 +676,9 @@ public class SlackEventHandler {
         ResolvedTarget resolved = null;
 
         if (parentTs != null) {
-            resolved = channelTargetRouter.resolveThreadTarget("slack", channelId, parentTs);
+            resolved = participationLock != null
+                    ? participationLock
+                    : channelTargetRouter.resolveThreadTarget("slack", channelId, parentTs);
             if (resolved != null && resolved.integration() == null && resolved.legacySigningSecret() == null) {
                 // A channel no integration owns (a DM) gives the lock no credentials.
                 // Take those of an integration or legacy connector that holds the
@@ -455,7 +722,7 @@ public class SlackEventHandler {
         }
 
         if (resolved == null) {
-            postHelp(channelId, threadTs, null);
+            postHelp(channelId, threadTs, botTokenFor(channelId, origin));
             return;
         }
 
@@ -600,54 +867,119 @@ public class SlackEventHandler {
         LOGGER.infof("[OBSERVE] Target '%s' answering an unaddressed message in channel %s",
                 sanitize(target.getName()), sanitize(channelId));
 
-        executorService.submit(() -> {
-            String conversationId = null;
-            OptionalDouble costBefore = OptionalDouble.empty();
-            try {
-                String intent = threadIntent(channelId, target.getTargetId(), threadTs);
-                ThreadConversation thread = openThreadConversation(target.getTargetId(), user, intent);
-                conversationId = thread.conversationId();
-                costBefore = conversationCost(conversationId);
-                String deliveredTo = sendInThread(resolved, target.getTargetId(), user, intent, thread, channelId,
-                        threadTs, message, botToken);
-                if (!deliveredTo.equals(conversationId)) {
-                    // The conversation ended between opening and sending and the
-                    // thread was given a fresh one. Its spend so far is this turn's,
-                    // so it is measured from zero.
-                    conversationId = deliveredTo;
-                    costBefore = OptionalDouble.of(0.0);
-                }
-                // Locked only now, once the observer has actually spoken. The
-                // lock exists so a human replying under the observer's answer
-                // reaches the observer rather than the channel's DEFAULT target.
-                // Taken before the turn, a failure that posted nothing still left
-                // the thread bound: for the 24h the lock lives, a colleague
-                // replying there with an explicit `architect:` trigger would have
-                // been silently routed to an observer that never said anything.
-                if (threadTs != null) {
-                    channelTargetRouter.lockThreadTarget("slack", channelId, threadTs, target);
-                }
-            } catch (Exception e) {
-                LOGGER.errorf(e, "[OBSERVE] Target '%s' failed to answer in channel %s",
-                        sanitize(target.getName()), sanitize(channelId));
-            } finally {
-                // Both reads or neither. A baseline that failed and a total that
-                // did not would make the delta the conversation's ENTIRE history
-                // of tool spend, charged to this one turn — which would retire
-                // the observer's daily budget on its first reply.
-                OptionalDouble costAfter = conversationCost(conversationId);
-                if (costBefore.isPresent() && costAfter.isPresent()) {
-                    double spent = costAfter.getAsDouble() - costBefore.getAsDouble();
-                    if (spent > 0) {
-                        observeGate.addCost("slack", channelId, target, spent);
-                    }
-                } else if (conversationId != null) {
-                    LOGGER.debugf("[OBSERVE] Cost for conversation %s is unknown — not charged",
-                            sanitize(conversationId));
-                }
+        // Inline, on the worker that admitted this event: submitted to the executor,
+        // the turn ran outside eddi.slack.max-concurrent-events — this handler
+        // returned, released its slot, and the next observed message started another
+        // turn while the first was still running.
+        String conversationId = null;
+        OptionalDouble costBefore = OptionalDouble.empty();
+        CompletableFuture<SimpleConversationMemorySnapshot> stillRunning = null;
+        // Set once a fresh conversation replaces an ended one, before the turn is
+        // sent to it — so a re-sent turn that then FAILS is still charged on the
+        // conversation it ran in, not on the ended one.
+        AtomicReference<String> freshConversation = new AtomicReference<>();
+        try {
+            String intent = threadIntent(channelId, target.getTargetId(), threadTs);
+            // Not addressed: a mapping this creates is marked as an observer's that
+            // has not spoken, so it alone never makes the thread one the bot takes
+            // part in (see participatesInThread).
+            ThreadConversation thread = openThreadConversation(target.getTargetId(), user, intent, resolved, false);
+            conversationId = thread.conversationId();
+            costBefore = conversationCost(conversationId);
+            // Nobody addressed the bot, so an observer's turn is never deferred: no
+            // "taking longer" line, and no thread lock on the strength of one. This
+            // virtual thread waits instead — the late-answer window on top of the
+            // request timeout — so the spend below is read once the turn has ended.
+            Sent sent = sendInThread(resolved, target.getTargetId(), user, intent, thread, channelId, threadTs,
+                    message, botToken, LateWait.block(slackConfig.getLateAnswerWindowSeconds() * 1000L),
+                    freshConversation::set, false);
+            String deliveredTo = sent.conversationId();
+            if (!deliveredTo.equals(conversationId)) {
+                // The conversation ended between opening and sending and the
+                // thread was given a fresh one. Its spend so far is this turn's,
+                // so it is measured from zero.
+                conversationId = deliveredTo;
+                costBefore = OptionalDouble.of(0.0);
             }
-        });
+            // Locked only now, once the observer has actually spoken. The
+            // lock exists so a human replying under the observer's answer
+            // reaches the observer rather than the channel's DEFAULT target.
+            // Taken before the turn, a failure that posted nothing still left
+            // the thread bound: for the 24h the lock lives, a colleague
+            // replying there with an explicit `architect:` trigger would have
+            // been silently routed to an observer that never said anything.
+            // For the same reason a post Slack refused (ok:false) locks
+            // nothing: the turn ran, but the observer did not speak.
+            if (threadTs != null && sent.delivered()) {
+                channelTargetRouter.lockThreadTarget("slack", channelId, threadTs, target);
+                // And the durable record of it, which outlives the lock (24h,
+                // and gone with a single node's restart): the mapping stops
+                // being a silent observer's.
+                confirmParticipation(intent, user.eddiUserId());
+            }
+        } catch (TurnTimeoutException e) {
+            // Still running after the request timeout and the late-answer window:
+            // nothing is posted (nobody asked), nothing is locked. What the turn
+            // spends from here on is charged when it ends, below.
+            stillRunning = e.pending();
+            if (e.conversationId() != null && !e.conversationId().equals(conversationId)) {
+                // The turn that timed out is the re-send to a fresh conversation —
+                // the first had ended. Charge that one, measured from zero.
+                conversationId = e.conversationId();
+                costBefore = OptionalDouble.of(0.0);
+            }
+            LOGGER.warnf("[OBSERVE] Target '%s' was still answering in channel %s after the late-answer window "
+                    + "— nothing posted", sanitize(target.getName()), sanitize(channelId));
+        } catch (Exception e) {
+            String fresh = freshConversation.get();
+            if (fresh != null && !fresh.equals(conversationId)) {
+                // The re-send to a fresh conversation failed — its spend so far is
+                // still this turn's, measured from zero, as on the other paths.
+                conversationId = fresh;
+                costBefore = OptionalDouble.of(0.0);
+            }
+            LOGGER.errorf(e, "[OBSERVE] Target '%s' failed to answer in channel %s",
+                    sanitize(target.getName()), sanitize(channelId));
+        } finally {
+            // Both reads or neither (see chargeObserver).
+            //
+            // Caught here, not left to the caller: the turn now runs inline, and a
+            // failure escaping from here would be logged as a failed selection.
+            try {
+                OptionalDouble costAfter = conversationCost(conversationId);
+                chargeObserver(channelId, target, conversationId, costBefore, costAfter);
+                if (stillRunning != null && costAfter.isPresent()) {
+                    // The rest of the spend, once the turn really ends — a callback on its
+                    // future, no thread. Measured from the figure just charged, so nothing
+                    // is charged twice.
+                    String runningConversation = conversationId;
+                    stillRunning.whenComplete((snapshot, error) -> chargeObserver(channelId, target, runningConversation,
+                            costAfter, conversationCost(runningConversation)));
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "[OBSERVE] Could not record the cost of target '%s' answering in channel %s",
+                        sanitize(target.getName()), sanitize(channelId));
+            }
+        }
         return true;
+    }
+
+    /**
+     * Charge an observer what a turn spent between two readings. Both readings or
+     * neither: a baseline that failed and a total that did not would make the delta
+     * the conversation's ENTIRE history of tool spend, charged to this one turn —
+     * which would retire the observer's daily budget on its first reply.
+     */
+    private void chargeObserver(String channelId, ChannelTarget target, String conversationId, OptionalDouble before,
+                                OptionalDouble after) {
+        if (before.isPresent() && after.isPresent()) {
+            double spent = after.getAsDouble() - before.getAsDouble();
+            if (spent > 0) {
+                observeGate.addCost("slack", channelId, target, spent);
+            }
+        } else if (conversationId != null) {
+            LOGGER.debugf("[OBSERVE] Cost for conversation %s is unknown — not charged", sanitize(conversationId));
+        }
     }
 
     /**
@@ -664,9 +996,9 @@ public class SlackEventHandler {
      * miss; the alternative is answering a sentence `app_mention` is answering too,
      * which is the bot replying twice. The anchored {@link #BOT_MENTION_PATTERN}
      * used to serve here and could do neither: being anchored it missed a trailing
-     * mention entirely, and produced exactly that double reply. It is still the
-     * thread-reply branch's test, where `stripBotMention` depends on it being
-     * prefix-only.
+     * mention entirely, and produced exactly that double reply. The thread-reply
+     * branch uses it only with a known bot id: there the per-message de-duplication
+     * answers a mention once, so the fallback's silence is not needed.
      */
     static boolean mentionsThisBot(String text, String botUserId) {
         if (text == null || text.isBlank()) {
@@ -745,7 +1077,7 @@ public class SlackEventHandler {
         // (thread replies from resolveThreadTarget have strippedMessage=null)
         String message = resolved.strippedMessage() != null ? resolved.strippedMessage() : originalText;
 
-        ThreadConversation thread = openThreadConversation(agentId, user, intent);
+        ThreadConversation thread = openThreadConversation(agentId, user, intent, resolved, true);
         sendInThread(resolved, agentId, user, intent, thread, channelId, threadTs, message, botToken);
     }
 
@@ -777,17 +1109,138 @@ public class SlackEventHandler {
                         ThreadConversation thread, String channelId, String threadTs, String message,
                         String botToken)
             throws Exception {
+        return sendInThread(resolved, agentId, user, intent, thread, channelId, threadTs, message, botToken, LateWait.DEFER,
+                fresh -> {
+                }, true).conversationId();
+    }
+
+    /**
+     * As above, with the handling of a turn that outlives the first wait.
+     * <p>
+     * A deferred turn whose conversation turns out to have ENDED by the time it ran
+     * is recovered from in the late callback exactly as here: a fresh conversation
+     * and the message sent again — waited for on that callback's thread within what
+     * is left of the late-answer window, never deferred a second time.
+     *
+     * @return the conversation the message was delivered to, and whether Slack
+     *         accepted its outcome ({@code true} for a deferred turn, which counts
+     *         its own delivery)
+     * @param onFreshConversation
+     *            told the id of a fresh conversation as soon as it replaces an
+     *            ended one, before the message is sent to it — so a caller that
+     *            accounts for the turn still knows where it ran when the re-send
+     *            fails
+     * @param addressed
+     *            {@code false} for an observer's turn, whose fresh conversation —
+     *            should the thread's have ended — is mapped as a silent observer's
+     */
+    private Sent sendInThread(ResolvedTarget resolved, String agentId, SlackUser user, String intent,
+                              ThreadConversation thread, String channelId, String threadTs, String message,
+                              String botToken, LateWait wait, Consumer<String> onFreshConversation,
+                              boolean addressed)
+            throws Exception {
         announceReplacement(thread, channelId, threadTs, botToken);
+        String endedId = thread.conversationId();
+        EndedRecovery lateRecovery = remainingMillis -> {
+            requireTimeLeft(remainingMillis);
+            return resendInFreshConversation(resolved, agentId, user, intent, endedId, channelId, threadTs, message,
+                    botToken, LateWait.within(remainingMillis), onFreshConversation, addressed).delivered();
+        };
         try {
-            sendAndDeliver(resolved, thread.conversationId(), agentId, channelId, threadTs, message, botToken);
-            return thread.conversationId();
+            boolean delivered = sendAndDeliver(resolved, endedId, agentId, channelId, threadTs, message, botToken, wait,
+                    lateRecovery);
+            return new Sent(endedId, delivered);
         } catch (IConversationService.ConversationEndedException e) {
-            ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, thread.conversationId(),
-                    endReasonOf(thread.conversationId()));
-            announceReplacement(fresh, channelId, threadTs, botToken);
-            sendAndDeliver(resolved, fresh.conversationId(), agentId, channelId, threadTs, message, botToken);
-            return fresh.conversationId();
+            return resendInFreshConversation(resolved, agentId, user, intent, endedId, channelId, threadTs, message,
+                    botToken, wait, onFreshConversation, addressed);
         }
+    }
+
+    /**
+     * Give the thread a fresh conversation in place of an ended one and send the
+     * message there. A second end in a row propagates.
+     *
+     * @return the fresh conversation, and whether Slack accepted its answer
+     */
+    private Sent resendInFreshConversation(ResolvedTarget resolved, String agentId, SlackUser user, String intent,
+                                           String endedId, String channelId, String threadTs, String message,
+                                           String botToken, LateWait wait, Consumer<String> onFreshConversation,
+                                           boolean addressed)
+            throws Exception {
+        ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, endedId, endReasonOf(endedId),
+                resolved, addressed);
+        onFreshConversation.accept(fresh.conversationId());
+        announceReplacement(fresh, channelId, threadTs, botToken);
+        boolean delivered = sendAndDeliver(resolved, fresh.conversationId(), agentId, channelId, threadTs, message, botToken,
+                wait, null);
+        return new Sent(fresh.conversationId(), delivered);
+    }
+
+    private long requestTimeoutMillis() {
+        return slackConfig.getRequestTimeoutSeconds() * 1000L;
+    }
+
+    /**
+     * What a turn that outlives the first wait ({@code request-timeout-seconds})
+     * gets.
+     *
+     * @param defer
+     *            {@code true}: the thread is told the answer will follow and it is
+     *            posted from a callback on the turn — an addressed message.
+     *            {@code false}: the caller keeps waiting on its own virtual thread
+     *            for at most {@code extraMillis} more and posts nothing in between
+     *            — an observer, which nobody addressed, and the re-send of a late
+     *            answer, which must not defer a second time
+     */
+    record LateWait(boolean defer, long extraMillis, long budgetMillis) {
+        static final LateWait DEFER = new LateWait(true, 0, -1);
+
+        static LateWait block(long extraMillis) {
+            return new LateWait(false, Math.max(0, extraMillis), -1);
+        }
+
+        /**
+         * Wait at most {@code remainingMillis} in all, the first wait included — the
+         * re-send of a deferred turn, which has only what is left of the late-answer
+         * window, however long the request timeout is.
+         */
+        static LateWait within(long remainingMillis) {
+            return new LateWait(false, 0, Math.max(0, remainingMillis));
+        }
+
+        /** The first wait: the request timeout, or less when a budget is set. */
+        long firstWaitMillis(long requestTimeoutMillis) {
+            return budgetMillis < 0 ? requestTimeoutMillis : Math.min(requestTimeoutMillis, budgetMillis);
+        }
+    }
+
+    /**
+     * Re-sends a deferred turn's message in a fresh conversation when the one it
+     * was queued on had ended, within {@code remainingMillis} of the late-answer
+     * window.
+     */
+    @FunctionalInterface
+    private interface EndedRecovery {
+        /** @return whether Slack accepted the re-sent turn's answer */
+        boolean resend(long remainingMillis) throws Exception;
+    }
+
+    /**
+     * A re-send with no time left in the window is not made: no fresh conversation,
+     * no turn whose answer could never be posted. Reported as the window running
+     * out.
+     */
+    private static void requireTimeLeft(long remainingMillis) throws TurnTimeoutException {
+        if (remainingMillis <= 0) {
+            throw new TurnTimeoutException("the late-answer window has run out", null, null);
+        }
+    }
+
+    /**
+     * A message sent to a conversation, and whether Slack accepted what it
+     * produced.
+     */
+    private record Sent(String conversationId, boolean delivered) {
     }
 
     /**
@@ -816,32 +1269,65 @@ public class SlackEventHandler {
      * approval notification with Approve/Reject buttons.</li>
      * <li>Otherwise post the response normally.</li>
      * </ul>
+     *
+     * @return whether Slack accepted the outcome; {@code true} for a turn handed to
+     *         the late-answer path, which counts its own delivery
      */
-    private void sendAndDeliver(ResolvedTarget resolved, String conversationId, String agentId,
-                                String channelId, String threadTs, String message, String botToken)
+    private boolean sendAndDeliver(ResolvedTarget resolved, String conversationId, String agentId,
+                                   String channelId, String threadTs, String message, String botToken, LateWait wait,
+                                   EndedRecovery lateRecovery)
             throws Exception {
         SimpleConversationMemorySnapshot snapshot;
         try {
-            snapshot = sendAndWait(conversationId, message);
+            snapshot = sendAndWait(conversationId, message, wait);
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             // The conversation is already paused — input was NOT consumed. Never
             // surface the generic error message.
-            postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
+            boolean delivered = postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
             // H8: a CONVERSATION_START (init-turn) pause happens inside
             // getOrCreateConversation → startConversation, so no approval card was
             // ever posted for it. If we have not notified for this pause yet, post
             // the approval card now (idempotent via the persisted approval record).
             notifyApprovers(resolved, conversationId, agentId, loadHitlBookmark(conversationId));
-            return;
+            return delivered;
+        } catch (TurnTimeoutException e) {
+            // The wait gave up, the turn did not: the answer is posted when it ends —
+            // the same outcome handling as in time, the approval card included. A
+            // blocking caller has already waited its extra time in sendAndWait.
+            if (wait.defer() && deferToLateAnswer(e.pending(), channelId, threadTs, botToken, (late, remainingMillis) -> {
+                try {
+                    return deliverOutcome(resolved, conversationId, agentId, channelId, threadTs, botToken, late);
+                } catch (IConversationService.ConversationEndedException ended) {
+                    if (lateRecovery == null) {
+                        throw ended;
+                    }
+                    return lateRecovery.resend(remainingMillis);
+                }
+            })) {
+                return true;
+            }
+            throw e;
         }
+        return deliverOutcome(resolved, conversationId, agentId, channelId, threadTs, botToken, snapshot);
+    }
 
+    /**
+     * Post what a turn produced — the answer, or the notice for a turn that was
+     * dropped or paused — and, for a pause, the approval card. Shared by the normal
+     * path and by a turn that completes after the wait gave up.
+     *
+     * @return whether Slack accepted the post that carries the outcome — every
+     *         chunk of the answer, or the notice
+     */
+    private boolean deliverOutcome(ResolvedTarget resolved, String conversationId, String agentId, String channelId,
+                                   String threadTs, String botToken, SimpleConversationMemorySnapshot snapshot)
+            throws Exception {
         // A queued-say skip (pause/busy committed by a prior turn) surfaces here as
         // the STILL_AWAITING marker — the input was dropped, not this turn pausing.
         // Post the "still awaiting" notice and do NOT re-notify approvers (no second
         // approval card for the same pending pause).
         if (snapshot == SKIPPED_STILL_AWAITING) {
-            postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
-            return;
+            return postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
         }
         // Ended while the turn was queued: the same situation as say() refusing an
         // ended conversation, so it is reported the same way and the caller gives
@@ -852,8 +1338,7 @@ public class SlackEventHandler {
         // A skip for a non-active conversation (busy/interrupted) — the message was
         // dropped; tell the user rather than replaying a stale turn.
         if (snapshot == SKIPPED_NOT_ACTIVE) {
-            postMessage(channelId, threadTs, SlackHitlSupport.CONVERSATION_NOT_ACTIVE_NOTICE, botToken);
-            return;
+            return postMessage(channelId, threadTs, SlackHitlSupport.CONVERSATION_NOT_ACTIVE_NOTICE, botToken);
         }
 
         boolean paused = snapshot != null
@@ -868,14 +1353,15 @@ public class SlackEventHandler {
             // card — the say callback can fire before the bookmark is stored (H10),
             // so a naive re-read returns the previous turn's null pause fields.
             var bookmark = loadHitlBookmark(conversationId);
+            boolean delivered = true;
             if (response != null && !response.startsWith("_")) {
-                postMessageChunked(channelId, threadTs, response, botToken);
+                delivered = postMessageChunked(channelId, threadTs, response, botToken);
             }
-            postMessage(channelId, threadTs, buildPauseNotice(bookmark), botToken);
+            delivered &= postMessage(channelId, threadTs, buildPauseNotice(bookmark), botToken);
             notifyApprovers(resolved, conversationId, agentId, bookmark);
-        } else {
-            postMessageChunked(channelId, threadTs, response, botToken);
+            return delivered;
         }
+        return postMessageChunked(channelId, threadTs, response, botToken);
     }
 
     /**
@@ -1181,7 +1667,11 @@ public class SlackEventHandler {
             throws Exception {
         GroupFollowUp followUp = activeGroupListeners.get(parentTs);
         if (followUp == null) {
-            return false; // Not a thread from a group discussion
+            // Not a discussion this node registered — or one it no longer holds: the
+            // listener is node-local and lives two hours. A user who already followed
+            // up here has a mapping in the database; continue that conversation, which
+            // carries the discussion's context from its first turn.
+            return continueStoredFollowUp(parentTs, channelId, user, text, threadTs, origin);
         }
         // The key is a bare Slack timestamp the sender chooses, so the reply must
         // also be in the discussion's channel and come from the app whose route
@@ -1214,20 +1704,88 @@ public class SlackEventHandler {
         String enrichedInput = buildFollowUpInput(ctx, text);
 
         // Route to the specific agent from the group discussion
-        String intent = "channel:followup:" + channelId + ":" + parentTs;
-        ThreadConversation thread = openThreadConversation(agentId, user, intent);
+        sendFollowUp(agentId, user, followUpIntent(channelId, parentTs), followUp.route(), channelId, threadTs,
+                enrichedInput, botToken, LateWait.DEFER);
+        return true;
+    }
+
+    /** The mapping key of a follow-up under a group discussion's agent message. */
+    private static String followUpIntent(String channelId, String parentTs) {
+        return "channel:followup:" + channelId + ":" + parentTs;
+    }
+
+    /**
+     * A follow-up under a group discussion's agent message that this node holds no
+     * listener for — another node registered the discussion, the two hours are up,
+     * or the node restarted. The replying user's own follow-up mapping says which
+     * agent they were talking to; that conversation is continued with the message
+     * as it is (its first turn already carried the discussion's context), with the
+     * credentials of the integration that owns the channel. Without a mapping, or
+     * in a channel no integration owns, it is not handled here.
+     *
+     * @return whether the reply was handled (or refused) as a follow-up
+     */
+    private boolean continueStoredFollowUp(String parentTs, String channelId, SlackUser user, String text,
+                                           String threadTs, EventOrigin origin)
+            throws Exception {
+        String intent = followUpIntent(channelId, parentTs);
+        // A failed read propagates to handleEvent's error notice. "Not handled" would
+        // send the reply on to ordinary routing, which locks the thread to the
+        // channel's default target — one transient store error would then move this
+        // thread, and every later reply in it, to another agent for 24 hours.
+        UserConversation stored = userConversationStore.readUserConversation(intent, user.eddiUserId());
+        if (stored == null || stored.getAgentId() == null) {
+            return false;
+        }
+        var integration = channelTargetRouter.integrationFor("slack", channelId);
+        if (integration == null) {
+            return false;
+        }
+        ResolvedTarget route = new ResolvedTarget(null, null, integration, null, null);
+        if (!routeMatchesSigner(route, origin)) {
+            LOGGER.warnf("[SLACK] Follow-up for thread %s does not come from the app that owns the channel — ignoring",
+                    sanitize(parentTs));
+            return true;
+        }
+        LOGGER.infof("Follow-up in thread %s continues the stored conversation of user %s (text_len=%d)",
+                sanitize(parentTs), sanitize(user.slackUserId()), text.length());
+        sendFollowUp(stored.getAgentId(), user, intent, route, channelId, threadTs, text, route.botToken(), LateWait.DEFER);
+        return true;
+    }
+
+    /**
+     * Open (or reuse) the follow-up conversation and send to it, recovering once
+     * from a conversation that has ended — in time or, for a deferred turn, in the
+     * late callback, without deferring a second time.
+     */
+    private void sendFollowUp(String agentId, SlackUser user, String intent, ResolvedTarget route, String channelId,
+                              String threadTs, String input, String botToken, LateWait wait)
+            throws Exception {
+        ThreadConversation thread = openThreadConversation(agentId, user, intent, route, true);
         announceReplacement(thread, channelId, threadTs, botToken);
+        String endedId = thread.conversationId();
+        EndedRecovery lateRecovery = remainingMillis -> {
+            requireTimeLeft(remainingMillis);
+            return resendFollowUpInFreshConversation(agentId, user, intent, route, endedId, channelId, threadTs, input,
+                    botToken, LateWait.within(remainingMillis));
+        };
         try {
-            deliverFollowUp(thread.conversationId(), channelId, threadTs, enrichedInput, botToken);
+            deliverFollowUp(endedId, channelId, threadTs, input, botToken, wait, lateRecovery);
         } catch (IConversationService.ConversationEndedException e) {
             // Ended between opening and sending — once, like sendInThread.
-            ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, thread.conversationId(),
-                    endReasonOf(thread.conversationId()));
-            announceReplacement(fresh, channelId, threadTs, botToken);
-            deliverFollowUp(fresh.conversationId(), channelId, threadTs, enrichedInput, botToken);
+            resendFollowUpInFreshConversation(agentId, user, intent, route, endedId, channelId, threadTs, input, botToken,
+                    wait);
         }
+    }
 
-        return true;
+    private boolean resendFollowUpInFreshConversation(String agentId, SlackUser user, String intent, ResolvedTarget route,
+                                                      String endedId, String channelId, String threadTs, String input,
+                                                      String botToken, LateWait wait)
+            throws Exception {
+        ThreadConversation fresh = replaceEndedThreadConversation(agentId, user, intent, endedId, endReasonOf(endedId), route,
+                true);
+        announceReplacement(fresh, channelId, threadTs, botToken);
+        return deliverFollowUp(fresh.conversationId(), channelId, threadTs, input, botToken, wait, null);
     }
 
     /**
@@ -1236,39 +1794,63 @@ public class SlackEventHandler {
      * notification is sent — but the pause notice and "still awaiting" handling
      * still apply so the user is never left with a generic error.
      *
+     * @return whether Slack accepted the outcome ({@code true} for a turn handed to
+     *         the late-answer path)
      * @throws IConversationService.ConversationEndedException
      *             if the conversation has ended, so the caller can replace it
      */
-    private void deliverFollowUp(String conversationId, String channelId, String threadTs, String enrichedInput,
-                                 String botToken)
+    private boolean deliverFollowUp(String conversationId, String channelId, String threadTs, String enrichedInput,
+                                    String botToken, LateWait wait, EndedRecovery lateRecovery)
             throws Exception {
+        SimpleConversationMemorySnapshot snapshot;
         try {
-            SimpleConversationMemorySnapshot snapshot = sendAndWait(conversationId, enrichedInput);
-            if (snapshot == SKIPPED_STILL_AWAITING) {
-                postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
-                return;
-            }
-            if (snapshot == SKIPPED_ENDED) {
-                throw new IConversationService.ConversationEndedException("Conversation has ended!");
-            }
-            if (snapshot == SKIPPED_NOT_ACTIVE) {
-                postMessage(channelId, threadTs, SlackHitlSupport.CONVERSATION_NOT_ACTIVE_NOTICE, botToken);
-                return;
-            }
-            boolean paused = snapshot != null
-                    && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
-            String response = SlackHitlSupport.extractSlackResponseText(snapshot);
-            if (paused) {
-                if (response != null && !response.startsWith("_")) {
-                    postMessageChunked(channelId, threadTs, response, botToken);
-                }
-                postMessage(channelId, threadTs, buildPauseNotice(loadHitlBookmark(conversationId)), botToken);
-            } else {
-                postMessageChunked(channelId, threadTs, response, botToken);
-            }
+            snapshot = sendAndWait(conversationId, enrichedInput, wait);
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
-            postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
+            return postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
+        } catch (TurnTimeoutException e) {
+            // The wait gave up, the turn did not: the answer is posted when it ends.
+            if (wait.defer() && deferToLateAnswer(e.pending(), channelId, threadTs, botToken, (late, remainingMillis) -> {
+                try {
+                    return deliverFollowUpOutcome(conversationId, channelId, threadTs, botToken, late);
+                } catch (IConversationService.ConversationEndedException ended) {
+                    if (lateRecovery == null) {
+                        throw ended;
+                    }
+                    return lateRecovery.resend(remainingMillis);
+                }
+            })) {
+                return true;
+            }
+            throw e;
         }
+        return deliverFollowUpOutcome(conversationId, channelId, threadTs, botToken, snapshot);
+    }
+
+    /** @return whether Slack accepted the post that carries the outcome */
+    private boolean deliverFollowUpOutcome(String conversationId, String channelId, String threadTs, String botToken,
+                                           SimpleConversationMemorySnapshot snapshot)
+            throws Exception {
+        if (snapshot == SKIPPED_STILL_AWAITING) {
+            return postMessage(channelId, threadTs, SlackHitlSupport.STILL_AWAITING_NOTICE, botToken);
+        }
+        if (snapshot == SKIPPED_ENDED) {
+            throw new IConversationService.ConversationEndedException("Conversation has ended!");
+        }
+        if (snapshot == SKIPPED_NOT_ACTIVE) {
+            return postMessage(channelId, threadTs, SlackHitlSupport.CONVERSATION_NOT_ACTIVE_NOTICE, botToken);
+        }
+        boolean paused = snapshot != null
+                && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
+        String response = SlackHitlSupport.extractSlackResponseText(snapshot);
+        if (paused) {
+            boolean delivered = true;
+            if (response != null && !response.startsWith("_")) {
+                delivered = postMessageChunked(channelId, threadTs, response, botToken);
+            }
+            delivered &= postMessage(channelId, threadTs, buildPauseNotice(loadHitlBookmark(conversationId)), botToken);
+            return delivered;
+        }
+        return postMessageChunked(channelId, threadTs, response, botToken);
     }
 
     /**
@@ -1355,16 +1937,39 @@ public class SlackEventHandler {
     // Package-private for unit testing.
     ThreadConversation openThreadConversation(String agentId, SlackUser user, String intent)
             throws Exception {
+        return openThreadConversation(agentId, user, intent, null, true);
+    }
+
+    /**
+     * As above, recording on a mapping it creates which app {@code route} belongs
+     * to ({@link ChannelTargetRouter#signerKeyOf}), so an answer posted later
+     * without an event — a resumed approval in a DM — uses exactly that app's
+     * token.
+     *
+     * @param addressed
+     *            {@code false} for an observer's turn — nobody addressed the bot. A
+     *            mapping it creates is marked as a silent observer's
+     *            ({@link UserConversation#getSilentObserver()}); an addressed turn
+     *            that finds such a mark clears it, since the bot now takes part in
+     *            the thread.
+     */
+    private ThreadConversation openThreadConversation(String agentId, SlackUser user, String intent, ResolvedTarget route,
+                                                      boolean addressed)
+            throws Exception {
         String eddiUserId = user.eddiUserId();
         // Try existing — readUserConversation returns null when not found,
         // throws ResourceStoreException only on real DB errors (which should propagate)
         UserConversation existing = userConversationStore.readUserConversation(intent, eddiUserId);
         if (existing != null) {
+            if (addressed && isSilentObserver(existing)) {
+                confirmParticipation(intent, eddiUserId);
+            }
             EndedConversation ended = endedConversation(existing.getConversationId());
             if (ended == null) {
                 return ThreadConversation.existing(existing.getConversationId());
             }
-            return replaceEndedThreadConversation(agentId, user, intent, existing.getConversationId(), ended.endReason());
+            return replaceEndedThreadConversation(agentId, user, intent, existing.getConversationId(), ended.endReason(),
+                    route, addressed);
         }
 
         String legacyUserId = user.slackUserId();
@@ -1384,7 +1989,8 @@ public class SlackEventHandler {
             }
         }
 
-        return ThreadConversation.existing(createThreadConversation(agentId, eddiUserId, intent).conversationId());
+        return ThreadConversation.existing(createThreadConversation(agentId, eddiUserId, intent, route, !addressed)
+                .conversationId());
     }
 
     /**
@@ -1402,9 +2008,20 @@ public class SlackEventHandler {
     ThreadConversation replaceEndedThreadConversation(String agentId, SlackUser user, String intent,
                                                       String endedConversationId, String endReason)
             throws Exception {
+        return replaceEndedThreadConversation(agentId, user, intent, endedConversationId, endReason, null, true);
+    }
+
+    private ThreadConversation replaceEndedThreadConversation(String agentId, SlackUser user, String intent,
+                                                              String endedConversationId, String endReason,
+                                                              ResolvedTarget route, boolean addressed)
+            throws Exception {
         String eddiUserId = user.eddiUserId();
+        // An observer replacing a mapping the bot had already taken part through
+        // keeps that: the thread's participation is not the ended conversation's.
+        // Read only on this rare path, and only for an observer.
+        boolean silent = !addressed && !confirmedMapping(intent, eddiUserId);
         userConversationStore.deleteUserConversationIfMatches(intent, eddiUserId, endedConversationId);
-        CreatedConversation created = createThreadConversation(agentId, eddiUserId, intent);
+        CreatedConversation created = createThreadConversation(agentId, eddiUserId, intent, route, silent);
         if (created.won()) {
             LOGGER.infof("Replaced ended conversation %s in %s with %s (end reason: %s)",
                     sanitize(endedConversationId), sanitize(intent), sanitize(created.conversationId()),
@@ -1420,17 +2037,27 @@ public class SlackEventHandler {
     private record CreatedConversation(String conversationId, boolean won) {
     }
 
-    private CreatedConversation createThreadConversation(String agentId, String eddiUserId, String intent)
+    /**
+     * @param silentObserver
+     *            mark the mapping as a silent observer's — created by a turn nobody
+     *            addressed — and, when it loses the create race, leave the winner
+     *            as it is; otherwise clear such a mark on the winner
+     */
+    private CreatedConversation createThreadConversation(String agentId, String eddiUserId, String intent,
+                                                         ResolvedTarget route, boolean silentObserver)
             throws Exception {
         var result = conversationService.startConversation(
                 Deployment.Environment.production, agentId, eddiUserId,
                 Map.of("channelIntent", new Context(Context.ContextType.string, intent)));
 
-        // Store mapping
+        // Store mapping — with the app whose credentials started it, when known
         var mapping = new UserConversation(intent, eddiUserId,
                 Deployment.Environment.production, agentId, result.conversationId());
+        mapping.setChannelSigner(route != null ? channelTargetRouter.signerKeyOf(route) : null);
+        mapping.setSilentObserver(silentObserver ? Boolean.TRUE : null);
         try {
             userConversationStore.createUserConversation(mapping);
+            forgetNonParticipation(intent, eddiUserId);
         } catch (IResourceStore.ResourceAlreadyExistsException e) {
             // Someone else created the mapping between the read above and this
             // write. Returning our own id would leave the two callers talking to
@@ -1442,6 +2069,10 @@ public class SlackEventHandler {
             if (winner != null && winner.getConversationId() != null) {
                 LOGGER.debugf("Lost the create race for %s/%s — using the stored conversation",
                         sanitize(intent), sanitize(eddiUserId));
+                if (!silentObserver && isSilentObserver(winner)) {
+                    // An observer created it while this addressed turn was on its way.
+                    confirmParticipation(intent, eddiUserId);
+                }
                 endOrphanedConversation(result.conversationId());
                 return new CreatedConversation(winner.getConversationId(), false);
             }
@@ -1503,8 +2134,11 @@ public class SlackEventHandler {
     private String rekeyLegacyMapping(UserConversation legacy, String eddiUserId) {
         String intent = legacy.getIntent();
         try {
-            userConversationStore.createUserConversation(new UserConversation(intent, eddiUserId,
-                    legacy.getEnvironment(), legacy.getAgentId(), legacy.getConversationId()));
+            var rekeyed = new UserConversation(intent, eddiUserId, legacy.getEnvironment(), legacy.getAgentId(),
+                    legacy.getConversationId());
+            rekeyed.setChannelSigner(legacy.getChannelSigner());
+            rekeyed.setSilentObserver(legacy.getSilentObserver());
+            userConversationStore.createUserConversation(rekeyed);
         } catch (IResourceStore.ResourceAlreadyExistsException e) {
             // A concurrent message re-keyed it first; fall through and drop the
             // legacy mapping all the same.
@@ -1560,7 +2194,8 @@ public class SlackEventHandler {
      * pause, else {@link #SKIPPED_NOT_ACTIVE}) so callers post the right notice
      * instead of a duplicate approval card (H4) or a stale replay (H7).
      */
-    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message) throws Exception {
+    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, LateWait wait)
+            throws Exception {
         var inputData = new InputData();
         inputData.setInput(message);
         inputData.setContext(Map.of("slack", new Context(Context.ContextType.string, "true")));
@@ -1591,7 +2226,169 @@ public class SlackEventHandler {
                     }
                 });
 
-        return responseFuture.get(slackConfig.getRequestTimeoutSeconds(), TimeUnit.SECONDS);
+        try {
+            return responseFuture.get(wait.firstWaitMillis(requestTimeoutMillis()), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            long extraMillis = wait.budgetMillis() < 0
+                    ? wait.extraMillis()
+                    : Math.max(0, wait.budgetMillis() - requestTimeoutMillis());
+            if (!wait.defer() && extraMillis > 0) {
+                // A blocking caller keeps waiting here, on its own virtual thread, and
+                // posts nothing meanwhile.
+                try {
+                    return responseFuture.get(extraMillis, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException stillRunning) {
+                    throw new TurnTimeoutException(stillRunning.getMessage(), conversationId, responseFuture);
+                }
+            }
+            // The turn is still running. The caller may keep waiting for it (see
+            // deferToLateAnswer), so the future travels with the exception.
+            throw new TurnTimeoutException(e.getMessage(), conversationId, responseFuture);
+        }
+    }
+
+    /**
+     * The wait for a turn gave up, but the turn did not: {@link #pending()} is its
+     * outcome, still to come, and {@link #conversationId()} the conversation the
+     * turn runs in — after a re-send not the one the caller opened. Still a
+     * {@link TimeoutException}, so a caller that does not defer sees what it always
+     * saw.
+     */
+    static final class TurnTimeoutException extends TimeoutException {
+        private static final long serialVersionUID = 1L;
+
+        private final String conversationId;
+        private final transient CompletableFuture<SimpleConversationMemorySnapshot> pending;
+
+        TurnTimeoutException(String message, String conversationId,
+                CompletableFuture<SimpleConversationMemorySnapshot> pending) {
+            super(message);
+            this.conversationId = conversationId;
+            this.pending = pending;
+        }
+
+        /** {@code null} when no turn was sent at all (the window had run out). */
+        CompletableFuture<SimpleConversationMemorySnapshot> pending() {
+            return pending;
+        }
+
+        /** The conversation the turn was sent to, or {@code null} when none was. */
+        String conversationId() {
+            return conversationId;
+        }
+    }
+
+    /**
+     * What to do with the outcome of a turn that completes after the wait gave up.
+     * {@code remainingMillis} is what is left of the late-answer window, for a
+     * re-send that has to stay inside it.
+     */
+    @FunctionalInterface
+    private interface LateDelivery {
+        /** @return whether Slack accepted the outcome */
+        boolean deliver(SimpleConversationMemorySnapshot snapshot, long remainingMillis) throws Exception;
+    }
+
+    /**
+     * Keep waiting, without waiting, for a turn the first wait gave up on: tell the
+     * thread its answer will follow, and post the answer — or a failure notice —
+     * when the turn completes, exactly once.
+     * <p>
+     * Costs a callback on a copy of the turn's future and one entry in the JDK's
+     * shared {@code CompletableFuture} delay scheduler for the window: no thread
+     * and no timer of EDDI's own per pending answer. The turn's own future is left
+     * untouched. The wait is bounded by
+     * {@code eddi.slack.late-answer-window-seconds} (a turn still running then gets
+     * a notice asking the user to try again) and the number of pending answers by
+     * {@link #MAX_PENDING_LATE_ANSWERS}; a slot is released once the late outcome
+     * has been handled — or at once, if the node is shutting down and the callback
+     * can no longer run. A pending answer does not survive a restart: the turn dies
+     * with the node.
+     *
+     * @return {@code true} when the late answer is taken on and the thread has been
+     *         told; {@code false} when it is off or full, so the caller reports the
+     *         timeout as before
+     */
+    private boolean deferToLateAnswer(CompletableFuture<SimpleConversationMemorySnapshot> pending, String channelId,
+                                      String threadTs, String botToken, LateDelivery delivery) {
+        int window = slackConfig.getLateAnswerWindowSeconds();
+        if (window <= 0) {
+            return false;
+        }
+        if (pendingLateAnswers.incrementAndGet() > MAX_PENDING_LATE_ANSWERS) {
+            pendingLateAnswers.decrementAndGet();
+            LOGGER.warnf("[SLACK] %d turns are already being waited for after the timeout — not taking on another "
+                    + "(channel %s)", MAX_PENDING_LATE_ANSWERS, sanitize(channelId));
+            return false;
+        }
+        // The window starts now, when the wait gave up — not after the notice, whose
+        // post can spend seconds in rate-limit retries. Armed before the post, the
+        // timeout expires a turn still running when the window ends even while the
+        // notice is in flight; armed after, a turn that finished past the window but
+        // during the post was already complete and was posted as if in time.
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(window);
+        CompletableFuture<SimpleConversationMemorySnapshot> bounded = pending.copy().orTimeout(window, TimeUnit.SECONDS);
+        // The notice first: a turn that finishes in the next instant must not post its
+        // answer ahead of the line that says one is coming, so the outcome is handled
+        // only once the notice has been attempted.
+        postMessage(channelId, threadTs, lateAnswerPendingNotice(slackConfig.getRequestTimeoutSeconds()), botToken);
+        bounded.whenComplete((snapshot, error) -> {
+            // Runs on whichever thread completed the turn (or the delay scheduler):
+            // hand the work to a virtual thread at once.
+            try {
+                executorService.execute(() -> {
+                    try {
+                        completeLateAnswer(snapshot, error, window, deadlineNanos, channelId, threadTs, botToken, delivery);
+                    } finally {
+                        pendingLateAnswers.decrementAndGet();
+                    }
+                });
+            } catch (RejectedExecutionException shuttingDown) {
+                pendingLateAnswers.decrementAndGet();
+                LOGGER.warnf("[SLACK] Shutting down — the late answer in channel %s is not posted", sanitize(channelId));
+            }
+        });
+        return true;
+    }
+
+    private void completeLateAnswer(SimpleConversationMemorySnapshot snapshot, Throwable error, int windowSeconds,
+                                    long deadlineNanos, String channelId, String threadTs, String botToken,
+                                    LateDelivery delivery) {
+        if (error != null) {
+            boolean expired = error instanceof TimeoutException;
+            LOGGER.warnf("[SLACK] A turn that outlived the wait %s (channel %s)",
+                    expired ? "was still running after the late-answer window" : "failed", sanitize(channelId));
+            countLateAnswer(expired ? "expired" : "failed");
+            postMessage(channelId, threadTs,
+                    expired ? lateAnswerExpiredNotice(windowSeconds) : LATE_ANSWER_FAILED_NOTICE, botToken);
+            return;
+        }
+        try {
+            if (delivery.deliver(snapshot, Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())))) {
+                countLateAnswer("posted");
+            } else {
+                // Slack refused it (ok:false) or a later chunk did not arrive. Not
+                // posted, and not retried: the chunks Slack took are in the thread, and
+                // a failure notice would be refused or read as the whole answer.
+                LOGGER.warnf("[SLACK] Slack did not accept the late answer in channel %s (or all of it)",
+                        sanitize(channelId));
+                countLateAnswer("failed");
+            }
+        } catch (TurnTimeoutException e) {
+            // The re-send of a turn whose conversation had ended ran out the window.
+            LOGGER.warnf("[SLACK] The re-sent late turn was still running after the late-answer window (channel %s)",
+                    sanitize(channelId));
+            countLateAnswer("expired");
+            postMessage(channelId, threadTs, lateAnswerExpiredNotice(windowSeconds), botToken);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "[SLACK] Could not deliver the late answer in channel %s", sanitize(channelId));
+            countLateAnswer("failed");
+            postMessage(channelId, threadTs, LATE_ANSWER_FAILED_NOTICE, botToken);
+        }
+    }
+
+    private void countLateAnswer(String outcome) {
+        meterRegistry.counter("eddi.slack.late.answers", "outcome", outcome).increment();
     }
 
     /**
@@ -1603,8 +2400,8 @@ public class SlackEventHandler {
      * @param botToken
      *            explicit bot token (if {@code null}, falls back to router lookup)
      */
-    private void postMessageChunked(String channelId, String threadTs, String text,
-                                    String botToken) {
+    private boolean postMessageChunked(String channelId, String threadTs, String text,
+                                       String botToken) {
         // The agent's reply is not EDDI's text: escaped so a "<!channel>" in it is
         // shown, not broadcast, and split after escaping — escaping can lengthen it —
         // without cutting an entity in half (SlackMrkdwn, shared with the group and
@@ -1613,9 +2410,34 @@ public class SlackEventHandler {
             if (!postMessage(channelId, threadTs, chunk, botToken)) {
                 // Not delivered even after the retries: the rest would arrive without
                 // this part, so stop here.
-                break;
+                return false;
             }
         }
+        return true;
+    }
+
+    /**
+     * The bot token to answer in {@code channelId} with, for a message sent before
+     * (or without) a resolved route — an error notice, the help text.
+     * <p>
+     * A channel an integration owns has its token. A DM's channel id belongs to no
+     * integration, so it has none; the DM is answered with the token of the app
+     * that signed it, as the normal answer path does ({@code resolved.botToken()}).
+     * Without this a DM got nothing back on these paths: the notice, the help text
+     * and the timeout line all vanished.
+     *
+     * @return the token, or {@code null} when none can be determined
+     */
+    private String botTokenFor(String channelId, EventOrigin origin) {
+        String token = channelTargetRouter.getBotToken("slack", channelId);
+        if (token != null && !token.isBlank()) {
+            return token;
+        }
+        if (origin == null) {
+            return null;
+        }
+        return channelTargetRouter.getBotTokenForSigner("slack", origin.signingIntegrationName(),
+                origin.verifiedSigningSecret());
     }
 
     /**
@@ -1648,6 +2470,10 @@ public class SlackEventHandler {
             } catch (SlackDeliveryException e) {
                 if (attempt < maxRetries) {
                     long backoff = slackConfig.getApiRetryBaseMs() * (1L << (attempt - 1));
+                    // A rate-limited call (HTTP 429) says how long Slack wants callers to
+                    // wait. Honour it — retrying sooner is refused again — but bounded: the
+                    // sender is a worker holding an event, so the wait is capped.
+                    backoff = Math.max(backoff, Math.min(e.getRetryAfterMillis(), MAX_RETRY_AFTER_MILLIS));
                     LOGGER.warnf("Slack API call failed (attempt %d/%d), retrying in %dms: %s",
                             attempt, maxRetries, backoff, e.getMessage());
                     try {
@@ -1727,5 +2553,242 @@ public class SlackEventHandler {
     static String stripBotMention(String text) {
         Matcher matcher = BOT_MENTION_PATTERN.matcher(text);
         return matcher.replaceFirst("").trim();
+    }
+
+    /**
+     * Strip THIS bot's mention from the start of the text:
+     * {@code "<@U0BOT> what is EDDI?" → "what is EDDI?"}. A leading mention of
+     * somebody else is part of the message and stays ("<@U0ALICE> look at this").
+     * Without the bot's own id (an envelope that carried no authorization) any
+     * leading mention is stripped, as {@link #stripBotMention(String)} does.
+     */
+    static String stripBotMention(String text, String botUserId) {
+        if (botUserId == null || botUserId.isBlank()) {
+            return stripBotMention(text);
+        }
+        return text.replaceFirst("^<@" + Pattern.quote(botUserId) + "(\\|[^>]*)?>\\s*", "").trim();
+    }
+
+    /**
+     * Why an unmentioned thread reply is addressed to the bot.
+     *
+     * @param lock
+     *            the thread lock the check read, handed to routing so it is not
+     *            read twice; {@code null} when the bot's part in the thread was
+     *            established otherwise
+     */
+    record Participation(ResolvedTarget lock) {
+        static final Participation WITHOUT_LOCK = new Participation(null);
+    }
+
+    /**
+     * Whether the bot already takes part in this thread, so that an unmentioned
+     * reply in it is addressed to the bot and not to the people in the thread.
+     * <p>
+     * The bot takes part in a thread when it was mentioned in it or has spoken in
+     * it. These records say so, in order of cost:
+     * <ol>
+     * <li>the thread's target lock — written for every thread the bot handles (24
+     * hours, shared across nodes in cluster mode)</li>
+     * <li>a group discussion's agent message the reply is under, registered on this
+     * node (two hours)</li>
+     * <li>the replying user's own conversation mappings in this thread — one per
+     * target of the channel's integration (or the one target of a legacy connector
+     * that alone serves the channel), and the follow-up mapping of a reply under a
+     * group discussion's agent message. They live in the database, so they survive
+     * a restart and hold on every node. They are the replying user's own, so after
+     * a restart a thread revives only for people who had already talked to the bot
+     * in it; a colleague who had not must mention the bot once. The lock is written
+     * back when a channel-target mapping is found. A channel-target mapping still
+     * keyed by the raw Slack id (written before ids were namespaced) counts too, so
+     * a legacy-shaped id costs a second read per target. A mapping an observer
+     * created counts only once the bot has taken part: an observer maps the thread
+     * before its turn runs, so until Slack accepts its answer — or somebody
+     * mentions the bot there — the mapping is marked as a silent observer's
+     * ({@link UserConversation#getSilentObserver()}) and counts for nothing; a turn
+     * that timed out, failed or was refused leaves the thread to its people.</li>
+     * </ol>
+     * A user found to have none is remembered for {@link #NON_PARTICIPATION_TTL},
+     * so the second and every further ignored reply of that user in that thread
+     * costs the lock read and a local lookup, not the database reads. The entry is
+     * consulted only after the lock, so a lock written since — on any node — wins
+     * over it; and it is dropped, cluster-wide, when a mapping for that user and
+     * thread is created.
+     *
+     * @return why the bot takes part, or {@code null} when it does not
+     */
+    private Participation participatesInThread(String channelId, String parentTs, Map<String, Object> event,
+                                               EventOrigin origin) {
+        if (channelId == null || parentTs == null) {
+            return null;
+        }
+        ResolvedTarget lock = channelTargetRouter.resolveThreadTarget("slack", channelId, parentTs);
+        if (lock != null) {
+            return new Participation(lock);
+        }
+        GroupFollowUp followUp = activeGroupListeners.get(parentTs);
+        if (followUp != null && channelId.equals(followUp.channelId())) {
+            return Participation.WITHOUT_LOCK;
+        }
+        if (!(event.get("user") instanceof String slackUserId) || !SlackUserIdentity.isValidSlackUserId(slackUserId)) {
+            return null;
+        }
+        String eddiUserId = slackUser(origin, slackUserId).eddiUserId();
+        String negativeKey = nonParticipationKey(channelId, parentTs, eddiUserId);
+        if (nonParticipants.get(negativeKey) != null) {
+            return null;
+        }
+        boolean complete = true;
+        var integration = channelTargetRouter.integrationFor("slack", channelId);
+        List<ChannelTarget> targets = null;
+        if (integration != null) {
+            targets = integration.getTargets();
+        } else {
+            // A channel only a legacy ChannelConnector serves: its one target, the
+            // route resolveTarget falls back to, keys the mapping the same way.
+            ChannelTarget legacyTarget = channelTargetRouter.legacyTargetFor("slack", channelId);
+            if (legacyTarget != null) {
+                targets = List.of(legacyTarget);
+            }
+        }
+        if (targets != null) {
+            for (ChannelTarget target : targets) {
+                if (target.getTargetId() == null || target.getTargetId().isBlank()) {
+                    continue;
+                }
+                try {
+                    String intent = threadIntent(channelId, target.getTargetId(), parentTs);
+                    // The namespaced id first; then, for this exact intent only, a
+                    // mapping written before ids were namespaced — the one
+                    // openThreadConversation adopts and re-keys. Without it such a
+                    // thread would be ignored before it ever got the chance.
+                    // Like that adoption, a raw-id row counts only when it carries
+                    // a conversation: one without (the Postgres store can persist
+                    // it) is never adopted, so the reply would start a conversation
+                    // in a thread the bot never joined.
+                    // A silent observer's mapping counts for neither: an observer
+                    // creates it before its turn runs, so it proves nothing until
+                    // Slack accepted an answer or somebody mentioned the bot.
+                    if (countsAsParticipation(userConversationStore.readUserConversation(intent, eddiUserId))
+                            || (SlackUserIdentity.isLegacySlackUserId(slackUserId)
+                                    && countsAsLegacyParticipation(userConversationStore.readUserConversation(intent, slackUserId)))) {
+                        channelTargetRouter.lockThreadTarget("slack", channelId, parentTs, target);
+                        return Participation.WITHOUT_LOCK;
+                    }
+                } catch (Exception e) {
+                    complete = false;
+                    LOGGER.debugf("Could not read the thread mapping for channel %s: %s", sanitize(channelId), e.getMessage());
+                }
+            }
+        }
+        try {
+            if (userConversationStore.readUserConversation(followUpIntent(channelId, parentTs), eddiUserId) != null) {
+                return Participation.WITHOUT_LOCK;
+            }
+        } catch (Exception e) {
+            complete = false;
+            LOGGER.debugf("Could not read the follow-up mapping for channel %s: %s", sanitize(channelId), e.getMessage());
+        }
+        if (complete) {
+            // Read from the database, so a fill: nothing changed that another node
+            // must hear about.
+            nonParticipants.fill(negativeKey, Boolean.TRUE);
+        }
+        return null;
+    }
+
+    /** A stored mapping that names a conversation — the only kind ever adopted. */
+    private static boolean hasConversation(UserConversation mapping) {
+        return mapping != null && mapping.getConversationId() != null;
+    }
+
+    /** A thread mapping that shows the bot takes part in its thread. */
+    private static boolean countsAsParticipation(UserConversation mapping) {
+        return mapping != null && !isSilentObserver(mapping);
+    }
+
+    /**
+     * A mapping still keyed by the raw Slack id that shows the bot takes part: one
+     * that names a conversation, the only kind ever adopted.
+     */
+    private static boolean countsAsLegacyParticipation(UserConversation mapping) {
+        return hasConversation(mapping) && countsAsParticipation(mapping);
+    }
+
+    private static boolean isSilentObserver(UserConversation mapping) {
+        return Boolean.TRUE.equals(mapping.getSilentObserver());
+    }
+
+    /**
+     * Whether the stored mapping records that the bot takes part in its thread. One
+     * that cannot be read counts as not — the safe side: at worst a later reply
+     * needs a mention.
+     */
+    private boolean confirmedMapping(String intent, String eddiUserId) {
+        try {
+            UserConversation mapping = userConversationStore.readUserConversation(intent, eddiUserId);
+            return mapping != null && !isSilentObserver(mapping);
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the thread mapping %s: %s", sanitize(intent), e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Record durably that the bot takes part in the thread {@code intent} names:
+     * clear a silent observer's mark on the user's mapping. Best-effort — the turn
+     * has happened either way, and the thread lock still says so for its lifetime.
+     */
+    private void confirmParticipation(String intent, String eddiUserId) {
+        try {
+            if (userConversationStore.confirmThreadParticipation(intent, eddiUserId)) {
+                forgetNonParticipation(intent, eddiUserId);
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Could not record the bot's part in thread mapping %s: %s", sanitize(intent), e.getMessage());
+        }
+    }
+
+    /** How long "this user has no part in this thread" is remembered. */
+    static final Duration NON_PARTICIPATION_TTL = Duration.ofMinutes(5);
+
+    /** The cache of users known to have no mapping in a thread. */
+    static final String NON_PARTICIPATION_CACHE = "slack-thread-nonparticipants";
+
+    private static String nonParticipationKey(String channelId, String threadTs, String eddiUserId) {
+        return channelId + ":" + threadTs + ":" + eddiUserId;
+    }
+
+    /**
+     * Forget that {@code eddiUserId} has no part in the thread {@code intent}
+     * names, now that a mapping for it exists. Removal is announced to the other
+     * nodes in cluster mode.
+     */
+    private void forgetNonParticipation(String intent, String eddiUserId) {
+        String[] parts;
+        if (intent.startsWith("channel:slack:")) {
+            parts = intent.split(":", 5);
+            if (parts.length == 5 && !"main".equals(parts[4])) {
+                nonParticipants.remove(nonParticipationKey(parts[2], parts[4], eddiUserId));
+            }
+        } else if (intent.startsWith("channel:followup:")) {
+            parts = intent.split(":", 4);
+            if (parts.length == 4) {
+                nonParticipants.remove(nonParticipationKey(parts[2], parts[3], eddiUserId));
+            }
+        }
+    }
+
+    /**
+     * The key that makes a Slack message and its {@code app_mention} — two events
+     * with different event ids — one turn. Scoped by the workspace the webhook
+     * pinned, so one app's message cannot take another workspace's slot.
+     * <p>
+     * It shares a cache with the raw {@code event_id} keys; a Slack event id is
+     * {@code Ev…} with no colon, so the {@code msg:} prefix cannot meet one.
+     */
+    static String messageDedupKey(EventOrigin origin, String channelId, String messageTs) {
+        String scope = origin != null && origin.teamId() != null && !origin.teamId().isBlank() ? origin.teamId() : "-";
+        return "msg:" + scope + ":" + channelId + ":" + messageTs;
     }
 }

@@ -43,14 +43,23 @@ class ReservedPrincipalsTest {
      * ever built from it.
      */
     private static final Map<String, String> NOT_PRINCIPALS = Map.ofEntries(
+            Map.entry("self-test-slot:",
+                    "email self-test rate-limit slot idempotency key (EmailSelfTest.SLOT_PREFIX), a ledger key, not a principal"),
+            Map.entry("self-test:", "email self-test token hash used as a ledger sourceRef (EmailSelfTest), not a principal"),
             Map.entry("user:", "grant subject / attachment lock key (Subjects.USER_PREFIX encodes the principal)"),
             Map.entry("team:", "grant subject (Subjects.TEAM_PREFIX)"),
             Map.entry("owner:", "descriptor access token (Subjects.OWNER_TOKEN_PREFIX)"),
             Map.entry("space:", "descriptor access token (Subjects.SPACE_TOKEN_PREFIX)"),
             Map.entry("conversation:", "attachment lock key"),
+            Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
+                    + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
+            Map.entry("schedule:", "Idempotency-Key of a scheduled turn (ScheduleFireExecutor), not a principal"),
             Map.entry("legacy:", "ChannelTargetRouter warn-once key for a legacy Slack connector's credentials"),
+            Map.entry("integration:",
+                    "ChannelTargetRouter signer key of a channel integration (UserConversation.channelSigner), names an app, not a principal"),
+            Map.entry("msg:", "SlackEventHandler de-duplication key of one Slack message (msg:<workspace>:<channel>:<ts>)"),
             Map.entry("eddi-audit-entry:", "audit agent-signature domain-separation prefix (AuditAgentSigner.SIGNED_PREFIX), not a principal"),
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
@@ -65,10 +74,13 @@ class ReservedPrincipalsTest {
             Map.entry("openai:", "token-estimator cache key"),
             Map.entry("mandatory:",
                     "gateReason prefix of a call a mandatory-approval rule gated (MandatoryApprovals.GATE_REASON_PREFIX), never a principal"),
+            Map.entry("doclib:",
+                    "kbId chunk tag of a document index (KnowledgeBaseStorage.DOCLIB_KB_ID_PREFIX + RAG configuration id), never a principal"),
             Map.entry("s:", "hash input tag"),
             Map.entry("c:", "hash input tag"),
             Map.entry("h:", "hash input tag"),
             Map.entry("h1:", "hash input tag"),
+            Map.entry("k1:", "erasure subject key-version prefix (ErasureGuard.SUBJECT_KEY_PREFIX) on an HMAC digest, never a principal"),
             Map.entry("v1:", "HITL plan-hash version prefix (HitlPlanHash.VERSION_PREFIX), a digest, never a principal"),
             Map.entry("k:", "hash input tag"),
             Map.entry("u:", "hash input tag"),
@@ -95,6 +107,8 @@ class ReservedPrincipalsTest {
             // features each adding their own "sha256:" broke class init.
             Map.entry("sha256:", "content hash prefix: brand image hash and ETag (BrandAssetValidator.hash); "
                     + "synthetic Message-ID / hash prefix (MimeMessageParser, email ledger)"),
+            Map.entry("dkim-signature:", "email ledger key of a DKIM signature's replay marker (EmailInboundProcessor.signatureKey), "
+                    + "a digest, never a principal"),
             Map.entry("retro:", "RETRO memory entry key"),
             Map.entry("rag-ingestion:", "schedule name"),
             Map.entry("audit-key-id:", "audit key id record"),
@@ -111,6 +125,7 @@ class ReservedPrincipalsTest {
             Map.entry("bounce:", "email suppression reason, e.g. bounce:5.1.1 (EmailReplySender)"),
             Map.entry("in:", "email ledger idempotency key of an inbound mail"),
             Map.entry("imap:", "email ledger sourceRef (IMAP folder:uidvalidity:uid)"),
+            Map.entry("signature-of:", "email ledger sourceRef of a DKIM replay marker, naming the mail's own row (EmailInboundProcessor)"),
             Map.entry("email-poll:", "schedule name (EmailPollSchedules)"),
             Map.entry("loop:", "inbound mail refusal reason"),
             Map.entry("unauthenticated:", "inbound mail refusal reason"),
@@ -158,7 +173,13 @@ class ReservedPrincipalsTest {
     void matching() {
         assertTrue(ReservedPrincipals.isReserved("SLACK:T1:U2"));
         assertTrue(ReservedPrincipals.isReserved("anonymous"));
+        assertTrue(ReservedPrincipals.isReserved("gdpr-erased"), "the remote log-erasure marker");
+        assertTrue(!ReservedPrincipals.isReserved("gdpr-erased-fan"));
         assertTrue(ReservedPrincipals.isReserved("Unverified:alice"));
+        // A dedicated mailbox's grant principal: no signed-in user may carry it, or
+        // they could list, overwrite or resolve that mailbox's grant as their own.
+        assertTrue(ReservedPrincipals.isReserved("mailbox:support@company.example"));
+        assertTrue(ReservedPrincipals.isReserved("MAILBOX:support@company.example"));
         assertTrue(!ReservedPrincipals.isReserved("alice"));
         assertTrue(!ReservedPrincipals.isReserved("anonymous.user"));
         assertTrue(!ReservedPrincipals.isReserved(null));

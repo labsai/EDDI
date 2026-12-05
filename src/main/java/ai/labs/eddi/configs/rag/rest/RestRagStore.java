@@ -9,10 +9,13 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.StoreParameters;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -24,6 +27,7 @@ import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -70,6 +74,16 @@ public class RestRagStore implements IRestRagStore {
         this.storageGuard = new KnowledgeBaseStorageGuard(ragStore, documentDescriptorStore, resourceAccessGuard);
     }
 
+    /**
+     * Hands the guard the workflow lookup that decides whether
+     * {@code documentIndex} may be turned on. A provider: workflows reach back to
+     * RAG configurations.
+     */
+    @Inject
+    void useWorkflowStore(Provider<IWorkflowStore> workflowStore) {
+        storageGuard.useWorkflowStore(workflowStore);
+    }
+
     @Override
     public Response readJsonSchema() {
         try {
@@ -114,7 +128,21 @@ public class RestRagStore implements IRestRagStore {
         prepareForWrite(ragConfiguration);
         // Read before writing: a source removed from sources[] must lose its
         // schedule, and afterwards there is nothing left to say which ones existed.
-        RagConfiguration previous = readQuietly(id, version);
+        // Not quietly: the document-index rules judge the update against this
+        // version, and a read that failed would look like an ordinary knowledge base
+        // — letting an update switch documentIndex off, or move the index's storage,
+        // past both refusals. A failed read fails the update before anything is
+        // written; one the store would refuse anyway (a missing or stale version)
+        // fails it the same way.
+        // Version 0 ("current") is resolved once, here, and the read and the write
+        // both use the result: resolved twice, a promotion to a document index in
+        // between would be judged against the version before it and then written
+        // over. Pinned, the write of a superseded version is refused (409).
+        version = restVersionInfo.validateParameters(id, version);
+        RagConfiguration previous = restVersionInfo.read(id, version);
+        if (previous == null) {
+            throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
+        }
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
         Set<String> previousSourceIds = sourceIdsOf(previous);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
@@ -532,6 +560,17 @@ public class RestRagStore implements IRestRagStore {
         restVersionInfo.validateParameters(id, version);
         RagConfiguration config = restVersionInfo.read(id, version);
         RedactionMarkerGuard.requireNone(config);
+        // Not validated as a whole (see below), but a copy must not carry a vault
+        // reference outside the embedding credential: that is how a secret is read
+        // back through the provider's error. Create and update refuse it in validate().
+        String misplacedReference = EmbeddingParameters.findMisplacedVaultReference(config.getEmbeddingProvider(),
+                config.getEmbeddingParameters());
+        if (misplacedReference == null) {
+            misplacedReference = StoreParameters.findMisplacedVaultReference(config.getStoreType(), config.getStoreParameters());
+        }
+        if (misplacedReference != null) {
+            throw new BadRequestException(misplacedReference);
+        }
         // Normalize only — see normalizeLegacyChunkStrategy: a copy of an existing
         // document must not be refused just because the rules tightened after it was
         // stored.

@@ -10,12 +10,13 @@
 
 ### Ecosystem
 
-The Manager, the Chat UI and the backend are one repository, `labsai/EDDI`:
+The Manager, Workforce, the Chat UI and the backend are one repository, `labsai/EDDI`:
 
 | Location | Tech | Purpose |
 | --- | --- | --- |
 | **repo root** | Java 25, Quarkus, MongoDB or PostgreSQL | Backend engine, REST API, lifecycle pipeline, integration tests (`src/test/java/**/*IT.java`) |
 | **`ui/manager`** (this) | React 19, Vite, Tailwind | Admin dashboard — agents, workflows, extensions, chat |
+| **[`ui/workforce`](../workforce/AGENTS.md)** | React 19, Vite, Tailwind | The end-user app (chats and agent teams), its own app beside this one |
 | **`ui/chat`** | React, TypeScript | Standalone chat widget |
 | **eddi-website** | Astro | Marketing site at eddi.technology |
 
@@ -49,12 +50,12 @@ The Manager, the Chat UI and the backend are one repository, `labsai/EDDI`:
 ### During Work
 
 - **Branch** per root rule 3 — never commit to `main`, branch from `origin/main`, name it `feat/…`/`fix/…` (never a tool-generated `claude/…` name).
-- **Commit often** with conventional commits scoped to the area: `feat(manager): …`, `fix(manager): …`, or a feature scope such as `fix(operator): …`. Use `(ui)` only for a change that spans both UIs.
+- **Commit often** with conventional commits scoped to the area: `feat(manager): …`, `fix(manager): …`, or a feature scope such as `fix(operator): …`. Use `(ui)` only for a change that spans more than one UI.
 - **Record the change** in a new `docs/changelog.d/YYYY-MM-DD-<slug>.md` fragment at the repository root (root rule 8), in the same commit as the work. Do not add entries to `HANDOFF.md` — every PR editing the same file is the merge conflict the fragments exist to avoid.
 
 ### Dependencies: one npm workspace, one lockfile
 
-`ui/` is an **npm workspaces root** (`ui/package.json`): the Manager, the Chat UI and the
+`ui/` is an **npm workspaces root** (`ui/package.json`): the Manager, Workforce, the Chat UI and the
 shared packages under `ui/packages/` install from **one `ui/package-lock.json`** into
 `ui/node_modules`. There is no `ui/manager/package-lock.json` any more.
 
@@ -62,7 +63,7 @@ shared packages under `ui/packages/` install from **one `ui/package-lock.json`**
   (`npm run dev`, `test`, `build`, `lint`, ...), and `npx` finds the hoisted binaries.
 - **Change a dependency from `ui/` with `-w manager`**: `npm install <pkg> -w manager`
   updates `package.json` here and the root lock.
-  A version both apps use should stay the same in both `package.json` files, so it is
+  A version more than one app uses should stay the same in each `package.json`, so it is
   installed once (`lucide-react`, `react`, the lint and test toolchain).
 - **`overrides` live in `ui/package.json`.** npm ignores them in a workspace's own
   `package.json`.
@@ -98,15 +99,17 @@ on Linux, so its lockfile PRs are not affected.
 ### Quality Gates
 
 There is no pre-commit hook (the husky + lint-staged hook did not survive the move into the
-EDDI monorepo). CI's `UI Manager Checks` job runs these on every PR into `main` that touches `ui/`
-(`ci.yml` runs on no other base branch), in this order — run them yourself before pushing:
+EDDI monorepo). CI runs these on every PR into `main` that touches `ui/` (`ci.yml` runs on no other base
+branch) — the first four in `UI Manager Checks`, the tests in three `UI Manager Unit (n/3)`
+shards whose coverage `UI Manager Unit Tests` merges and grades. Run them yourself before
+pushing:
 
 ```bash
 npm run audit:prod   # no known-vulnerable production dependency
 npm run lint         # ESLint over src/ and e2e/, --max-warnings 0
 npm run i18n:check   # no locale/code drift (see i18n below)
 npm run typecheck    # tsc -b — the full project, including tsconfig.e2e.json
-npm run test         # Vitest (CI adds --coverage)
+npm run test         # Vitest (CI shards it and grades coverage on the merge)
 ```
 
 `npm run build` (which includes `tsc -b`) should also pass. `UI Manager E2E (MSW)` runs the
@@ -221,8 +224,10 @@ reload or a second tab returns to the conversation (T1.15); without it the Manag
 clears the parameters once read, as before. **`conversationControls`** (B4) are read from the
 profile by `useAgentReviewProfile` and honoured in both apps: undo, redo, attachments, ratings
 and quick replies disappear when the agent switched them off, and `streaming: false` sends
-without streaming (`agentStreaming` in the chat store). The Manager still never renders raw
-HTML. Workforce's sidebar, Home and its use of the chat are described in
+without streaming (`agentStreaming` in the chat store). Raw HTML in a reply is rendered
+(sanitised) only for an agent whose `conversationControls.rawHtml` is true (`ChatPanel` passes it
+to `ChatMessage`) and shown as text otherwise, the default; the shared `MarkdownContent` defaults
+`enableRawHtml` to off. Workforce's sidebar, Home and its use of the chat are described in
 [`ui/workforce/AGENTS.md`](../workforce/AGENTS.md).
 
 Phase 7 (Tier 1) added, in both apps: **Stop** in place of Send while a turn runs, and **Esc**
@@ -386,6 +391,19 @@ what it finds. Off by default. Worth knowing before touching it:
   PATCH and a workflow holds no credential references), issued in parallel; batch 2 = one
   cascade carrying both new versions plus the redeploy. The batching block names no write
   method; it defers to the editing rules, so it stays right whichever method they teach.
+- **The prompt has a cost budget, not just a size cap.** It is resent on every
+  round of the tool loop next to ~100 generated tool definitions, so every
+  paragraph is paid for many times per turn. `operator-prompt-size.test.ts`
+  holds it to `COST_BUDGET_CHARS`, well below the setup-api cap. What goes in
+  the prompt: what the operator cannot or must not do and where to send the
+  admin, the symptoms it should recognise with their usual cause, and which docs
+  page to read. What goes on a docs page with a one-line pointer: field lists,
+  limits, defaults, metrics and mechanism. Point at a **small dedicated page**
+  (the operator reads a page whole, and `langchain`, `hitl`, `security`, `rag`
+  and `group-conversations` are 100–260 KB); if none exists, write one. Raise
+  the budget only on purpose, with the reason in the commit. Activation also
+  asks setup-api for `promptCaching` (applied on `anthropic`; the OpenAI family
+  caches by itself).
 - **Config is one atomic JSON blob** in the `platform.operator` global variable.
   Activation writes several values that must land together and the variable
   store has no transaction.
@@ -514,7 +532,7 @@ Chunks are content-hashed, and the Maven build copies a fresh `dist/` into the j
 - **The agent conversation protocol lives in `@eddi/core`** ([`ui/packages/core`](../packages/core/README.md), shared with the Chat UI): the SSE frame parser and reader (agent and group streams), the conversation endpoints, HITL status, attachment context, rating steps, the stream payload helpers (`UNCONSUMED_STREAM_ERROR_CODES`, `parseErrorEvent`) and the contract list, each rule with its test. `lib/api/chat.ts` is the Manager's binding of it: it keeps the signatures and message types the hooks are written against, and builds its `HttpClient` on `api.authorizedFetch` with `apiErrorFromResponse`, so a conversation call refreshes the token, retries a 401 once and fails with an `ApiClientError` like any `api.post`. The group reader in `groups.ts` is `readSseStream`. A contract change goes into the package with a test there; what the Manager *says* about it stays here
 - Some call sites use raw `fetch` because they need something `ApiClient` does not do: SSE streams (`bearer-event-source.ts`; the conversation stream goes through `api.authorizedFetch`, above), binary bodies and blob downloads (`backup.ts`, `attachments.ts`), and `text/plain` payloads (`rag-editor.tsx`). **Every raw `fetch` must spread `api.getAuthHeader()` itself** — forgetting it is a 401 that only appears once OIDC is switched on
 - `updates.ts` holds the only raw `fetch` that must **not** carry the auth header: it calls `api.github.com` for the latest EDDI release, and attaching this deployment's Keycloak token would hand it to a third party. It is also the only call that is not same-origin, so `ApiClient` could not express it anyway. **`api.github.com` is the only host the Manager contacts off-origin on its own initiative, and it stays that way** — the Docker image shown beside the release is *derived* from the release version, never looked up, because EDDI's CI pushes the image before it cuts the release. Do not add a relay (shields.io or similar) to "verify" the tag: every first-party Docker endpoint is CORS-blocked from a browser, so anything that appears to work is a third party in the path. A test in `update-check-card.test.tsx` fails if a second host appears **for the update card** — note that it guards those two components, not the whole app. The one other off-origin request is `agent-wizard.tsx`'s OpenAPI-spec fetch, which goes to a URL the *user* types; it is hardened the same way (`credentials: "omit"`, `referrerPolicy: "no-referrer"`, an http/https check, a timeout and a size cap) precisely because it leaves the origin
-- `secrets.ts` is the exception that is *not* justified: its seven remaining raw `fetch` call sites are ordinary JSON CRUD for historical reasons (one more has already moved onto `ApiClient`). They do pass `api.getAuthHeader()`, and they check `!res.ok` (a past bug swallowed vault failures into an empty state). Error handling now runs through one `throwVaultError` helper raising a `SecretsError` with a translatable `code`, rather than seven copies of an English sentence. Treat the raw `fetch` itself as debt to migrate onto `ApiClient`, not as the pattern to copy
+- **In `@eddi/app-kit` there is no bare `fetch`.** Attachments, secrets, ratings, branding and the group streams go through `api.authorizedFetch` (token renewed before the request, one retry with a fresh token after a 401, then the "session expired" state): a bare `fetch` with `api.getAuthHeader()` sent a stale token after an idle tab and the user's action failed with a raw 401. `src/__tests__/app-kit-raw-fetch.test.ts` fails on a new `fetch(` there outside an allow-list in `@eddi/app-kit/test/no-raw-fetch` (the client, the reconnecting `BearerEventSource`, the boot probe); an XMLHttpRequest upload calls `api.ensureFreshToken()` first. Error handling for the vault runs through one `throwVaultError` helper raising a `SecretsError`
 - For a new ordinary JSON call, use `ApiClient`
 - Server state via TanStack Query hooks in `src/hooks/`, with keys from `src/lib/query-keys.ts`
 

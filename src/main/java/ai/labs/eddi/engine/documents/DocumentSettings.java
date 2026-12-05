@@ -36,27 +36,35 @@ public class DocumentSettings {
     /** Prefix of every deployment default for a designer key. */
     public static final String DEFAULTS_PREFIX = "eddi.documents.defaults.";
 
-    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none());
+    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none(), true);
 
     private Function<String, Optional<String>> defaults;
     private DocumentBounds bounds;
+    /**
+     * Built by {@link #of} or {@link #none} rather than by CDI: such settings never
+     * read the deployment's configuration, whatever {@link #bounds} they hold.
+     */
+    private boolean explicit;
 
     /** CDI: the deployment's configuration. */
     public DocumentSettings() {
-        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null);
+        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null, false);
     }
 
-    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds) {
+    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds, boolean explicit) {
         this.defaults = defaults;
         this.bounds = bounds;
+        this.explicit = explicit;
     }
 
     /**
      * Explicit defaults (keyed by designer path, without the prefix) and bounds.
+     * {@code null} bounds read the deployment's current bounds; the derived-blob
+     * caps of explicit settings are always the built-in defaults.
      */
     public static DocumentSettings of(Map<String, String> defaults, DocumentBounds bounds) {
         Map<String, String> copy = Map.copyOf(defaults);
-        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds);
+        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds, true);
     }
 
     /** No operator default and no bound: the built-in defaults apply. */
@@ -93,7 +101,7 @@ public class DocumentSettings {
      * settings ({@link #of}, {@link #none}) return the built-in defaults.
      */
     public DerivedCaps.Limits derivedCaps() {
-        if (bounds != null) {
+        if (explicit) {
             return DerivedCaps.Limits.defaults();
         }
         Config config = ConfigProvider.getConfig();
@@ -107,5 +115,20 @@ public class DocumentSettings {
 
     private static long derived(Config config, String property, long fallback) {
         return config.getOptionalValue(property, Long.class).orElse(fallback);
+    }
+
+    // --- WP-6.1: the deployment's default document index ---
+
+    /**
+     * The deployment's default document index: a RAG configuration id or URI,
+     * validated at startup ({@code DocumentIndexDefaultCheck}) and before every
+     * write. Unset by default: without it, and without a task's
+     * {@code documents.index.rag}, document search stays lexical.
+     */
+    public static final String INDEX_DEFAULT_RAG = "eddi.documents.index.default-rag";
+
+    /** {@link #INDEX_DEFAULT_RAG}, when set to something other than blank. */
+    public Optional<String> indexDefaultRag() {
+        return ConfigProvider.getConfig().getOptionalValue(INDEX_DEFAULT_RAG, String.class).map(String::strip).filter(value -> !value.isEmpty());
     }
 }
