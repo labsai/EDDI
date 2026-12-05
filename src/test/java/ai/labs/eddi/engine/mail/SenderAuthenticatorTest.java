@@ -128,13 +128,28 @@ class SenderAuthenticatorTest {
         @Test
         @DisplayName("key sizes fall into fixed buckets")
         void keySizeBuckets() {
-            assertEquals("256", SenderAuthenticator.keyBitsBucket(256));
-            assertEquals("1024-2047", SenderAuthenticator.keyBitsBucket(1024));
-            assertEquals("2048-3071", SenderAuthenticator.keyBitsBucket(2048));
-            assertEquals("2048-3071", SenderAuthenticator.keyBitsBucket(3071));
-            assertEquals("3072-4095", SenderAuthenticator.keyBitsBucket(3072));
-            assertEquals("4096+", SenderAuthenticator.keyBitsBucket(4096));
-            assertEquals("4096+", SenderAuthenticator.keyBitsBucket(8192));
+            assertEquals("256", SenderAuthenticator.keyBitsBucket("ed25519-sha256", 256));
+            assertEquals("1024-2047", SenderAuthenticator.keyBitsBucket("rsa-sha256", 1024));
+            assertEquals("2048-3071", SenderAuthenticator.keyBitsBucket("rsa-sha256", 2048));
+            assertEquals("2048-3071", SenderAuthenticator.keyBitsBucket("rsa-sha256", 3071));
+            assertEquals("3072-4095", SenderAuthenticator.keyBitsBucket("rsa-sha256", 3072));
+            assertEquals("4096+", SenderAuthenticator.keyBitsBucket("rsa-sha256", 4096));
+            assertEquals("4096+", SenderAuthenticator.keyBitsBucket("rsa-sha256", 8192));
+            assertEquals("4096+", SenderAuthenticator.keyBitsBucket("rsa-sha256", 16384));
+            assertEquals("<1024", SenderAuthenticator.keyBitsBucket("rsa-sha256", 512));
+            assertEquals("<1024", SenderAuthenticator.keyBitsBucket("rsa-sha256", 256), "a tiny RSA key is not reported as Ed25519");
+        }
+
+        @Test
+        @DisplayName("a refused RSA key below 1024 bits is still counted, in the <1024 bucket")
+        void refusedShortKeysAreCounted() {
+            DkimTestSigner.TestKey weak = DkimTestSigner.rsa(512);
+            authenticate(new FakeDns().txt("sel._domainkey.example.com", weak.record()), sign(standardMessage(), new Options().key(weak)));
+
+            var counter = registry.find(SenderAuthenticator.METER_DKIM_SIGNATURES).tag("algorithm", "rsa-sha256").tag("key_bits", "<1024")
+                    .tag("outcome", "fail").counter();
+            assertNotNull(counter, registry.getMeters().toString());
+            assertEquals(1, counter.count());
         }
 
         @Test

@@ -564,7 +564,8 @@ checked when the integration is saved and again every day (`eddi.email.smime.che
   extended key usage, when present, includes `emailProtection`;
 - it is valid now. Within 30 days of expiry the save warns `email.smime-certificate-expiring`, the owners get the notice
   `certificate_expiring` once a day, and `eddi_email_smime_certificate_days_left{integration}` shows the days left;
-- its key. Under `minimumKey: "strong"` a P-256 or RSA-2048 key is refused (`key-strength`). Whatever the setting, a
+- its key. It must be RSA or EC: an RSASSA-PSS or Ed25519 certificate cannot sign and is refused (`key-type`). Under
+  `minimumKey: "strong"` a P-256 or RSA-2048 key is refused (`key-strength`). Whatever the setting, a
   usable certificate on P-256 or on RSA below 3072 bits saves with the warning `email.smime-weak-key` — see
   [Cryptography](cryptography.md) for why;
 - its chain is sound. Best, it builds to a root in the JDK trust store. A bundle that builds from the leaf through

@@ -73,6 +73,8 @@ import java.util.Set;
  * {@code .p12} of an S/MIME-only CA, which ships leaf and intermediate but no
  * root). The last two are usable, with a warning: EDDI cannot know whether a
  * recipient trusts that root.</li>
+ * <li>its key is RSA or EC: an RSASSA-PSS or EdDSA key cannot make the
+ * signature ({@link Problem#KEY_TYPE});</li>
  * <li>its key meets {@code emailControl.smime.minimumKey}: when a strong key is
  * required ({@code "strong"}), RSA of at least {@value #STRONG_RSA_BITS} bits
  * or an elliptic curve of at least {@value #STRONG_EC_BITS} bits (P-384,
@@ -144,7 +146,12 @@ public final class SmimeCertificateCheck {
          * The key is weaker than {@code emailControl.smime.minimumKey} allows.
          */
         KEY_STRENGTH("its key is weaker than emailControl.smime.minimumKey 'strong' allows (RSA of at least " + STRONG_RSA_BITS
-                + " bits, P-384 or P-521)");
+                + " bits, P-384 or P-521)"),
+        /**
+         * The key is neither RSA (PKCS#1 v1.5) nor EC — an RSASSA-PSS or Ed25519 key,
+         * say — so no S/MIME signature can be made with it.
+         */
+        KEY_TYPE("its key is neither RSA nor EC (an RSASSA-PSS or EdDSA key cannot sign here)");
 
         private final String text;
 
@@ -270,10 +277,21 @@ public final class SmimeCertificateCheck {
             return !strong();
         }
 
+        /**
+         * Whether S/MIME can sign with this key at all: RSA (PKCS#1 v1.5) or EC. An
+         * RSASSA-PSS or EdDSA key cannot ({@link #signatureAlgorithm} refuses it).
+         */
+        public boolean signable() {
+            return "RSA".equals(algorithm) || "EC".equals(algorithm);
+        }
+
         /** The strength of {@code key}, a public or private RSA or EC key. */
         public static KeyStrength of(Key key) {
             if (key instanceof RSAKey rsa) {
-                return new KeyStrength("RSA", rsa.getModulus().bitLength(), null);
+                // An RSASSA-PSS key is an RSAKey too, but PKCS#1 v1.5 signing does not apply
+                // to it: it keeps its own algorithm name, which signs nothing here.
+                String algorithm = "RSA".equalsIgnoreCase(key.getAlgorithm()) ? "RSA" : key.getAlgorithm();
+                return new KeyStrength(algorithm, rsa.getModulus().bitLength(), null);
             }
             if (key instanceof ECKey ec) {
                 ECParameterSpec params = ec.getParams();
@@ -399,7 +417,9 @@ public final class SmimeCertificateCheck {
             problems.add(Problem.CHAIN);
         }
         KeyStrength key = KeyStrength.of(leaf.getPublicKey());
-        if (requireStrongKey && !key.strong()) {
+        if (!key.signable()) {
+            problems.add(Problem.KEY_TYPE);
+        } else if (requireStrongKey && !key.strong()) {
             problems.add(Problem.KEY_STRENGTH);
         }
         long daysLeft = Math.floorDiv(Duration.between(now, notAfter).toSeconds(), Duration.ofDays(1).toSeconds());

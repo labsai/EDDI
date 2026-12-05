@@ -284,6 +284,25 @@ class SmimeCertificateCheckTest {
         }
 
         @Test
+        void anRsassaPssKeyCannotSignAndIsRefused() throws Exception {
+            // An RSASSA-PSS key is an RSAKey too; it must not be taken for a PKCS#1 v1.5
+            // key.
+            KeyPairGenerator pss = KeyPairGenerator.getInstance("RSASSA-PSS");
+            pss.initialize(3072);
+            var issued = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS), pss.generateKeyPair());
+
+            var result = SmimeCertificateCheck.check(issued.identity(), ADDRESS, Instant.now(), Set.of(), false);
+            assertEquals(List.of(SmimeCertificateCheck.Problem.KEY_TYPE), result.problems());
+            assertEquals("RSASSA-PSS", result.key().algorithm());
+            assertFalse(result.key().signable());
+            assertTrue(result.describe().contains("neither RSA nor EC"), result.describe());
+
+            var e = assertThrows(IllegalArgumentException.class, () -> SmimeSigner.algorithmFor(issued.identity()));
+            assertEquals("S/MIME signing supports RSA and EC keys, not RSASSA-PSS.", e.getMessage());
+            assertThrows(MailSendException.class, () -> SmimeSigner.sign(SmimeSignerTest.rendered("pss"), issued.identity()));
+        }
+
+        @Test
         void theSignatureAlgorithmFollowsTheKey() throws Exception {
             assertEquals("SHA256withRSA", SmimeCertificateCheck.signatureAlgorithm(SmimeTestCertificates.rsaKey(2048).getPrivate()));
             assertEquals("SHA256withECDSA", SmimeCertificateCheck.signatureAlgorithm(SmimeTestCertificates.ecKey("secp256r1").getPrivate()));

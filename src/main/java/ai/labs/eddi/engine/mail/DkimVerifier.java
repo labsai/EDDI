@@ -488,11 +488,13 @@ public class DkimVerifier {
         if (publicKey instanceof RSAPublicKey rsa) {
             int bits = rsa.getModulus().bitLength();
             keyBits = bits;
+            // Refused, with the key's size kept: the shortest keys are exactly what the
+            // eddi.email.dkim.signatures counter exists to show.
             if (bits < MIN_RSA_BITS) {
-                return sig.fail("the RSA key is shorter than 1024 bits");
+                return sig.fail("the RSA key is shorter than 1024 bits", algorithm.tag, bits);
             }
             if (bits > MAX_RSA_BITS || rsa.getPublicExponent().bitLength() > MAX_RSA_EXPONENT_BITS) {
-                return sig.fail("the RSA key is outside the accepted size");
+                return sig.fail("the RSA key is outside the accepted size", algorithm.tag, bits);
             }
         }
 
@@ -534,6 +536,13 @@ public class DkimVerifier {
     private record Sig(String domain, String selector, String algorithm) {
         DkimResult fail(String reason) {
             return new DkimResult(domain, selector, algorithm, Outcome.FAIL, reason);
+        }
+
+        /**
+         * A failure after the published key was read: its algorithm and size are kept.
+         */
+        DkimResult fail(String reason, String keyAlgorithm, int keyBits) {
+            return new DkimResult(domain, selector, algorithm, Outcome.FAIL, reason, List.of(), null, null, keyAlgorithm, keyBits);
         }
 
         DkimResult temperror(String reason) {

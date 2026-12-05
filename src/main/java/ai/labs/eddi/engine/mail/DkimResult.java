@@ -44,8 +44,9 @@ import java.util.Objects;
  *            spelling), or null when the published key was never read
  * @param keyBits
  *            the size of the published key (the RSA modulus; 256 for Ed25519),
- *            or null when it was never read. Set for a pass, a testing key and
- *            a signature that does not verify — what an operator needs to see
+ *            or null when it was never read. Set for a pass, a testing key, a
+ *            signature that does not verify and an RSA key refused for its size
+ *            (below 1024 or above 8192 bits) — what an operator needs to see
  *            how much mail rests on short RSA keys or on Ed25519
  */
 public record DkimResult(String domain, String selector, String algorithm, Outcome outcome, String reason, List<String> signedHeaders,

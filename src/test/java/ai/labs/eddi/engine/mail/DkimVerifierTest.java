@@ -336,7 +336,8 @@ class DkimVerifierTest {
             byte[] signed = sign(standardMessage(), new Options().key(weak));
             DkimResult result = verifyOne(signed, dnsFor(weak));
             assertFail(result, "1024");
-            assertNull(result.keyBits(), "a refused key is not counted as a key size");
+            assertEquals(512, result.keyBits(), "a refused key keeps its size, so the counter can show it");
+            assertEquals("rsa-sha256", result.keyAlgorithm());
         }
 
         @Test

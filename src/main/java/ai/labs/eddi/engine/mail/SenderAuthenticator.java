@@ -586,18 +586,24 @@ public class SenderAuthenticator {
             if (signature.keyAlgorithm() == null || signature.keyBits() == null) {
                 continue;
             }
-            meterRegistry.counter(METER_DKIM_SIGNATURES, "algorithm", signature.keyAlgorithm(), "key_bits", keyBitsBucket(signature.keyBits()),
-                    "outcome", signature.outcome().name().toLowerCase(Locale.ROOT)).increment();
+            meterRegistry.counter(METER_DKIM_SIGNATURES, "algorithm", signature.keyAlgorithm(), "key_bits",
+                    keyBitsBucket(signature.keyAlgorithm(), signature.keyBits()), "outcome", signature.outcome().name().toLowerCase(Locale.ROOT))
+                    .increment();
         }
     }
 
     /**
-     * {@code 256} (Ed25519), {@code 1024-2047}, {@code 2048-3071},
-     * {@code 3072-4095} or {@code 4096+}.
+     * {@code 256} for Ed25519; for RSA {@code <1024} (refused, but counted),
+     * {@code 1024-2047}, {@code 2048-3071}, {@code 3072-4095} or {@code 4096+}
+     * (which includes the oversized keys that are refused). A fixed set, whatever
+     * the key.
      */
-    static String keyBitsBucket(int bits) {
-        if (bits <= DkimVerifier.ED25519_KEY_BITS) {
+    static String keyBitsBucket(String keyAlgorithm, int bits) {
+        if (!"rsa-sha256".equals(keyAlgorithm)) {
             return "256";
+        }
+        if (bits < DkimVerifier.MIN_RSA_BITS) {
+            return "<1024";
         }
         if (bits < 2048) {
             return "1024-2047";
