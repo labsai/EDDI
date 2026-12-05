@@ -352,8 +352,17 @@ public interface IConversationMemoryStore {
      * @param revision
      *            as {@link #getRevision}: {@code null} means "unknown", never
      *            "changed"
+     * @param fence
+     *            the stored {@code _fence}, or {@code null} when there is none or
+     *            the store does not report it — so a queued single-node turn writes
+     *            with a fence raised over an abandoned write even when this node no
+     *            longer remembers the raise
      */
-    record StateAndRevision(ConversationState state, Long revision) {
+    record StateAndRevision(ConversationState state, Long revision, Long fence) {
+        /** Without a fence, as a store that does not report one answers. */
+        public StateAndRevision(ConversationState state, Long revision) {
+            this(state, revision, null);
+        }
     }
 
     /**
