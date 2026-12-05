@@ -111,6 +111,11 @@ final class StreamTextFieldExtractor {
     /** Whether the array holds a brace: then it is JSON, never shown as prose. */
     private boolean arrayHasBrace;
     /**
+     * Whether the array began in prose (pass mode, outside a fence): only then may
+     * it be shown as commentary, and scanning returns to prose after it.
+     */
+    private boolean arrayInProse;
+    /**
      * Pass mode: the array's raw text, to show if it was prose. Null when not kept.
      */
     private StringBuilder arrayRaw;
@@ -271,13 +276,16 @@ final class StreamTextFieldExtractor {
     }
 
     private void enterArray() {
+        // inside a fence (or wherever prose is not passed) the array is JSON, never
+        // commentary: it is skipped silently and scanning goes back to BEFORE_ROOT
+        arrayInProse = passLeadingProse && state != State.BEFORE_ROOT;
         state = State.IN_ARRAY;
         arrayOpeners.setLength(0);
         arrayOpeners.append('[');
         arrayInString = false;
         arrayEscape = false;
         arrayHasBrace = false;
-        arrayRaw = passLeadingProse ? new StringBuilder("[") : null;
+        arrayRaw = arrayInProse ? new StringBuilder("[") : null;
     }
 
     /**
@@ -341,7 +349,7 @@ final class StreamTextFieldExtractor {
      * the whitespace after it is held like the whitespace after an object.
      */
     private void arrayClosed(StringBuilder out) {
-        if (passLeadingProse) {
+        if (arrayInProse) {
             if (!arrayHasBrace && arrayRaw != null) {
                 out.append(arrayRaw);
             } else {

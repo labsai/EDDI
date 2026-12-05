@@ -371,3 +371,27 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
 - `addToOutput: "false"` still streams the field. That is documented
   behaviour: naming `streamTextField` declares the field user-facing. What
   changed is only when a buffered client receives it.
+
+## 🐛 fix(llm): arrays inside a fence stay silent; docs qualified — CodeRabbit round on b7b3f24 (2026-12-05)
+
+**Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+
+### What changed
+
+- **An array inside a fence is never commentary.** In pass mode, a fenced
+  JSON reply holding `[1]` and then `{"answer":"hi"}` returned `[1]\nhi`. A closing
+  array went back to prose even when it had started inside the fence. The
+  extractor now remembers where an array began: inside a fence it is skipped
+  silently and scanning returns to the fence. Unfenced `[note]` commentary
+  still shows. Test: `StreamTextFieldExtractorTest.RootArray.objectsStillStream`.
+- **Docs (`langchain.md`, `metrics.md`, the Full Metrics dashboard and its
+  Kubernetes copy):**
+  - A guardrail retraction on an `addToOutput: "false"` task sends no
+    replacement chunk, so the client waits for the terminal event.
+  - The "after `postResponse`" guarantee covers the field. It does not cover
+    an `onError` fallback, which is sent when it is served.
+  - `eddi.llm.stream.text_field` counts only task executions that stream to a
+    client and complete `postResponse`. It is not a task count.
+  - New bullet, "The field is user-facing": the field streams before
+    `postResponse`, so never name one that carries a credential, for example a
+    field `postResponse` vaults as a `secret` property.

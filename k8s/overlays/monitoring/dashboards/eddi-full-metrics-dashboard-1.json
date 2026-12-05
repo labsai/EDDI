@@ -4719,7 +4719,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_llm_stream_text_field_total` — how a task's `streamTextField` reached the client, once per task execution: `streamed` (live), `single_chunk` (sent once after the parse) or `not_found` (nothing sent).",
+"description":"`eddi_llm_stream_text_field_total` — how a task's `streamTextField` reached the client, once per task execution that streams to a client and completes `postResponse` (not a task count): `streamed` (live), `single_chunk` (sent once after the parse) or `not_found` (nothing sent).",
 "gridPos":{
 "h":7,
 "w":12,

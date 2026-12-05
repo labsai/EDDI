@@ -343,6 +343,12 @@ class StreamTextFieldExtractorTest {
             // the parser skips a top-level array and takes the object after it
             assertEquals("hi", extract(List.of("[1] {\"answer\": \"hi\"}")));
             assertEquals("[note] hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("[note", "] {\"answer\": \"hi\"}")));
+            // inside a fence an array is JSON, never commentary: in pass mode too
+            String fenced = "```json\n[1]\n{\"answer\": \"hi\"}\n```";
+            for (int i = 0; i <= fenced.length(); i++) {
+                assertEquals("hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of(fenced.substring(0, i), fenced.substring(i))),
+                        "split at " + i);
+            }
         }
     }
 }
