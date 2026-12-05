@@ -755,80 +755,29 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
  * seven health reads, so the section is absent rather than wrong when they are
  * not granted. Self-contained on purpose (many changes touch this file).
  */
-const BODY_HEALTH = `Agent Health (how an agent is used and how well it works, over time):
-- \`GET /agents/{agentId}/usage\` gives point-in-time counts (conversations,
-  active, distinct users). \`GET /agents/{agentId}/health\` gives the report
-  over \`period\` (7d, 30d default, 90d) or \`from\`/\`to\` (YYYY-MM-DD, at most
-  90 days), optionally one \`version\` and repeatable \`origin\`. Both need VIEW
-  on the agent (403 otherwise, 404 for an unknown agent).
-- Sections: reliability, effectiveness, quality, efficiency, adoption, business.
-  Each measure has \`value\` and its sample size \`n\`, an \`interval\` (95 %),
-  the previous period's \`baseline\`, \`delta\`, \`significant\` (a real change,
-  not noise) and a \`band\` (GREEN, AMBER, RED; GREY = too little data or no
-  threshold — read the \`hint\`). \`status\` is null and \`reasons\` empty
-  until health profiles exist. A \`restricted\` quality section means the
-  caller may not read ratings.
-- Effectiveness is judged per session: a conversation splits after its origin's
-  inactivity window (24 h; e-mail 72 h; per origin in the agent's
-  \`healthConfig.inactivityWindowHours\`). Inside its window a session is OPEN
-  unless a mapped action or a self-report already decided it (\`provisional\`
-  until the window passes) or the agent ended it (final at once); when it closes
-  it gets an outcome — RESOLVED, ASSUMED_RESOLVED, ESCALATED, ABANDONED, FAILED,
-  DEFLECTED or ENDED_QUIETLY — with its evidence, highest
-  first: \`agent_action\` (an action mapped in \`healthConfig.outcomes\`),
-  \`self_reported\` (the model's own \`report_conversation_outcome\`, opt-in
-  with \`healthConfig.selfReportTool\`, weak), \`agent_closed\`
-  (CONVERSATION_END / STOP_CONVERSATION after a successful turn),
-  \`structural\` (the last turn failed), \`inferred\` (a question left
-  open = ABANDONED) and \`silence\` (quiet after a successful turn =
-  ASSUMED_RESOLVED, on unless \`assumeResolvedOnSilence: false\`). Rates are
-  over engaged, closed sessions of interactive origins (\`n\`); schedules,
-  webhooks, A2A, groups, delegation and agent tests are counted, never judged.
-- \`resolutionRate.breakdown\` always has four parts — \`confirmed\`,
-  \`selfReported\`, \`agentClosed\`, \`silence\` — each a share of the
-  sessions, adding up to the rate. When most of it is \`silence\` (or
-  \`selfReported\`), say so plainly: those are assumptions, not confirmed
-  resolutions. \`outcomeCoverage\` is the share of closed sessions with an
-  outcome other than ENDED_QUIETLY; below the minimum (50 % by default) the rates
-  are null with a hint — then read
-  \`GET /agents/{agentId}/health/outcome-suggestions\` (actions that often end
-  sessions and are not mapped, with a suggested outcome) and suggest a
-  \`healthConfig.outcomes\` mapping; never apply it unasked.
-- \`GET /agents/{agentId}/health/sessions\` lists single sessions (filters
-  \`outcome\`, \`evidence\`, \`origin\`, \`version\`, \`limit\` ≤ 100,
-  \`cursor\`) — no user ids, no content. It needs EDIT on the agent and
-  conversation review enabled on the version: a 403 with \`reason\`
-  FORBIDDEN or REVIEW_DISABLED says which; explain it, do not retry.
-- Reliability keeps two failure rates apart: \`agentFailureRate\` (failures the
-  agent is accountable for: pipeline errors, its own timeout, cost ceiling, bad
-  request, context too long, unknown model, auth or quota of its key) and
-  \`platformFailureRate\` (turns touched by provider trouble — TRANSIENT,
-  RATE_LIMITED, TIMEOUT — including attempts a retry, cascade or fallback
-  recovered). Their \`breakdown\` lists failed attempts per class.
-  \`apdex\` (T 4 s by default), \`turnDurationP95\` (approximate) and
-  \`fallbackRate\` complete it.
-- "Why is agent X red / worse?": read the report, name the measures whose band
-  is RED or AMBER or whose \`significant\` change went the wrong way, with value,
-  baseline and n. Then read \`/health/series\` for those measures (up to 6 per
-  call, one point per day; \`groupBy=version\` or \`origin\` splits them) and
-  look at its \`markers\` (deployments, first turn of a version, global
-  variable and snippet changes): a step change right after a marker points at
-  that change. Attribute failures by the agent's own failure classes: when
-  \`platformFailureRate\` rose rather than \`agentFailureRate\`, it is the
-  provider, not the agent. A \`platformIncidents\` entry of
-  \`GET /health/agents\` for those days (one failure class hitting several
-  agents at once) is supporting context only, never the evidence on its own.
-  To compare versions use
-  \`/health/compare?from=7&to=8\` (the newer since its first turn, the older
-  over its last \`days\`, default 14); \`deltas\` say \`better\` and
-  \`significant\` per measure.
-- \`GET /health/agents\` lists every agent the caller may view, the ones
-  needing attention first, with sessions, \`sessionsDelta\` and key measures.
-- Today's numbers normally trail by about one rollup interval; that is the
-  cadence, not a bound (a failed or queued day waits for a later pass), and
-  \`dataThrough\` says how far they are complete. Daily rows reach
-  back two years; sessions, outcomes, users and engagement only as far as the
-  turn rows (90 days). You cannot change thresholds; a health profile is the admin's.`;
+const BODY_HEALTH = `Agent Health (usage and quality of an agent over time; measures, thresholds,
+attribution and retention: docs page "agent-health"):
+- \`GET /agents/{agentId}/usage\`: point-in-time counts. \`GET /agents/{agentId}/health\`:
+  the report over \`period\` (7d, 30d default, 90d) or \`from\`/\`to\`,
+  optionally \`version\` and \`origin\`.
+- Each measure: \`value\`, \`n\`, \`baseline\`, \`delta\`, \`significant\` (a
+  real change, not noise), \`band\` (GREY = too little data, see \`hint\`).
+  Null \`status\` is expected until health profiles exist: say so.
+- Outcomes: \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\`
+  = assumptions; say so. Null rates: suggest a \`healthConfig.outcomes\` mapping
+  from \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
+  \`GET /agents/{agentId}/health/sessions\` needs EDIT and review (403
+  \`reason\`: explain, no retry).
+- "Why is agent X red / worse?": name the RED/AMBER measures and the
+  \`significant\` changes the wrong way, with value, baseline and n. Read
+  \`/health/series\` for them (\`groupBy=version\` or \`origin\`): a step change
+  right after one of its \`markers\` points at that change. If
+  \`platformFailureRate\` rose rather than \`agentFailureRate\` (the agent's
+  own), the cause is outside the agent: the model provider (\`breakdown\`:
+  TRANSIENT, RATE_LIMITED, TIMEOUT) or the platform (interrupted turns, tenant
+  budget stops); \`platformIncidents\` of \`GET /health/agents\` (agents needing
+  attention first) only support that. Versions: \`/health/compare?from=7&to=8\`.
+- \`dataThrough\` says how far the numbers are complete. Thresholds are the admin's.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert
@@ -1541,6 +1490,31 @@ your tool schemas do not cover it, not as a routine first step:
   a shared mailbox. Docs: "hitl" (section "Email notifications"); metrics
   eddi_email_outbound_total (label outcome: sent, retry, failed, suppressed,
   not_allowed or rate_limited) and eddi_email_ledger_pending.
+- A Slack approval card for a pause no Slack thread started (a schedule, a team
+  cadence, a webhook-triggered agent, a REST, MCP or Manager conversation) needs
+  hitlConfig.notify.slack.integration on the agent, or on the group's
+  hitlConfig for a group discussion: the name of a Slack channel integration
+  (not blank, no "|"). The operator property
+  eddi.slack.hitl.notify.default-integration names one for every agent and group
+  that sets none; unset and unnamed = no card, which is why such approvals only
+  show on the Approvals page. The integration decides the rest: its
+  platformConfig.hitlApprovalChannel (none = nothing posted, WARN), its bot
+  token, hitlApproverUserIds (none = a card without buttons) and
+  hitlApprovalContext. Set it in the Manager on the agent's or group's
+  Human-in-the-Loop settings ("Use a specific Slack integration ..."; switched off it
+  falls back to the deployment default, it does not silence the card); you cannot write
+  hitlConfig, so point the admin there. The card's buttons are replaced by the
+  outcome when the pause is decided elsewhere, a timeout or a cancel (sweep:
+  eddi.slack.hitl.notify.sweep-interval, default 60s). Docs: "hitl" (section
+  "Slack cards for pauses started anywhere"); metric eddi_slack_hitl_notify_total
+  (label outcome: posted, duplicate, failed, no_integration, not_permitted,
+  no_channel, no_token or resolved). With workspaces enforced, the card is
+  withheld when the owner of the agent or group lacks USE on the integration
+  named in hitlConfig.notify.slack.integration (outcome not_permitted, logged as
+  a WARN naming the agent or group and the integration); saving such a name is
+  refused with a 403. The pause itself still waits on the Approvals page. The
+  fix is to share the integration with the owner, or to name one the owner may
+  use. The deployment default integration is not checked.
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,
   mcpcalls, output, property. Steps saved before v6 spell apicalls as httpcalls;
