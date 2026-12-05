@@ -30,4 +30,13 @@ public final class ToolContextProbe {
         task.setToolContext(config);
         return ToolContextBuilder.build(memory, task, () -> null).text();
     }
+
+    /**
+     * The block with its retrieved-context ids masked. The envelope draws a fresh
+     * random id for every build ({@code ToolResultProvenance.markRetrieved}), so
+     * two builds of the same traces differ only there.
+     */
+    public static String withoutEnvelopeIds(String text) {
+        return text.replaceAll("(retrieved context|same id) [0-9a-f]{12}", "$1 ID");
+    }
 }

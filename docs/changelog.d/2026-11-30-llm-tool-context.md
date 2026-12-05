@@ -103,12 +103,21 @@ three "nothing to halve" exits now rebuild without history and without the block
 block (`LlmTask.rebuildWithoutHistory`; `LlmTaskToolContextTest.shrinkDropsTheBlockWithAWindowOfOne`).
 The docs no longer claim building the block costs the same on any conversation length: the block is
 bounded, but every earlier trace is read and every pinned call classified before `maxPinned`
-applies. Panel 469 ("Tool-context block size") overlapped panels 153 and 154; it now sits below the
+applies. Panel 484 ("Tool-context block size"; id 469 until main gave that id to the SSE row)
+overlapped panels 153 and 154; it now sits below the
 row's other panels, in the source dashboard and in the split Kubernetes part. In the Manager, a
 pattern half-typed into one of the tool-context lists was lost by Ctrl/Cmd+S (the shortcut neither
 blurs nor waits); the list now commits it first and sends the shortcut on once the draft holds it.
 `EditorSection` takes an optional `testId` for its header button, and the section's tests select by
 test id and check accessible names without English text.
+
+**After merging main (#1409's random envelope id).** `ToolResultProvenance.markRetrieved` now draws a
+fresh random id for every retrieved-context envelope, so two builds of the same traces differ in that id
+and nothing else. `ToolContextScenarioTest.defaultsKeepTheCreatedId` and
+`ToolContextPersistenceTest.sameBlockAfterTheStore` compared whole blocks and failed; they now compare
+with the ids masked (`ToolContextProbe.withoutEnvelopeIds`), as `LlmTaskToolContextTest` already did.
+The builder is unchanged: the random id is main's intended defence. The block example and the security
+note in `langchain.md` show the envelope with its id. The dashboard panel moved from id 469 to 484 (above).
 
 **Next.** Out of scope and tracked separately: MongoDB document growth from tool payloads stored
 several times per step; prompt and model evaluation on staging; the in-turn half of D6.

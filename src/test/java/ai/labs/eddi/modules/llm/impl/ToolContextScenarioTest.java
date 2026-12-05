@@ -59,7 +59,8 @@ class ToolContextScenarioTest {
                 "unpinned reads older than maxTurns (6) are left out: " + text);
         assertTrue(text.contains("turn 10 "), text);
         assertTrue(block.tokens() <= ToolContextConfig.DEFAULT_MAX_TOKENS, "tokens " + block.tokens());
-        assertEquals(text, build().text(), "deterministic");
+        assertEquals(ToolContextProbe.withoutEnvelopeIds(text), ToolContextProbe.withoutEnvelopeIds(build().text()),
+                "deterministic apart from the envelope's per-build random id");
     }
 
     @Test

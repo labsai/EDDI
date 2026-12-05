@@ -117,7 +117,8 @@ class ToolContextPersistenceTest extends MongoTestBase {
         var loaded = ConversationMemoryUtilities.convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(conversationId));
         String afterStore = ToolContextProbe.block(loaded, "openai", "taskA", 1);
 
-        assertEquals(inMemory, afterStore, backend + ": the block a later turn builds is the one the conversation had");
+        assertEquals(ToolContextProbe.withoutEnvelopeIds(inMemory), ToolContextProbe.withoutEnvelopeIds(afterStore),
+                backend + ": the block a later turn builds is the one the conversation had");
         // maxTurns is 1: turn 0 is outside the window and is there only because its
         // recorded endpoint (http.post:...) matched the default pin after the store.
         assertTrue(afterStore.contains("turn 0 · 2026-11-24T21:23Z · create_item {\"title\":\"Onboarding\"} → ok"), afterStore);
