@@ -243,6 +243,25 @@ class ApiAgentSyncServiceTest {
     }
 
     @Test
+    @DisplayName("a requireApproval rule naming only a removed tool is refused, so a renamed tool cannot slip past its old name's gate")
+    void requireApprovalOnRemovedToolRefused() {
+        agent.getHitlConfig().getToolApprovals().setRequireApproval(List.of("http.post:*", "http:listUsers", "http.get:*"));
+        var taskApprovals = new ToolApprovalsConfig();
+        taskApprovals.setRequireApproval(List.of("listUsers"));
+        llm.tasks().getFirst().setToolApprovals(taskApprovals);
+
+        var refused = assertThrows(ApiAgentSyncService.DanglingReferencesException.class,
+                () -> service.sync(AGENT_ID, request(SPEC_V2, null, null)));
+
+        assertEquals(2, refused.references().size(), refused.references().toString());
+        assertTrue(refused.references().stream().anyMatch(r -> r.contains("agent hitlConfig.toolApprovals.requireApproval 'http:listUsers'")),
+                refused.references().toString());
+        assertTrue(refused.references().stream().anyMatch(r -> r.contains("toolApprovals.requireApproval 'listUsers'")),
+                refused.references().toString());
+        verifyNothingWritten();
+    }
+
+    @Test
     @DisplayName("the gate is never weakened: requested rules are added, exemptions are not, nothing is removed")
     void gateNeverWeakened() throws Exception {
         var hitl = new AgentConfiguration.HitlConfig();

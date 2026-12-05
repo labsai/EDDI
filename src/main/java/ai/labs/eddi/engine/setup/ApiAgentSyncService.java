@@ -59,9 +59,9 @@ import java.util.Set;
  * Two refusals, both before anything is written:
  * <ul>
  * <li>a removed tool that something still names — a {@code toolQuotas} rule, a
- * {@code toolApprovals} exemption (agent or task level), a tool-result
- * guardrail exemption — is reported by reference and the sync fails with
- * 400;</li>
+ * {@code toolApprovals} exemption or {@code requireApproval} rule (agent or
+ * task level), a tool-result guardrail exemption — is reported by reference and
+ * the sync fails with 400;</li>
  * <li>an agent without any marked configuration (hand-written, or created
  * before the marker existed) is refused with how to add the marker.</li>
  * </ul>
@@ -502,6 +502,8 @@ public class ApiAgentSyncService {
         if (agent.getHitlConfig() != null && agent.getHitlConfig().getToolApprovals() != null) {
             checkPatterns(agent.getHitlConfig().getToolApprovals().getExempt(), "agent hitlConfig.toolApprovals.exempt", removedAddresses,
                     remainingAddresses, found);
+            checkPatterns(agent.getHitlConfig().getToolApprovals().getRequireApproval(), "agent hitlConfig.toolApprovals.requireApproval",
+                    removedAddresses, remainingAddresses, found);
         }
         for (var llm : llms.values()) {
             for (LlmConfiguration.Task task : llm.tasks()) {
@@ -515,6 +517,8 @@ public class ApiAgentSyncService {
                 }
                 if (task.getToolApprovals() != null) {
                     checkPatterns(task.getToolApprovals().getExempt(), where + "toolApprovals.exempt", removedAddresses, remainingAddresses, found);
+                    checkPatterns(task.getToolApprovals().getRequireApproval(), where + "toolApprovals.requireApproval", removedAddresses,
+                            remainingAddresses, found);
                 }
                 if (task.getToolResultGuardrails() != null) {
                     checkPatterns(task.getToolResultGuardrails().getExemptTools(), where + "toolResultGuardrails.exemptTools", removedAddresses,
