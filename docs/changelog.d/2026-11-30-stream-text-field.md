@@ -290,3 +290,18 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   then usually `done` with `conversationState: ERROR`).
   `metrics.md` and the Full Metrics dashboard (and its Kubernetes copy) list
   the `failed` cause.
+
+## 🐛 fix(llm): a failing `postResponse` withdraws the field preview — CodeRabbit round on 1998535 (2026-12-05)
+
+**Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+
+### What changed
+
+- **`postResponse` failing after the preview no longer leaves it on screen.**
+  A structured task with `addToOutput: false` shows its `streamTextField`
+  before `postResponse` builds the turn's real output. If `postResponse` throws,
+  nothing replaces that preview. Both paths, the live one and the HITL resume,
+  now withdraw the preview before the turn fails (`stream_retracted`, reason
+  `replaced`, cause `failed`). They reuse `withdrawPreviewOfFailedTurn`, which
+  skips cancellation and control flow. Test:
+  `LlmTaskStreamTextFieldTest.ReviewRound5.postResponseFailureWithdrawsPreview`.

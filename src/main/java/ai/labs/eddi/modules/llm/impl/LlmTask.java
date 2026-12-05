@@ -1473,7 +1473,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             }
         }
 
-        prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        try {
+            prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        } catch (IOException | ITemplatingEngine.TemplateEngineException | RuntimeException e) {
+            // The field preview was shown before postResponse decided the turn's
+            // output; a postResponse that aborts the turn leaves nothing to replace it.
+            withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
+            throw e;
+        }
 
         // A fallback is the author's text, not an answer the model could revise.
         // It is still the latest answer, so an earlier task's candidate must not
@@ -2831,7 +2838,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // postResponse DOES run on resume — it reacts to the final response, which
         // only exists now that the tool loop completed.
-        prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        try {
+            prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        } catch (IOException | ITemplatingEngine.TemplateEngineException | RuntimeException e) {
+            // The field preview was shown before postResponse decided the turn's
+            // output; a postResponse that aborts the turn leaves nothing to replace it.
+            withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
+            throw e;
+        }
 
         // A rule pause later in this turn may have a human revise this answer too.
         if (fallbackServed == null && result != null) {

@@ -46,6 +46,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -57,11 +58,13 @@ import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -707,6 +710,29 @@ class LlmTaskStreamTextFieldTest {
             InOrder order = inOrder(sink);
             order.verify(sink).onToken("Hel");
             order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "taskA", 3);
+            assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_FAILED).counter().count());
+        }
+
+        @Test
+        @DisplayName("addToOutput false: a postResponse that fails after the field preview withdraws the preview before the turn fails")
+        void postResponseFailureWithdrawsPreview() throws Exception {
+            var current = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> current.get());
+            doAnswer(inv -> {
+                current.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any()))
+                    .thenReturn(new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}")));
+            doThrow(new IOException("postResponse failed")).when(prePostUtils).runPostResponse(any(), any(), any(), anyInt(), anyBoolean());
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+
+            assertThrows(Exception.class, () -> run(task));
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("Hel");
+            order.verify(sink).onStreamRetracted(eq(LiveAnswerStream.RETRACT_REPLACED), eq("taskA"), anyInt());
             assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_FAILED).counter().count());
         }
     }
