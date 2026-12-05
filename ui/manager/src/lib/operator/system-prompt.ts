@@ -1558,7 +1558,9 @@ your tool schemas do not cover it, not as a routine first step:
   moves on, so it never claims the next model answered), llm_retry (the
   same model re-asked: empty, truncated, content_filter, invalid_json or
   schema_mismatch, context_too_long) and guardrail_triggered ("A safety check
-  removed part of the answer (pii-redaction)"). Live only, like the tool
+  removed part of the answer (pii-redaction)"). stream_retracted clears the
+  reply's streamed text (a re-ask, a retracting guardrail, a fallback) and is
+  not explained. Live only, like the tool
   cards. A cascade stopped early by maxCostPerRun or maxTotalDurationMs sends
   no event, so users are told nothing about it; no model name or cost is shown.
 - In a Workforce chat, typing @ hands the question to another agent or team:
@@ -1661,7 +1663,11 @@ your tool schemas do not cover it, not as a routine first step:
   deploy refuses deliver-best on any other action or on input guardrails, and
   logs a warning for deliver-best on a classifier (a safety check should not
   deliver what it flagged). block/redact/reprompt on the output side make the task buffer
-  its answer instead of streaming it; warn keeps streaming. Parameters are plain
+  its answer instead of streaming it; warn keeps streaming. An output
+  guardrail with streaming "retract" (engine 6.7+) streams the answer and
+  withdraws it (stream_retracted) if it then changes or blocks it; the user
+  has seen it, so quality, tone and format checks only (the deploy refuses it
+  on safety types and input guardrails). Docs "langchain". Parameters are plain
   strings, never templates: pii-redaction takes patterns, a comma list of
   kinds (absent = the standard set email, ssn, creditcard, phone, iban; also
   ip_address, passport_mrz, date_of_birth and national identifiers named
@@ -1869,6 +1875,12 @@ your tool schemas do not cover it, not as a routine first step:
   refused before the approval gate with NOT_EXECUTED and one line per
   violation (tool trace error argument_schema), so no approver ever sees it.
   Docs "httpcalls".
+- Streaming one field of a JSON answer: an LLM task's streamTextField (engine
+  6.7+, convertToObject "true") streams only that top-level string field; the
+  whole reply is still parsed and validated. An answer that still arrives in
+  one block: the field is not first in the schema/prompt, or the client is not
+  a /stream client sending ?retractable=true (/v1 and A2A always buffer).
+  Docs "langchain".
 - Structured answers through a reply tool: an LLM task's answerMode "tool"
   (needs convertToObject "true" and an object-root responseSchema) adds a
   synthetic reply tool (answerToolName, default reply; answerToolChoice,

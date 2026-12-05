@@ -47,6 +47,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -317,6 +318,117 @@ class ToolLoopStreamingChatModelTest {
 
         assertSame(boom, thrown);
         assertTrue(RetryConfiguration.isRetryableError(thrown));
+    }
+
+    @Test
+    @DisplayName("streamTextField: a JSON-format round is forwarded as its field's text only")
+    void jsonRoundStreamsItsFieldWithLiveAnswer() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        var bridge = new ToolLoopStreamingChatModel(streaming("{\"answer\": \"Hi", " there\", \"x\": 1}"), eventSink, 30, "openai", answer);
+        var jsonRequest = ChatRequest.builder().messages(List.of(UserMessage.from("hi"))).responseFormat(ResponseFormat.JSON).build();
+
+        bridge.chat(jsonRequest);
+
+        InOrder inOrder = inOrder(eventSink);
+        inOrder.verify(eventSink).onToken("Hi");
+        inOrder.verify(eventSink).onToken(" there");
+        verify(eventSink, never()).onToken("{\"answer\": \"Hi");
+        assertTrue(answer.fieldShown());
+    }
+
+    @Test
+    @DisplayName("streamTextField: commentary of a plain round streams, the final JSON round shows its field after a separator")
+    void commentaryThenFieldRound() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        var rounds = new ArrayDeque<>(List.of(List.of("Let me ", "check."), List.of("{\"answer\":", "\"Sunny\"}")));
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                for (String partial : rounds.poll()) {
+                    handler.onPartialResponse(partial);
+                }
+                handler.onCompleteResponse(COMPLETE);
+            }
+        };
+        var bridge = new ToolLoopStreamingChatModel(model, eventSink, 30, "openai", answer);
+
+        bridge.chat(request());
+        bridge.chat(ChatRequest.builder().messages(List.of(UserMessage.from("hi"))).responseFormat(ResponseFormat.JSON).build());
+
+        InOrder inOrder = inOrder(eventSink);
+        inOrder.verify(eventSink).onToken("Let me ");
+        inOrder.verify(eventSink).onToken("check.");
+        inOrder.verify(eventSink).onToken("\n\nSunny");
+    }
+
+    @Test
+    @DisplayName("streamTextField: a round that failed before any field text was shown is retryable, not partially streamed")
+    void heldBackTextDoesNotCountAsStreamed() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        RuntimeException providerFailure = new RuntimeException("503 service unavailable");
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                handler.onPartialResponse("{\"analysis\": {\"a\": 1}");
+                handler.onError(providerFailure);
+            }
+        };
+        var bridge = new ToolLoopStreamingChatModel(model, eventSink, 30, "openai", answer);
+
+        var thrown = assertThrows(RuntimeException.class, () -> bridge.chat(request()));
+
+        assertSame(providerFailure, thrown);
+        assertTrue(RetryConfiguration.isRetryableError(thrown));
+        verify(eventSink, never()).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("streamTextField, no-tools path: a bridge writing to the live answer's filtering sink judges a failure by what the filter "
+            + "showed, and a retried call starts the filter afresh")
+    void filteringSinkFailureBeforeFieldTextStaysRetryable() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        RuntimeException providerFailure = new RuntimeException("503 service unavailable");
+        var calls = new ArrayDeque<>(List.of("fail", "ok"));
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                if ("fail".equals(calls.poll())) {
+                    handler.onPartialResponse("{\"analysis\": \"x\", \"ans");
+                    handler.onError(providerFailure);
+                    return;
+                }
+                handler.onPartialResponse("{\"answer\": \"Hi\"}");
+                handler.onCompleteResponse(COMPLETE);
+            }
+        };
+        var bridge = new ToolLoopStreamingChatModel(model, answer.liveSink(), policy(true, null), "openai", "legacy");
+
+        var thrown = assertThrows(RuntimeException.class, () -> bridge.chat(request()));
+        assertSame(providerFailure, thrown);
+        assertTrue(RetryConfiguration.isRetryableError(thrown));
+        verify(eventSink, never()).onToken(anyString());
+
+        // the retry's reply is read from its start, not as the rest of the failed key
+        bridge.chat(request());
+        verify(eventSink).onToken("Hi");
+        assertTrue(answer.fieldShown());
+    }
+
+    @Test
+    @DisplayName("streamTextField: a final round answering in prose, wrapped into the field by the parser, is not shown twice")
+    void proseRoundWrappedIntoFieldIsNotRepeated() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        var bridge = new ToolLoopStreamingChatModel(streaming("The order ", "ships today."), eventSink, 30, "anthropic", answer);
+
+        bridge.chat(request());
+        // what LlmTask does once onInvalidJson "wrap" (wrapField == streamTextField)
+        // parsed the reply
+        answer.emitFieldOf(Map.of("answer", "The order ships today."));
+
+        InOrder inOrder = inOrder(eventSink);
+        inOrder.verify(eventSink).onToken("The order ");
+        inOrder.verify(eventSink).onToken("ships today.");
+        verify(eventSink, times(2)).onToken(anyString());
     }
 
     /**

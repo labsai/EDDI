@@ -1,0 +1,502 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+/**
+ * Pulls the decoded value of one top-level string field out of a JSON reply
+ * while the reply is still arriving — the engine of the task setting
+ * {@code streamTextField}.
+ * <p>
+ * Fed arbitrary chunks of the raw reply ({@link #feed}), it returns the part of
+ * the field's decoded text that each chunk completes. It tracks the JSON
+ * structure (depth, strings, escapes) so only a key of the <em>root</em> object
+ * matches: the same name inside a nested object, or inside a string value, does
+ * not. Escapes ({@code \" \\ \/ \b \f \n \r \t \}{@code uXXXX}, surrogate pairs
+ * included) are decoded even when split across chunks, and a surrogate pair is
+ * never split across two returned pieces; a lone surrogate is dropped. Once the
+ * value's closing quote arrives the extractor is {@link #done()} and returns
+ * nothing more; a value that is not a string ({@code null}, a number, an
+ * object) yields nothing at all. An object that closes without the field does
+ * not end the scan: a later object in the reply is searched too.
+ * <p>
+ * Before the root object: leading whitespace, a markdown fence
+ * (<code>```json</code>) and prose are skipped — or, with
+ * {@code passLeadingProse}, prose is returned as it is (a tool round's interim
+ * commentary, which streams today) until a <code>{</code> or a fence starts the
+ * JSON. Braces in such commentary that hold no quoted key are shown once they
+ * close; an object with keys is never shown raw, and the whitespace after it
+ * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}).
+ * <p>
+ * Pure and single-threaded: one instance per model call, guarded by its caller.
+ * It never throws on malformed input; it simply finds nothing. The complete
+ * reply still goes through {@link ModelOutputParser}, which decides what is
+ * stored.
+ */
+final class StreamTextFieldExtractor {
+
+    /** Longest key compared; a longer key cannot be the configured field. */
+    private static final int MAX_KEY_CHARS = 256;
+
+    private enum State {
+        /** Before anything but whitespace (pass mode only). */
+        START,
+        /** Returning prose before the JSON (pass mode only). */
+        PROSE,
+        /** Skipping whatever precedes the root object. */
+        BEFORE_ROOT,
+        /** Inside the root object, outside the target value. */
+        IN_ROOT,
+        /** Inside the target string value: returning decoded text. */
+        TARGET,
+        /** Finished: the value ended, was not a string, or the root closed. */
+        DONE
+    }
+
+    /** Where the root object's parser is, at depth 1. */
+    private enum Slot {
+        KEY_EXPECTED, IN_KEY, COLON_EXPECTED, VALUE_EXPECTED, IN_VALUE, AFTER_VALUE
+    }
+
+    private final String field;
+    private State state;
+
+    // structure tracking inside the root
+    private int depth;
+    private boolean inString;
+    private boolean escape;
+    private Slot slot = Slot.KEY_EXPECTED;
+    private final StringBuilder key = new StringBuilder();
+    private boolean keyEscape;
+    /** -1 outside a unicode escape in a key, else how many hex digits were read. */
+    private int keyUnicodeDigits = -1;
+    private int keyUnicodeValue;
+    private boolean keyTooLong;
+    private boolean currentKeyMatches;
+
+    // pass mode: a run of backticks held back until we know whether it opens a
+    // fence
+    private int heldTicks;
+
+    // target decoding
+    private boolean targetEscape;
+    /** -1 outside a unicode escape, else how many hex digits were read. */
+    private int unicodeDigits = -1;
+    private int unicodeValue;
+    /** A high surrogate held back until its partner (or the end) arrives. */
+    private char pendingHigh;
+
+    private boolean found;
+    private boolean emitted;
+    /** The decoded field text returned so far (prose excluded). */
+    private final StringBuilder fieldText = new StringBuilder();
+
+    /** Whether text before the JSON is returned (a tool round's commentary). */
+    private final boolean passLeadingProse;
+    /**
+     * Pass mode: the raw text of the object being read, so braces in commentary
+     * that turn out not to be JSON can be shown after all. Null when not kept.
+     */
+    private StringBuilder rootRaw;
+    /**
+     * Pass mode, after an object closed without the field: whitespace is held until
+     * prose follows.
+     */
+    private boolean holdingWhitespace;
+    private final StringBuilder heldWhitespace = new StringBuilder();
+    /** Whether the object being read has a quoted key: then it is JSON. */
+    private boolean rootHasKey;
+    /** Longest brace text kept for re-showing as prose. */
+    private static final int MAX_HELD_BRACE_CHARS = 2_000;
+
+    /**
+     * @param field
+     *            the top-level property whose string value is returned
+     * @param passLeadingProse
+     *            return text before the JSON instead of skipping it
+     */
+    StreamTextFieldExtractor(String field, boolean passLeadingProse) {
+        this.field = field;
+        this.passLeadingProse = passLeadingProse;
+        this.state = passLeadingProse ? State.START : State.BEFORE_ROOT;
+    }
+
+    /** Whether the field's key was met at the top level of the root object. */
+    boolean found() {
+        return found;
+    }
+
+    /** Whether any decoded field text has been returned. */
+    boolean emittedFieldText() {
+        return emitted;
+    }
+
+    /**
+     * The decoded field text returned so far — without the prose a pass-mode
+     * extractor returned around it.
+     */
+    String fieldText() {
+        return fieldText.toString();
+    }
+
+    /** Whether the extractor will return nothing more. */
+    boolean done() {
+        return state == State.DONE;
+    }
+
+    /**
+     * Feeds the next chunk of the raw reply.
+     *
+     * @return the text this chunk completes: decoded field text, or leading prose
+     *         in pass mode; never null, empty when there is nothing to show yet
+     */
+    String feed(String chunk) {
+        if (chunk == null || chunk.isEmpty() || state == State.DONE) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < chunk.length() && state != State.DONE; i++) {
+            char c = chunk.charAt(i);
+            switch (state) {
+                case START -> start(c, out);
+                case PROSE -> prose(c, out);
+                case BEFORE_ROOT -> {
+                    if (c == '{') {
+                        enterRoot();
+                    }
+                }
+                case IN_ROOT -> {
+                    if (rootRaw != null) {
+                        rootRaw.append(c);
+                        if (rootRaw.length() > MAX_HELD_BRACE_CHARS) {
+                            rootRaw = null;
+                        }
+                    }
+                    inRoot(c, out);
+                }
+                case TARGET -> target(c, out);
+                default -> {
+                }
+            }
+        }
+        // A returned piece never ends on half a surrogate pair: emitChar holds a
+        // high surrogate back until its partner arrives. Only emitChar sets
+        // emitted: prose returned in pass mode is not field text.
+        return out.toString();
+    }
+
+    private void start(char c, StringBuilder out) {
+        if (Character.isWhitespace(c)) {
+            // undecided yet: leading whitespace is never shown
+            return;
+        }
+        if (c == '{') {
+            enterRoot();
+        } else if (c == '`') {
+            state = State.BEFORE_ROOT;
+        } else {
+            state = State.PROSE;
+            out.append(c);
+        }
+    }
+
+    private void prose(char c, StringBuilder out) {
+        if (holdingWhitespace) {
+            // After an object that closed without the field: the line break or blanks
+            // that follow a JSON object are shown only in front of more prose, never on
+            // their own and never before a fence or the next object.
+            if (Character.isWhitespace(c)) {
+                heldWhitespace.append(c);
+                return;
+            }
+            holdingWhitespace = false;
+            if (c != '`' && c != '{') {
+                out.append(heldWhitespace);
+            }
+            heldWhitespace.setLength(0);
+        }
+        if (c == '`') {
+            heldTicks++;
+            if (heldTicks == 3) {
+                heldTicks = 0;
+                state = State.BEFORE_ROOT;
+            }
+            return;
+        }
+        if (heldTicks > 0) {
+            out.append("`".repeat(heldTicks));
+            heldTicks = 0;
+        }
+        if (c == '{') {
+            enterRoot();
+        } else {
+            out.append(c);
+        }
+    }
+
+    private void enterRoot() {
+        state = State.IN_ROOT;
+        depth = 1;
+        slot = Slot.KEY_EXPECTED;
+        inString = false;
+        escape = false;
+        rootHasKey = false;
+        rootRaw = passLeadingProse ? new StringBuilder("{") : null;
+    }
+
+    /**
+     * The object being read closed without the field (once found, the value ends
+     * the extraction instead). A model can write another object later — the parser
+     * may take that one — so scanning goes on: in pass mode as prose, and braces
+     * that held no quoted key (commentary such as "{the order}") are shown after
+     * all; a real JSON object is never shown raw.
+     */
+    private void rootClosed(StringBuilder out) {
+        if (found) {
+            state = State.DONE;
+            return;
+        }
+        if (passLeadingProse) {
+            if (!rootHasKey && rootRaw != null) {
+                out.append(rootRaw);
+            }
+            state = State.PROSE;
+            holdingWhitespace = true;
+        } else {
+            state = State.BEFORE_ROOT;
+        }
+        rootRaw = null;
+    }
+
+    private void inRoot(char c, StringBuilder out) {
+        if (depth > 1 || slot == Slot.IN_VALUE) {
+            nested(c, out);
+            return;
+        }
+        switch (slot) {
+            case KEY_EXPECTED -> {
+                if (c == '"') {
+                    slot = Slot.IN_KEY;
+                    rootHasKey = true;
+                    key.setLength(0);
+                    keyEscape = false;
+                    keyUnicodeDigits = -1;
+                    keyTooLong = false;
+                } else if (c == '}') {
+                    rootClosed(out);
+                }
+            }
+            case IN_KEY -> readKey(c);
+            case COLON_EXPECTED -> {
+                if (c == ':') {
+                    slot = Slot.VALUE_EXPECTED;
+                }
+            }
+            case VALUE_EXPECTED -> value(c, out);
+            case AFTER_VALUE -> {
+                if (c == ',') {
+                    slot = Slot.KEY_EXPECTED;
+                } else if (c == '}') {
+                    rootClosed(out);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * One character of a key. Escapes are decoded as in a value — unicode escapes
+     * included, also when split across chunks — so the key is compared with the
+     * field by its decoded name, as the parser reads it.
+     */
+    private void readKey(char c) {
+        if (keyUnicodeDigits >= 0) {
+            int digit = Character.digit(c, 16);
+            if (digit < 0) {
+                // not a unicode escape after all: keep what follows, leniently
+                keyUnicodeDigits = -1;
+                readKey(c);
+                return;
+            }
+            keyUnicodeValue = keyUnicodeValue * 16 + digit;
+            if (++keyUnicodeDigits == 4) {
+                keyUnicodeDigits = -1;
+                appendKey((char) keyUnicodeValue);
+            }
+            return;
+        }
+        if (keyEscape) {
+            keyEscape = false;
+            switch (c) {
+                case 'b' -> appendKey('\b');
+                case 'f' -> appendKey('\f');
+                case 'n' -> appendKey('\n');
+                case 'r' -> appendKey('\r');
+                case 't' -> appendKey('\t');
+                case 'u' -> {
+                    keyUnicodeDigits = 0;
+                    keyUnicodeValue = 0;
+                }
+                default -> appendKey(c); // \" \\ \/ and, leniently, anything else
+            }
+            return;
+        }
+        if (c == '\\') {
+            keyEscape = true;
+        } else if (c == '"') {
+            currentKeyMatches = !keyTooLong && field.contentEquals(key);
+            if (currentKeyMatches) {
+                found = true;
+            }
+            slot = Slot.COLON_EXPECTED;
+        } else {
+            appendKey(c);
+        }
+    }
+
+    private void appendKey(char c) {
+        if (key.length() < MAX_KEY_CHARS) {
+            key.append(c);
+        } else {
+            keyTooLong = true;
+        }
+    }
+
+    private void value(char c, StringBuilder out) {
+        if (Character.isWhitespace(c)) {
+            return;
+        }
+        if (currentKeyMatches) {
+            if (c == '"') {
+                state = State.TARGET;
+            } else {
+                // null, a number, an object: not text — nothing will ever be returned
+                state = State.DONE;
+            }
+            return;
+        }
+        if (c == '"') {
+            slot = Slot.IN_VALUE;
+            inString = true;
+        } else if (c == '{' || c == '[') {
+            slot = Slot.IN_VALUE;
+            depth++;
+        } else if (c == ',') {
+            slot = Slot.KEY_EXPECTED;
+        } else if (c == '}') {
+            rootClosed(out);
+        } else {
+            // a scalar (number, true, false, null): skipped until , or }
+            slot = Slot.IN_VALUE;
+        }
+    }
+
+    /**
+     * A value other than the target, at any depth: strings (with escapes) and
+     * nesting are skipped until the value ends at depth 1.
+     */
+    private void nested(char c, StringBuilder out) {
+        if (inString) {
+            if (escape) {
+                escape = false;
+            } else if (c == '\\') {
+                escape = true;
+            } else if (c == '"') {
+                inString = false;
+                if (depth == 1) {
+                    slot = Slot.AFTER_VALUE;
+                }
+            }
+            return;
+        }
+        switch (c) {
+            case '"' -> inString = true;
+            case '{', '[' -> depth++;
+            case '}', ']' -> {
+                depth--;
+                if (depth == 1) {
+                    slot = Slot.AFTER_VALUE;
+                } else if (depth < 1) {
+                    rootClosed(out);
+                }
+            }
+            case ',' -> {
+                if (depth == 1) {
+                    // the end of a scalar value
+                    slot = Slot.KEY_EXPECTED;
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    private void target(char c, StringBuilder out) {
+        if (unicodeDigits >= 0) {
+            int digit = Character.digit(c, 16);
+            if (digit < 0) {
+                // not a unicode escape after all: keep what was there, leniently
+                unicodeDigits = -1;
+                target(c, out);
+                return;
+            }
+            unicodeValue = unicodeValue * 16 + digit;
+            if (++unicodeDigits == 4) {
+                unicodeDigits = -1;
+                emitChar((char) unicodeValue, out);
+            }
+            return;
+        }
+        if (targetEscape) {
+            targetEscape = false;
+            switch (c) {
+                case 'b' -> emitChar('\b', out);
+                case 'f' -> emitChar('\f', out);
+                case 'n' -> emitChar('\n', out);
+                case 'r' -> emitChar('\r', out);
+                case 't' -> emitChar('\t', out);
+                case 'u' -> {
+                    unicodeDigits = 0;
+                    unicodeValue = 0;
+                }
+                default -> emitChar(c, out); // \" \\ \/ and, leniently, anything else
+            }
+            return;
+        }
+        if (c == '\\') {
+            targetEscape = true;
+        } else if (c == '"') {
+            // the value ends: a high surrogate still waiting for its partner is dropped
+            pendingHigh = 0;
+            state = State.DONE;
+        } else {
+            emitChar(c, out);
+        }
+    }
+
+    /**
+     * One decoded character of the value. A high surrogate is held until the next
+     * character shows whether it completes a pair; a lone surrogate (high or low)
+     * is dropped — it is not text, and sent alone it would not encode.
+     */
+    private void emitChar(char c, StringBuilder out) {
+        boolean paired = false;
+        if (pendingHigh != 0) {
+            if (Character.isLowSurrogate(c)) {
+                out.append(pendingHigh);
+                fieldText.append(pendingHigh);
+                paired = true;
+            }
+            pendingHigh = 0;
+        }
+        if (Character.isHighSurrogate(c)) {
+            pendingHigh = c;
+        } else if (!Character.isLowSurrogate(c) || paired) {
+            out.append(c);
+            fieldText.append(c);
+            emitted = true;
+        }
+    }
+}

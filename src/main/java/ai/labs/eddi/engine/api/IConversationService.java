@@ -296,6 +296,21 @@ public interface IConversationService {
         }
 
         /**
+         * Whether this handler's client can take back streamed text — see
+         * ConversationEventSink#canRetractStreamedText. Default {@code false}.
+         */
+        default boolean canRetractStreamedText() {
+            return false;
+        }
+
+        /**
+         * The streamed text of an LLM task's answer is withdrawn — see
+         * ConversationEventSink#onStreamRetracted. Default no-op.
+         */
+        default void onStreamRetracted(String reason, String taskId, int chars) {
+        }
+
+        /**
          * Called when an LLM task's input or output guardrail fired. Default no-op.
          */
         default void onGuardrailTriggered(String type, String phase, String action, String taskId) {
