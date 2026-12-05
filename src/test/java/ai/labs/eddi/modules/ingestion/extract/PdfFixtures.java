@@ -608,6 +608,76 @@ public final class PdfFixtures {
     }
 
     /**
+     * Page 1 like {@link #twoColumn()}, with lines wide enough for a column, but
+     * written row by row: each row's left entry, then its right entry on the same
+     * baseline, so PDFBox lays both out as one line with a word separator across
+     * the gutter. Page 2: one column.
+     */
+    public static byte[] twoColumnRowByRow() {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var page = new PDPage();
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(font, 16);
+                content.newLineAtOffset(50, 740);
+                content.showText("Two columns");
+                content.endText();
+                for (int line = 1; line <= 12; line++) {
+                    for (String side : List.of("Left", "Right")) {
+                        content.beginText();
+                        content.setFont(font, BODY_SIZE);
+                        content.newLineAtOffset("Left".equals(side) ? 50 : 320, 700 - (line - 1) * 14f);
+                        content.showText(side + " " + line + " a line of column text, long enough");
+                        content.endText();
+                    }
+                }
+            }
+            addTextPages(document, 1);
+        });
+    }
+
+    /**
+     * Two pages without an outline: body on page 1; on page 2 the heading
+     * "Overview" (18 pt) at the top, body, the same heading again, body.
+     */
+    public static byte[] repeatedHeading() {
+        return build(document -> {
+            layoutPage(document, List.of(), 10, 1);
+            layoutPage(document, List.of(styled(18, "Overview")), 4, 11, List.of(styled(18, "Overview")), 4, 15);
+        });
+    }
+
+    /**
+     * One page of contents: twelve rows, each an entry's title at the left margin
+     * and its page number at the right, written row by row. A narrow right-hand run
+     * is a page number, not a column.
+     */
+    public static byte[] contentsPage() {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var page = new PDPage();
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                for (int line = 1; line <= 12; line++) {
+                    float y = 700 - (line - 1) * 14f;
+                    content.beginText();
+                    content.setFont(font, BODY_SIZE);
+                    content.newLineAtOffset(50, y);
+                    content.showText(line + " A chapter of the report with a longer title");
+                    content.endText();
+                    content.beginText();
+                    content.setFont(font, BODY_SIZE);
+                    content.newLineAtOffset(530, y);
+                    content.showText(String.valueOf(line * 7));
+                    content.endText();
+                }
+            }
+        });
+    }
+
+    /**
      * Three pages without an outline: "1 First" at 18 pt on page 1 and "2 Second"
      * at 17.5 pt on page 2, sizes a producer rounds differently but meant alike.
      */
@@ -656,6 +726,10 @@ public final class PdfFixtures {
      */
     @SuppressWarnings("unchecked")
     private static void layoutPage(PDDocument document, Object... layout) throws IOException {
+        if (layout.length % 3 != 0) {
+            throw new IllegalArgumentException("layout is (headings, bodyLines, firstBodyNumber) repeated; got "
+                    + layout.length + " elements");
+        }
         var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
         var bold = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
         var page = new PDPage();

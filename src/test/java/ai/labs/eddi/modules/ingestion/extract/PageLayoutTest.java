@@ -40,6 +40,11 @@ class PageLayoutTest {
         assertFalse(PageLayout.isHeading(line("Chapter 1", 50, 10, 11.9f), 10), "below the ratio");
         assertFalse(PageLayout.isHeading(line("x".repeat(101), 50, 10, 18), 10), "too long");
         assertFalse(PageLayout.isHeading(line("2026", 50, 10, 18), 10), "no letter");
+        // Deseret letters lie outside the Basic Multilingual Plane: two UTF-16 units
+        // each, neither of them a letter on its own.
+        assertTrue(PageLayout.isHeading(line("\uD801\uDC00\uD801\uDC28", 50, 10, 18), 10), "supplementary letters");
+        assertFalse(PageLayout.isHeading(line("\uD835\uDFCE\uD835\uDFCF", 50, 10, 18), 10),
+                "supplementary digits only");
         assertFalse(PageLayout.isHeading(line("Chapter 1", 50, 10, 18), 0), "a page without body text");
     }
 
@@ -53,6 +58,34 @@ class PageLayoutTest {
         }
 
         assertTrue(PageLayout.multiColumn(lines, 10));
+    }
+
+    @Test
+    @DisplayName("finds two columns laid out as one line per row, their runs of glyphs wide apart")
+    void columnsInOneLine() {
+        List<Line> lines = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            lines.add(new Line("Left column text Right column text", 50, 470, 100 + i * 14, 10,
+                    new float[]{50, 250, 320, 470}));
+        }
+
+        assertTrue(PageLayout.multiColumn(lines, 10));
+    }
+
+    @Test
+    @DisplayName("does not take a form's keys and values, or a column of page numbers, for columns")
+    void narrowRunsAreNotColumns() {
+        List<Line> form = new ArrayList<>();
+        List<Line> contents = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            form.add(new Line("Name A value that runs on for a while", 50, 450, 100 + i * 14, 10,
+                    new float[]{50, 110, 200, 450}));
+            contents.add(new Line("A chapter title 12", 50, 540, 100 + i * 14, 10,
+                    new float[]{50, 300, 530, 540}));
+        }
+
+        assertFalse(PageLayout.multiColumn(form, 10), "a key is too narrow for a column");
+        assertFalse(PageLayout.multiColumn(contents, 10), "a page number is too narrow for a column");
     }
 
     @Test

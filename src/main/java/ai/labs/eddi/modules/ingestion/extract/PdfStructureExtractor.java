@@ -408,9 +408,11 @@ public class PdfStructureExtractor {
             throws IOException {
         int pageCount = pageNumbers.size();
         Set<String> warnings = new LinkedHashSet<>();
-        PageScan scan = scanPages(document, pageCount, limits, deadline, warnings);
-
         SplitStrategy wanted = split.strategy();
+        // PAGES and OUTLINE never cut at headings: the scan does not look for them.
+        boolean findHeadings = wanted == SplitStrategy.AUTO || wanted == SplitStrategy.HEADINGS;
+        PageScan scan = scanPages(document, pageCount, limits, deadline, findHeadings, warnings);
+
         List<Section> sections = null;
         SplitStrategy used = SplitStrategy.PAGES;
         if (wanted == SplitStrategy.AUTO && hasNoText(scan.tokens())) {
@@ -550,14 +552,14 @@ public class PdfStructureExtractor {
     }
 
     /**
-     * Characters laid out per page, divided by four, and — from the same layout, so
-     * no page is read twice — each page's headings and columns. Bounded as text
-     * extraction is: the page's content charged to the decode budget, its glyphs
-     * capped at {@link ExtractionLimits#maxCharacters()}, the deadline checked.
-     * Only one page's lines are held at a time.
+     * Characters laid out per page, divided by four, and — from the same layout
+     * pass — each page's columns and, when {@code findHeadings}, its headings.
+     * Bounded as text extraction is: the page's content charged to the decode
+     * budget, its glyphs capped at {@link ExtractionLimits#maxCharacters()}, the
+     * deadline checked. Only one page's lines are held at a time.
      */
     private static PageScan scanPages(PDDocument document, int pageCount, ExtractionLimits limits,
-                                      Instant deadline, Set<String> warnings)
+                                      Instant deadline, boolean findHeadings, Set<String> warnings)
             throws IOException {
         int[] tokens = new int[pageCount];
         int measured = Math.min(pageCount, limits.maxParts());
@@ -568,14 +570,14 @@ public class PdfStructureExtractor {
         boolean[] headingsTruncated = {false};
         long[] total = {0};
         var stripper = new BoundedTextStripper(deadline);
-        stripper.setLineListener((page, text, x, xEnd, top, fontSize) -> lines.add(new Line(text, x, xEnd, top,
-                fontSize)));
+        stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
+                .add(new Line(text, x, xEnd, top, fontSize, segments)));
         // One pass over the page tree for all measured pages, each with its own glyph
         // allowance (the stripper checks the deadline at every page and operator). A
         // page's lines are read as it ends and then dropped.
         stripper.readPages(document, 1, measured, new BoundedTextStripper.PageVisitor() {
             @Override
-            public long allowance(int page) {
+            public long allowance() {
                 return limits.maxCharacters();
             }
 
@@ -587,7 +589,8 @@ public class PdfStructureExtractor {
                 if (PageLayout.multiColumn(lines, bodySize)) {
                     columnPages.add(page);
                 }
-                for (Line line : PageLayout.readingOrder(lines)) {
+                List<Line> candidates = findHeadings ? PageLayout.readingOrder(lines) : List.of();
+                for (Line line : candidates) {
                     if (headingsTruncated[0] || !PageLayout.isHeading(line, bodySize)) {
                         continue;
                     }
@@ -687,8 +690,8 @@ public class PdfStructureExtractor {
         int last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
         var stripper = new BoundedTextStripper(deadline);
         List<Line> lines = new ArrayList<>();
-        stripper.setLineListener((page, text, x, xEnd, top, fontSize) -> lines.add(new Line(text, x, xEnd, top,
-                fontSize)));
+        stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
+                .add(new Line(text, x, xEnd, top, fontSize, segments)));
         List<Block> blocks = new ArrayList<>();
         long[] characters = {0};
         // The last page read, and whether the character cap cut the unit there.
@@ -699,7 +702,7 @@ public class PdfStructureExtractor {
         // the blocks drop.
         stripper.readPages(document, unit.firstPage(), last, new BoundedTextStripper.PageVisitor() {
             @Override
-            public long allowance(int page) {
+            public long allowance() {
                 return limits.maxCharacters() - characters[0] + GLYPH_SLACK;
             }
 
@@ -800,9 +803,14 @@ public class PdfStructureExtractor {
      * the text above belongs to.
      */
     private static TextBlock midPageNote(int page, List<TextBlock> blocks, String unitTitle) {
-        for (int i = 1; i < blocks.size(); i++) {
+        // The first heading that names the unit is where it starts, block 0 included:
+        // a later one of the same name is not its start.
+        for (int i = 0; i < blocks.size(); i++) {
             TextBlock block = blocks.get(i);
             if (block.heading() && namesUnit(block.text(), unitTitle)) {
+                if (i == 0) {
+                    return null;
+                }
                 String before = null;
                 for (int j = i - 1; j >= 0 && before == null; j--) {
                     before = blocks.get(j).heading() ? blocks.get(j).text() : null;

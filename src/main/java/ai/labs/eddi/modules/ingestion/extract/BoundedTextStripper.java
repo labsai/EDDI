@@ -21,6 +21,7 @@ import java.io.OutputStream;
 import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -99,8 +100,15 @@ public final class BoundedTextStripper extends PDFTextStripper {
          *            1 and scaled by the text matrix counts at its real size. Not
          *            {@code TextPosition.getFontSizeInPt()}, which rounds 17.5 down to
          *            17 and would split headings meant alike
+         * @param segments
+         *            the line's runs of glyphs as left and right edges, in pairs
+         *            ({@code x0, xEnd0, x1, xEnd1, …}), a new run begun wherever a gap
+         *            of at least {@link PageLayout#MIN_COLUMN_GAP} opens before a
+         *            glyph. PDFBox lays out two column entries written one after the
+         *            other on the same baseline as one line; the runs keep the gutter
+         *            between them visible
          */
-        void line(int page, String text, float x, float xEnd, float top, float fontSize);
+        void line(int page, String text, float x, float xEnd, float top, float fontSize, float[] segments);
     }
 
     private final long maxOperators;
@@ -128,6 +136,11 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private float lineTop;
     private float lineFontSize;
     private boolean lineStarted;
+    /**
+     * The current line's runs of glyphs, as {@link LineListener#line} reports them.
+     */
+    private float[] segments = new float[8];
+    private int segmentEnds;
 
     /**
      * The ingestion bounds: no operator cap, the deadline the whole read shares, a
@@ -197,8 +210,8 @@ public final class BoundedTextStripper extends PDFTextStripper {
      * Pages read one after another in a single pass, by {@link #readPages}.
      */
     interface PageVisitor {
-        /** The glyphs page {@code page} may lay out, asked just before it is read. */
-        long allowance(int page);
+        /** The glyphs the next page may lay out, asked just before it is read. */
+        long allowance();
 
         /**
          * Page {@code page} is laid out: its text (lines end in {@code \n}) and whether
@@ -243,7 +256,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
         int[] measured = new int[last - first + 1];
         readPages(document, first, last, new PageVisitor() {
             @Override
-            public long allowance(int page) {
+            public long allowance() {
                 return glyphsPerPage;
             }
 
@@ -283,7 +296,7 @@ public final class BoundedTextStripper extends PDFTextStripper {
                 return;
             }
             checkDeadline();
-            allowGlyphs(visitor.allowance(getCurrentPageNo()));
+            allowGlyphs(visitor.allowance());
         }
         if (glyphsLeft < 0) {
             return;
@@ -455,7 +468,15 @@ public final class BoundedTextStripper extends PDFTextStripper {
                 lineXEnd = right;
                 lineTop = top;
                 lineFontSize = position.getYScale();
+                segmentEnds = 0;
+                addSegment(x, right);
                 continue;
+            }
+            if (x - segments[segmentEnds - 1] >= PageLayout.MIN_COLUMN_GAP) {
+                addSegment(x, right);
+            } else {
+                segments[segmentEnds - 2] = Math.min(segments[segmentEnds - 2], x);
+                segments[segmentEnds - 1] = Math.max(segments[segmentEnds - 1], right);
             }
             lineX = Math.min(lineX, x);
             lineXEnd = Math.max(lineXEnd, right);
@@ -464,9 +485,18 @@ public final class BoundedTextStripper extends PDFTextStripper {
         }
     }
 
+    private void addSegment(float x, float right) {
+        if (segmentEnds == segments.length) {
+            segments = Arrays.copyOf(segments, segments.length * 2);
+        }
+        segments[segmentEnds++] = x;
+        segments[segmentEnds++] = right;
+    }
+
     private void flushLine() {
         if (listener != null && lineStarted && !line.isEmpty()) {
-            listener.line(getCurrentPageNo(), line.toString(), lineX, lineXEnd, lineTop, lineFontSize);
+            listener.line(getCurrentPageNo(), line.toString(), lineX, lineXEnd, lineTop, lineFontSize,
+                    Arrays.copyOf(segments, segmentEnds));
         }
         line.setLength(0);
         lineStarted = false;
