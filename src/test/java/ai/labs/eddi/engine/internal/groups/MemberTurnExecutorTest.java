@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
@@ -214,7 +215,9 @@ class MemberTurnExecutorTest {
         assertEquals("unknown", entry.speakerAgentId());
         assertEquals("Unknown", entry.speakerDisplayName());
         assertEquals(TranscriptEntryType.ERROR, entry.type());
-        assertEquals("boom", entry.errorReason());
+        // K9: the exception text is logged, never stored or streamed.
+        assertEquals(MemberTurnExecutor.REASON_EXECUTION_FAILED, entry.errorReason());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
     }
 
     @Test
@@ -243,7 +246,9 @@ class MemberTurnExecutorTest {
 
         assertEquals(TranscriptEntryType.SKIPPED, entry.type());
         assertEquals("target-x", entry.targetAgentId());
-        assertTrue(entry.errorReason().contains("down"));
+        // K9: the stable reason only — the cause's text stays in the server log.
+        assertEquals("Agent failed", entry.errorReason());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
     }
 
     // =================================================================
@@ -749,10 +754,10 @@ class MemberTurnExecutorTest {
         subConversation.setId("sub-gc-1");
         subConversation.setSynthesizedAnswer("Nested answer");
         subConversation.setTotalCost(0.42);
-        // The 8-arg overload — I1 added the inherited-cost-ceiling parameter, and the
+        // The nested overload — I1 added the inherited-cost-ceiling parameter, the
         // parent discussion's id rides along as the source its attachments' storageRefs
-        // must be readable from.
-        when(groupConversationService.discuss(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1")))
+        // must be readable from, and K8 the parent's control token and remaining turns.
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
                 .thenReturn(subConversation);
 
         var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
@@ -784,6 +789,7 @@ class MemberTurnExecutorTest {
     @Test
     void executeAgentTurn_humanMember_skippedInAutomatedContexts() throws Exception {
         var gc = new GroupConversation();
+        gc.startHumanMemberRecord();
         gc.setId("gc-1");
         gc.setGroupId("group-1");
         var human = new GroupMember("h-1", "Hannah", 1, null, MemberType.HUMAN);
@@ -795,6 +801,10 @@ class MemberTurnExecutorTest {
         assertEquals("h-1", entry.speakerAgentId());
         assertEquals("Hannah", entry.speakerDisplayName());
         assertTrue(entry.errorReason().contains("Human member"), entry.errorReason());
+        // the GDPR export reads this reason back as evidence of a person
+        assertTrue(entry.errorReason().startsWith(HumanTurnSkipReasons.AUTOMATED_TURN), entry.errorReason());
+        assertTrue(HumanTurnSkipReasons.isHumanSkipReason(entry.errorReason()));
+        assertEquals(List.of("h-1"), gc.getHumanMemberIds());
     }
 
     // =================================================================
@@ -894,7 +904,8 @@ class MemberTurnExecutorTest {
         var subConversation = new GroupConversation();
         subConversation.setId("sub-gc-1");
         subConversation.setSynthesizedAnswer("Nested answer");
-        when(facade.discuss(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"))).thenReturn(subConversation);
+        when(facade.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
         var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
                 new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), facade,
                 new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
@@ -908,7 +919,7 @@ class MemberTurnExecutorTest {
 
         assertEquals("Nested answer", entry.content());
         ArgumentCaptor<List<Attachment>> handed = ArgumentCaptor.forClass(List.class);
-        verify(facade).discuss(eq("sub-group-1"), any(), any(), anyInt(), any(), handed.capture(), any(), eq("gc-1"));
+        verify(facade).discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), handed.capture(), any(), eq("gc-1"), any(), any());
         assertEquals(1, handed.getValue().size(), "only the task's part");
         Attachment part = handed.getValue().getFirst();
         assertEquals(TASK_PART.storageRef(), part.getStorageRef());

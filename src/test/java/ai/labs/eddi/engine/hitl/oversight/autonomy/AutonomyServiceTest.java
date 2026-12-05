@@ -96,7 +96,7 @@ class AutonomyServiceTest {
         when(configLookup.agent(eq(AGENT), any())).thenAnswer(inv -> agent());
         when(configLookup.currentVersion(AGENT)).thenReturn(3);
         when(agentStore.read(AGENT, 3)).thenAnswer(inv -> agent());
-        when(decisionStore.query(any(), anyInt(), anyInt())).thenAnswer(inv -> List.copyOf(evidence));
+        when(decisionStore.queryIncludingPending(any(), anyInt(), anyInt())).thenAnswer(inv -> List.copyOf(evidence));
         when(restAgentStore.updateAgent(eq(AGENT), eq(3), any(), eq(false))).thenReturn(Response.ok().build());
     }
 
@@ -150,6 +150,19 @@ class AutonomyServiceTest {
             assertEquals(Recommendation.Status.OPEN, stateStore.read(AGENT, CATEGORY).orElseThrow().recommendation().status(),
                     "re-opened against v4 after marking the v3 one stale");
             assertEquals(4, stateStore.read(AGENT, CATEGORY).orElseThrow().recommendation().basedOnAgentVersion());
+        }
+
+        @Test
+        @DisplayName("a demote-coded rejection still pending its settlement blocks a promotion, as it would once settled")
+        void pendingRejectionBlocks() {
+            evidence.addAll(decisions(30, 0, "APPROVED"));
+            List<ApprovalDecision> settled = List.copyOf(evidence);
+            // Pending: stored masked, not yet settled against the erased-subject record.
+            evidence.add(decision("REJECTED", NOW.minusSeconds(5), "gdpr-erased:k1:dave", DeciderKind.HUMAN_VERIFIED, "MANAGER", "FALSE_CLAIM"));
+            when(decisionStore.query(any(), anyInt(), anyInt())).thenReturn(settled);
+
+            assertFalse(service.evaluateCategory(AGENT, 3, hitl, CATEGORY));
+            verify(decisionStore, never()).query(any(), anyInt(), anyInt());
         }
 
         @Test
