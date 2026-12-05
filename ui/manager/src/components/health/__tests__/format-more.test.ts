@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { drillForMeasure, drillForResolution } from "../drill";
-import { formatAge, formatDays, formatDelta, formatShortDate, formatSignedPercent, resolutionSplit } from "../format";
+import { formatAge, formatDays, formatDelta, formatShortDate, formatSignedPercent, isUntestable, resolutionSplit } from "../format";
 import { chunkMeasures } from "../use-agent-health";
-import { fromInput, parseDecimal, toInput, unmatchedViolations } from "../profile-utils";
+import { fromInput, localeDecimalSeparator, parseDecimal, toInput, unmatchedViolations } from "../profile-utils";
 
 describe("formatDelta with a translated unit", () => {
   it("uses the given percentage-point label", () => {
@@ -140,12 +140,36 @@ describe("parseDecimal", () => {
     expect(parseDecimal(text)).toBe(value);
   });
 
+  it.each([
+    ["1,000", ".", 1000],
+    ["1.000", ".", 1],
+    ["1,000", ",", 1],
+    ["1.000", ",", 1000],
+    ["1.234.567", ",", 1234567],
+    ["0,500", ".", 0.5],
+    ["0.500", ",", 0.5],
+    ["1,5", ".", 1.5],
+    ["12,25", ".", 12.25],
+  ] as const)("reads the ambiguous %s by the language's decimal separator %s as %d", (text, sep, value) => {
+    expect(parseDecimal(text, sep)).toBe(value);
+  });
+
+  it("takes the decimal separator from the locale", () => {
+    expect(localeDecimalSeparator("en")).toBe(".");
+    expect(localeDecimalSeparator("de")).toBe(",");
+  });
+
   it("tells empty from not-a-number", () => {
     expect(parseDecimal("")).toBeUndefined();
     expect(parseDecimal("  ")).toBeUndefined();
     expect(parseDecimal("-")).toBeNaN();
     expect(parseDecimal("abc")).toBeNaN();
     expect(parseDecimal("1.2.3")).toBeNaN();
+  });
+
+  it.each(["1,2,3", "12,34,567", "1,2,3.5", "1.2,5", "1,23.5"])("rejects %s, whose groups are not of three digits", (text) => {
+    expect(parseDecimal(text, ".")).toBeNaN();
+    expect(parseDecimal(text, ",")).toBeNaN();
   });
 
   it("converts percentages for ratio fields in both directions", () => {
@@ -178,5 +202,56 @@ describe("unmatchedViolations", () => {
       draft,
     );
     expect(rest.map((v) => v.message)).toEqual(["b", "d", "f"]);
+  });
+});
+
+describe("a withheld resolution rate", () => {
+  const parts = ["confirmed", "selfReported", "agentClosed", "silence"].map((key) => ({ key, label: key, value: null, n: 10 }));
+
+  it("is withheld when the measure and every part are null, and keeps the counts", () => {
+    const split = resolutionSplit({ value: null, breakdown: parts })!;
+    expect(split.withheld).toBe(true);
+    expect(split.parts.map((p) => p.n)).toEqual([10, 10, 10, 10]);
+    expect(split.mostlySilence).toBe(false);
+  });
+
+  it("is not withheld when there is a value, or when a legacy caller passes no value at all", () => {
+    expect(resolutionSplit({ value: 0.5, breakdown: [{ key: "confirmed", label: "c", value: 0.5, n: 3 }] })!.withheld).toBe(false);
+    expect(resolutionSplit({ breakdown: [{ key: "confirmed", label: "c", value: 0.5, n: 3 }] })!.withheld).toBe(false);
+  });
+});
+
+describe("measures the backend never tests for significance", () => {
+  it("names them by id", () => {
+    expect(isUntestable({ id: "turnDurationP95" })).toBe(true);
+    expect(isUntestable({ id: "costPerSession" })).toBe(true);
+    expect(isUntestable({ id: "agentFailureRate" })).toBe(false);
+    expect(isUntestable({ id: "costPerResolvedSession" })).toBe(true);
+  });
+
+  it("prefers the backend's explicit tested flag over the id list", () => {
+    expect(isUntestable({ id: "agentFailureRate", tested: false })).toBe(true);
+    expect(isUntestable({ id: "costPerSession", tested: true })).toBe(false);
+  });
+
+  it("is not withheld-for-coverage when no session is behind any part", () => {
+    const parts = ["confirmed", "selfReported", "agentClosed", "silence"].map((key) => ({ key, label: key, value: null, n: 0 }));
+    expect(resolutionSplit({ value: null, breakdown: parts })).toBeNull();
+  });
+});
+
+describe("formatShortDate with a bare day", () => {
+  it("shows the UTC day in a time zone behind UTC", () => {
+    const before = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    try {
+      // Midnight UTC is the evening of the 7th in Los Angeles; a day (period, incident) must stay the 8th.
+      expect(formatShortDate("2026-11-08")).toMatch(/\b8\b/);
+      // An instant is shown where the person is.
+      expect(formatShortDate("2026-11-08T03:00:00Z")).toMatch(/\b7\b/);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
   });
 });
