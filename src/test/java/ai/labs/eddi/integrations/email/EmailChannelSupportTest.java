@@ -264,7 +264,7 @@ class EmailChannelSupportTest {
     }
 
     @Test
-    @DisplayName("mail log: one integration's rows only; lookup finds IN and OUT rows, bracketed or bare; blank or overlong ids are refused")
+    @DisplayName("mail log: one integration's rows only; lookup finds IN and OUT rows, bracketed or bare, never a marker row; blank or overlong ids are refused")
     @SuppressWarnings("unchecked")
     void mailLogIsScopedToTheIntegration() {
         InMemoryEmailMessageLedger ledger = new InMemoryEmailMessageLedger();
@@ -286,6 +286,13 @@ class EmailChannelSupportTest {
         assertEquals(IEmailMessageLedger.Direction.IN, found.get(0).direction(), "inbound first");
         assertTrue(found.stream().allMatch(r -> r.integrationId().equals("int-1")));
         assertTrue(support.lookup("int-1", "<m2@x.example>").isEmpty(), "another integration's mail is not found");
+
+        Instant now = Instant.parse("2026-11-17T10:00:00Z");
+        ledger.insertIfAbsent(new IEmailMessageLedger.LedgerEntry(UUID.randomUUID().toString(), "int-1", IEmailMessageLedger.Kind.TRIGGER,
+                IEmailMessageLedger.Direction.IN, "dkim-signature:abc", null, "signature-of:x", "int-1INdkim-signature:abc",
+                "alice@example.com", IEmailMessageLedger.State.REFUSED, 0, null, null, null, IEmailMessageLedger.MARKER_REASON, now, now,
+                now.plus(Duration.ofDays(30))));
+        assertTrue(support.lookup("int-1", "dkim-signature:abc").isEmpty(), "a signature marker row is not a mail: its key finds nothing");
         assertThrows(BadRequestException.class, () -> support.lookup("int-1", " "));
         assertThrows(BadRequestException.class, () -> support.lookup("int-1", "<" + "a".repeat(600) + "@x.example>"));
         assertThrows(BadRequestException.class, () -> support.lookup("int-1", "missing:" + (char) 0 + "x"), "a NUL is a 400, not a 500");

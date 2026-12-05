@@ -167,8 +167,9 @@ public class EmailInboundSweeper {
         }
         // Last in the tick, so a slow digest send (the system mailer is synchronous)
         // never delays this tick's stranded-turn recovery or schedule repair. With
-        // concurrentExecution SKIP it can still make the next tick skip, at most once
-        // a day per node (each digest is claimed once cluster-wide).
+        // concurrentExecution SKIP the node skips every tick that starts while the
+        // digests are still being sent: integrations and owners are mailed one after
+        // another, so with many opted in a slow relay can cost several ticks.
         try {
             sendDigests(integrations, clock);
         } catch (RuntimeException e) {

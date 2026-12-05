@@ -609,7 +609,8 @@ is shown with credentials and connection-string passwords redacted):
   of an inbound mail, the recipient of an outbound one), `attempts, createdAt, updatedAt`. The lookup is a POST so
   the Message-ID, which usually names a domain, stays out of access logs. It returns an **array** of the rows with
   that id, inbound first — an inbound mail's, and that of a reply or notice EDDI sent (which carries a Message-ID of
-  its own; the reply to a mail shares its `conversationId`) — or 404 when there is none.
+  its own; the reply to a mail shares its `conversationId`) — or 404 when there is none. A signature marker row (the replay guard's record of a DKIM signature) is not a mail
+  and is never returned, so looking up its key is a 404.
 - **The daily digest** (`ownerDigest: daily`): from 00:05 UTC, one mail per day to the `ownerNotifyAddresses` that
   pass `eddi.mail.notify.allowed-recipient-domains`, with the previous UTC day's inbound counts by outcome
   (`done`, `refused:<category>`, `deferred:<category>`, …) and the Manager link. It holds counts only, no addresses,
@@ -622,7 +623,10 @@ is shown with credentials and connection-string passwords redacted):
   or later if no node runs one) — two days is a comfortable floor. It needs the [system mailer](hitl.md#email-notifications),
   and the inbound sweep sends it, so no extra schedule is involved. It is sent synchronously, last in the sweep and
   from the same read of the integrations as the poll-schedule check, so a slow relay never delays that sweep's
-  stranded-turn recovery or schedule repair; at worst the node's next sweep is skipped once. It is sent at most
+  stranded-turn recovery or schedule repair. A sweep that is due while the digests are still going out is skipped
+  on that node, and so is every later one until they are done: the integrations and their owner addresses are mailed
+  one after another, so with many integrations opted in and a slow relay the digest run can outlast several sweep
+  intervals. It is sent at most
   once: one node claims the day
   before counting, so a count or relay failure loses that day's digest rather than risking two. With no owner address
   inside the allowed domains nothing is claimed, so the digest still goes out once one is added that day.

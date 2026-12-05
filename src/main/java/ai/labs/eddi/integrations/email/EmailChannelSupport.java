@@ -408,6 +408,8 @@ public class EmailChannelSupport {
      * the two directions rarely share one; {@code conversationId} links a mail to
      * its reply). {@code <left@right>}, a bare {@code left@right}, and the
      * synthetic keys the ledger gives a mail without a Message-ID are accepted.
+     * Signature marker rows ({@link IEmailMessageLedger#MARKER_REASON}) are never
+     * returned.
      *
      * @throws BadRequestException
      *             when {@code messageId} is blank, too long or contains a NUL
@@ -424,9 +426,16 @@ public class EmailChannelSupport {
         String key = MessageIds.parseFirst(trimmed).orElse(trimmed);
         IEmailMessageLedger ledger = requireLedger();
         List<IEmailMessageLedger.LedgerEntry> rows = new ArrayList<>();
-        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.IN, key).ifPresent(rows::add);
-        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.OUT, key).ifPresent(rows::add);
+        // A signature marker row (a replay guard's dedup record keyed by the DKIM
+        // signature) is not a mail: hidden here as in the list, so its key finds
+        // nothing.
+        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.IN, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
+        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.OUT, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
         return rows;
+    }
+
+    private static boolean isMarker(IEmailMessageLedger.LedgerEntry row) {
+        return IEmailMessageLedger.MARKER_REASON.equals(row.lastError());
     }
 
     private IEmailMessageLedger requireLedger() {

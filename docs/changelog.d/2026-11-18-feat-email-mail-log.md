@@ -106,3 +106,8 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   issued during the concurrent build, they wait for it and every ledger write queues behind them. The new rollout note
   says not to start earlier-version nodes while the build runs, to wait for a running build before a rollback, and how
   to tell that it has finished.
+- The Message-ID lookup no longer returns signature marker rows. A lookup by a marker's own key
+  (`dkim-signature:…`) returned the replay guard's dedup record, though the list hides those rows; it is now a 404.
+  `docs/email-integration.md` and the sweeper's comment no longer say a slow digest run skips at most one sweep: the
+  digests are mailed one integration and one owner after another, so the node skips every sweep that falls due while
+  they are still going out, which can be several.
