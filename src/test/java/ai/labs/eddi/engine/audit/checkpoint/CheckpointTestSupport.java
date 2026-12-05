@@ -303,15 +303,33 @@ public final class CheckpointTestSupport {
 
         @Override
         public synchronized Set<String> coveredEntryIds(Collection<String> entryIds) {
-            Set<String> committed = new HashSet<>();
-            checkpoints.values().forEach(c -> committed.add(c.id()));
             Set<String> covered = new HashSet<>();
-            leaves.forEach((checkpointId, list) -> {
-                if (committed.contains(checkpointId)) {
-                    list.stream().map(AuditCheckpointLeaf::entryId).filter(entryIds::contains).forEach(covered::add);
+            for (AuditCheckpoint checkpoint : checkpoints.values()) {
+                if (checkpoint.number() < 0) {
+                    continue;
                 }
-            });
+                for (AuditCheckpointLeaf leaf : leaves.getOrDefault(checkpoint.id(), List.of())) {
+                    if (leaf.index() >= 0 && leaf.index() < checkpoint.leafCount() && entryIds.contains(leaf.entryId())) {
+                        covered.add(leaf.entryId());
+                    }
+                }
+            }
             return covered;
+        }
+
+        @Override
+        public synchronized long strayLeafCount(String checkpointId, long leafCount) {
+            return leaves.getOrDefault(checkpointId, List.of()).stream().filter(leaf -> leaf.index() < 0 || leaf.index() >= leafCount).count();
+        }
+
+        @Override
+        public synchronized long countOutsideChain() {
+            return checkpoints.headMap(0L).size();
+        }
+
+        @Override
+        public synchronized Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
+            return checkpoints.descendingMap().values().stream().filter(c -> c.keyVersion() == keyVersion).findFirst();
         }
     }
 }

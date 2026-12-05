@@ -332,6 +332,86 @@ class AuditCheckpointServiceTest {
             assertEquals(0, service.verify(0, 10).uncoveredEntries());
         }
 
+        /**
+         * The look-back region can hold more late entries than one checkpoint takes.
+         * The checkpoints after the first must go on from where it stopped reading, not
+         * from the start of the new window.
+         */
+        @Test
+        void aLateBacklogLargerThanOneCheckpoint_isCoveredCompletely_inOneRun() {
+            ledger.appendEntry(entry("conv-first", 0, T0.plus(Duration.ofMinutes(50)), "first", null));
+            service.run(null);
+            AuditCheckpoint first = checkpoints.byNumber(0).orElseThrow();
+            int late = 2 * AuditCheckpointService.PAGE + 500;
+            for (int i = 0; i < late; i++) {
+                ledger.appendEntry(entry("conv-late", i, T0.plus(Duration.ofMinutes(10)).plusMillis(i), "late-" + i, null));
+            }
+            ledger.appendEntry(entry("conv-new", 0, Instant.ofEpochMilli(first.toExclusive()).plusSeconds(1), "new", null));
+            clock.advance(Duration.ofMinutes(1));
+            AuditCheckpointService small = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 1), null);
+
+            RunResult result = small.run(null);
+
+            assertEquals(Outcome.CREATED, result.outcome());
+            assertEquals(late + 1, result.entries(), "every late entry and the new one, in this run");
+            assertTrue(result.checkpoints() >= 3, "the backlog needed several checkpoints: " + result);
+            AuditCheckpointVerification report = service.verify(0, 100);
+            assertTrue(report.allValid(), report.toString());
+            assertEquals(0, report.uncoveredEntries());
+            assertEquals(Outcome.IDLE, small.run(null).outcome(), "nothing was left for a later run");
+        }
+
+        /**
+         * A vault restored from before the key was made no longer holds it. A new pair
+         * under the same version number would sign checkpoints the pinned key does not
+         * verify.
+         */
+        @Test
+        void aKeyVersionThatAlreadySignedIsNeverCreatedAgain() {
+            append(T0, 2);
+            service.run(null);
+            clock.advance(Duration.ofHours(1));
+            append(T0.plus(Duration.ofMinutes(70)), 2);
+            Map<String, String> restoredVault = new ConcurrentHashMap<>();
+            keys = new AuditCheckpointKeys(CheckpointTestSupport.vault(restoredVault));
+            AuditCheckpointService afterRestore = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 100), null);
+
+            AuditCheckpointKeys.CheckpointKeyException refused = assertThrows(AuditCheckpointKeys.CheckpointKeyException.class,
+                    () -> afterRestore.run(null));
+
+            assertTrue(refused.getMessage().contains("holds no key of that version"), refused.getMessage());
+            assertTrue(restoredVault.isEmpty(), "no key was created");
+            assertEquals(1, checkpoints.count());
+            assertEquals(1, runs("failed"));
+            assertThrows(AuditCheckpointKeys.CheckpointKeyException.class, afterRestore::signingKey);
+        }
+
+        @Test
+        void anotherKeyUnderAVersionThatAlreadySigned_isRefusedToo() {
+            append(T0, 2);
+            service.run(null);
+            clock.advance(Duration.ofHours(1));
+            append(T0.plus(Duration.ofMinutes(70)), 2);
+            keys = CheckpointTestSupport.keys();
+            keys.signingKey(1);
+            AuditCheckpointService withForeignKey = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 100), null);
+
+            AuditCheckpointKeys.CheckpointKeyException refused = assertThrows(AuditCheckpointKeys.CheckpointKeyException.class,
+                    () -> withForeignKey.run(null));
+
+            assertTrue(refused.getMessage().contains("holds another key under it"), refused.getMessage());
+            assertEquals(1, checkpoints.count());
+        }
+
+        @Test
+        void anUnusedKeyVersionIsCreatedOnFirstUse_evenWhenOtherVersionsHaveSigned() {
+            append(T0, 2);
+            service.run(null);
+            AuditCheckpointService rotated = service(new AuditCheckpointSettings(true, Duration.ofHours(1), SETTLE, LOOKBACK, 100, 2), null);
+
+            assertEquals(2, rotated.signingKey().version());
+        }
+
         @Test
         void whenAnotherNodeCommitsTheSameNumberFirst_thisAttemptIsDiscarded_andTheNextRunCoversTheEntries() {
             List<AuditEntry> entries = append(T0, 3);
@@ -532,6 +612,64 @@ class AuditCheckpointServiceTest {
             assertEquals(5, result.intactEntries());
         }
 
+        /**
+         * Someone who can write to the database hides a back-dated entry by adding a
+         * leaf row for it under a real checkpoint, at a position that checkpoint does
+         * not sign.
+         */
+        @Test
+        void aLeafRowAtAPositionTheCheckpointDoesNotSign_coversNothing_andIsFlagged() {
+            AuditEntry backdated = entry("conv-forged", 0, T0.plusSeconds(2), "v5:key:forged", "v1:forged");
+            ledger.appendEntry(backdated);
+            checkpoints.insertLeaves(List.of(new AuditCheckpointLeaf(checkpoint.id(), -1, backdated.id(), "66".repeat(32), null)));
+
+            Result result = verifyOnly();
+
+            assertEquals(1, result.uncoveredEntries(), "the planted row does not cover the entry");
+            assertEquals(List.of(backdated.id()), result.uncoveredEntryIds());
+            assertEquals(Status.ROOT_MISMATCH, result.status());
+            assertEquals("1 leaf row(s) are stored at positions the checkpoint does not sign", result.detail());
+            assertEquals(5, result.intactEntries(), "the signed leaves are still checked");
+            assertFalse(service.verify(0, 10).allValid());
+        }
+
+        @Test
+        void aLeafRowBeyondTheSignedCount_coversNothing() {
+            AuditEntry backdated = entry("conv-forged", 0, T0.plusSeconds(2), "v5:key:forged", null);
+            ledger.appendEntry(backdated);
+            checkpoints.insertLeaves(List.of(new AuditCheckpointLeaf(checkpoint.id(), 5, backdated.id(), "66".repeat(32), null)));
+
+            Result result = verifyOnly();
+
+            assertEquals(1, result.uncoveredEntries());
+            assertEquals(Status.ROOT_MISMATCH, result.status());
+        }
+
+        /**
+         * The same with a whole checkpoint row: verification starts at number 0, so a
+         * row numbered below it would never be looked at.
+         */
+        @Test
+        void aCheckpointRowOutsideTheChain_coversNothing_andIsFlagged() {
+            AuditEntry backdated = entry("conv-forged", 0, T0.plusSeconds(2), "v5:key:forged", "v1:forged");
+            ledger.appendEntry(backdated);
+            checkpoints.tamper(new AuditCheckpoint("planted", -1, AuditCheckpointFormat.GENESIS_PREVIOUS, 0, 1, 1, "77".repeat(32), clock.millis(),
+                    1, checkpoint.keyId(), "ML-DSA-87", "c2ln", "eddi-audit-checkpoint-v1"));
+            checkpoints.insertLeaves(List.of(new AuditCheckpointLeaf("planted", 0, backdated.id(), "66".repeat(32), null)));
+
+            AuditCheckpointVerification report = service.verify(-5, 10);
+
+            assertEquals(1, report.strayCheckpointRows());
+            assertFalse(report.allValid());
+            assertEquals(1, report.verified(), "the planted row is not a checkpoint of the chain");
+            Result result = report.checkpoints().getFirst();
+            assertEquals(Status.VALID, result.status(), "the real checkpoint is untouched");
+            assertEquals(List.of(backdated.id()), result.uncoveredEntryIds());
+            // And the next run covers the entry for real instead of believing the row.
+            clock.advance(Duration.ofMinutes(10));
+            assertEquals(new RunResult(Outcome.CREATED, 1, 1, 1), service.run(null));
+        }
+
         @Test
         void anAlteredSignedField_failsTheSignature() {
             checkpoints.tamper(new AuditCheckpoint(checkpoint.id(), 0, checkpoint.previousHash(), 0, checkpoint.toExclusive() + 1,
@@ -677,6 +815,46 @@ class AuditCheckpointServiceTest {
         }
 
         @Test
+        void aCallStopsAtItsLeafBudget_andSaysWhereToContinue() {
+            service.verifyLeafBudget = 3;
+
+            AuditCheckpointVerification first = service.verify(0, 10);
+
+            assertEquals(1, first.verified(), "two leaves fit, four do not");
+            assertTrue(first.truncated());
+            assertEquals(1L, first.nextFrom());
+            assertTrue(first.allValid());
+
+            service.verifyLeafBudget = 4;
+            AuditCheckpointVerification rest = service.verify(first.nextFrom(), 10);
+
+            assertEquals(List.of(1L, 2L), rest.checkpoints().stream().map(Result::number).toList());
+            assertFalse(rest.truncated());
+            assertNull(rest.nextFrom(), "the chain was verified to its end");
+        }
+
+        @Test
+        void oneCheckpointIsAlwaysVerified_howeverLarge() {
+            service.verifyLeafBudget = 1;
+
+            AuditCheckpointVerification report = service.verify(1, 10);
+
+            assertEquals(List.of(1L), report.checkpoints().stream().map(Result::number).toList());
+            assertTrue(report.truncated());
+            assertEquals(2L, report.nextFrom());
+        }
+
+        @Test
+        void aCallCutShortByItsLimit_alsoSaysWhereToContinue() {
+            AuditCheckpointVerification report = service.verify(0, 2);
+
+            assertEquals(2, report.verified());
+            assertFalse(report.truncated());
+            assertEquals(2L, report.nextFrom());
+            assertNull(service.verify(5, 2).nextFrom(), "nothing was verified, so there is nothing to continue from");
+        }
+
+        @Test
         void verifyingFromTheMiddle_stillChecksTheLinkToThePredecessor() {
             assertEquals(List.of(Status.VALID), service.verify(2, 1).checkpoints().stream().map(Result::status).toList());
             checkpoints.remove(1);
@@ -803,6 +981,67 @@ class AuditCheckpointServiceTest {
 
             assertEquals(1, result.redactedEntries(), "the marker leads back to the leaf");
             assertFalse(result.ledgerIntegrity().containsKey("VALID"), "but the row does not verify under the ledger's key: " + result);
+            assertEquals(Status.LEDGER_CHECK_FAILED, result.status());
+            assertEquals(1, result.ledgerFailedEntries());
+            assertEquals(List.of(row.id()), result.ledgerFailedEntryIds());
+            assertFalse(service.verify(0, 10).allValid());
+        }
+
+        /**
+         * The leaf binds the HMAC, not the content. Content rewritten under the
+         * untouched HMAC and signature leaves every leaf intact.
+         */
+        @Test
+        void contentRewrittenUnderAnUntouchedHmac_isNotValid_andTheEntryIsNamed() {
+            turn(USER, 0);
+            turn(USER, 1);
+            AuditLedgerTestFactory.flush(ledgerService);
+            service.run(null);
+            AuditEntry row = ledger.rows().getFirst();
+            ledger.tamper(row.withPayload(Map.of("input", "something else entirely"), row.output(), row.llmDetail(), row.toolCalls()));
+
+            Result result = verifyOnly();
+
+            assertEquals(2, result.intactEntries(), "every leaf still matches");
+            assertEquals(0, result.changedEntries());
+            assertEquals(Status.LEDGER_CHECK_FAILED, result.status());
+            assertEquals(1, result.ledgerFailedEntries());
+            assertEquals(List.of(row.id()), result.ledgerFailedEntryIds());
+            assertTrue(result.detail().contains("fail the ledger's own check"), result.detail());
+        }
+
+        /**
+         * A marker written by hand whose originalHmac is the row's own HMAC: the row
+         * looks redacted, and its leaf is intact because the HMAC never changed.
+         */
+        @Test
+        void aPlantedRedactionMarkerOverAnUntouchedHmac_isNotValid() {
+            turn(USER, 0);
+            AuditLedgerTestFactory.flush(ledgerService);
+            service.run(null);
+            AuditEntry row = ledger.rows().getFirst();
+            ledger.tamper(row.withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, Map.of("originalHmac", row.hmac())), null, null, null));
+
+            Result result = verifyOnly();
+
+            assertEquals(1, result.intactEntries());
+            assertEquals(Status.LEDGER_CHECK_FAILED, result.status());
+            assertEquals(List.of(row.id()), result.ledgerFailedEntryIds());
+        }
+
+        @Test
+        void aRowThatFailsBothWays_isReportedAsChanged_once() {
+            turn(USER, 0);
+            AuditLedgerTestFactory.flush(ledgerService);
+            service.run(null);
+            AuditEntry row = ledger.rows().getFirst();
+            ledger.tamper(row.withHmac("v5:forged:forged"));
+
+            Result result = verifyOnly();
+
+            assertEquals(Status.ENTRIES_CHANGED, result.status());
+            assertEquals(1, result.changedEntries());
+            assertEquals(0, result.ledgerFailedEntries());
         }
     }
 

@@ -104,7 +104,7 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
         List<PublicKeyView> result = new ArrayList<>();
         int current = settings.keyVersion();
         for (int version = 1; version <= current; version++) {
-            Optional<CheckpointKey> key = version == current && createCurrent ? Optional.of(keys.signingKey(version)) : keys.existingKey(version);
+            Optional<CheckpointKey> key = version == current && createCurrent ? Optional.of(service.signingKey()) : keys.existingKey(version);
             if (key.isPresent()) {
                 result.add(view(key.get(), version == current));
             }

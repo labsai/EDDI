@@ -175,29 +175,46 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
         if (entryIds == null || entryIds.isEmpty()) {
             return covered;
         }
-        Map<String, Set<String>> checkpointIdsByEntry = new LinkedHashMap<>();
-        Set<String> candidates = new HashSet<>();
-        for (Document doc : leaves.find(Filters.in(L_ENTRY_ID, new ArrayList<>(entryIds)))
-                .projection(new Document(L_ENTRY_ID, 1).append(F_CHECKPOINT_ID, 1))) {
-            String checkpointId = doc.getString(F_CHECKPOINT_ID);
-            checkpointIdsByEntry.computeIfAbsent(doc.getString(L_ENTRY_ID), k -> new HashSet<>()).add(checkpointId);
-            candidates.add(checkpointId);
+        // Leaf rows at a negative position are never signed; the upper bound needs the
+        // checkpoint's leaf count and is applied below.
+        Map<String, List<Document>> leavesByCheckpoint = new LinkedHashMap<>();
+        for (Document doc : leaves.find(Filters.and(Filters.in(L_ENTRY_ID, new ArrayList<>(entryIds)), Filters.gte(L_INDEX, 0L)))
+                .projection(new Document(L_ENTRY_ID, 1).append(F_CHECKPOINT_ID, 1).append(L_INDEX, 1))) {
+            leavesByCheckpoint.computeIfAbsent(doc.getString(F_CHECKPOINT_ID), k -> new ArrayList<>()).add(doc);
         }
-        if (candidates.isEmpty()) {
+        if (leavesByCheckpoint.isEmpty()) {
             return covered;
         }
-        // Leaves of an attempt that never committed cover nothing.
-        Set<String> committed = new HashSet<>();
-        for (Document doc : checkpoints.find(Filters.in(F_CHECKPOINT_ID, new ArrayList<>(candidates)))
-                .projection(new Document(F_CHECKPOINT_ID, 1))) {
-            committed.add(doc.getString(F_CHECKPOINT_ID));
-        }
-        checkpointIdsByEntry.forEach((entryId, ids) -> {
-            if (ids.stream().anyMatch(committed::contains)) {
-                covered.add(entryId);
+        // Only a committed checkpoint inside the chain covers anything, and only at the
+        // positions it signs.
+        for (Document checkpoint : checkpoints
+                .find(Filters.and(Filters.in(F_CHECKPOINT_ID, new ArrayList<>(leavesByCheckpoint.keySet())), Filters.gte(F_ID, 0L)))
+                .projection(new Document(F_CHECKPOINT_ID, 1).append(F_LEAF_COUNT, 1))) {
+            long leafCount = number(checkpoint, F_LEAF_COUNT);
+            for (Document leaf : leavesByCheckpoint.get(checkpoint.getString(F_CHECKPOINT_ID))) {
+                if (number(leaf, L_INDEX) < leafCount) {
+                    covered.add(leaf.getString(L_ENTRY_ID));
+                }
             }
-        });
+        }
         return covered;
+    }
+
+    @Override
+    public long strayLeafCount(String checkpointId, long leafCount) {
+        return leaves.countDocuments(
+                Filters.and(Filters.eq(F_CHECKPOINT_ID, checkpointId), Filters.or(Filters.lt(L_INDEX, 0L), Filters.gte(L_INDEX, leafCount))));
+    }
+
+    @Override
+    public long countOutsideChain() {
+        return checkpoints.countDocuments(Filters.lt(F_ID, 0L));
+    }
+
+    @Override
+    public Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
+        return Optional.ofNullable(checkpoints.find(Filters.eq(F_KEY_VERSION, keyVersion)).sort(new Document(F_ID, -1)).limit(1).first())
+                .map(MongoAuditCheckpointStore::fromDocument);
     }
 
     private static Document toDocument(AuditCheckpoint c) {

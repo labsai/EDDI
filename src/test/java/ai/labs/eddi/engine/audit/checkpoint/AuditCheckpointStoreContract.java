@@ -178,6 +178,46 @@ public interface AuditCheckpointStoreContract {
         assertEquals(1, store.leaves("committed", 0, 10).size());
     }
 
+    /**
+     * What someone with database access could plant: a leaf row under a real
+     * checkpoint at a position it does not sign, and a checkpoint row outside the
+     * chain with leaves of its own.
+     */
+    @Test
+    default void leafRowsNoCheckpointSigns_coverNothing_andAreCounted() {
+        IAuditCheckpointStore store = checkpointStore();
+        store.insertLeaves(leaves("committed", "e0", "e1", "e2"));
+        assertTrue(store.commit(checkpoint(0, "committed")));
+        assertEquals(0, store.strayLeafCount("committed", 3));
+        assertEquals(0, store.countOutsideChain());
+
+        store.insertLeaves(List.of(new AuditCheckpointLeaf("committed", -1, "below", "aa".repeat(32), null),
+                new AuditCheckpointLeaf("committed", 3, "beyond", "bb".repeat(32), null),
+                new AuditCheckpointLeaf("committed", 1_000_000, "far-beyond", "cc".repeat(32), null)));
+        assertTrue(store.commit(checkpoint(-1, "outside-the-chain")));
+        store.insertLeaves(leaves("outside-the-chain", "planted"));
+
+        assertEquals(Set.of("e0", "e1", "e2"),
+                store.coveredEntryIds(List.of("e0", "e1", "e2", "below", "beyond", "far-beyond", "planted")));
+        assertEquals(3, store.strayLeafCount("committed", 3));
+        assertEquals(1, store.countOutsideChain());
+        // The planted rows are invisible to the chain's own reads.
+        assertEquals(0, store.latest().orElseThrow().number());
+        assertEquals(List.of(0L), store.range(0, 10).stream().map(AuditCheckpoint::number).toList());
+        assertEquals(3, store.leaves("committed", 0, 3).size());
+    }
+
+    @Test
+    default void aCheckpointIsFoundByTheKeyVersionThatSignedIt() {
+        IAuditCheckpointStore store = checkpointStore();
+        assertTrue(store.anySignedWithKeyVersion(2).isEmpty());
+        assertTrue(store.commit(checkpoint(0, "attempt-0")));
+        assertTrue(store.commit(checkpoint(1, "attempt-1")));
+
+        assertEquals(1, store.anySignedWithKeyVersion(2).orElseThrow().number());
+        assertTrue(store.anySignedWithKeyVersion(1).isEmpty());
+    }
+
     // === The ledger reads ===
 
     @Test

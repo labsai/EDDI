@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.audit.checkpoint;
 
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.AuditRecoveryBudget;
+import ai.labs.eddi.engine.audit.AuditVerificationStatus;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKey;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKeyException;
@@ -30,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -93,6 +95,21 @@ public class AuditCheckpointService {
     /** Leaves and entries handled per round trip during verification. */
     static final int VERIFY_BATCH = 500;
 
+    /**
+     * Leaves one {@link #verify} call checks at most, after its first checkpoint.
+     * Every leaf is a ledger row read in full and checked under the ledger's keys.
+     */
+    static final long MAX_VERIFY_LEAVES = 50_000;
+
+    /**
+     * The ledger verdicts that mean a row does not verify, as
+     * {@code /auditstore/verify} counts them. An unsigned row and an agent
+     * signature that merely cannot vouch (missing, revoked or unavailable key) are
+     * not among them: the content of such a row is not shown to be altered.
+     */
+    private static final Set<AuditVerificationStatus> LEDGER_FAILURES = EnumSet.of(AuditVerificationStatus.INVALID,
+            AuditVerificationStatus.UNKNOWN_KEY, AuditVerificationStatus.AGENT_SIGNATURE_INVALID);
+
     static final String METRIC_RUNS = "eddi_audit_checkpoint_runs_total";
     static final String METRIC_ENTRIES = "eddi_audit_checkpoint_entries_total";
     static final String METRIC_DURATION = "eddi_audit_checkpoint_run_duration";
@@ -111,6 +128,9 @@ public class AuditCheckpointService {
     private final Timer runTimer;
     private final AtomicLong lastCreatedSeconds = new AtomicLong();
     private final AtomicBoolean running = new AtomicBoolean();
+
+    /** {@link #MAX_VERIFY_LEAVES}; a field so a test can lower it. */
+    long verifyLeafBudget = MAX_VERIFY_LEAVES;
 
     @Inject
     public AuditCheckpointService(IAuditStore auditStore, IAuditCheckpointStore checkpointStore, AuditCheckpointKeys keys,
@@ -205,11 +225,14 @@ public class AuditCheckpointService {
         long entries = 0;
         boolean lostRace = false;
         Optional<AuditCheckpoint> previous = checkpointStore.latest();
+        long readUpTo = 0;
         for (int i = 0; i < MAX_CHECKPOINTS_PER_RUN; i++) {
             long previousTo = previous.map(AuditCheckpoint::toExclusive).orElse(0L);
-            // Only the first checkpoint of a run looks back: the ones after it continue
-            // where it stopped, with nothing behind them left unread.
-            long scanFrom = i == 0 ? Math.max(0L, previousTo - lookback.toMillis()) : previousTo;
+            // The first checkpoint of a run looks back. Each one after it continues where
+            // the one before stopped reading. That is still inside the look-back region
+            // when the region held more late entries than one checkpoint takes, and the
+            // start of the new window otherwise.
+            long scanFrom = i == 0 ? Math.max(0L, previousTo - lookback.toMillis()) : Math.min(previousTo, readUpTo);
             if (horizon <= scanFrom) {
                 break;
             }
@@ -226,7 +249,8 @@ public class AuditCheckpointService {
             written++;
             entries += checkpoint.leafCount();
             previous = Optional.of(checkpoint);
-            if (pending.readUpTo() >= horizon) {
+            readUpTo = pending.readUpTo();
+            if (readUpTo >= horizon) {
                 break;
             }
         }
@@ -318,7 +342,7 @@ public class AuditCheckpointService {
      *         that number
      */
     private AuditCheckpoint sign(Optional<AuditCheckpoint> previous, long from, long to, List<AuditEntryRef> refs) {
-        CheckpointKey key = keys.signingKey(settings.keyVersion());
+        CheckpointKey key = signingKey();
         String id = UUID.randomUUID().toString();
         List<AuditCheckpointLeaf> leaves = new ArrayList<>(refs.size());
         List<String> hashes = new ArrayList<>(refs.size());
@@ -352,6 +376,34 @@ public class AuditCheckpointService {
         return checkpoint;
     }
 
+    /**
+     * The key new checkpoints are signed with, created if the configured version
+     * has never been used.
+     * <p>
+     * A version that already signed a checkpoint is never created again. If the
+     * vault no longer holds it (restored from a backup taken before the key was
+     * made, say), a fresh pair under the same version number would sign checkpoints
+     * the pinned public key does not verify, and every earlier checkpoint of that
+     * version would stop verifying here. The run fails instead, and says what to
+     * do.
+     *
+     * @throws CheckpointKeyException
+     *             if the vault is unavailable, or holds no key, or another key, for
+     *             a version that has signed checkpoints
+     */
+    public CheckpointKey signingKey() {
+        int version = settings.keyVersion();
+        Optional<CheckpointKey> held = keys.existingKey(version);
+        Optional<AuditCheckpoint> signed = checkpointStore.anySignedWithKeyVersion(version);
+        if (signed.isPresent() && (held.isEmpty() || !held.get().keyId().equals(signed.get().keyId()))) {
+            throw new CheckpointKeyException("Checkpoint " + signed.get().number() + " was signed with key version " + version + " (key id "
+                    + signed.get().keyId() + "), and the vault " + (held.isEmpty() ? "holds no key of that version" : "holds another key under it")
+                    + ". No new key is created under a version that has signed checkpoints. Restore the vault's system values, or set "
+                    + "eddi.audit.checkpoints.key-version to an unused version and pin the new public key.", null);
+        }
+        return held.orElseGet(() -> keys.signingKey(version));
+    }
+
     private void discardAttempt(String checkpointId) {
         try {
             checkpointStore.deleteLeaves(checkpointId);
@@ -379,8 +431,18 @@ public class AuditCheckpointService {
         List<Result> results = new ArrayList<>(range.size());
         AuditCheckpoint predecessor = null;
         long uncovered = 0;
-        boolean allValid = true;
+        long leaves = 0;
+        boolean truncated = false;
+        long strayCheckpointRows = checkpointStore.countOutsideChain();
+        boolean allValid = strayCheckpointRows == 0;
         for (AuditCheckpoint checkpoint : range) {
+            // Verifying loads every covered entry. One checkpoint is always verified,
+            // whatever its size; after that the call stops at its budget.
+            if (!results.isEmpty() && leaves + checkpoint.leafCount() > verifyLeafBudget) {
+                truncated = true;
+                break;
+            }
+            leaves += checkpoint.leafCount();
             if (predecessor == null || predecessor.number() != checkpoint.number() - 1) {
                 predecessor = checkpoint.number() == 0 ? null : checkpointStore.byNumber(checkpoint.number() - 1).orElse(null);
             }
@@ -390,7 +452,15 @@ public class AuditCheckpointService {
             allValid &= result.status() == Status.VALID;
             predecessor = checkpoint;
         }
-        return new AuditCheckpointVerification(clock.millis(), checkpointStore.count(), from, results.size(), allValid, uncovered, results);
+        Long nextFrom = null;
+        if (!results.isEmpty()) {
+            long after = results.getLast().number() + 1;
+            if (truncated || checkpointStore.latest().map(AuditCheckpoint::number).orElse(-1L) >= after) {
+                nextFrom = after;
+            }
+        }
+        return new AuditCheckpointVerification(clock.millis(), checkpointStore.count(), from, results.size(), allValid, uncovered,
+                strayCheckpointRows, truncated, nextFrom, results);
     }
 
     private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor) {
@@ -413,22 +483,31 @@ public class AuditCheckpointService {
         // decide whether the entries can be checked at all.
         List<AuditCheckpointLeaf> leaves = readLeaves(checkpoint);
         String rootProblem = checkRoot(checkpoint, leaves);
-        if (rootProblem != null) {
-            if (status == Status.VALID) {
+        if (rootProblem == null) {
+            checkEntries(leaves, entries);
+            // The signed leaves are all there. A leaf row beside them, at a position the
+            // checkpoint does not sign, is bound by nothing and was not written by EDDI.
+            long stray = checkpointStore.strayLeafCount(checkpoint.id(), checkpoint.leafCount());
+            if (stray > 0) {
+                rootProblem = stray + " leaf row(s) are stored at positions the checkpoint does not sign";
+            }
+        }
+        if (status == Status.VALID) {
+            if (rootProblem != null) {
                 status = Status.ROOT_MISMATCH;
                 detail = rootProblem;
-            }
-        } else {
-            checkEntries(leaves, entries);
-            if (status == Status.VALID && (entries.missing > 0 || entries.changed > 0)) {
+            } else if (entries.missing > 0 || entries.changed > 0) {
                 status = Status.ENTRIES_CHANGED;
                 detail = entries.missing + " covered entr(y/ies) missing from the ledger, " + entries.changed + " changed";
+            } else if (entries.ledgerFailed > 0) {
+                status = Status.LEDGER_CHECK_FAILED;
+                detail = entries.ledgerFailed + " covered entr(y/ies) match their leaf but fail the ledger's own check";
             }
         }
         countUncovered(checkpoint, entries);
         return new Result(checkpoint.number(), status, detail, checkpoint.createdAt(), checkpoint.leafCount(), entries.intact, entries.redacted,
-                entries.missing, entries.changed, entries.uncovered, entries.ledgerIntegrity, entries.missingIds, entries.changedIds,
-                entries.uncoveredIds);
+                entries.missing, entries.changed, entries.uncovered, entries.ledgerFailed, entries.ledgerIntegrity, entries.missingIds,
+                entries.changedIds, entries.uncoveredIds, entries.ledgerFailedIds);
     }
 
     private record Verdict(Status status, String detail) {
@@ -537,6 +616,8 @@ public class AuditCheckpointService {
         long missing;
         long changed;
         long uncovered;
+        long ledgerFailed;
+        final List<String> ledgerFailedIds = new ArrayList<>();
         final Map<String, Long> ledgerIntegrity = new TreeMap<>();
         final List<String> missingIds = new ArrayList<>();
         final List<String> changedIds = new ArrayList<>();
@@ -565,7 +646,8 @@ public class AuditCheckpointService {
                     EntryCheck.sample(check.missingIds, leaf.entryId());
                     continue;
                 }
-                switch (matchLeaf(leaf, entry)) {
+                LeafMatch match = matchLeaf(leaf, entry);
+                switch (match) {
                     case INTACT -> check.intact++;
                     case REDACTED -> check.redacted++;
                     case CHANGED -> {
@@ -574,7 +656,15 @@ public class AuditCheckpointService {
                     }
                 }
                 if (checkLedgerIntegrity) {
-                    check.ledgerIntegrity.merge(ledger.verifyEntry(entry, budget).name(), 1L, Long::sum);
+                    AuditVerificationStatus verdict = ledger.verifyEntry(entry, budget);
+                    check.ledgerIntegrity.merge(verdict.name(), 1L, Long::sum);
+                    // A changed row is reported as changed. One that still matches its leaf
+                    // and fails here is the case the leaf cannot see: the leaf binds the
+                    // HMAC, and only the ledger's key binds the HMAC to the content.
+                    if (match != LeafMatch.CHANGED && LEDGER_FAILURES.contains(verdict)) {
+                        check.ledgerFailed++;
+                        EntryCheck.sample(check.ledgerFailedIds, leaf.entryId());
+                    }
                 }
             }
         }

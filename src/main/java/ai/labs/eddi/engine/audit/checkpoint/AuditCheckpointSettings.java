@@ -26,6 +26,12 @@ public class AuditCheckpointSettings {
     static final int MIN_MAX_ENTRIES = 1;
     static final int MAX_MAX_ENTRIES = 100_000;
 
+    /**
+     * Highest key version. Listing the keys reads the vault once per version up to
+     * the current one, so the number is kept small.
+     */
+    static final int MAX_KEY_VERSION = 1_000;
+
     private final boolean enabled;
     private final Duration interval;
     private final Duration settleDelay;
@@ -45,7 +51,7 @@ public class AuditCheckpointSettings {
         this.settleDelay = settleDelay == null || settleDelay.isNegative() ? Duration.ZERO : settleDelay;
         this.lookback = lookback == null || lookback.isNegative() ? Duration.ZERO : lookback;
         this.maxEntries = Math.clamp(maxEntries, MIN_MAX_ENTRIES, MAX_MAX_ENTRIES);
-        this.keyVersion = Math.max(1, keyVersion);
+        this.keyVersion = Math.clamp(keyVersion, 1, MAX_KEY_VERSION);
     }
 
     /** Whether the scheduled job writes checkpoints. Off by default. */

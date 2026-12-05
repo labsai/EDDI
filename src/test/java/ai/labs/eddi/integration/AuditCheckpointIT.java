@@ -192,8 +192,7 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         assertEquals(5, found, "every entry is covered exactly once");
 
         // --- The deployment's own verification agrees.
-        JsonPath report = given().queryParam("limit", 100).get(CHECKPOINTS + "/verify").then().statusCode(200).extract().jsonPath();
-        assertTrue(report.getBoolean("allValid"), report.prettify());
+        assertVerified(entryIds);
 
         // --- The system schedule exists, is the server's, and cannot be taken over.
         ScheduleConfiguration schedule = scheduleStore.readScheduleByName(AuditCheckpointSchedules.SCHEDULE_NAME).orElseThrow();
@@ -212,20 +211,36 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         List<String> laterIds = given().get("/auditstore/" + later).then().extract().jsonPath().getList("id");
         await("the audit-checkpoints schedule to cover the new entries", 200, () -> coveredBy(laterIds, newest + 1) == 3);
 
-        JsonPath finalReport = given().queryParam("limit", 100).get(CHECKPOINTS + "/verify").then().statusCode(200).extract().jsonPath();
-        assertTrue(finalReport.getBoolean("allValid"), finalReport.prettify());
-        List<Map<String, Object>> results = finalReport.getList("checkpoints");
+        assertVerified(laterIds);
+    }
+
+    /**
+     * No checkpoint is broken, and none of {@code ownEntryIds} is reported.
+     * <p>
+     * The database is shared with the other integration tests, whose rows are
+     * covered too. A checkpoint may therefore be {@code LEDGER_CHECK_FAILED} over a
+     * row another test left failing the ledger's own check; what must hold is that
+     * every checkpoint is intact and that the rows written here are not among the
+     * reported ones.
+     */
+    private static void assertVerified(List<String> ownEntryIds) {
+        JsonPath report = given().queryParam("limit", 100).get(CHECKPOINTS + "/verify").then().statusCode(200).extract().jsonPath();
+        assertEquals(0, report.getLong("strayCheckpointRows"), report.prettify());
+        List<Map<String, Object>> results = report.getList("checkpoints");
+        assertTrue(results.size() > 0);
         long verifiedByTheLedger = 0;
         for (Map<String, Object> result : results) {
-            assertEquals("VALID", result.get("status"));
+            assertTrue(List.of("VALID", "LEDGER_CHECK_FAILED").contains(result.get("status")), report.prettify());
+            for (String list : List.of("missingEntryIds", "changedEntryIds", "ledgerFailedEntryIds")) {
+                @SuppressWarnings("unchecked")
+                List<String> reported = (List<String>) result.get(list);
+                assertTrue(reported.stream().noneMatch(ownEntryIds::contains), list + ": " + reported);
+            }
             @SuppressWarnings("unchecked")
             Map<String, Object> ledgerIntegrity = (Map<String, Object>) result.get("ledgerIntegrity");
             verifiedByTheLedger += ((Number) ledgerIntegrity.getOrDefault("VALID", 0)).longValue();
         }
-        // Not "every covered row": the database is shared with the other integration
-        // tests, whose rows are covered too and may be unsigned or carry a revoked
-        // agent key. The eight written here verify under the ledger's key.
-        assertTrue(verifiedByTheLedger >= 8, finalReport.prettify());
+        assertTrue(verifiedByTheLedger >= ownEntryIds.size(), report.prettify());
     }
 
     /**

@@ -231,7 +231,10 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
         }
     }
 
-    /** The join is what leaves the leaves of uncommitted attempts out. */
+    /**
+     * The join leaves out the leaves of uncommitted attempts; its conditions leave
+     * out rows no checkpoint signs.
+     */
     @Override
     public Set<String> coveredEntryIds(Collection<String> entryIds) {
         Set<String> covered = new HashSet<>();
@@ -240,7 +243,7 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
         }
         ensureSchema();
         String sql = "SELECT DISTINCT l.entry_id FROM audit_checkpoint_leaves l JOIN audit_checkpoints c ON c.id = l.checkpoint_id"
-                + " WHERE l.entry_id = ANY(?)";
+                + " WHERE l.entry_id = ANY(?) AND c.number >= 0 AND l.leaf_index >= 0 AND l.leaf_index < c.leaf_count";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("text", entryIds.toArray()));
             try (ResultSet rs = ps.executeQuery()) {
@@ -252,6 +255,41 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read checkpoint coverage", e);
         }
+    }
+
+    @Override
+    public long strayLeafCount(String checkpointId, long leafCount) {
+        ensureSchema();
+        String sql = "SELECT COUNT(*) FROM audit_checkpoint_leaves WHERE checkpoint_id = ? AND (leaf_index < 0 OR leaf_index >= ?)";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, checkpointId);
+            ps.setLong(2, leafCount);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to count stray checkpoint leaves", e);
+        }
+    }
+
+    @Override
+    public long countOutsideChain() {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM audit_checkpoints WHERE number < 0");
+                ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            return rs.getLong(1);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to count audit checkpoints outside the chain", e);
+        }
+    }
+
+    @Override
+    public Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
+        return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE key_version = ? ORDER BY number DESC LIMIT 1", (long) keyVersion).stream()
+                .findFirst();
     }
 
     private List<AuditCheckpoint> query(String sql, Long... parameters) {

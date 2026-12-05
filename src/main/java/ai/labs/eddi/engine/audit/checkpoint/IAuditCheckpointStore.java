@@ -25,8 +25,9 @@ import java.util.Set;
  * checkpoint: every read here that answers "is this entry covered?" counts
  * committed checkpoints only.
  * <p>
- * Checkpoints are insert-only. Nothing updates or deletes a committed
- * checkpoint or its leaves.
+ * Nothing updates or deletes a committed checkpoint or its leaves. The one
+ * delete there is, {@link #deleteLeaves}, removes the leaves of an attempt that
+ * did not commit.
  *
  * @since 6.8.0
  */
@@ -68,9 +69,31 @@ public interface IAuditCheckpointStore {
     List<AuditCheckpointLeaf> leaves(String checkpointId, long skip, int limit);
 
     /**
-     * Which of these ledger entries are a leaf of a committed checkpoint.
+     * Which of these ledger entries are covered by a checkpoint.
+     * <p>
+     * An entry is covered only by a leaf the checkpoint signs: a leaf row whose
+     * checkpoint is committed with a number of at least 0, at a position from 0 to
+     * that checkpoint's leaf count less one. The rows are in a database someone may
+     * be able to write to; a leaf row at any other position, or under a checkpoint
+     * row outside the chain, is not bound by any signed root and covers nothing.
      *
      * @return the subset of {@code entryIds} that is covered
      */
     Set<String> coveredEntryIds(Collection<String> entryIds);
+
+    /**
+     * How many leaf rows of this checkpoint lie outside the positions it signs,
+     * {@code 0} to {@code leafCount - 1}. No writer stores such a row.
+     */
+    long strayLeafCount(String checkpointId, long leafCount);
+
+    /**
+     * How many checkpoint rows have a number below 0. The chain starts at 0, so no
+     * writer stores such a row.
+     */
+    long countOutsideChain();
+
+    /** Some checkpoint signed with this key version, or empty when none is. */
+    Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion);
+
 }
