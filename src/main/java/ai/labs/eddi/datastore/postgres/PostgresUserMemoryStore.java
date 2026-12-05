@@ -105,6 +105,16 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     static final String WRITTEN_BY_THIS_OR_NO_AGENT = "(last_writer_agent_id = ? OR last_writer_agent_id = ''"
             + " OR (last_writer_agent_id IS NULL AND (source_agent_id = ? OR source_agent_id IS NULL OR source_agent_id = '')))";
 
+    /**
+     * Run by {@link #ensureSchema()} on first use, so a plain {@code CREATE INDEX}
+     * here holds a lock that blocks writes to the table while it builds. A new
+     * entry therefore costs an existing deployment a blocking build on its first
+     * memory request after the upgrade. Paging ({@link #getEntriesPage}) orders by
+     * {@code updated_at DESC, id DESC} on {@code idx_um_user_updated} alone: the
+     * index yields one user's entries in recency order and only rows with an equal
+     * {@code updated_at} are sorted by id, so no index of that exact order is
+     * added.
+     */
     private static final String CREATE_INDEXES = """
             CREATE INDEX IF NOT EXISTS idx_um_user_vis_agent_key
                 ON usermemories (user_id, visibility, source_agent_id, key);
@@ -836,7 +846,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     @Override
     public List<UserMemoryEntry> getAllEntries(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String sql = "SELECT * FROM usermemories WHERE user_id = ? ORDER BY updated_at DESC";
+        String sql = "SELECT * FROM usermemories WHERE user_id = ? ORDER BY updated_at DESC, id DESC";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, userId);
             List<UserMemoryEntry> entries = new ArrayList<>();
@@ -848,6 +858,29 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             return entries;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to get all entries", e);
+        }
+    }
+
+    @Override
+    public List<UserMemoryEntry> getEntriesPage(String userId, int offset, int limit) throws IResourceStore.ResourceStoreException {
+        if (limit < 1) {
+            return new ArrayList<>();
+        }
+        ensureSchema();
+        String sql = "SELECT * FROM usermemories WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setInt(2, limit);
+            ps.setInt(3, Math.max(offset, 0));
+            List<UserMemoryEntry> entries = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(resultSetToEntry(rs));
+                }
+            }
+            return entries;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to get a page of entries", e);
         }
     }
 
