@@ -191,7 +191,7 @@ Zero-infrastructure RAG: execute a named httpCall and inject its response as `##
 
 #### Context Injection
 
-Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM **system message** under a `## Relevant Context:` heading. `RagContextProvider` returns one formatted block covering every matched knowledge base, and `LlmTask` appends it. There is no per-knowledge-base or per-task switch for the injection point or for the formatting. By default the block is wrapped in a `[retrieved context - source ...]` provenance envelope (about 200 extra characters on top of `maxRagContextChars`); `markRagProvenance: false` on the LLM task turns that off, see [langchain.md](langchain.md). The `## Search Results:` block of `httpCallRag` is wrapped the same way.
+Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM **system message** under a `## Relevant Context:` heading. `RagContextProvider` returns one formatted block covering every matched knowledge base, and `LlmTask` appends it. There is no per-knowledge-base or per-task switch for the injection point or for the formatting. By default the block is wrapped in a `[retrieved context <id> - source ...]` provenance envelope (about 300 extra characters on top of `maxRagContextChars`) whose `<id>` is random for every block and repeated on its closing line, so a document that contains a closing line of its own cannot end the block; `markRagProvenance: false` on the LLM task turns that off, see [langchain.md](langchain.md). The `## Search Results:` block of `httpCallRag` is wrapped the same way.
 
 > **Note for existing configurations:** older `langchain.json` documents may still carry `injectionStrategy` (on `knowledgeBases[]` or `ragDefaults`) or `contextTemplate` (on `knowledgeBases[]`). Neither key was ever read by the engine — context has always gone to the system message — and both were removed from `LlmConfiguration`. Stored configurations remain valid: the leftover keys are ignored on load and dropped the next time the configuration is saved. No migration is required.
 
@@ -280,6 +280,25 @@ replacing that would delete all of them. On a vector store that cannot delete by
 ingestion still completes and the status response carries a `warning` saying the previous version is
 still retrievable. The Manager's drop zone offers the same thing as a checkbox.
 
+A replacement holds the document's **lease** from before it embeds until the previous version is
+removed, so two replacements of one name do not interleave — and neither does a replacement and a
+delete of that name — as far as a lease can guarantee it (best-effort; see the end of this paragraph). In a cluster the lease is cluster-wide (a `rag.<hash>` key in the `LEASES`
+bucket, see [clustering](clustering.md)), so this holds when several instances share one vector
+store: a replacement that arrives while another instance is replacing or deleting the same name waits
+for it (up to 30 minutes, then fails with `failed: Document '…' is being replaced or deleted on
+another instance`). The lease is renewed for as long as embedding takes. A vector store cannot check a
+fencing token, so a replacement checks that it still holds the lease before it stores and before it
+removes the previous version: an instance cut off from NATS stops there with `failed: This instance
+lost the lease …` instead of overwriting what another instance did meanwhile — if it had already
+stored the new version, the status also carries the both-versions-may-remain `warning`. The checks narrow
+the window but cannot close it — this is exclusion with checks, not a fence: a write already issued when
+the lease expires still lands, and so does one from a holder that paused (a long GC pause, a stalled
+thread) after its check and resumed after another instance took the document over, as with any vector
+store that cannot check a token. While NATS is
+unreachable, leases follow `eddi.cluster.degraded.turns`: `local` (the default) replaces and deletes under
+the instance-local lock only — a node cut off from NATS does not wait for an operation on a connected one —
+and `reject` fails the replacement and answers a delete `409`. Appending (`replace=false`) takes no lease.
+
 #### Deleting a document
 
 ```bash
@@ -296,14 +315,14 @@ EDIT on the knowledge base, like ingesting, and it is synchronous.
 | `200` `{"status": "deleted", ...}` | The document's chunks are gone. A name nothing was ingested under is also `200`: there is nothing left to remove |
 | `200` with `warning` | The vector store cannot delete by metadata, so nothing was removed and the text is still retrievable (`status: "not_deleted"`) |
 | `400` | `documentName` is missing, blank or `unnamed` — every document ingested without a name shares `unnamed`, and deleting that would delete all of them |
-| `409` | An [ingestion source](#ingestion-sources) of this knowledge base holds a document by that name (an uploaded file's name or id, or a page a crawl has ingested), or a replacement of the same name is still embedding after 30 seconds |
+| `409` | An [ingestion source](#ingestion-sources) of this knowledge base holds a document by that name (an uploaded file's name or id, or a page a crawl has ingested), or a replacement or delete of the same name — on this or another instance — still holds the document after 30 seconds (about 1.25 seconds more at most: the cluster lease is always given one second plus scheduling slack, so a free one can still be granted), or its cluster lease cannot be taken (see above); nothing was removed, retry |
 | `503` | The vector store (or the ingestion state, while checking the sources) failed. Nothing may have been removed; retry |
 
-**A delete and a replacement of one name never interleave.** Both take the same per-document lock, so
+**A delete and a replacement of one name do not interleave, as far as the lease can guarantee it.** Both take the same per-document lease, so
 a delete waits for a replacement in flight and then removes its chunks too, rather than landing
-between the replacement's store and its cleanup. As with replacements, the lock is per instance. An
-ingestion *without* `replace` takes no lock, so one still in flight when the delete answers can store
-its chunks afterwards.
+between the replacement's store and its cleanup. As with replacements, the lock is the document's cluster lease (see above), so this holds between
+instances sharing one vector store. An ingestion *without* `replace` takes no lease, so one still in
+flight when the delete answers can store its chunks afterwards.
 
 **What a source ingested is removed through the source.** Its chunks carry `sourceName` and a
 `sourceKey`, never the `source` key this endpoint matches on, so a delete could not touch them — and
@@ -420,13 +439,13 @@ storage rules are in place first, so an index created now is already separated w
 
 | When | What is refused |
 | --- | --- |
-| A RAG configuration is created, duplicated or imported | `documentIndex: true` on a configuration that is not eligible (`400`, with the reason) |
-| A RAG configuration is updated | switching `documentIndex` off once it is on; moving a document index's storage (store type, server, layout or location); making it ineligible (adding `sources`, say); turning `documentIndex` on while the current version of any workflow uses the configuration as a RAG step (the workflow is named). Delete a document index you no longer want rather than switching it off |
+| A RAG configuration is created, duplicated or imported | `documentIndex: true` on a configuration that is not eligible (`400`, with the reason); a document index whose server parameters (`host`, `port`, `database`, `serverUrl`, `baseUrl`, `connectionString`, …) hold a `${vars:…}` reference — a global variable changed later would move the index to another server with no change to the configuration. Literal values and `${vault:…}` references are accepted |
+| A RAG configuration is updated | switching `documentIndex` off once it is on; moving a document index's storage (store type, server, layout or location); changing a document index's embedding configuration (provider, model, deployment, endpoint or dimensions — its chunks are not re-embedded; a rotated credential is not a change); making it ineligible (adding `sources`, say); turning `documentIndex` on while its server parameters hold a `${vars:…}` reference, or while the current version of any workflow uses the configuration as a RAG step, in any form the workflow save check accepts — with or without a version, a negative version, extra query parameters — since both read the step with the same parser (the workflows you may view are named, the others counted; if the workflows cannot all be listed and read, the change is refused). An update whose current version cannot be read is refused, and an update is judged against, and written over, one version: `?version=0` is resolved once, so a promotion in between makes the write a `409`, not an overwrite. Delete a document index you no longer want rather than switching it off |
 | A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
-| A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step). This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
+| A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
 | An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
 | EDDI starts | an `eddi.documents.index.default-rag` ([configuration-reference.md](configuration-reference.md#documents)) that names a missing or ineligible configuration: startup fails with the reason |
-| At runtime | retrieval skips a workflow RAG step whose configuration is a document index (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); every write of document chunks re-checks eligibility first |
+| At runtime | retrieval skips a workflow RAG step whose configuration is a document index — at the version the step pins or at its current version (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); a step whose configuration's current version cannot be determined is not searched (a `rag:trace` error entry). Every write of document chunks re-checks eligibility first, and a write into an in-memory index that holds vectors of another embedding configuration (a `${vars:…}` model that changed, say) is refused rather than replacing the store and its other documents |
 
 **How the chunks are kept apart.** A document chunk is written into the index's own store under three
 tags that server code sets and no caller can choose: `kbId = doclib:<ragConfigId>` (never the

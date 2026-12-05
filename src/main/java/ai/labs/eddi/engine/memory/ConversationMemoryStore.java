@@ -17,13 +17,16 @@ import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import com.mongodb.MongoException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Projections;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
@@ -155,6 +158,10 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_AGENT_VERSION));
         // owner-scoped pending-approvals inbox: filter by (state, userId) in-query
         conversationCollectionDocument.createIndex(Indexes.ascending(KEY_CONVERSATION_STATE, "userId"));
+        // The conversation listing's state filter reads the ids in one state off this
+        // index alone (a covered query): the plain state index would fetch every
+        // matching conversation document just to read its _id.
+        conversationCollectionDocument.createIndex(Indexes.ascending(KEY_CONVERSATION_STATE, OBJECT_ID));
     }
 
     @Override
@@ -1235,6 +1242,33 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     }
 
     @Override
+    public List<String> findConversationIdsByState(ConversationState state, int limit) {
+        var stateIdIndex = Indexes.ascending(KEY_CONVERSATION_STATE, OBJECT_ID);
+        try {
+            // Projection of _id alone, with the {conversationState, _id} index: covered,
+            // so no conversation document is read.
+            return idsInState(state, limit, stateIdIndex);
+        } catch (MongoException e) {
+            // The index could not be built at startup (a hint to a missing index is an
+            // error): the same answer, at the cost of fetching the documents.
+            LOGGER.warnf("The {conversationState: 1, _id: 1} index is unavailable, reading ids by state without it: %s", e.getMessage());
+            return idsInState(state, limit, null);
+        }
+    }
+
+    private List<String> idsInState(ConversationState state, int limit, Bson hint) {
+        List<String> ids = new ArrayList<>();
+        var query = conversationCollectionDocument.find(Filters.eq(KEY_CONVERSATION_STATE, state.name()))
+                .projection(new Document(OBJECT_ID, 1))
+                .limit(Math.max(1, limit));
+        if (hint != null) {
+            query = query.hint(hint);
+        }
+        query.forEach(document -> ids.add(document.get(OBJECT_ID).toString()));
+        return ids;
+    }
+
+    @Override
     public List<String> findConversationIdsByState(ConversationState state) {
         List<String> ids = new ArrayList<>();
         conversationCollectionDocument.find(Filters.eq(KEY_CONVERSATION_STATE, state.name()))
@@ -1322,13 +1356,23 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     }
 
     @Override
-    public void raiseFence(String conversationId, long fence) {
+    public long raiseFence(String conversationId, long fence) {
         // $max: never lowers; the revision is deliberately not touched, so the turn
         // that is about to write on the revision it loaded does not conflict with it.
-        conversationCollectionDocument.updateOne(
-                Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
-                        Filters.or(Filters.exists(KEY_FENCE, false), Filters.lt(KEY_FENCE, fence))),
-                Updates.max(KEY_FENCE, fence));
+        // One round trip that also answers the fence the document carried before it:
+        // below `fence` the raise moved it, otherwise it is the stored fence.
+        Document before = conversationCollectionDocument.findOneAndUpdate(
+                Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
+                Updates.max(KEY_FENCE, fence),
+                new FindOneAndUpdateOptions().projection(new Document(KEY_FENCE, 1)).returnDocument(ReturnDocument.BEFORE));
+        return before != null && before.get(KEY_FENCE) instanceof Number stored ? stored.longValue() : 0;
+    }
+
+    @Override
+    public boolean liftFence(String conversationId, long expected, long lifted) {
+        return conversationCollectionDocument.updateOne(
+                Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)), Filters.eq(KEY_FENCE, expected)),
+                Updates.set(KEY_FENCE, lifted)).getModifiedCount() == 1;
     }
 
     @Override
