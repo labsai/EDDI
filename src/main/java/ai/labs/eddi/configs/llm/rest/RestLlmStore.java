@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.llm.rest;
 
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.llm.ILlmStore;
@@ -207,7 +208,8 @@ public class RestLlmStore implements IRestLlmStore {
         // A copy is a new resource authored by whoever duplicates it.
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, null, null);
-        return restVersionInfo.create(llmConfiguration);
+        // A copy of a config that exists: the save-time checks only warn.
+        return LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration));
     }
 
     /**
