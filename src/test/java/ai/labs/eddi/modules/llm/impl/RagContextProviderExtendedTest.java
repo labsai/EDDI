@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.KnowledgeBaseReference;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.RagDefaults;
+import ai.labs.eddi.utils.RestUtilities;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -72,6 +73,9 @@ class RagContextProviderExtendedTest {
         restAgentStore = mock(IAgentStore.class);
         restWorkflowStore = mock(IWorkflowStore.class);
         resourceClientLibrary = mock(IResourceClientLibrary.class);
+        // The version a step pins is its configuration's current one.
+        lenient().when(resourceClientLibrary.getCurrentResourceId(any(URI.class)))
+                .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         embeddingModelFactory = mock(EmbeddingModelFactory.class);
         embeddingStoreFactory = mock(EmbeddingStoreFactory.class);
         dataFactory = mock(IDataFactory.class);
