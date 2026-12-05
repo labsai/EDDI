@@ -19,6 +19,8 @@ import com.mongodb.client.gridfs.GridFSBucket;
 import com.mongodb.client.gridfs.GridFSFindIterable;
 import com.mongodb.client.gridfs.model.GridFSFile;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
+import com.mongodb.client.result.DeleteResult;
+import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.DeleteResult;
@@ -54,8 +56,8 @@ class GridFsAttachmentStoreTest {
 
     private GridFSBucket gridFSBucket;
     private MongoCollection<Document> filesCollection;
-    private MongoCollection<Document> chunksCollection;
     private MongoCollection<Document> grantsCollection;
+    private MongoCollection<Document> chunksCollection;
     private GridFsAttachmentStore sut;
 
     @BeforeEach
@@ -464,7 +466,9 @@ class GridFsAttachmentStoreTest {
         doReturn(cursor).when(lineage).iterator();
         when(cursor.hasNext()).thenReturn(true, false, false);
         when(cursor.next()).thenReturn(view);
-        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, lineage);
+        // the ref read to take the source lock, the same read under the lock, then the
+        // lineage
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, byRef, lineage);
         when(chunksCollection.deleteMany(argThat((Bson filter) -> viewId.equals(idIn(filter, "files_id")))))
                 .thenThrow(new MongoException("connection reset"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
@@ -487,7 +491,9 @@ class GridFsAttachmentStoreTest {
         @SuppressWarnings("unchecked")
         MongoCursor<GridFSFile> none = mock(MongoCursor.class);
         doReturn(none).when(empty).iterator();
-        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
+        // the ref read to take the source lock, the same read under the lock, the first
+        // lineage sweep, then the second one fails
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
         setField("rootDeletedEvent", events);
 
@@ -540,7 +546,7 @@ class GridFsAttachmentStoreTest {
     }
 
     @Test
-    @DisplayName("a root another delete removed first is neither counted nor announced by the conversation sweep, but its lineage is swept")
+    @DisplayName("a root the conversation sweep did not remove is neither counted, announced nor swept: another delete removed it and sweeps its lineage itself, or a promote made it a library document")
     void deleteByConversation_aRootAnotherDeleteRemovedIsNotAnnounced() throws Exception {
         ObjectId id = new ObjectId();
         whenFindIterate(mockFile(id, "conv-1", "text/plain", List.of(), "root-1"));
@@ -550,8 +556,10 @@ class GridFsAttachmentStoreTest {
 
         assertEquals(0, sut.deleteByConversation("conv-1"));
         assertTrue(events.fired().isEmpty());
-        // the conversation's files once, then the lineage sweep under root-1
-        verify(gridFSBucket, times(2)).find(any(Bson.class));
+        // the conversation's files once; no lineage sweep under a root this call did
+        // not
+        // remove, since a promoted root's views are the library's
+        verify(gridFSBucket, times(1)).find(any(Bson.class));
     }
 
     @Test
@@ -694,11 +702,32 @@ class GridFsAttachmentStoreTest {
         when(f1.getObjectId()).thenReturn(id1);
         when(f2.getObjectId()).thenReturn(id2);
         whenFindIterate(f1, f2);
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
 
         long count = sut.deleteByConversation("conv-1");
         assertEquals(2, count);
-        verifyDeleted(id1);
-        verifyDeleted(id2);
+        // Each file goes only while it is still the conversation's: one conditional
+        // delete of its files document, then its chunks.
+        ArgumentCaptor<Bson> condition = ArgumentCaptor.forClass(Bson.class);
+        verify(filesCollection, times(2)).deleteOne(condition.capture());
+        String rendered = condition.getValue().toBsonDocument().toJson();
+        assertTrue(rendered.contains("\"metadata.ownerScope\": {\"$nin\": [\"USER\", \"TEAM\"]}"), rendered);
+        verify(chunksCollection).deleteMany(Filters.eq("files_id", id1));
+        verify(chunksCollection).deleteMany(Filters.eq("files_id", id2));
+    }
+
+    @Test
+    @DisplayName("a file a promote moved after the cursor read it stays, and is not announced")
+    void deleteByConversation_keepsAFilePromotedMeanwhile() {
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        whenFindIterate(file);
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+
+        assertEquals(0, sut.deleteByConversation("conv-1"));
+        verify(chunksCollection, never()).deleteMany(any(Bson.class));
+        verify(gridFSBucket, never()).delete(any(ObjectId.class));
     }
 
     @Test
@@ -713,9 +742,11 @@ class GridFsAttachmentStoreTest {
         bucketField.setAccessible(true);
         bucketField.set(sut, nearest);
 
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
+
         assertEquals(1, sut.deleteByConversation("conv-1"));
         verify(nearest, never()).find(any(Bson.class));
-        verifyDeleted(id);
+        verify(filesCollection).deleteOne(any(Bson.class));
     }
 
     @Test
@@ -734,7 +765,7 @@ class GridFsAttachmentStoreTest {
         setField("rootDeletedEvent", events);
 
         assertThrows(MongoOperationTimeoutException.class, () -> sut.deleteByConversation("conv-1"));
-        verifyDeleted(id);
+        verify(filesCollection).deleteOne(any(Bson.class));
         assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
     }
 

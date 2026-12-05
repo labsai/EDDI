@@ -409,9 +409,10 @@ class PostgresAttachmentStoreTest {
     void delete_root_announcesItEvenWhenTheConnectionFailsToCloseAfterTheCommit() throws Exception {
         // The root is gone once the transaction committed; a retry would find nothing
         // to announce, so a failing close must not swallow the event.
-        // The row's owner lookup, then the one row the DELETE ... RETURNING removes:
-        // an endless cursor would never let the delete finish.
-        when(resultSet.next()).thenReturn(true, true, false);
+        // The row's owner lookup, the root's row read again under its lock, then the
+        // one row the DELETE ... RETURNING removes: an endless cursor would never let
+        // the delete finish.
+        when(resultSet.next()).thenReturn(true, true, true, false);
         when(resultSet.getString("conversation_id")).thenReturn("conv-1");
         when(resultSet.getString("root_ref")).thenReturn(null);
         when(preparedStatement.executeUpdate()).thenReturn(1);
@@ -433,8 +434,9 @@ class PostgresAttachmentStoreTest {
     @Test
     void delete_rowWithNoOwner_isAllowed() throws Exception {
         // deleting discloses nothing: an ownerless legacy row must stay erasable
-        // the row's owner lookup, then the one row the DELETE ... RETURNING removes
-        when(resultSet.next()).thenReturn(true, true, false);
+        // the row's owner lookup, the owner read again under the root's row lock,
+        // then the one row the DELETE ... RETURNING removes
+        when(resultSet.next()).thenReturn(true, true, true, false);
         when(resultSet.getString("conversation_id")).thenReturn(null);
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
