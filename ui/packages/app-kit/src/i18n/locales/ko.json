@@ -783,6 +783,8 @@
     "activeConversationsN": "활성 대화: {{n}}",
     "endConversationsConfirm": "대화 종료 후 삭제",
     "keepTheseAgents": "이 에이전트 유지",
+    "endConversationsUnavailable": "활성 대화가 있는 멤버에 대한 질문을 불러올 수 없습니다. EDDI가 업데이트되었을 수 있습니다. 해당 멤버는 삭제되지 않았습니다. 페이지를 새로 고친 후 다시 삭제하세요.",
+    "reloadPage": "페이지 새로 고침",
     "deleteMembersKeptOpenConversations": "활성 대화가 있어 이 멤버 에이전트들은 유지되었습니다: {{names}}.",
     "deleteGroupDeletedState": "그룹이 삭제되었습니다.",
     "deleteGroupKeptState": "그룹이 유지되었습니다."

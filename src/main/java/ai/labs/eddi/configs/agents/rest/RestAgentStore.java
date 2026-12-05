@@ -694,10 +694,14 @@ public class RestAgentStore implements IRestAgentStore {
                     // every history row. Soft-deleting the current version keeps the two
                     // scopes in agreement; permanently removing a shared resource stays
                     // an explicit, non-cascading request against that resource.
-                    // Unguarded because the agent that named this workflow is gone by now
-                    // while its deployment records are not, so the guard would count it;
-                    // the check above already asked the guard without counting it.
-                    ResourceInUseGuard.callUnguarded(() -> restWorkflowStore.deleteWorkflow(target.getId(), target.getVersion(), false, true));
+                    // In the cascade's scope: the agent that named this workflow is gone by
+                    // now while its deployment records are not, so the guard leaves it out.
+                    // The guard still runs for the workflow and for every configuration
+                    // its cascade deletes, so a configuration a deployed version of another
+                    // agent still uses through an older workflow version is kept (and
+                    // counted in X-Cascade-Skipped).
+                    ResourceInUseGuard.callInAgentCascade(id,
+                            () -> restWorkflowStore.deleteWorkflow(target.getId(), target.getVersion(), false, true));
                     log.infof("Cascade-deleted package %s (v%d) for Agent %s", sanitize(target.getId()), target.getVersion(),
                             sanitize(id));
                 } catch (Exception e) {

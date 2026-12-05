@@ -84,7 +84,7 @@ async function deleteGroupWithAgents() {
   // The question is mounted once per app (AppProviders; renderPage mounts it too), not by the page.
   renderPage("/manage/groups", <GroupsPage />);
   await userEvent.click(await screen.findByTestId(`group-menu-${GROUP.id}`));
-  await userEvent.click(await screen.findByRole("button", { name: /^delete$/i }));
+  await userEvent.click(await screen.findByTestId(`group-menu-delete-${GROUP.id}`));
   await userEvent.click(await screen.findByTestId("delete-members-checkbox"));
   await userEvent.click(screen.getByTestId("alert-dialog-confirm"));
 }
@@ -169,7 +169,7 @@ describe("GroupsPage — members with active conversations", () => {
     }
     renderPage("/manage/groups", <PageThatGoesAway />);
     await userEvent.click(await screen.findByTestId(`group-menu-${GROUP.id}`));
-    await userEvent.click(await screen.findByRole("button", { name: /^delete$/i }));
+    await userEvent.click(await screen.findByTestId(`group-menu-delete-${GROUP.id}`));
     await userEvent.click(await screen.findByTestId("delete-members-checkbox"));
     await userEvent.click(screen.getByTestId("alert-dialog-confirm"));
     await screen.findByTestId("end-member-conversations-list");

@@ -165,6 +165,12 @@ export function AgentDetailPage() {
     setRebaseFrom(null);
     setShowReviewDialog(false);
     setShowDiscardDialog(false);
+    // A refusal belongs to the agent it was given for: carried over, the dialog's
+    // "End conversations and delete" would send endAllActiveConversations for an
+    // agent the server never refused.
+    setShowDeleteDialog(false);
+    setDeleteConflict(null);
+    setDeleteOpenConversations(null);
   }, [id]);
 
   const { data: versions, error: versionsQueryError, refetch: refetchVersions } = useAgentVersions(id!);
@@ -529,19 +535,26 @@ export function AgentDetailPage() {
    * conversations and delete", shown after the server refused for exactly that.
    */
   function handleDelete(endAllActiveConversations = false) {
+    const agentId = id!;
     deleteMutation.mutate(
       endAllActiveConversations
-        ? { id: id!, version: resolvedVersion, endAllActiveConversations: true }
-        : { id: id!, version: resolvedVersion },
+        ? { id: agentId, version: resolvedVersion, endAllActiveConversations: true }
+        : { id: agentId, version: resolvedVersion },
       {
         onSuccess: () => {
           toast.success(t("agents.deleted", "{{name}} deleted", { name: agentDisplayName }));
+          // Finished after the page moved to another agent: that one's dialog and
+          // route are not this delete's to close.
+          if (currentIdRef.current !== agentId) return;
           closeDeleteDialog(false);
           // Gone: unsaved edits are moot, and `isDirty` has not re-rendered yet.
           allowNextNavigation();
           navigate("/manage/agents");
         },
         onError: (err) => {
+          // A refusal for the agent the page has since left must not land on the
+          // agent now on screen (its "End conversations and delete" would act on it).
+          if (currentIdRef.current !== agentId) return;
           // A 409 is the server saying something still uses the agent: keep the
           // dialog open and show what, instead of a bare toast.
           const open = openConversationsRefusal(err);

@@ -5,20 +5,22 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.LenientConfigWrite;
-import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.engine.lifecycle.exceptions.WorkflowConfigurationException;
 import ai.labs.eddi.modules.llm.bootstrap.LlmModule;
 import ai.labs.eddi.modules.llm.impl.builder.ModelParameterCatalog;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.LogSanitizer;
+import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Save-time structural check of an {@link LlmConfiguration}: a value that can
@@ -43,10 +45,14 @@ import java.util.Objects;
  * <li>a numeric parameter the provider catalog ({@link ModelParameterCatalog})
  * declares a range for, outside that range, or NaN/infinite: the builders send
  * it unchanged ({@code ModelParameterValues.doubleValue}) and the provider's
- * API refuses the request;</li>
- * <li>{@code retry.maxAttempts < 1}:
- * {@code RetryConfiguration.executeWithRetry} makes no attempt at all on the
- * non-streaming paths;</li>
+ * API refuses the request. Checked on what the request would carry: after the
+ * catalog's model rules ({@link ModelParameterCatalog#adapt}, as
+ * {@code ChatModelRegistry} applies them with
+ * {@code eddi.llm.parameter-catalog.drop-rejected}), so a parameter the model
+ * rejects and the runtime drops is not refused; only for the models that can
+ * run: the task's own parameters when the task model can be built, and each
+ * enabled cascade step's parameters merged as
+ * {@code CascadingModelExecutor.mergeParams} merges them;</li>
  * <li>the deploy-time hard errors of {@link CascadeConfigValidator} and
  * {@link OpenAiCompatibleConfigValidator}, which refuse the deployment.</li>
  * </ul>
@@ -54,9 +60,11 @@ import java.util.Objects;
  * (treated as the provider default by every builder), a parameter that is not a
  * number or a fraction for an integer parameter (ignored with a warning by
  * {@code ModelParameterValues}), negative backoff delays or a multiplier below
- * 1 (clamped to no delay), the judge model (falls back to the heuristic), a
- * value that still holds a template or variable ({@code {...}},
- * {@code ${...}}), and whether a vault reference exists.
+ * 1 (clamped to no delay), {@code retry.maxAttempts < 1} (clamped to one
+ * attempt, {@code RetryConfiguration.effectiveMaxAttempts}), the judge model
+ * (falls back to the heuristic), a value that still holds a template or
+ * variable ({@code {...}}, {@code ${...}}), and whether a vault reference
+ * exists.
  * <p>
  * An interactive save (REST, MCP, the Manager) is refused with an
  * {@link IllegalArgumentException}, which the API answers with a 400. The write
@@ -103,6 +111,16 @@ public final class LlmConfigSaveValidator {
 
     /** {@link #problems} without the prefix. */
     public static List<String> findProblems(LlmConfiguration config) {
+        return findProblems(config, dropRejectedParameters());
+    }
+
+    /**
+     * @param dropRejected
+     *            {@code eddi.llm.parameter-catalog.drop-rejected}: whether the
+     *            runtime removes a parameter the model rejects before the request
+     *            is built
+     */
+    static List<String> findProblems(LlmConfiguration config, boolean dropRejected) {
         List<String> problems = new ArrayList<>();
         if (config == null || config.tasks() == null) {
             return problems;
@@ -117,9 +135,11 @@ public final class LlmConfigSaveValidator {
             if (!hasConfiguredCascade(task)) {
                 checkProvider(path + ".type", task.getType(), problems);
             }
-            checkParameters(path + ".parameters", task.getType(), task.getParameters(), problems);
-            checkRetry(path + ".retry", task.getRetry(), problems);
-            checkCascade(path, task, problems);
+            boolean taskModelRuns = taskModelCanRun(task);
+            if (taskModelRuns) {
+                checkParameters(path + ".parameters", task.getType(), task.getParameters(), null, dropRejected, problems);
+            }
+            checkCascade(path, task, taskModelRuns, dropRejected, problems);
         }
         try {
             CascadeConfigValidator.validate(config);
@@ -140,7 +160,32 @@ public final class LlmConfigSaveValidator {
         return cascade != null && cascade.isEnabled() && cascade.getSteps() != null && !cascade.getSteps().isEmpty();
     }
 
-    private static void checkCascade(String path, LlmConfiguration.Task task, List<String> problems) {
+    /**
+     * Whether the task's own model can be built: always without a configured
+     * cascade; with one only when {@code enableInAgentMode} is off, because
+     * {@code LlmTask} skips the cascade only on a turn with tools and then (and
+     * only then) builds the task model. Whether a turn offers tools is decided per
+     * turn, so with {@code enableInAgentMode} off the task model counts as one that
+     * runs.
+     */
+    private static boolean taskModelCanRun(LlmConfiguration.Task task) {
+        return !hasConfiguredCascade(task) || !task.getModelCascade().isEnableInAgentMode();
+    }
+
+    /**
+     * {@code eddi.llm.parameter-catalog.drop-rejected}, default true as in
+     * {@code ChatModelRegistry}.
+     */
+    static boolean dropRejectedParameters() {
+        try {
+            return ConfigProvider.getConfig().getOptionalValue("eddi.llm.parameter-catalog.drop-rejected", Boolean.class).orElse(true);
+        } catch (RuntimeException noConfig) {
+            return true;
+        }
+    }
+
+    private static void checkCascade(String path, LlmConfiguration.Task task, boolean taskModelRuns, boolean dropRejected,
+                                     List<String> problems) {
         LlmConfiguration.ModelCascadeConfig cascade = task.getModelCascade();
         // A disabled cascade never runs (LlmTask and CascadeConfigValidator skip it),
         // so its steps cannot fail and are not a reason to refuse the save.
@@ -160,26 +205,29 @@ public final class LlmConfigSaveValidator {
             String field = step.getType() != null ? stepPath + ".type" : stepPath + ".type (inherited from " + path + ".type)";
             checkProvider(field, effectiveType, problems);
             // The step runs with the task's parameters and its own on top
-            // (CascadingModelExecutor.mergeParams). Under the task's provider the task's
-            // values are checked at task level already; under another provider they are
-            // checked here, against the provider that receives them — and only those it
-            // receives: across providers the runtime inherits the vendor-neutral keys
-            // alone (CascadeCredentialPolicy), so a vendor-specific task value such as
-            // gemini's thinkingBudget never reaches the step and is not checked there.
-            Map<String, String> effective = step.getParameters();
-            if (!Objects.equals(effectiveType, task.getType()) && task.getParameters() != null) {
+            // (CascadingModelExecutor.mergeParams) — across providers only the
+            // vendor-neutral task keys (CascadeCredentialPolicy), so a vendor-specific
+            // task value such as gemini's thinkingBudget never reaches the step and is
+            // not checked there. The merged map is what the model rules see (the model
+            // name may come from either side). Under the task's provider, when the task
+            // model is checked itself, the values the step inherits were checked there
+            // already and only the step's own are checked here; otherwise every value
+            // the step receives is, so a task value every step overrides is not refused.
+            Map<String, String> effective = new LinkedHashMap<>();
+            if (task.getParameters() != null) {
                 boolean inherit = CascadeCredentialPolicy.sameProvider(task.getType(), step.getType());
-                effective = new LinkedHashMap<>();
                 for (Map.Entry<String, String> entry : task.getParameters().entrySet()) {
                     if (inherit || CascadeCredentialPolicy.mayCrossProviders(entry.getKey())) {
                         effective.put(entry.getKey(), entry.getValue());
                     }
                 }
-                if (step.getParameters() != null) {
-                    effective.putAll(step.getParameters());
-                }
             }
-            checkParameters(stepPath + ".parameters", effectiveType, effective, problems);
+            if (step.getParameters() != null) {
+                effective.putAll(step.getParameters());
+            }
+            boolean inheritedChecked = taskModelRuns && Objects.equals(effectiveType, task.getType());
+            Set<String> ownKeys = !inheritedChecked ? null : step.getParameters() == null ? Set.of() : step.getParameters().keySet();
+            checkParameters(stepPath + ".parameters", effectiveType, effective, ownKeys, dropRejected, problems);
             if (step.getTimeoutMs() != null && step.getTimeoutMs() <= 0) {
                 problems.add(stepPath + ".timeoutMs must be positive, got " + step.getTimeoutMs());
             }
@@ -211,12 +259,32 @@ public final class LlmConfigSaveValidator {
         return known;
     }
 
-    private static void checkParameters(String path, String type, Map<String, String> parameters, List<String> problems) {
+    /**
+     * @param onlyKeys
+     *            the keys to check, or null for all; the model rules still see
+     *            every parameter
+     */
+    private static void checkParameters(String path, String type, Map<String, String> parameters, Set<String> onlyKeys, boolean dropRejected,
+                                        List<String> problems) {
         if (parameters == null || type == null || isTemplated(type)) {
             return;
         }
         ModelParameterCatalog catalog = ModelParameterCatalog.defaultCatalog();
-        for (Map.Entry<String, String> entry : parameters.entrySet()) {
+        // What the request would carry: a parameter the model rejects is removed (and
+        // possibly moved to its replacement key) before the builder sees it.
+        ModelParameterCatalog.Adapted adapted = catalog.adapt(type, parameters, dropRejected);
+        Set<String> checked = onlyKeys == null ? null : new HashSet<>(onlyKeys);
+        if (checked != null) {
+            for (ModelParameterCatalog.Finding finding : adapted.findings()) {
+                if (finding.migratedTo() != null && checked.contains(finding.key())) {
+                    checked.add(finding.migratedTo());
+                }
+            }
+        }
+        for (Map.Entry<String, String> entry : adapted.parameters().entrySet()) {
+            if (checked != null && !checked.contains(entry.getKey())) {
+                continue;
+            }
             String value = entry.getValue();
             if (value == null || value.isBlank() || isTemplated(value)) {
                 continue;
@@ -254,12 +322,6 @@ public final class LlmConfigSaveValidator {
             return unbounded;
         }
         return bound == Math.rint(bound) ? String.valueOf(bound.longValue()) : String.valueOf(bound);
-    }
-
-    private static void checkRetry(String path, RetryConfiguration retry, List<String> problems) {
-        if (retry != null && retry.getMaxAttempts() != null && retry.getMaxAttempts() < 1) {
-            problems.add(path + ".maxAttempts must be at least 1, got " + retry.getMaxAttempts());
-        }
     }
 
     private static boolean isTemplated(String value) {

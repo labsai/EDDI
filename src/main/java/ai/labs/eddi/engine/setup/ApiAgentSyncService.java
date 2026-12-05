@@ -743,7 +743,18 @@ public class ApiAgentSyncService {
             inProcess = false;
         }
         S target = store;
-        Response response = LenientConfigWrite.call(() -> write.apply(target));
+        Response response;
+        try {
+            response = LenientConfigWrite.call(() -> write.apply(target));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            // The in-process REST beans rethrow the stores' checked exceptions unchanged
+            // (RestVersionInfo.update: ResourceStoreException, ResourceModifiedException,
+            // ResourceNotFoundException). Unwrapped they would pass the sync's
+            // RuntimeException boundary, and what it created would never be rolled back.
+            throw new IllegalStateException("The in-process write of a " + type.getSimpleName() + " failed", e);
+        }
         if (inProcess) {
             advanceDescriptor(inProcessBean(IDocumentDescriptorStore.class), response);
         }

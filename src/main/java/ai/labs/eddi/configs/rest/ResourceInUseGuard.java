@@ -85,9 +85,12 @@ import java.util.Set;
  * effect; its own timeout policy still applies.
  * <p>
  * Deletes the caller makes on purpose as part of a larger delete (the agent
- * cascade removing workflows the agent alone used) run inside
- * {@link #callUnguarded}, a {@link ScopedValue} bound to the calling thread for
- * the duration of the call only.
+ * cascade removing workflows the agent alone used, and the configurations those
+ * workflows name) run inside {@link #callInAgentCascade}, a {@link ScopedValue}
+ * bound to the calling thread for the duration of the call only. Inside it the
+ * in-use check still runs, for every delete the cascade makes; it only no
+ * longer counts the agent being deleted, whose deployment records outlive its
+ * delete until the cascade is over.
  */
 @ApplicationScoped
 public class ResourceInUseGuard {
@@ -131,7 +134,11 @@ public class ResourceInUseGuard {
             "ai.labs.behavior", "ai.labs.apicalls", "ai.labs.httpcalls", "ai.labs.llm", "ai.labs.property", "ai.labs.output",
             "ai.labs.mcpcalls", "ai.labs.rag");
 
-    private static final ScopedValue<Boolean> UNGUARDED = ScopedValue.newInstance();
+    /**
+     * The agent an agent-delete cascade is deleting; bound for the cascade's call
+     * only.
+     */
+    private static final ScopedValue<String> CASCADE_OF_AGENT = ScopedValue.newInstance();
 
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
@@ -157,15 +164,26 @@ public class ResourceInUseGuard {
     // ---------------------------------------------------------------- scope
 
     /**
-     * Runs {@code delete} without the in-use check: for a delete that removes the
-     * users itself (a cascade). Bound to this thread for the call only.
+     * Runs {@code delete} — the agent cascade's delete of a workflow and, nested in
+     * it, of the configurations the workflow names — with the in-use check left on,
+     * except that {@code deletedAgentId} no longer counts as a user: the agent is
+     * gone, but its deployment records still say deployed while the cascade runs,
+     * so its own history would pin everything it used. Any other user still
+     * refuses, a deployed older version of another agent included. Bound to this
+     * thread for the call only.
      */
-    public static <T, X extends Throwable> T callUnguarded(ScopedValue.CallableOp<T, X> delete) throws X {
-        return ScopedValue.where(UNGUARDED, Boolean.TRUE).call(delete);
+    public static <T, X extends Throwable> T callInAgentCascade(String deletedAgentId, ScopedValue.CallableOp<T, X> delete) throws X {
+        return ScopedValue.where(CASCADE_OF_AGENT, deletedAgentId).call(delete);
     }
 
+    /** Inside an agent-delete cascade: the agent checks below do not apply. */
     static boolean isUnguarded() {
-        return UNGUARDED.isBound() && UNGUARDED.get();
+        return CASCADE_OF_AGENT.isBound();
+    }
+
+    /** The agent the running cascade deletes, or null outside one. */
+    private static String agentBeingDeleted() {
+        return CASCADE_OF_AGENT.isBound() ? CASCADE_OF_AGENT.get() : null;
     }
 
     // ----------------------------------------------------------- static entry
@@ -177,7 +195,7 @@ public class ResourceInUseGuard {
      * unit test).
      */
     public static void requireUnusedOrForced(String resourceUri, String id, Integer version, boolean permanent, boolean force) {
-        if (force || isUnguarded() || resourceUri == null || !isGuarded(resourceUri)) {
+        if (force || resourceUri == null || !isGuarded(resourceUri)) {
             return;
         }
         ResourceInUseGuard guard;
@@ -224,7 +242,7 @@ public class ResourceInUseGuard {
      *            removes them all
      */
     public void requireUnused(String resourceUri, String id, Integer version, boolean permanent, boolean force) {
-        if (force || isUnguarded() || version == null || version < 1) {
+        if (force || version == null || version < 1) {
             return;
         }
         String authority = hostOf(resourceUri);
@@ -244,6 +262,10 @@ public class ResourceInUseGuard {
             LOGGER.errorf(e, "In-use check before deleting %s %s failed; refusing the delete (503)", authority, LogSanitizer.sanitize(id));
             throw checkFailed("Could not check whether this " + typeOf(authority) + " is still in use, so it was not deleted. Retry, or "
                     + "repeat the request with " + FORCE_PARAM + "=true to delete it without the check.");
+        }
+        String deletedAgent = agentBeingDeleted();
+        if (deletedAgent != null) {
+            users = users.stream().filter(user -> !("agent".equals(user.type()) && deletedAgent.equals(user.id()))).toList();
         }
         if (!users.isEmpty()) {
             throw inUse(authority, id, version, users);
@@ -336,10 +358,15 @@ public class ResourceInUseGuard {
         }
     }
 
-    /** {@code agentId#version} of every deployment record that says deployed. */
+    /**
+     * {@code agentId#version} of every deployment record that says deployed, from
+     * the primary, like the reverse lookups: a record a lagging secondary has not
+     * seen would drop the pin it stands for. The records outlive a restart, so a
+     * pin counts while its runtime is not up yet.
+     */
     private Set<String> deployedAgentVersions() throws IResourceStore.ResourceStoreException {
         Set<String> deployed = new HashSet<>();
-        for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
+        for (DeploymentInfo info : deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)) {
             deployed.add(info.getAgentId() + "#" + info.getAgentVersion());
         }
         return deployed;
@@ -529,6 +556,19 @@ public class ResourceInUseGuard {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /**
+     * The refusal (503, {@value #CODE_CHECK_FAILED}) of a permanent delete whose
+     * newest stored version could not be read: the in-use check cannot know which
+     * versions to ask about, so it cannot run. The same answer as a failed lookup.
+     */
+    public static WebApplicationException newestVersionUnknown(String resourceUri, String id, RuntimeException cause) {
+        String authority = resourceUri == null ? "" : hostOf(resourceUri);
+        LOGGER.errorf(cause, "Newest-version lookup before deleting %s %s failed; refusing the delete (503)", authority,
+                LogSanitizer.sanitize(id));
+        return checkFailed("Could not check whether this " + typeOf(authority) + " is still in use, so it was not deleted. Retry, or "
+                + "repeat the request with " + FORCE_PARAM + "=true to delete it without the check.");
+    }
 
     private static WebApplicationException checkFailed(String message) {
         Map<String, Object> body = new LinkedHashMap<>();

@@ -76,7 +76,7 @@ class ResourceInUseGuardTest {
         when(accessGuard.canAccess(any(DocumentDescriptor.class), eq(AccessLevel.VIEW))).thenReturn(true);
         when(agentStore.findAgentVersionsListing(anyCollection())).thenReturn(ReferringVersions.none());
         when(workflowStore.findWorkflowVersionsReferencing(anyCollection())).thenReturn(ReferringVersions.none());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         guard = new ResourceInUseGuard(agentStore, workflowStore, deploymentStore, descriptorStore, conversations, restConversations,
                 accessGuard);
     }
@@ -143,15 +143,28 @@ class ResourceInUseGuardTest {
         // the deployed one.
         when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "wf1?version=1")))
                 .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
 
         var conflict = assertThrows(WebApplicationException.class, () -> guard.requireUnused(WORKFLOW_URI, "wf1", 1, false, false));
         assertEquals(409, conflict.getResponse().getStatus());
 
         // The same history hit for a version that is not deployed is stale and does not
         // count.
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 2)));
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 2)));
         assertDoesNotThrow(() -> guard.requireUnused(WORKFLOW_URI, "wf1", 1, false, false));
+    }
+
+    @Test
+    @DisplayName("the deployment pins are read from the primary: a record a lagging secondary lacks still protects the workflow")
+    void deploymentPinsAreReadFromThePrimary() throws Exception {
+        when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "wf1?version=1")))
+                .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
+        // The nearest member has not seen the record yet; the primary has.
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
+
+        var conflict = assertThrows(WebApplicationException.class, () -> guard.requireUnused(WORKFLOW_URI, "wf1", 1, false, false));
+        assertEquals(409, conflict.getResponse().getStatus());
     }
 
     @Test
@@ -161,7 +174,7 @@ class ResourceInUseGuardTest {
                 .thenReturn(new ReferringVersions(List.of(), List.of(id("wf1", 1))));
         when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "wf1?version=1")))
                 .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
 
         var conflict = assertThrows(WebApplicationException.class, () -> guard.requireUnused(LLM_URI, "abc", 1, false, false));
         @SuppressWarnings("unchecked")
@@ -242,16 +255,48 @@ class ResourceInUseGuardTest {
     }
 
     @Test
-    @DisplayName("callUnguarded (the agent cascade) skips the check for the call only")
-    void unguardedScope() {
-        when(workflowStore.findWorkflowVersionsReferencing(anyCollection()))
-                .thenReturn(new ReferringVersions(List.of(id("w1", 1)), List.of()));
-        assertDoesNotThrow(() -> ResourceInUseGuard.callUnguarded(() -> {
+    @DisplayName("the agent cascade leaves out only the agent being deleted, for the call only")
+    void cascadeScopeLeavesOutTheDeletedAgent() throws Exception {
+        // The config is named only by an older version of w1, which agent a1 (being
+        // deleted, its records still deployed) lists.
+        when(workflowStore.findWorkflowVersionsReferencing(List.of(LLM_URI + "abc?version=1")))
+                .thenReturn(new ReferringVersions(List.of(), List.of(id("w1", 1))));
+        when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "w1?version=1")))
+                .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1))));
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a1", 1)));
+
+        assertDoesNotThrow(() -> ResourceInUseGuard.callInAgentCascade("a1", () -> {
             guard.requireUnused(LLM_URI, "abc", 1, false, false);
             return null;
         }));
         assertThrows(WebApplicationException.class, () -> guard.requireUnused(LLM_URI, "abc", 1, false, false),
                 "the binding ends with the call");
+    }
+
+    /**
+     * The nested delete of a configuration inside the cascade's workflow delete:
+     * another agent's deployed older version still uses it through an older
+     * workflow version that the cascade's own reference checks (current versions
+     * only) do not see. Skipping the check for the whole scope let it be deleted.
+     */
+    @Test
+    @DisplayName("inside the agent cascade a config a deployed version of another agent still uses is refused")
+    void cascadeScopeStillProtectsOtherAgentsDeployedVersions() throws Exception {
+        when(workflowStore.findWorkflowVersionsReferencing(List.of(LLM_URI + "abc?version=1")))
+                .thenReturn(new ReferringVersions(List.of(), List.of(id("w1", 1), id("w2", 1))));
+        when(agentStore.findAgentVersionsListing(List.of(WORKFLOW_URI + "w1?version=1", WORKFLOW_URI + "w2?version=1")))
+                .thenReturn(new ReferringVersions(List.of(), List.of(id("a1", 1), id("b1", 1))));
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(List.of(deployed("a1", 1), deployed("b1", 1)));
+
+        var conflict = assertThrows(WebApplicationException.class, () -> ResourceInUseGuard.callInAgentCascade("a1", () -> {
+            guard.requireUnused(LLM_URI, "abc", 1, false, false);
+            return null;
+        }));
+        assertEquals(409, conflict.getResponse().getStatus());
+        @SuppressWarnings("unchecked")
+        var users = (List<Map<String, Object>>) body(conflict).get("usedBy");
+        assertEquals(List.of("b1"), users.stream().map(user -> user.get("id")).toList());
     }
 
     @Test

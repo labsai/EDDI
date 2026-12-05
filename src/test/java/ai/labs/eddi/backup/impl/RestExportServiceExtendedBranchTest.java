@@ -427,6 +427,18 @@ class RestExportServiceExtendedBranchTest {
         }
 
         @Test
+        @DisplayName("an empty schedule selection reads no schedule, so a failing schedule store does not fail the export")
+        void emptySelectionSkipsTheStore() throws Exception {
+            Method method = RestExportService.class.getDeclaredMethod(
+                    "exportSchedules", String.class, Path.class, Set.class);
+            method.setAccessible(true);
+            when(scheduleStore.readSchedulesByAgentId("agent1")).thenThrow(new RuntimeException("DB error"));
+
+            assertDoesNotThrow(() -> method.invoke(exportService, "agent1", Files.createTempDirectory("test-sched"), Set.of()));
+            verify(scheduleStore, never()).readSchedulesByAgentId(anyString());
+        }
+
+        @Test
         @DisplayName("a deselected schedule is not written into the archive")
         void deselectedScheduleSkipped() throws Exception {
             Method method = RestExportService.class.getDeclaredMethod(

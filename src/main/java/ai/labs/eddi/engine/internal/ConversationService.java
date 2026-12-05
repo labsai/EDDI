@@ -1196,25 +1196,30 @@ public class ConversationService implements IConversationService, UserErasurePar
     public boolean endConversationUnlessAwaitingHuman(String conversationId, String endedBy, String endReason) {
         long startTime = System.nanoTime();
         for (int attempt = 0; attempt < CONDITIONAL_END_ATTEMPTS; attempt++) {
-            ConversationState current = conversationMemoryStore.getConversationState(conversationId);
+            // From the primary, state and pause bookmark in one read: the write below is
+            // decided there, and a lagging secondary that still said READY while the
+            // primary held ERROR used to make a missed write look like a pending approval
+            // (the conversation was reported skipped and stayed open).
+            IConversationMemoryStore.StateAndPause observed = conversationMemoryStore.getStateAndPauseFromPrimary(conversationId);
+            ConversationState current = observed == null ? null : observed.state();
             if (current == null || current == ConversationState.ENDED || current == ConversationState.AWAITING_HUMAN) {
+                return false;
+            }
+            if (observed.paused()) {
+                // A pause bookmark without AWAITING_HUMAN: a resume in flight, or one that
+                // crashed. The approval is still pending.
                 return false;
             }
             boolean ended;
             try {
                 // The arbiter: lands only while the state is still the one just read and no
-                // pause bookmark is set, so a pause written in between makes it miss (the loop
-                // then sees the pause), and so does a resume still running on the approval.
+                // pause bookmark is set, so a pause written in between makes it miss, and the
+                // next pass reads what changed.
                 ended = conversationMemoryStore.endIfStateAndNotPaused(conversationId, current);
             } catch (ResourceStoreException e) {
                 throw new IllegalStateException("Could not end conversation " + conversationId, e);
             }
             if (!ended) {
-                if (conversationMemoryStore.getConversationState(conversationId) == current) {
-                    // The state did not move: what refused the end is a pause bookmark (a
-                    // resume in flight, or one that crashed). The approval is still pending.
-                    return false;
-                }
                 continue;
             }
             cacheConversationState(conversationId, ConversationState.ENDED);

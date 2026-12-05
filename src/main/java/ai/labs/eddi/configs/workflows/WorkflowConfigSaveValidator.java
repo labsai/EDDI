@@ -79,9 +79,11 @@ public class WorkflowConfigSaveValidator {
 
     /**
      * The step types that load {@code config.uri} when it is set and run without
-     * one: {@code OutputGenerationTask} and {@code PropertySetterTask}.
+     * one: {@code OutputGenerationTask}, {@code PropertySetterTask} (only a value
+     * that starts with {@code eddi}, see {@link #taskLoads}) and
+     * {@code InputParserTask} (its parser document, {@code loadParserDocument}).
      */
-    static final Set<String> LOADS_RESOURCE_URI_IF_SET = Set.of("ai.labs.output", "ai.labs.property");
+    static final Set<String> LOADS_RESOURCE_URI_IF_SET = Set.of("ai.labs.output", "ai.labs.property", "ai.labs.parser");
 
     private final Map<String, Provider<ILifecycleTask>> lifecycleExtensions;
 
@@ -178,6 +180,17 @@ public class WorkflowConfigSaveValidator {
         return problems;
     }
 
+    /**
+     * Whether the step's task loads {@code uri}.
+     * {@code PropertySetterTask.configure} loads only a value that starts with
+     * {@code eddi} and ignores any other (an inline step written with
+     * {@code "uri": "unused"} works), so only what it loads is checked; every other
+     * step type here loads whatever is set.
+     */
+    private static boolean taskLoads(String stepHost, String uri) {
+        return !"ai.labs.property".equals(stepHost) || uri.startsWith("eddi");
+    }
+
     private static void checkConfigUri(String path, String stepHost, Map<String, Object> config, List<String> problems) {
         Object uri = config == null ? null : config.get(KEY_URI);
         if (uri == null || uri.toString().isBlank()) {
@@ -191,10 +204,13 @@ public class WorkflowConfigSaveValidator {
             return;
         }
         if (stepHost == null || !NEEDS_RESOURCE_URI.contains(stepHost) && !LOADS_RESOURCE_URI_IF_SET.contains(stepHost)) {
-            // A step whose task does not read config.uri (parser, templating, …).
+            // A step whose task does not read config.uri (templating, …).
             return;
         }
         String trimmed = uri.toString().trim();
+        if (!taskLoads(stepHost, trimmed)) {
+            return;
+        }
         try {
             var resourceId = RestUtilities.extractResourceId(URI.create(trimmed));
             if (resourceId == null || resourceId.getId() == null || resourceId.getId().isBlank()) {

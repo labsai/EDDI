@@ -445,6 +445,28 @@ public interface IConversationMemoryStore {
     boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) throws IResourceStore.ResourceStoreException;
 
     /**
+     * A conversation's state and whether it carries a HITL pause bookmark
+     * ({@code hitlPausedAt}).
+     *
+     * @param paused
+     *            the bookmark is set: an approval is pending even when the state no
+     *            longer says {@code AWAITING_HUMAN} (a resume running or crashed)
+     */
+    record StateAndPause(ConversationState state, boolean paused) {
+    }
+
+    /**
+     * The state and the pause bookmark, read together from the authoritative copy:
+     * on MongoDB the replica-set primary, whatever the client's read preference
+     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
+     * that has to tell a pending approval from a state that moved reads the same
+     * document it writes, never a lagging secondary.
+     *
+     * @return null when the conversation does not exist
+     */
+    StateAndPause getStateAndPauseFromPrimary(String conversationId);
+
+    /**
      * Cluster mode: record that the lease holder carrying {@code fence} has started
      * its turn, by raising the document's {@code _fence} to at least that value
      * (never lowering it, never touching the revision).

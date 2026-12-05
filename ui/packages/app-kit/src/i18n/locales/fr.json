@@ -790,6 +790,8 @@
     "activeConversationsN": "conversations actives : {{n}}",
     "endConversationsConfirm": "Terminer les conversations et supprimer",
     "keepTheseAgents": "Conserver ces agents",
+    "endConversationsUnavailable": "La question sur les membres ayant des conversations actives n'a pas pu être chargée, probablement parce qu'EDDI a été mis à jour. Ces membres n'ont pas été supprimés. Rechargez la page et supprimez-les à nouveau.",
+    "reloadPage": "Recharger la page",
     "deleteMembersKeptOpenConversations": "Ces agents membres ont été conservés car ils ont des conversations actives : {{names}}.",
     "deleteGroupDeletedState": "Le groupe a été supprimé.",
     "deleteGroupKeptState": "Le groupe a été conservé."

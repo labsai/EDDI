@@ -341,7 +341,7 @@ public class RestExportService extends AbstractBackupService implements IRestExp
             // credentials of its own — a Dream job's model apiKey, a legacy channel's
             // bot token — and was the one document written as stored.
             Path agentPath = writeDirAndDocument(agentId, agentVersion,
-                    secretScrubber.scrubJson(jsonSerialization.serialize(agentConfig)), scratchRoot, AGENT_EXT);
+                    secretScrubber.scrubJson(serializeStored(agentConfig, "the agent " + agentId)), scratchRoot, AGENT_EXT);
             Map<IResourceId, WorkflowConfiguration> workflowConfigurations = readConfigs(workflowStore, agentConfig.getWorkflows());
 
             DocumentDescriptor agentDocumentDescriptor = writeDocumentDescriptor(agentPath, agentId, agentVersion);
@@ -353,7 +353,7 @@ public class RestExportService extends AbstractBackupService implements IRestExp
 
             for (IResourceId resourceId : workflowConfigurations.keySet()) {
                 WorkflowConfiguration workflowConfig = workflowConfigurations.get(resourceId);
-                String workflowConfigString = jsonSerialization.serialize(workflowConfig);
+                String workflowConfigString = serializeStored(workflowConfig, "the workflow " + resourceId.getId());
                 // The references the workflow's steps make were vetted when it was
                 // written; anything else the text scan below turns up was not.
                 Set<String> vettedIds = WorkflowReferenceAccess.referencedIds(workflowConfig);
@@ -859,6 +859,20 @@ public class RestExportService extends AbstractBackupService implements IRestExp
             }
         }
         return converted;
+    }
+
+    /**
+     * A stored agent or workflow document as JSON. One that cannot be serialized is
+     * a problem with that resource, answered like an extension configuration that
+     * cannot be ({@link #convertConfigsToString}): 422, naming it.
+     */
+    private String serializeStored(Object document, String what) {
+        try {
+            return jsonSerialization.serialize(document);
+        } catch (IOException e) {
+            LOGGER.error(e.getLocalizedMessage(), e);
+            throw exportIncomplete(what + ", which could not be serialized", 422);
+        }
     }
 
     /**
@@ -1444,6 +1458,11 @@ public class RestExportService extends AbstractBackupService implements IRestExp
      *            none — see {@link #parseTypedSelection(String)}
      */
     private void exportSchedules(String agentId, Path agentPath, Set<String> selectedScheduleIds) {
+        if (selectedScheduleIds != null && selectedScheduleIds.isEmpty()) {
+            // The caller selected no schedule: nothing to read, so a schedule store that
+            // cannot answer must not fail an export that asked for none.
+            return;
+        }
         try {
             List<ScheduleConfiguration> schedules = scheduleStore.readSchedulesByAgentId(agentId);
             if (schedules.isEmpty()) {

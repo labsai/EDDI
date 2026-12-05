@@ -10,6 +10,8 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -199,14 +201,60 @@ class LlmConfigSaveValidatorTest {
         assertTrue(problems(json).isEmpty(), problems(json).toString());
     }
 
-    @Test
-    @DisplayName("retry: maxAttempts < 1 is refused (executeWithRetry makes no attempt); negative delays are clamped and pass")
-    void retry() throws Exception {
+    @ParameterizedTest(name = "retry.maxAttempts {0} passes")
+    @ValueSource(strings = {"0", "-3", "1"})
+    @DisplayName("retry: any maxAttempts passes (effectiveMaxAttempts clamps <= 0 to one attempt); negative delays are clamped and pass")
+    void retryIsNotChecked(String maxAttempts) throws Exception {
         String json = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{},"
-                + "\"retry\":{\"maxAttempts\":0,\"backoffDelayMs\":-5,\"maxBackoffDelayMs\":-1,\"backoffMultiplier\":0.5}}]}";
+                + "\"retry\":{\"maxAttempts\":" + maxAttempts + ",\"backoffDelayMs\":-5,\"maxBackoffDelayMs\":-1,\"backoffMultiplier\":0.5}}]}";
+        assertEquals(List.of(), problems(json));
+    }
+
+    @Test
+    @DisplayName("retry: a retry block without maxAttempts passes")
+    void retryWithoutMaxAttempts() throws Exception {
+        assertEquals(List.of(), problems("{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{},\"retry\":{\"backoffDelayMs\":10}}]}"));
+    }
+
+    @Test
+    @DisplayName("a parameter the model rejects is checked on what is sent: dropped by default (passes), sent with drop-rejected=false (refused)")
+    void rejectedParameterIsCheckedAfterAdaptation() throws Exception {
+        LlmConfiguration config = read(task("openai", "{\"modelName\":\"o3\",\"temperature\":\"3\"}"));
+        assertEquals(List.of(), LlmConfigSaveValidator.findProblems(config, true), "ChatModelRegistry removes it before the request");
+        List<String> sent = LlmConfigSaveValidator.findProblems(config, false);
+        assertEquals(1, sent.size(), sent.toString());
+        assertTrue(sent.getFirst().startsWith("tasks[0].parameters.temperature must be between 0 and 2"), sent.getFirst());
+        // A model the rule does not match still sends it, so it is still refused.
+        assertEquals(1, problems(task("openai", "{\"modelName\":\"gpt-4o\",\"temperature\":\"3\"}")).size());
+    }
+
+    @Test
+    @DisplayName("a task value every cascade step overrides is not refused while the cascade always runs (enableInAgentMode, the default)")
+    void taskValueOverriddenByEveryStepPasses() throws Exception {
+        String json = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o\",\"temperature\":\"3\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"steps\":[{\"type\":\"openai\",\"parameters\":{\"temperature\":\"0.7\"}}]}}]}";
+        assertEquals(List.of(), problems(json));
+    }
+
+    @Test
+    @DisplayName("a task value a cascade step inherits is refused under the step's path while the task model never runs")
+    void inheritedTaskValueIsRefusedForTheStep() throws Exception {
+        String json = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o\",\"temperature\":\"3\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"steps\":[{\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o-mini\"}}]}}]}";
         List<String> problems = problems(json);
         assertEquals(1, problems.size(), problems.toString());
-        assertTrue(problems.getFirst().startsWith("tasks[0].retry.maxAttempts must be at least 1"), problems.toString());
+        assertTrue(problems.getFirst().startsWith("tasks[0].modelCascade.steps[0].parameters.temperature"), problems.getFirst());
+    }
+
+    @Test
+    @DisplayName("with enableInAgentMode off the task model runs on tool turns, so its own value is refused once, at task level")
+    void taskModelThatCanRunIsChecked() throws Exception {
+        String json = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o\",\"temperature\":\"3\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"enableInAgentMode\":false,"
+                + "\"steps\":[{\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o-mini\"}}]}}]}";
+        List<String> problems = problems(json);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.getFirst().startsWith("tasks[0].parameters.temperature"), problems.getFirst());
     }
 
     @Test

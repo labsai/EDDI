@@ -1274,6 +1274,30 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     }
 
     @Override
+    public StateAndPause getStateAndPauseFromPrimary(String conversationId) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        // One server, no replicas to lag: the ordinary read is the authoritative one.
+        // The pause test is endIfStateAndNotPaused's, negated.
+        String sql = "SELECT conversation_state, (data->'hitlPausedAt' IS NOT NULL AND jsonb_typeof(data->'hitlPausedAt') <> 'null') AS paused "
+                + "FROM conversation_memories WHERE id = ?::uuid";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String state = rs.getString("conversation_state");
+                return new StateAndPause(state != null ? ConversationState.valueOf(state) : null, rs.getBoolean("paused"));
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read conversation state", e);
+        }
+    }
+
+    @Override
     public boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) throws IResourceStore.ResourceStoreException {
         if (!PostgresIds.isStorableId(conversationId)) {
             return false;

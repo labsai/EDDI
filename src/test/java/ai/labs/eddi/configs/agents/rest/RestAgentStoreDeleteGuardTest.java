@@ -74,6 +74,8 @@ class RestAgentStoreDeleteGuardTest {
     void setUp() throws Exception {
         agentStore = mock(IAgentStore.class);
         deploymentStore = mock(IDeploymentStore.class);
+        // One store, no replicas: the primary read answers what the ordinary one does.
+        when(deploymentStore.readDeploymentInfosFromPrimary(any())).thenAnswer(call -> deploymentStore.readDeploymentInfos(call.getArgument(0)));
         conversations = mock(IConversationMemoryStore.class);
         restConversations = mock(RestConversationStore.class);
         var accessGuard = mock(ResourceAccessGuard.class);

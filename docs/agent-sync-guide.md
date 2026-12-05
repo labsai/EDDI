@@ -254,9 +254,10 @@ flag the target cannot honour (see the identity bullet under
 `allowIncomplete=true`, and what the stores' save-time checks found in the written configs: an LLM
 config naming an unknown provider or a parameter out of range, a workflow step this server does not
 have, and — to an administrator only, the role that may read secret metadata — a `${vault:…}`
-reference the target has no secret for. Those checks refuse the same config when it is saved by hand
-(400); an import, sync, upgrade, duplicate or API-agent re-sync only warns, so an archive that
-imported before keeps importing. The agent setup wizard (and MCP `setup_agent` / `create_api_agent`)
+reference the target has no secret for. The LLM and workflow checks refuse the same config when it is
+saved by hand (400); an import, sync, upgrade, duplicate or API-agent re-sync only warns, so an archive
+that imported before keeps importing. A missing secret is an import finding only: a save by hand does
+not check whether a vault reference exists. The agent setup wizard (and MCP `setup_agent` / `create_api_agent`)
 is not lenient: what it generates passes the checks by construction.
 
 `compatible` and `compatibilityGeneration` say how the agent version the sync wrote was declared and which
@@ -370,7 +371,7 @@ An archive can name a configuration it does not contain: EDDI's selective export
 workflow whole, references to the configs it left out included, because `strategy=merge` answers
 those from the target's own copy. A **create** has no such copy. Dropping the step used to answer
 `201` for an agent that deploys `READY` and then cannot answer (its LLM step is gone), so it is now
-refused with `422` before anything is written (the archive's workflows are scanned first). Every reference the import would read counts: a configuration URI under a `uri` key or as any other string value, padded with spaces or not. A
+refused with `422` before anything is written (the archive's workflows are scanned first). Every reference the import would read counts: a configuration URI under a `uri` key or as any other string value, padded with spaces or not, nested up to ten levels deep in a document. A missing reference nested deeper is not found by that scan; the import then fails when it reads it, not with the `422` but after it has started writing, and what it wrote is rolled back as far as it can be. A
 dictionary that only a carried parser document names counts too: the parser step loads that document
 at deploy time, so it would name a dictionary this instance does not have. With `allowIncomplete=true`
 the entry is removed from the parser document and listed as `… parser document <uri> (entry dropped): …`.

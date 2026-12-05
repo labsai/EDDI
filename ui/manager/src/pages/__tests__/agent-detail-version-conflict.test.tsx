@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from "react-router-dom";
 import { http, HttpResponse } from "msw";
 import { ThemeProvider } from "@eddi/ui";
 import { AgentDetailPage } from "@/pages/agent-detail";
@@ -80,6 +80,13 @@ beforeEach(() => {
   );
 });
 
+/** The router's navigate, for a test that changes `:id` while the page is mounted. */
+let navigateTo: NavigateFunction | null = null;
+function NavigateProbe() {
+  navigateTo = useNavigate();
+  return null;
+}
+
 function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -88,6 +95,7 @@ function renderPage() {
     <MemoryRouter initialEntries={[`/manage/agentview/${agentId}`]}>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test-version-conflict">
+          <NavigateProbe />
           <Routes>
             <Route path="/manage/agentview/:id" element={<AgentDetailPage />} />
           </Routes>
@@ -252,6 +260,57 @@ describe("Agent detail — a save that conflicts", () => {
     await user.click(screen.getByTestId("alert-dialog-confirm"));
     await waitFor(() => expect(deletes).toEqual([false, true]));
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  });
+
+  it("a refusal does not follow the page to another agent: its first delete asks again, without endAllActiveConversations", async () => {
+    const otherId = `${agentId}-other`;
+    const deletes: { id: string; endAll: boolean }[] = [];
+    server.use(
+      http.get("*/agentstore/agents/descriptors", ({ request }) => {
+        if (new URL(request.url).searchParams.get("filter") !== otherId) return;
+        return HttpResponse.json([
+          {
+            resource: `eddi://ai.labs.agent/agentstore/agents/${otherId}?version=1`,
+            name: "Other Agent",
+            description: "",
+            lastModifiedOn: 1_700_000_000_000,
+          },
+        ]);
+      }),
+      http.get("*/agentstore/agents/:id/currentversion", ({ params }) => (params.id === otherId ? HttpResponse.json(1) : undefined)),
+      http.get("*/agentstore/agents/:id", ({ params }) =>
+        params.id === otherId ? HttpResponse.json({ workflows: [], description: "other" }) : undefined,
+      ),
+      http.delete("*/agentstore/agents/:id", ({ params, request }) => {
+        deletes.push({
+          id: String(params.id),
+          endAll: new URL(request.url).searchParams.get("endAllActiveConversations") === "true",
+        });
+        return HttpResponse.json(
+          { error: "open", code: "AGENT_HAS_OPEN_CONVERSATIONS", openConversationsCount: 1 },
+          { status: 409 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("delete-agent-btn"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await screen.findByTestId("delete-agent-open-conversations");
+
+    // The browser's back button, say: same page component, another :id.
+    act(() => navigateTo!(`/manage/agentview/${otherId}`));
+
+    await waitFor(() => expect(screen.queryByTestId("delete-agent-open-conversations")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("delete-agent-btn"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await screen.findByTestId("delete-agent-open-conversations");
+    expect(deletes).toEqual([
+      { id: agentId, endAll: false },
+      { id: otherId, endAll: false },
+    ]);
   });
 
   it("cancelling after an open-conversations refusal sends nothing more", async () => {

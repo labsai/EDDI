@@ -333,6 +333,11 @@ public class AgentFactory implements IAgentFactory {
         }
 
         logAgentDeployment(environment.toString(), agentId, version, Deployment.Status.IN_PROGRESS);
+        // Set once the deployment's outcome is decided as READY: what throws after that
+        // (the caller's READY callback, the compatibility lint) is not a failed
+        // deployment, and the placeholder it would mark is no longer the published
+        // entry.
+        boolean ready = false;
         try {
             IAgent agent = agentStoreClientLibrary.getAgent(agentId, version);
             ((Agent) agent).setDeploymentStatus(Deployment.Status.READY);
@@ -352,10 +357,12 @@ public class AgentFactory implements IAgentFactory {
                 // The load itself succeeded, and the undeploy is a later, deliberate
                 // action that legitimately wins; report success to the caller that
                 // asked for the deployment rather than inventing a failure.
+                ready = true;
                 finalDeploymentProcess.completed(Deployment.Status.READY);
                 return;
             }
 
+            ready = true;
             finalDeploymentProcess.completed(Deployment.Status.READY);
             logAgentDeployment(environment.toString(), agentId, version, Deployment.Status.READY);
             // After the agent is published and the caller told: the lint reads stores and
@@ -376,6 +383,15 @@ public class AgentFactory implements IAgentFactory {
             finalDeploymentProcess.completed(Deployment.Status.ERROR);
             throw new RuntimeException(e);
         } catch (RuntimeException e) {
+            if (ready) {
+                // The agent is published READY (or lost a race it reports as READY); the
+                // failure is the caller's READY callback (recording the deployment) or the
+                // lint. Not a failed deployment: nothing is counted, the detached
+                // placeholder is left alone, and the callback is not told ERROR after READY.
+                log.error("Agent " + sanitize(agentId) + " v" + version + " is deployed, but completing its deployment failed: "
+                        + sanitize(e.getMessage()), e);
+                throw e;
+            }
             // Without this branch an unchecked failure while building the agent left
             // the IN_PROGRESS placeholder published for good: every later deploy of
             // this version answered "already in progress" and returned, and the only

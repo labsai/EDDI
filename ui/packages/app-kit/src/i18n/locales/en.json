@@ -786,6 +786,8 @@
     "activeConversationsN": "active conversations: {{n}}",
     "endConversationsConfirm": "End conversations and delete",
     "keepTheseAgents": "Keep these agents",
+    "endConversationsUnavailable": "The question about members with active conversations could not be loaded, probably because EDDI was updated. Those members were not deleted. Reload the page and delete them again.",
+    "reloadPage": "Reload page",
     "deleteMembersKeptOpenConversations": "These member agents were kept because they have active conversations: {{names}}.",
     "deleteGroupDeletedState": "The group was deleted.",
     "deleteGroupKeptState": "The group was kept."

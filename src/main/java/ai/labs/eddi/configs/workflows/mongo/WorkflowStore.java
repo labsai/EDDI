@@ -401,7 +401,7 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
      * not find it, so the guard let the version it names be deleted. Anything else
      * (a template, a malformed or unversioned URI) is only trimmed.
      */
-    static String canonicalReference(String uri) {
+    public static String canonicalReference(String uri) {
         String trimmed = uri.trim();
         if (!trimmed.startsWith("eddi://") || trimmed.indexOf('?') < 0) {
             return trimmed;

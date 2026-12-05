@@ -783,6 +783,8 @@
     "activeConversationsN": "การสนทนาที่ใช้งานอยู่: {{n}}",
     "endConversationsConfirm": "สิ้นสุดการสนทนาและลบ",
     "keepTheseAgents": "เก็บเอเจนต์เหล่านี้ไว้",
+    "endConversationsUnavailable": "ไม่สามารถโหลดคำถามเกี่ยวกับสมาชิกที่มีการสนทนาที่ใช้งานอยู่ได้ อาจเป็นเพราะ EDDI ได้รับการอัปเดต สมาชิกเหล่านั้นไม่ได้ถูกลบ โปรดโหลดหน้าใหม่แล้วลบอีกครั้ง",
+    "reloadPage": "โหลดหน้าใหม่",
     "deleteMembersKeptOpenConversations": "เอเจนต์สมาชิกเหล่านี้ถูกเก็บไว้เพราะมีการสนทนาที่ใช้งานอยู่: {{names}}",
     "deleteGroupDeletedState": "ลบกลุ่มแล้ว",
     "deleteGroupKeptState": "เก็บกลุ่มไว้แล้ว"

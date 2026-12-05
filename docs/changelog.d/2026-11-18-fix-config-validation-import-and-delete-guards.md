@@ -8,7 +8,7 @@ Findings E4-E9 and F5 of the November 2026 code review (live: L5, L11, I1, I2, O
 
 **Import must not produce a hollow agent silently (E6, E7, E8; I1, I2).** A `strategy=create` import (and the first promotion of `…/sync`, single or batch) whose workflow names a configuration the archive does not contain used to drop the step, log a WARN and answer 201 — an agent that deploys `READY` and cannot answer. It is now refused with `422` listing every missing reference; the archive's workflows are scanned before the first write, so nothing is written and nothing has to be rolled back. `allowIncomplete=true` (a query parameter, and a `SyncRequest` field for batch sync) imports it anyway. A 201 with findings carries `X-Import-Warnings` and a JSON body (`resourceUri`, `warnings`, `dropped`); `UpgradeResult.warnings` carries the same for upgrade and sync. Missing `${vault:…}` secrets are reported only to administrators, the role that may read secret metadata. Two same-name snippet files in one archive no longer create two snippets, and a created RAG config's schedules are removed when the import rolls back. Files: `RestImportService`, `IRestImportService`, `UpgradeExecutor`, `SyncRequest`, `ImportVaultReferences`.
 
-**Save-time validation (E4; L11).** `LlmConfigSaveValidator` and `WorkflowConfigSaveValidator`, called by `LlmStore` / `WorkflowStore`, refuse only what fails at run time; each rule names the runtime code that fails on it. LLM: a task type no builder exists for (when no cascade is configured), a cascade step whose own or inherited type is blank or unknown, a step `timeoutMs <= 0`, a numeric parameter outside the range `model-parameters.json` declares (or NaN), `retry.maxAttempts < 1`, and the deploy-time cascade and self-hosted endpoint errors. Not checked any more, because the runtime copes: a cascade step without a type (it inherits the task's), a blank model key, a parameter that does not parse, negative backoff values, the judge model. Workflow: a step without a type, an `eddi:` type without a registered host, and a missing or malformed `config.uri` for the steps whose task cannot configure without one (behavior/rules, httpcalls/apicalls, llm/langchain, mcpcalls, rag); a context-only `ai.labs.output` step without a uri is valid again, and the uri is trimmed as the runtime trims it.
+**Save-time validation (E4; L11).** `LlmConfigSaveValidator` and `WorkflowConfigSaveValidator`, called by `LlmStore` / `WorkflowStore`, refuse only what fails at run time; each rule names the runtime code that fails on it. LLM: a task type no builder exists for (when no cascade is configured), a cascade step whose own or inherited type is blank or unknown, a step `timeoutMs <= 0`, a numeric parameter outside the range `model-parameters.json` declares (or NaN) in what the request would carry (after the catalog's model rules drop what the model rejects; see the 2026-12-05 review round below), and the deploy-time cascade and self-hosted endpoint errors. Not checked any more, because the runtime copes: a cascade step without a type (it inherits the task's), `retry.maxAttempts < 1` (clamped to one attempt), a blank model key, a parameter that does not parse, negative backoff values, the judge model. Workflow: a step without a type, an `eddi:` type without a registered host, and a missing or malformed `config.uri` for the steps whose task cannot configure without one (behavior/rules, httpcalls/apicalls, llm/langchain, mcpcalls, rag); a context-only `ai.labs.output` step without a uri is valid again, and the uri is trimmed as the runtime trims it.
 
 **One leniency mechanism (M1, M2, M3).** `ConfigValidationPolicy` is gone; the marker is `ai.labs.eddi.configs.LenientConfigWrite` (a `ScopedValue`, byte for byte the class `fix/pipeline-trust-and-robustness` adds). Inside it the validators only log; outside they throw (400). The rule for the series:
 - *strict*: REST create/update/patch, MCP `create_resource`/`update_resource`, the cascade-save (`AgentCascadeService`, MCP `apply_agent_changes`);
@@ -189,3 +189,56 @@ delete reported such a member as "could not be deleted" with no way on.
   store holds a question and then lazy-loads the dialog; the store module imports the groups API as types only and
   checks the error by shape. Workforce's first load is back to 273.5 KB gz; the behaviour is unchanged (ask first, end
   conversations only after confirm).
+
+## 🔧 fix(configs): review round on the delete guards' reads, the agent cascade and the save checks (2026-12-05)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. CodeRabbit's review of `288b0232c8`.
+
+- **Agent cascade keeps the in-use check for what it deletes** (`ResourceInUseGuard`, `RestAgentStore`). The cascade's
+  workflow delete ran inside `callUnguarded`, and so did the nested delete of each configuration the workflow names: a
+  configuration a deployed older version of another agent still used through an older workflow version was deleted.
+  `callUnguarded` is replaced by `callInAgentCascade(agentId, …)`: the check runs for every delete in the scope and leaves
+  out only the agent being deleted (its deployment records still say deployed while the cascade runs). A configuration it
+  refuses is kept and counted in `X-Cascade-Skipped`.
+- **Reads the guards act on come from the primary.** The deployment pins (`IDeploymentStore.readDeploymentInfosFromPrimary`,
+  Mongo override, the default reads as before), the newest stored version a permanent delete checks up to
+  (`HistorizedResourceStore.getNewestVersionIncludingDeleted` through `primaryReads()`), and the conditional end of a
+  conversation (`IConversationMemoryStore.getStateAndPauseFromPrimary`, Mongo and Postgres: state and pause bookmark in
+  one read). `endConversationUnlessAwaitingHuman` no longer takes two equal state reads for a pending approval: a pause
+  bookmark returns "skipped", a missed write is retried against the new state. A newest-version lookup that fails answers
+  `503 IN_USE_CHECK_FAILED` with `Retry-After` instead of a 500.
+- **Agents store `workflows` canonically** (`AgentStore.canonicalizeWorkflowUris`, reusing
+  `WorkflowStore.canonicalReference`): `…?version=1&extra=x` is stored as `…?version=1`, so the guard's exact-match lookup
+  finds it. An entry already stored that way is found once the agent is saved again (known limit, documented).
+- **API-agent sync rolls back on checked store exceptions**: the in-process REST beans rethrow `ResourceStoreException`,
+  `ResourceModifiedException` and `ResourceNotFoundException`; `rewriteStored` wraps them so they reach the sync's
+  compensation boundary and its usual failure answer.
+- **LLM save checks**: `retry.maxAttempts < 1` is accepted (the runtime clamps it to one attempt). Parameter ranges are
+  checked on what the request would carry: `ModelParameterCatalog.adapt` with `eddi.llm.parameter-catalog.drop-rejected`
+  first, so `o3` with `temperature: 3` saves under the default (the parameter is dropped) and is refused with
+  `drop-rejected=false`. The task's own parameters are checked only when the task model can be built (no cascade, or
+  `enableInAgentMode: false`); each cascade step is checked with its merged parameters, so a task value every step
+  overrides is accepted and one a step inherits is refused under the step's path. This settles the item deferred on
+  2026-11-29; import and upgrade use the same validator.
+- **Workflow save checks**: a parser step's `config.uri` is checked when set (`InputParserTask.loadParserDocument` loads
+  it); a property step's only when it starts with `eddi`, as `PropertySetterTask.configure` loads it (`"unused"` passes).
+- **Export**: an empty schedule selection reads no schedule; an agent or workflow document that cannot be serialized
+  answers `422` naming it, like an extension configuration.
+- **Deployments**: a failure after the agent is published READY (the READY callback recording it, or the lint) is no
+  longer counted in `eddi.deployment.failed`, does not mark the detached placeholder ERROR, and does not call the
+  callback again with ERROR.
+- **Manager**: changing agents on the agent page clears the delete dialog and its refusal, and a delete that finishes
+  after the page moved on is ignored, so "End conversations and delete" can only follow a refusal for the agent on
+  screen. Import (create and merge) shows the findings the `201` body lists (`X-Import-Warnings`) in the outcome step.
+  The end-conversations question shows a contained notice with Dismiss and Reload when its dialog chunk cannot be loaded
+  (plain `lazy`, not `lazyPage`: an automatic reload would drop the in-memory question unseen); two `groups.*` keys in
+  all eleven locales. The group card's Delete item has a `data-testid`.
+- **Docs**: [agent-sync-guide.md](../agent-sync-guide.md) (a missing secret is an import finding only; the import
+  pre-scan's depth), [deployment-management-of-agents.md](../deployment-management-of-agents.md#delete-guards-409)
+  (cascade, primary reads, canonical agent references, the reload limit of the group question).
+- **Tests**: `LlmConfigSaveValidatorTest`, `ConversationServiceHitlCoverageTest`, `HistorizedResourceStoreTest`,
+  `RestVersionInfoTest`, `ResourceInUseGuardTest`, `AgentStoreTest`, `ApiAgentSyncServiceTest`,
+  `WorkflowConfigSaveValidatorTest`, `RestExportServiceExtendedBranchTest`, `RestExportServiceCleanupTest`,
+  `AgentFactoryDeploymentFailureTest`; Manager `agent-detail-version-conflict.test.tsx`,
+  `end-member-conversations-slot.test.tsx`, `import-agent-dialog.test.tsx`, `sync-outcomes.test.ts`. Behavioural tests
+  mutation-checked.

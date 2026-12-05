@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
@@ -221,6 +222,42 @@ class ApiAgentSyncServiceTest {
         verify(descriptors).updateDescriptor(eq(WORKFLOW_ID), eq(1), eq(workflowDescriptor));
         assertEquals(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW_ID + "?version=2"),
                 workflowDescriptor.getResource());
+    }
+
+    /**
+     * The in-process REST beans rethrow the stores' checked exceptions unchanged.
+     * The sync's compensation boundary catches RuntimeException, so a version
+     * conflict on the LLM config used to escape it raw: no rollback of what the
+     * sync had created, and not the sync's own failure answer.
+     */
+    @Test
+    @DisplayName("a checked store exception from an in-process rewrite takes the sync's failure path, with the agent unchanged")
+    void checkedStoreExceptionFromAnInProcessWriteRollsBack() throws Exception {
+        when(llmStore.updateLlm(anyString(), anyInt(), any())).thenAnswer(inv -> {
+            throw new IResourceStore.ResourceModifiedException("stale version");
+        });
+        var inProcess = new ApiAgentSyncService(factory, setup) {
+            @Override
+            @SuppressWarnings("unchecked")
+            <S> S inProcessBean(Class<S> type) {
+                if (type == IRestLlmStore.class) {
+                    return (S) llmStore;
+                }
+                if (type == IRestWorkflowStore.class) {
+                    return (S) workflowStore;
+                }
+                if (type == IDocumentDescriptorStore.class) {
+                    return (S) mock(IDocumentDescriptorStore.class);
+                }
+                throw new IllegalStateException("no bean " + type);
+            }
+        };
+
+        var failure = assertThrows(AgentSetupService.AgentSetupInternalException.class,
+                () -> inProcess.sync(AGENT_ID, request(SPEC_V2, null, null)));
+
+        assertTrue(failure.getMessage().contains("was NOT changed"), failure.getMessage());
+        verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
     }
 
     @Test

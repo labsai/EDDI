@@ -79,6 +79,25 @@ class WorkflowConfigSaveValidatorTest {
     }
 
     @Test
+    @DisplayName("a parser step's document uri is checked when set (InputParserTask.loadParserDocument); an inline parser step passes")
+    void parserDocumentUri() throws Exception {
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.parser\",\"config\":{\"uri\":\"not a uri\"}}").getFirst()
+                .contains("is not a valid URI"));
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.parser\",\"config\":{}}").isEmpty());
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.parser\",\"config\":{\"uri\":"
+                + "\"eddi://ai.labs.parser/parserstore/parsers/aaaaaaaaaaaaaaaaaaaaaaaa?version=1\"}}").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a property step's uri is checked only when PropertySetterTask loads it (it starts with eddi)")
+    void propertyUriFollowsTheTasksPredicate() throws Exception {
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.property\",\"config\":{\"uri\":\"unused\"}}").isEmpty(),
+                "PropertySetterTask ignores a value that does not start with eddi");
+        assertTrue(problems("{\"type\":\"eddi://ai.labs.property\",\"config\":{\"uri\":\"eddi://ai.labs.property\"}}").getFirst()
+                .contains("does not name a resource"), "a reference it loads is still checked");
+    }
+
+    @Test
     @DisplayName("a step whose task needs a resource must name one; a malformed reference is refused")
     void configUri() throws Exception {
         assertTrue(problems("{\"type\":\"eddi://ai.labs.llm\",\"config\":{}}").getFirst()

@@ -790,6 +790,8 @@
     "activeConversationsN": "conversaciones activas: {{n}}",
     "endConversationsConfirm": "Finalizar conversaciones y eliminar",
     "keepTheseAgents": "Conservar estos agentes",
+    "endConversationsUnavailable": "No se pudo cargar la pregunta sobre los miembros con conversaciones activas, probablemente porque EDDI se actualizó. Esos miembros no se eliminaron. Recargue la página y vuelva a eliminarlos.",
+    "reloadPage": "Recargar página",
     "deleteMembersKeptOpenConversations": "Estos agentes miembros se conservaron porque tienen conversaciones activas: {{names}}.",
     "deleteGroupDeletedState": "El grupo se eliminó.",
     "deleteGroupKeptState": "El grupo se conservó."

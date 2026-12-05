@@ -783,6 +783,8 @@
     "activeConversationsN": "活跃会话：{{n}}",
     "endConversationsConfirm": "结束会话并删除",
     "keepTheseAgents": "保留这些智能体",
+    "endConversationsUnavailable": "无法加载关于有活动会话的成员的确认，可能是因为 EDDI 已更新。这些成员未被删除。请重新加载页面并再次删除它们。",
+    "reloadPage": "重新加载页面",
     "deleteMembersKeptOpenConversations": "这些成员智能体因有活跃会话而被保留：{{names}}。",
     "deleteGroupDeletedState": "群组已删除。",
     "deleteGroupKeptState": "群组已保留。"

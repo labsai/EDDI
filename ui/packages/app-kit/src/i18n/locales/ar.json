@@ -811,6 +811,8 @@
     "activeConversationsN": "المحادثات النشطة: {{n}}",
     "endConversationsConfirm": "إنهاء المحادثات والحذف",
     "keepTheseAgents": "الإبقاء على هؤلاء الوكلاء",
+    "endConversationsUnavailable": "تعذّر تحميل السؤال المتعلق بالأعضاء الذين لديهم محادثات نشطة، على الأرجح لأن EDDI قد حُدِّث. لم يتم حذف هؤلاء الأعضاء. أعد تحميل الصفحة واحذفهم مرة أخرى.",
+    "reloadPage": "إعادة تحميل الصفحة",
     "deleteMembersKeptOpenConversations": "تم الإبقاء على هؤلاء الوكلاء الأعضاء لأن لديهم محادثات نشطة: {{names}}.",
     "deleteGroupDeletedState": "تم حذف المجموعة.",
     "deleteGroupKeptState": "تم الإبقاء على المجموعة."

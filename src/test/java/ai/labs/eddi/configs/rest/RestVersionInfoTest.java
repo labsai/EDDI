@@ -21,6 +21,7 @@ import jakarta.ws.rs.WebApplicationException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -477,6 +478,19 @@ class RestVersionInfoTest {
 
         assertNull(info.newestStoredVersion(TEST_ID, Integer.MAX_VALUE),
                 "nothing stored means nothing to check, not a check of every version up to the one requested");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void newestStoredVersion_aFailedLookupRefusesLikeAFailedInUseCheck() throws Exception {
+        AbstractResourceStore<Object> store = mock(AbstractResourceStore.class);
+        when(store.getNewestVersionIncludingDeleted(TEST_ID)).thenThrow(new IllegalStateException("store timeout"));
+        var info = new RestVersionInfo<>(RESOURCE_URI, store, documentDescriptorStore, accessGuard);
+
+        var refused = assertThrows(WebApplicationException.class, () -> info.newestStoredVersion(TEST_ID, 1));
+        assertEquals(503, refused.getResponse().getStatus());
+        assertEquals(String.valueOf(ResourceInUseGuard.RETRY_AFTER_SECONDS), refused.getResponse().getHeaderString("Retry-After"));
+        assertEquals(ResourceInUseGuard.CODE_CHECK_FAILED, ((Map<?, ?>) refused.getResponse().getEntity()).get("code"));
     }
 
     @Test

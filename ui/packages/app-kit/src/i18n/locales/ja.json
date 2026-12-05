@@ -783,6 +783,8 @@
     "activeConversationsN": "アクティブな会話: {{n}}",
     "endConversationsConfirm": "会話を終了して削除",
     "keepTheseAgents": "これらのエージェントを残す",
+    "endConversationsUnavailable": "アクティブな会話があるメンバーについての確認を読み込めませんでした。EDDI が更新された可能性があります。それらのメンバーは削除されていません。ページを再読み込みして、もう一度削除してください。",
+    "reloadPage": "ページを再読み込み",
     "deleteMembersKeptOpenConversations": "アクティブな会話があるため、これらのメンバーエージェントは残されました: {{names}}。",
     "deleteGroupDeletedState": "グループは削除されました。",
     "deleteGroupKeptState": "グループは残されました。"

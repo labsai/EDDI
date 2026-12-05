@@ -790,6 +790,8 @@
     "activeConversationsN": "conversas ativas: {{n}}",
     "endConversationsConfirm": "Encerrar conversas e excluir",
     "keepTheseAgents": "Manter estes agentes",
+    "endConversationsUnavailable": "Não foi possível carregar a pergunta sobre os membros com conversas ativas, provavelmente porque o EDDI foi atualizado. Esses membros não foram excluídos. Recarregue a página e exclua-os novamente.",
+    "reloadPage": "Recarregar página",
     "deleteMembersKeptOpenConversations": "Estes agentes membros foram mantidos porque têm conversas ativas: {{names}}.",
     "deleteGroupDeletedState": "O grupo foi excluído.",
     "deleteGroupKeptState": "O grupo foi mantido."

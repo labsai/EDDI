@@ -418,6 +418,10 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
      * delete the history can hold versions above the one a request names.
      * {@code null} when nothing is stored (nothing to check);
      * {@code addressedVersion} for a store that cannot say.
+     *
+     * @throws jakarta.ws.rs.WebApplicationException
+     *             503 {@code IN_USE_CHECK_FAILED} when the store cannot answer, as
+     *             for a failed in-use lookup: without the bound there is no check
      */
     Integer newestStoredVersion(String id, Integer addressedVersion) {
         if (!(resourceStore instanceof AbstractResourceStore<?> store)) {
@@ -427,6 +431,8 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
             return store.getNewestVersionIncludingDeleted(id);
         } catch (IResourceStore.ResourceNotFoundException e) {
             return null;
+        } catch (RuntimeException e) {
+            throw ResourceInUseGuard.newestVersionUnknown(resourceURI, id, e);
         }
     }
 
