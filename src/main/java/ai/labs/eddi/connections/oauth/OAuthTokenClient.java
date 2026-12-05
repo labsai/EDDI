@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -33,6 +34,8 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -53,6 +56,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * that to whatever host an allowlisted endpoint pointed at. Any 3xx from a
  * token endpoint is therefore answered as a transient failure and never
  * followed.
+ *
+ * <h3>RSA key size of a signed assertion</h3> The private key is read from the
+ * vault when it is used, never at save time, so this is where its size is
+ * judged: below {@code eddi.connections.jwt.min-rsa-bits} (default
+ * {@value SigningKey#MIN_RSA_BITS}, which is also the floor nothing can lower)
+ * nothing is sent, and below {@value SigningKey#RECOMMENDED_RSA_BITS} bits a
+ * WARN is logged once per connection and key size.
  */
 @ApplicationScoped
 public class OAuthTokenClient {
@@ -92,13 +102,53 @@ public class OAuthTokenClient {
      */
     private static final List<String> TERMINAL_ERRORS = List.of("invalid_grant", "unauthorized_client", "invalid_client");
 
+    /** Bounds the memory of which connections were already warned about. */
+    static final int MAX_WARNED_KEYS = 1024;
+
     private final OutboundHttp http;
     private final CredentialEndpointAllowlist endpointAllowlist;
+    private final int minRsaBits;
+    private final Set<String> warnedKeys = ConcurrentHashMap.newKeySet();
 
-    @Inject
+    /** With the default RSA floor ({@value SigningKey#MIN_RSA_BITS} bits). */
     public OAuthTokenClient(OutboundHttp http, CredentialEndpointAllowlist endpointAllowlist) {
+        this(http, endpointAllowlist, SigningKey.MIN_RSA_BITS);
+    }
+
+    /**
+     * @param minRsaBits
+     *            {@code eddi.connections.jwt.min-rsa-bits}: the shortest RSA key a
+     *            signed assertion may use; a value below
+     *            {@value SigningKey#MIN_RSA_BITS} is read as
+     *            {@value SigningKey#MIN_RSA_BITS}
+     */
+    @Inject
+    public OAuthTokenClient(OutboundHttp http, CredentialEndpointAllowlist endpointAllowlist,
+            @ConfigProperty(name = "eddi.connections.jwt.min-rsa-bits", defaultValue = "2048") int minRsaBits) {
         this.http = http;
         this.endpointAllowlist = endpointAllowlist;
+        this.minRsaBits = SigningKey.effectiveMinRsaBits(minRsaBits);
+    }
+
+    /**
+     * Parses the signing key against the configured floor, and warns (once per
+     * connection and key size) when it is below
+     * {@value SigningKey#RECOMMENDED_RSA_BITS} bits.
+     */
+    SigningKey signingKey(String material, ConnectionConfiguration connection) {
+        SigningKey key = SigningKey.parse(material, connection.getName(), minRsaBits);
+        if (key.belowRecommended()) {
+            if (warnedKeys.size() >= MAX_WARNED_KEYS) {
+                warnedKeys.clear();
+            }
+            if (warnedKeys.add(connection.getName() + ":" + key.rsaBits())) {
+                LOGGER.warnf("Connection '%s' signs its JWT assertions with a %d-bit RSA key. It works, but %d bits or more are recommended "
+                        + "(see docs/cryptography.md); rotate the key at the provider and store the new one in the vault. "
+                        + "eddi.connections.jwt.min-rsa-bits refuses shorter keys.", sanitize(connection.getName()), key.rsaBits(),
+                        SigningKey.RECOMMENDED_RSA_BITS);
+            }
+        }
+        return key;
     }
 
     /**
@@ -131,7 +181,7 @@ public class OAuthTokenClient {
         // bearer credential for its lifetime, and minting one for an endpoint that
         // will be refused is minting one for nobody.
         requireUsableTokenEndpoint(connection);
-        SigningKey key = SigningKey.parse(keyMaterial, connection.getName());
+        SigningKey key = signingKey(keyMaterial, connection);
         Map<String, String> form = new LinkedHashMap<>();
         form.put("grant_type", JwtAssertions.JWT_BEARER_GRANT_TYPE);
         form.put("assertion", JwtAssertions.jwtBearerGrant(connection, key, Instant.now()));
@@ -275,13 +325,13 @@ public class OAuthTokenClient {
      * {@code private_key_jwt}, otherwise the client secret by HTTP Basic or in the
      * form body.
      */
-    private static void authenticateClient(ConnectionConfiguration connection, String clientCredential, Map<String, String> body,
-                                           OutboundRequest.Builder request) {
+    private void authenticateClient(ConnectionConfiguration connection, String clientCredential, Map<String, String> body,
+                                    OutboundRequest.Builder request) {
         OAuthConfig oauth = connection.getOauth();
         if (oauth.usesPrivateKeyJwt()) {
             // RFC 7523 §2.2. A fresh assertion per request, so its jti is never reused;
             // client_id travels beside it because Entra requires it.
-            SigningKey key = SigningKey.parse(clientCredential, connection.getName());
+            SigningKey key = signingKey(clientCredential, connection);
             body.put("client_id", oauth.getClientId());
             body.put("client_assertion_type", JwtAssertions.CLIENT_ASSERTION_TYPE);
             body.put("client_assertion", JwtAssertions.clientAssertion(connection, key, Instant.now()));

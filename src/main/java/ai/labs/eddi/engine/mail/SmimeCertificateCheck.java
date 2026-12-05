@@ -13,13 +13,17 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 
 import java.nio.charset.StandardCharsets;
+import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.Key;
+import java.security.interfaces.ECKey;
 import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
+import java.security.interfaces.RSAKey;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.cert.CertPathBuilder;
@@ -30,6 +34,8 @@ import java.security.cert.PKIXBuilderParameters;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.ECParameterSpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,6 +44,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -66,6 +73,14 @@ import java.util.Set;
  * {@code .p12} of an S/MIME-only CA, which ships leaf and intermediate but no
  * root). The last two are usable, with a warning: EDDI cannot know whether a
  * recipient trusts that root.</li>
+ * <li>its key meets {@code emailControl.smime.minimumKey}: when a strong key is
+ * required ({@code "strong"}), RSA of at least {@value #STRONG_RSA_BITS} bits
+ * or an elliptic curve of at least {@value #STRONG_EC_BITS} bits (P-384,
+ * P-521). The default ({@code "any"}) accepts every key accepted before the
+ * minimum existed. Whatever the minimum, {@link Result#key()} reports the key,
+ * and {@link KeyStrength#belowRecommended()} flags P-256 and RSA below
+ * {@value #STRONG_RSA_BITS} bits for a save-time warning (see
+ * {@code docs/cryptography.md}).</li>
  * </ul>
  * A chain is {@link Chain#BROKEN} — and the certificate unusable — when a
  * certificate's issuer is in the bundle but its signature does not verify with
@@ -91,6 +106,17 @@ public final class SmimeCertificateCheck {
     private static final int KEY_USAGE_KEY_CERT_SIGN = 5;
     /** The OID of the PKCS#9 {@code emailAddress} attribute ({@code E=}). */
 
+    /**
+     * RSA below this is reported as below the recommended strength, and refused
+     * when a strong key is required.
+     */
+    public static final int STRONG_RSA_BITS = 3072;
+    /**
+     * An elliptic curve with a smaller field (P-256) is reported as below the
+     * recommended strength, and refused when a strong key is required.
+     */
+    public static final int STRONG_EC_BITS = 384;
+
     /** How soon an expiry is reported as coming. */
     public static final Duration EXPIRY_WARNING = Duration.ofDays(30);
 
@@ -113,7 +139,12 @@ public final class SmimeCertificateCheck {
          * The chain is broken: a signature in it does not verify, or the leaf comes
          * without the intermediates that lead to a root.
          */
-        CHAIN("its certificate chain is broken or incomplete: ship the intermediate certificates with it");
+        CHAIN("its certificate chain is broken or incomplete: ship the intermediate certificates with it"),
+        /**
+         * The key is weaker than {@code emailControl.smime.minimumKey} allows.
+         */
+        KEY_STRENGTH("its key is weaker than emailControl.smime.minimumKey 'strong' allows (RSA of at least " + STRONG_RSA_BITS
+                + " bits, P-384 or P-521)");
 
         private final String text;
 
@@ -164,8 +195,10 @@ public final class SmimeCertificateCheck {
      *            whole days until {@code notAfter}, negative once expired
      * @param issuedTo
      *            the addresses the certificate names, for messages
+     * @param key
+     *            the certificate's key: family, size and curve
      */
-    public record Result(List<Problem> problems, Chain chain, Instant notAfter, long daysLeft, List<String> issuedTo) {
+    public record Result(List<Problem> problems, Chain chain, Instant notAfter, long daysLeft, List<String> issuedTo, KeyStrength key) {
         public Result {
             problems = List.copyOf(problems);
             issuedTo = List.copyOf(issuedTo);
@@ -195,19 +228,136 @@ public final class SmimeCertificateCheck {
         }
     }
 
+    /**
+     * The family and size of a certificate's key.
+     *
+     * @param algorithm
+     *            {@code RSA}, {@code EC}, or the key's own algorithm name
+     * @param bits
+     *            the RSA modulus or the curve's field size; 0 when unknown
+     * @param curve
+     *            {@code P-256}, {@code P-384}, {@code P-521}, another curve's name
+     *            or OID, or null (RSA, or a curve that cannot be named)
+     */
+    public record KeyStrength(String algorithm, int bits, String curve) {
+
+        /** {@code RSA 2048}, {@code EC P-384}, {@code EC 256-bit}. */
+        public String describe() {
+            if ("EC".equals(algorithm)) {
+                return curve != null ? "EC " + curve : "EC " + bits + "-bit";
+            }
+            return bits > 0 ? algorithm + " " + bits : algorithm;
+        }
+
+        /**
+         * Whether the key is RSA of at least {@value #STRONG_RSA_BITS} bits or a curve
+         * of at least {@value #STRONG_EC_BITS} bits: what {@code minimumKey: "strong"}
+         * requires.
+         */
+        public boolean strong() {
+            return switch (algorithm) {
+                case "RSA" -> bits >= STRONG_RSA_BITS;
+                case "EC" -> bits >= STRONG_EC_BITS;
+                default -> false;
+            };
+        }
+
+        /**
+         * Whether to warn: P-256 or another small curve, RSA below
+         * {@value #STRONG_RSA_BITS} bits, or a key family S/MIME signing does not use.
+         */
+        public boolean belowRecommended() {
+            return !strong();
+        }
+
+        /** The strength of {@code key}, a public or private RSA or EC key. */
+        public static KeyStrength of(Key key) {
+            if (key instanceof RSAKey rsa) {
+                return new KeyStrength("RSA", rsa.getModulus().bitLength(), null);
+            }
+            if (key instanceof ECKey ec) {
+                ECParameterSpec params = ec.getParams();
+                return new KeyStrength("EC", params.getCurve().getField().getFieldSize(), curveName(params));
+            }
+            return new KeyStrength(key.getAlgorithm(), 0, null);
+        }
+    }
+
+    /** The NIST curves by name and by OID: the JDK may report either. */
+    private static final Map<String, String> NIST_CURVES = Map.of("secp256r1", "P-256", "1.2.840.10045.3.1.7", "P-256", "secp384r1",
+            "P-384", "1.3.132.0.34", "P-384", "secp521r1", "P-521", "1.3.132.0.35", "P-521");
+
+    /** {@code P-384} and the like, another curve's name, or null. */
+    static String curveName(ECParameterSpec params) {
+        try {
+            AlgorithmParameters parameters = AlgorithmParameters.getInstance("EC");
+            parameters.init(params);
+            String name = parameters.getParameterSpec(ECGenParameterSpec.class).getName();
+            return name == null ? null : NIST_CURVES.getOrDefault(name, name);
+        } catch (GeneralSecurityException | RuntimeException e) {
+            return null; // explicit (unnamed) curve parameters
+        }
+    }
+
+    /**
+     * The signature algorithm for {@code key}: {@code SHA256withRSA} (PKCS#1 v1.5)
+     * for RSA, and for EC the digest that matches the curve:
+     * {@code SHA256withECDSA} up to 256 bits, {@code SHA384withECDSA} up to 384
+     * (P-384, which CNSA pairs with SHA-384), {@code SHA512withECDSA} above
+     * (P-521). The S/MIME signature and the probe that checks a certificate against
+     * its key both use it.
+     *
+     * @throws IllegalArgumentException
+     *             for a key that is neither RSA nor EC
+     */
+    public static String signatureAlgorithm(Key key) {
+        KeyStrength strength = KeyStrength.of(key);
+        if ("RSA".equals(strength.algorithm())) {
+            return "SHA256withRSA";
+        }
+        if ("EC".equals(strength.algorithm())) {
+            if (strength.bits() <= 256) {
+                return "SHA256withECDSA";
+            }
+            return strength.bits() <= 384 ? "SHA384withECDSA" : "SHA512withECDSA";
+        }
+        throw new IllegalArgumentException("S/MIME signing supports RSA and EC keys, not " + key.getAlgorithm() + ".");
+    }
+
     private SmimeCertificateCheck() {
     }
 
     /**
      * Checks {@code identity}'s certificate for {@code address} at {@code now},
-     * against the JDK's trusted roots.
+     * against the JDK's trusted roots, accepting any key size.
      */
     public static Result check(SmimeIdentity identity, String address, Instant now) {
-        return check(identity, address, now, jdkTrustAnchors());
+        return check(identity, address, now, false);
+    }
+
+    /**
+     * Checks {@code identity}'s certificate for {@code address} at {@code now},
+     * against the JDK's trusted roots.
+     *
+     * @param requireStrongKey
+     *            whether a key below {@link KeyStrength#strong()} is a
+     *            {@link Problem#KEY_STRENGTH}
+     *            ({@code emailControl.smime.minimumKey:
+     *            "strong"})
+     */
+    public static Result check(SmimeIdentity identity, String address, Instant now, boolean requireStrongKey) {
+        return check(identity, address, now, jdkTrustAnchors(), requireStrongKey);
     }
 
     /** As {@link #check(SmimeIdentity, String, Instant)}, with given roots. */
     public static Result check(SmimeIdentity identity, String address, Instant now, Set<TrustAnchor> trustAnchors) {
+        return check(identity, address, now, trustAnchors, false);
+    }
+
+    /**
+     * As {@link #check(SmimeIdentity, String, Instant, boolean)}, with given roots.
+     */
+    public static Result check(SmimeIdentity identity, String address, Instant now, Set<TrustAnchor> trustAnchors, boolean requireStrongKey) {
         X509Certificate leaf = identity.certificate();
         List<Problem> problems = new ArrayList<>();
         List<String> names = emailAddresses(leaf);
@@ -248,8 +398,12 @@ public final class SmimeCertificateCheck {
         if (chain == Chain.BROKEN) {
             problems.add(Problem.CHAIN);
         }
+        KeyStrength key = KeyStrength.of(leaf.getPublicKey());
+        if (requireStrongKey && !key.strong()) {
+            problems.add(Problem.KEY_STRENGTH);
+        }
         long daysLeft = Math.floorDiv(Duration.between(now, notAfter).toSeconds(), Duration.ofDays(1).toSeconds());
-        return new Result(problems, chain, notAfter, daysLeft, names);
+        return new Result(problems, chain, notAfter, daysLeft, names, key);
     }
 
     /**
@@ -298,34 +452,42 @@ public final class SmimeCertificateCheck {
         if (key instanceof ECPrivateKey ec && publicKey instanceof ECPublicKey ecPublic) {
             // The public point cannot be read off an EC private key through the JCA, so a
             // probe signature settles it.
-            return ec.getParams().getCurve().equals(ecPublic.getParams().getCurve()) && signsFor(key, publicKey, false);
+            return ec.getParams().getCurve().equals(ecPublic.getParams().getCurve()) && signsFor(key, publicKey);
         }
         if (key.getAlgorithm().equals(publicKey.getAlgorithm())) {
-            return signsFor(key, publicKey, "RSA".equals(key.getAlgorithm()));
+            return signsFor(key, publicKey);
         }
         return false;
     }
 
     /**
-     * The probe signature for the key family; a literal per branch keeps the
-     * algorithm inventory checkable.
+     * The probe signature, with the algorithm the S/MIME signature itself uses
+     * ({@link #signatureAlgorithm}); a literal per branch keeps the algorithm
+     * inventory checkable.
      */
-    private static Signature newProbeSignature(boolean rsa) throws GeneralSecurityException {
-        return rsa ? Signature.getInstance("SHA256withRSA") : Signature.getInstance("SHA256withECDSA");
+    private static Signature newProbeSignature(String algorithm) throws GeneralSecurityException {
+        return switch (algorithm) {
+            case "SHA256withRSA" -> Signature.getInstance("SHA256withRSA");
+            case "SHA256withECDSA" -> Signature.getInstance("SHA256withECDSA");
+            case "SHA384withECDSA" -> Signature.getInstance("SHA384withECDSA");
+            case "SHA512withECDSA" -> Signature.getInstance("SHA512withECDSA");
+            default -> throw new GeneralSecurityException("no probe signature for " + algorithm);
+        };
     }
 
-    private static boolean signsFor(PrivateKey key, PublicKey publicKey, boolean rsa) {
+    private static boolean signsFor(PrivateKey key, PublicKey publicKey) {
         try {
             byte[] probe = "eddi-smime-key-probe".getBytes(StandardCharsets.US_ASCII);
-            Signature signer = newProbeSignature(rsa);
+            String algorithm = signatureAlgorithm(key);
+            Signature signer = newProbeSignature(algorithm);
             signer.initSign(key);
             signer.update(probe);
             byte[] signature = signer.sign();
-            Signature verifier = newProbeSignature(rsa);
+            Signature verifier = newProbeSignature(algorithm);
             verifier.initVerify(publicKey);
             verifier.update(probe);
             return verifier.verify(signature);
-        } catch (GeneralSecurityException e) {
+        } catch (GeneralSecurityException | IllegalArgumentException e) {
             return false;
         }
     }

@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.mail;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -220,6 +222,75 @@ class SmimeCertificateCheckTest {
         @Test
         void garbageIsRefused() {
             assertThrows(IllegalArgumentException.class, () -> SmimeIdentity.load("not a keystore !!", null));
+        }
+
+        @Test
+        void aP384KeyLoadsWithItsCertificate() throws Exception {
+            // The key-match probe signs with SHA384withECDSA for P-384.
+            var issued = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS).ec(), SmimeTestCertificates.ecKey("secp384r1"));
+            SmimeIdentity identity = SmimeIdentity.load(SmimeTestCertificates.pem(issued), null);
+            assertEquals(issued.leaf(), identity.certificate());
+        }
+    }
+
+    @Nested
+    class KeyStrength {
+
+        private SmimeCertificateCheck.Result checkKey(KeyPair pair, boolean ec, boolean requireStrong) throws Exception {
+            SmimeTestCertificates.Leaf leaf = ec ? SmimeTestCertificates.Leaf.valid(ADDRESS).ec() : SmimeTestCertificates.Leaf.valid(ADDRESS);
+            return SmimeCertificateCheck.check(SmimeTestCertificates.issue(leaf, pair).identity(), ADDRESS, Instant.now(), Set.of(),
+                    requireStrong);
+        }
+
+        @Test
+        void reportsTheCurveAndTheSize() throws Exception {
+            var p256 = checkKey(SmimeTestCertificates.ecKey("secp256r1"), true, false).key();
+            assertEquals("EC P-256", p256.describe());
+            assertTrue(p256.belowRecommended());
+
+            var p384 = checkKey(SmimeTestCertificates.ecKey("secp384r1"), true, false).key();
+            assertEquals("EC P-384", p384.describe());
+            assertEquals(384, p384.bits());
+            assertFalse(p384.belowRecommended());
+
+            assertEquals("EC P-521", checkKey(SmimeTestCertificates.ecKey("secp521r1"), true, false).key().describe());
+
+            var rsa2048 = checkKey(SmimeTestCertificates.rsaKey(2048), false, false).key();
+            assertEquals("RSA 2048", rsa2048.describe());
+            assertTrue(rsa2048.belowRecommended());
+            assertFalse(checkKey(SmimeTestCertificates.rsaKey(3072), false, false).key().belowRecommended());
+        }
+
+        @Test
+        void byDefaultAWeakKeyStillSigns() throws Exception {
+            // minimumKey "any": everything accepted before the setting existed still is.
+            assertTrue(checkKey(SmimeTestCertificates.ecKey("secp256r1"), true, false).usable());
+            assertTrue(checkKey(SmimeTestCertificates.rsaKey(2048), false, false).usable());
+        }
+
+        @Test
+        void aStrongMinimumRefusesP256AndRsa2048() throws Exception {
+            var p256 = checkKey(SmimeTestCertificates.ecKey("secp256r1"), true, true);
+            assertEquals(List.of(SmimeCertificateCheck.Problem.KEY_STRENGTH), p256.problems());
+            assertTrue(p256.describe().contains("minimumKey"), p256.describe());
+            assertEquals(List.of(SmimeCertificateCheck.Problem.KEY_STRENGTH), checkKey(SmimeTestCertificates.rsaKey(2048), false, true).problems());
+        }
+
+        @Test
+        void aStrongMinimumAcceptsP384P521AndRsa3072() throws Exception {
+            assertTrue(checkKey(SmimeTestCertificates.ecKey("secp384r1"), true, true).usable());
+            assertTrue(checkKey(SmimeTestCertificates.ecKey("secp521r1"), true, true).usable());
+            assertTrue(checkKey(SmimeTestCertificates.rsaKey(3072), false, true).usable());
+        }
+
+        @Test
+        void theSignatureAlgorithmFollowsTheKey() throws Exception {
+            assertEquals("SHA256withRSA", SmimeCertificateCheck.signatureAlgorithm(SmimeTestCertificates.rsaKey(2048).getPrivate()));
+            assertEquals("SHA256withECDSA", SmimeCertificateCheck.signatureAlgorithm(SmimeTestCertificates.ecKey("secp256r1").getPrivate()));
+            assertEquals("SHA384withECDSA", SmimeCertificateCheck.signatureAlgorithm(SmimeTestCertificates.ecKey("secp384r1").getPublic()));
+            assertEquals("SHA512withECDSA", SmimeCertificateCheck.signatureAlgorithm(SmimeTestCertificates.ecKey("secp521r1").getPrivate()));
+            KeyPairGenerator ed = KeyPairGenerator.getInstance("Ed25519");
+            assertThrows(IllegalArgumentException.class, () -> SmimeCertificateCheck.signatureAlgorithm(ed.generateKeyPair().getPrivate()));
         }
     }
 }

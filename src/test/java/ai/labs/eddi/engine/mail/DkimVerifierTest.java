@@ -95,6 +95,11 @@ class DkimVerifierTest {
             assertEquals("football.example.com", ed.domain());
             assertEquals(Outcome.PASS, rsa.outcome(), rsa.reason());
             assertEquals("test", rsa.selector());
+            // The key behind each pass is recorded, in EDDI's spelling of the algorithm.
+            assertEquals("ed25519-sha256", ed.keyAlgorithm());
+            assertEquals(256, ed.keyBits());
+            assertEquals("rsa-sha256", rsa.keyAlgorithm());
+            assertEquals(1024, rsa.keyBits());
         }
 
         @Test
@@ -128,6 +133,8 @@ class DkimVerifierTest {
 
             assertFail(verification.results().get(0), "does not verify");
             assertFail(verification.results().get(1), "does not verify");
+            assertEquals(256, verification.results().get(0).keyBits(), "the key was read, so its size is known");
+            assertEquals("rsa-sha256", verification.results().get(1).keyAlgorithm());
         }
 
         @Test
@@ -327,7 +334,9 @@ class DkimVerifierTest {
         void shortKey() {
             TestKey weak = DkimTestSigner.rsa(512);
             byte[] signed = sign(standardMessage(), new Options().key(weak));
-            assertFail(verifyOne(signed, dnsFor(weak)), "1024");
+            DkimResult result = verifyOne(signed, dnsFor(weak));
+            assertFail(result, "1024");
+            assertNull(result.keyBits(), "a refused key is not counted as a key size");
         }
 
         @Test
@@ -351,6 +360,7 @@ class DkimVerifierTest {
             FakeDns dns = new FakeDns().txt("sel._domainkey.example.com", rsa2048().record() + "; t=y");
             DkimResult result = verifyOne(sign(standardMessage(), new Options()), dns);
             assertEquals(Outcome.TESTING, result.outcome());
+            assertEquals(2048, result.keyBits());
         }
 
         @Test

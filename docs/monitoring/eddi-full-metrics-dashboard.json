@@ -12713,6 +12713,54 @@
           "description": "TXT lookups of sender authentication by result; cached=true was answered from the cache. Sustained tempfail: TXT lookups are failing temporarily; an unreachable resolver (eddi.email.dns.servers) is one possible cause. budget_exhausted is a local limit, not a DNS failure: a message needed more DKIM key and DMARC record lookups than eddi.email.dns.max-lookups-per-message allows, and the lookups past it were not sent."
         },
         {
+          "id": 480,
+          "type": "timeseries",
+          "title": "DKIM signatures by algorithm and key size",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 60
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum by (algorithm, key_bits) (rate(eddi_email_dkim_signatures_total{job=~\"$job\", outcome=\"pass\"}[$__rate_interval]))",
+              "legendFormat": "{{algorithm}} {{key_bits}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "description": "Passing DKIM signatures on inbound mail by the algorithm EDDI checked and the published key's size (bucketed; 256 is Ed25519). Shows how much authenticated mail rests on ed25519-sha256 or on RSA keys of 1024-2047 bits, the classes docs/cryptography.md flags. Counted, never refused."
+        },
+        {
           "id": 280,
           "type": "timeseries",
           "title": "Inbound email by outcome",
@@ -12724,7 +12772,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 60
+            "y": 67
           },
           "targets": [
             {
@@ -12772,7 +12820,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 60
+            "y": 67
           },
           "targets": [
             {
@@ -12820,7 +12868,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 67
+            "y": 74
           },
           "targets": [
             {
@@ -12868,7 +12916,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 67
+            "y": 74
           },
           "targets": [
             {
@@ -12916,7 +12964,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 74
+            "y": 81
           },
           "targets": [
             {
@@ -12964,7 +13012,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 74
+            "y": 81
           },
           "targets": [
             {
@@ -13012,7 +13060,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 81
+            "y": 88
           },
           "targets": [
             {
@@ -13060,7 +13108,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 81
+            "y": 88
           },
           "targets": [
             {
@@ -13135,7 +13183,7 @@
             "h": 7,
             "w": 24,
             "x": 0,
-            "y": 88
+            "y": 95
           },
           "targets": [
             {

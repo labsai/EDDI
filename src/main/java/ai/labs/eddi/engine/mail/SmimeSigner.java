@@ -40,12 +40,15 @@ import java.util.Properties;
  * the verification of one that arrived.
  * <p>
  * <b>Signing</b> turns a finished RFC 5322 message into a
- * {@code multipart/signed; protocol="application/pkcs7-signature";
- * micalg=sha-256} whose first part is the original content and whose second
- * part is the detached CMS signature (SHA-256; RSA PKCS#1 v1.5 or ECDSA by key
- * type). The message's own headers — From, To, Subject, Message-ID, the
- * threading and {@code Auto-Submitted} headers — stay on the outer message,
- * unchanged. A client without S/MIME still shows the text.
+ * {@code multipart/signed; protocol="application/pkcs7-signature"} whose first
+ * part is the original content and whose second part is the detached CMS
+ * signature. The digest follows the key
+ * ({@link SmimeCertificateCheck#signatureAlgorithm}): SHA-256 with RSA PKCS#1
+ * v1.5 or with ECDSA on P-256, SHA-384 with ECDSA on P-384, SHA-512 with ECDSA
+ * on P-521; the {@code micalg} parameter ({@code sha-256}, {@code sha-384},
+ * {@code sha-512}) names it. The message's own headers — From, To, Subject,
+ * Message-ID, the threading and {@code Auto-Submitted} headers — stay on the
+ * outer message, unchanged. A client without S/MIME still shows the text.
  * <p>
  * Built on the Angus {@code MimeMessage} the renderer produced — there is no
  * second MIME stack. <b>The signed part is always quoted-printable or
@@ -70,9 +73,6 @@ import java.util.Properties;
  * without {@code keyEncipherment}, prevents that.)
  */
 public final class SmimeSigner {
-
-    /** The {@code micalg} of every signature EDDI makes. */
-    public static final String MICALG = "sha-256";
 
     private static final Session SESSION = Session.getInstance(new Properties());
 
@@ -136,16 +136,12 @@ public final class SmimeSigner {
         }
     }
 
-    /** {@code SHA256withRSA} (PKCS#1 v1.5) or {@code SHA256withECDSA}. */
+    /**
+     * {@code SHA256withRSA} (PKCS#1 v1.5), or ECDSA with the digest that matches
+     * the curve: see {@link SmimeCertificateCheck#signatureAlgorithm}.
+     */
     static String algorithmFor(SmimeIdentity identity) {
-        String algorithm = identity.privateKey().getAlgorithm();
-        if ("EC".equalsIgnoreCase(algorithm) || "ECDSA".equalsIgnoreCase(algorithm)) {
-            return "SHA256withECDSA";
-        }
-        if ("RSA".equalsIgnoreCase(algorithm)) {
-            return "SHA256withRSA";
-        }
-        throw new IllegalArgumentException("S/MIME signing supports RSA and EC keys, not " + algorithm + ".");
+        return SmimeCertificateCheck.signatureAlgorithm(identity.privateKey());
     }
 
     /**

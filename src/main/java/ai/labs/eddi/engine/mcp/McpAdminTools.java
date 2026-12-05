@@ -1362,12 +1362,12 @@ public class McpAdminTools {
             + "aiDisclosure (a default sentence; empty switches it off and warns), threadParticipants (originalSenderOnly | "
             + "anyAuthenticatedParticipant), maxRepliesPerThreadPerHour (5), honorReplyTo (false; warns). For email, "
             + "targets[].triggers match the address plus-tag or a subject word. Email only, next to platformConfig: emailControl "
-            + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>}} — S/MIME-signs "
+            + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>, minimumKey: \"any\" (default) | \"strong\" (RSA >= 3072 or P-384/P-521)}} — S/MIME-signs "
             + "the mail the integration sends; 'required' holds mail rather than send it unsigned. Returns the new resource ID and URI, "
             + "for a webhook "
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.smime-no-certificate, "
-            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain) when there are any.")
+            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain, email.smime-weak-key) when there are any.")
     public String createChannelIntegration(
                                            @ToolArg(description = "Full JSON configuration body (required)") String config) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("create_channel_integration"));

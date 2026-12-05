@@ -163,14 +163,22 @@ public class DkimVerifier {
     }
 
     private enum Algorithm {
-        RSA_SHA256("rsa"), ED25519_SHA256("ed25519");
+        RSA_SHA256("rsa", "rsa-sha256"), ED25519_SHA256("ed25519", "ed25519-sha256");
 
         final String keyType;
+        /**
+         * The {@code a=} value, as EDDI reports it ({@link DkimResult#keyAlgorithm()}).
+         */
+        final String tag;
 
-        Algorithm(String keyType) {
+        Algorithm(String keyType, String tag) {
             this.keyType = keyType;
+            this.tag = tag;
         }
     }
+
+    /** The size an Ed25519 public key is reported with. */
+    static final int ED25519_KEY_BITS = 256;
 
     private enum Canon {
         SIMPLE, RELAXED
@@ -476,8 +484,10 @@ public class DkimVerifier {
         } catch (GeneralSecurityException | IllegalArgumentException e) {
             return sig.fail("the published key cannot be read");
         }
+        int keyBits = ED25519_KEY_BITS;
         if (publicKey instanceof RSAPublicKey rsa) {
             int bits = rsa.getModulus().bitLength();
+            keyBits = bits;
             if (bits < MIN_RSA_BITS) {
                 return sig.fail("the RSA key is shorter than 1024 bits");
             }
@@ -494,14 +504,16 @@ public class DkimVerifier {
             verified = false;
         }
         if (!verified) {
-            return sig.fail("the signature does not verify (a signed header was changed)");
+            return new DkimResult(domain, selector, algorithmText, Outcome.FAIL, "the signature does not verify (a signed header was changed)",
+                    List.of(), null, null, algorithm.tag, keyBits);
         }
         if (key.testing) {
-            return new DkimResult(domain, selector, algorithmText, Outcome.TESTING, "the key is in testing mode (t=y)");
+            return new DkimResult(domain, selector, algorithmText, Outcome.TESTING, "the key is in testing mode (t=y)", List.of(), null, null,
+                    algorithm.tag, keyBits);
         }
         String t = tags.value("t");
         return new DkimResult(domain, selector, algorithmText, Outcome.PASS, "verified", signedHeaders, t == null ? null : timestamp(t),
-                signatureDigest(domain, signature));
+                signatureDigest(domain, signature), algorithm.tag, keyBits);
     }
 
     /**

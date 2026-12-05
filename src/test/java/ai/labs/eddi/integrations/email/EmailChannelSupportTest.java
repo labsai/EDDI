@@ -124,9 +124,13 @@ class EmailChannelSupportTest {
     @DisplayName("emailControl.smime against the deployment")
     class Smime {
 
-        @SuppressWarnings("unchecked")
         void certificate(String issuedTo) throws Exception {
-            String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(issuedTo)));
+            certificate(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(issuedTo)));
+        }
+
+        @SuppressWarnings("unchecked")
+        void certificate(SmimeTestCertificates.Issued issued) throws Exception {
+            String pem = SmimeTestCertificates.pem(issued);
             when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
             Instance<EmailSmimeSigning> signing = mock(Instance.class);
             when(signing.isResolvable()).thenReturn(true);
@@ -174,6 +178,35 @@ class EmailChannelSupportTest {
             var warnings = support.warnings(signed(EmailControl.SignMode.REQUIRED));
             assertTrue(warnings.contains(EmailChannelSettings.WARNING_SMIME_UNTRUSTED_CHAIN), warnings.toString());
             assertFalse(warnings.contains(EmailChannelSettings.WARNING_SMIME_CERTIFICATE_UNUSABLE), warnings.toString());
+        }
+
+        @Test
+        @DisplayName("an RSA-2048 certificate saves with the weak-key warning; a P-384 one without it")
+        void weakKeyWarns() throws Exception {
+            certificate("invoices@contoso.com");
+            assertTrue(support.warnings(signed(EmailControl.SignMode.TRUE)).contains(EmailChannelSettings.WARNING_SMIME_WEAK_KEY));
+
+            certificate(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid("invoices@contoso.com").ec(),
+                    SmimeTestCertificates.ecKey("secp384r1")));
+            var warnings = support.warnings(signed(EmailControl.SignMode.TRUE));
+            assertFalse(warnings.contains(EmailChannelSettings.WARNING_SMIME_WEAK_KEY), warnings.toString());
+            assertFalse(warnings.contains(EmailChannelSettings.WARNING_SMIME_CERTIFICATE_UNUSABLE), warnings.toString());
+        }
+
+        @Test
+        @DisplayName("minimumKey 'strong' under 'required' refuses an RSA-2048 certificate and accepts a P-384 one")
+        void strongMinimumUnderRequired() throws Exception {
+            var configuration = conversation();
+            configuration.setEmailControl(
+                    new EmailControl(new EmailControl.Smime(EmailControl.SignMode.REQUIRED, "cert", EmailControl.MinimumKey.STRONG)));
+
+            certificate("invoices@contoso.com");
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(configuration, null));
+            assertTrue(error.getMessage().contains("minimumKey"), error.getMessage());
+
+            certificate(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid("invoices@contoso.com").ec(),
+                    SmimeTestCertificates.ecKey("secp384r1")));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(configuration, null));
         }
 
         @Test
