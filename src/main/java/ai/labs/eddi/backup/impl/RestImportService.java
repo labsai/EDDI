@@ -25,9 +25,9 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
-import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
@@ -2123,10 +2123,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewLlm(List<LlmConfiguration> configs, ImportTransaction transaction) {
+        // An imported config exists already: the save-time checks of an LLM config only
+        // warn here.
         return configs.stream().map(c -> {
             transaction.addFindings(LlmConfigSaveValidator.problems(c));
             transaction.addFindings(missingVaultReferences(c));
-            return createResourceDirect(ILlmStore.class, c, IRestLlmStore.resourceURI, transaction);
+            return LenientConfigWrite.call(() -> createResourceDirect(ILlmStore.class, c, IRestLlmStore.resourceURI, transaction));
         }).toList();
     }
 
@@ -2168,7 +2170,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestLlmStore store = getRestResourceStore(IRestLlmStore.class);
         transaction.addFindings(LlmConfigSaveValidator.problems(config));
-        return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config, store::updateLlm, transaction);
+        // Entered inside the callback: updateTracked also calls it for the
+        // compensation.
+        return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateLlm(id, version, document)), transaction);
     }
 
     private URI updateProperty(PropertySetterConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {

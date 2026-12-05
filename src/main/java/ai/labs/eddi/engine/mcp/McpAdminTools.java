@@ -80,6 +80,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.*;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
 public class McpAdminTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpAdminTools.class);
@@ -132,6 +133,7 @@ public class McpAdminTools {
 
     @Tool(name = "deploy_agent", description = "Deploy a Agent to an environment. The Agent must exist and have a valid configuration. "
             + "Returns the deployment status.")
+    @McpAudited(target = 0)
     public String deployAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number to deploy (required)") Integer version,
                               @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
@@ -141,7 +143,12 @@ public class McpAdminTools {
             var env = parseEnvironment(environment);
             int ver = version != null ? version : 1;
             Response response = agentAdmin.deployAgent(env, agentId, ver, true, true);
-            int httpStatus = response.getStatus();
+            int httpStatus = response != null ? response.getStatus() : 0;
+            // A refusal is a coded error payload, as in undeploy_agent: otherwise the
+            // "deployed" envelope would be recorded in the audit ledger as a 200.
+            if (httpStatus < 200 || httpStatus >= 300) {
+                return responseJson(jsonSerialization, response);
+            }
 
             var result = new LinkedHashMap<String, Object>();
             result.put("agentId", agentId);
@@ -207,7 +214,7 @@ public class McpAdminTools {
                 // (and the model driving it) cannot self-correct from "check server logs"
                 // and will retry the deploy in a loop.
                 LOGGER.warn("MCP deploy_agent refused by quota layer for Agent " + agentId + ": " + e.getMessage());
-                return errorJson(e.getMessage());
+                return errorJson(safeMessage(e, "Deployment refused"));
             }
             LOGGER.error("MCP deploy_agent failed for Agent " + agentId, e);
             return errorJson("Failed to deploy agent. Check server logs for details.");
@@ -215,6 +222,7 @@ public class McpAdminTools {
     }
 
     @Tool(name = "undeploy_agent", description = "Undeploy a Agent from an environment. Optionally end all active conversations.")
+    @McpAudited(target = 0)
     public String undeployAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                                 @ToolArg(description = "Version number to undeploy (required)") Integer version,
                                 @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
@@ -227,6 +235,13 @@ public class McpAdminTools {
             int ver = version != null ? version : 1;
             boolean endAll = endConversations != null ? endConversations : false;
             Response response = agentAdmin.undeployAgent(env, agentId, ver, endAll, false);
+            // A refusal REST answered (a version that does not exist, say) goes back as
+            // an error payload with its code, so the caller is not told "undeployed" and
+            // the audit ledger records the refusal's status rather than 200.
+            int status = response != null ? response.getStatus() : 0;
+            if (status < 200 || status >= 300) {
+                return responseJson(jsonSerialization, response);
+            }
             return resultJson("undeployed", Map.of("agentId", agentId, "version", ver, "environment", env.name(), "endedConversations", endAll,
                     "status", response.getStatus()));
         } catch (Exception e) {
@@ -243,6 +258,7 @@ public class McpAdminTools {
             + "number of conversations: when the report says truncated, call again with after=<nextAfter>. After a real run, dry-run "
             + "again before undeploying an old version, and undeploy it only when it reports eligible 0; conversations skipped as busy, "
             + "awaitingHuman or inProgress still run on the old version.")
+    @McpAudited(target = 0)
     public String upgradeConversations(@ToolArg(description = "Agent ID (required)") String agentId,
                                        @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                                 defaultValue = "production") String environment,
@@ -264,10 +280,9 @@ public class McpAdminTools {
                 }
             }
             Response response = agentAdmin.upgradeConversations(env, agentId, dryRun, versions, limit, after);
-            if (response.getStatus() != 200) {
-                return errorJson(String.valueOf(response.getEntity()));
-            }
-            return jsonSerialization.serialize(response.getEntity());
+            // A refusal body is the resource's own (responseJson keeps its code and
+            // sentence); the entity is never stringified into the result.
+            return responseJson(jsonSerialization, response);
         } catch (NumberFormatException e) {
             return errorJson("fromVersions must be a comma separated list of version numbers");
         } catch (Exception e) {
@@ -311,6 +326,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_agent", description = "Create a new Agent with a given name and optional workflows. "
             + "The Agent is created and its descriptor is updated with the provided name and description. "
             + "Returns the Agent ID and Location URI of the newly created agent.")
@@ -364,6 +380,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources. "
             + "A deployed agent with open conversations is NOT deleted (the error says how many): set endAllActiveConversations=true "
             + "to end them and delete it.")
@@ -404,6 +421,7 @@ public class McpAdminTools {
     @Tool(name = "update_agent", description = "Update an agent's name and/or description, and optionally redeploy. "
             + "For structural changes (adding/removing workflows, modifying resources), use the "
             + "individual resource tools (read_workflow, read_resource) and the REST API directly.")
+    @McpAudited(target = 0)
     public String updateAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number (required)") Integer version,
                               @ToolArg(description = "New Agent name (optional)", required = false) String name,
@@ -446,7 +464,8 @@ public class McpAdminTools {
                     result.put("environment", env.name());
                 } catch (Exception deployError) {
                     result.put("redeployed", false);
-                    result.put("deployError", "Redeployment failed: " + deployError.getMessage());
+                    LOGGER.warn("MCP update_agent: redeployment failed for Agent " + agentId, deployError);
+                    result.put("deployError", "Redeployment failed: " + safeMessage(deployError, "see the server log"));
                 }
             }
 
@@ -563,6 +582,7 @@ public class McpAdminTools {
     // ==================== Phase 8a.2: Resource CRUD + Batch Cascade
     // ====================
 
+    @McpAudited(refusalsOnly = true, target = 1)
     @Tool(name = "update_resource", description = "Update any EDDI resource configuration by type and ID. "
             + "Returns the new version URI after update. "
             + "Supported types: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', 'propertysetter', 'dictionaries'.")
@@ -601,6 +621,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_resource", description = "Create a new EDDI resource configuration. " + "Returns the new resource ID and URI. "
             + "Supported types: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', 'propertysetter', 'dictionaries'.")
     public String createResource(
@@ -633,6 +654,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 1)
     @Tool(name = "delete_resource", description = "Delete an EDDI resource configuration. "
             + "Soft-deletes by default; set permanent=true for permanent removal. "
             + "A resource that a workflow (or, for workflows, an agent) still uses is NOT deleted: the error names the users; "
@@ -746,6 +768,7 @@ public class McpAdminTools {
             + "Each oldUri must be a reference the agent actually holds (a workflow step's resource or the workflow itself), "
             + "and newUri the same kind of resource with a version; otherwise nothing is written. Shared with the REST "
             + "endpoint POST /agentstore/agents/{id}/cascade.")
+    @McpAudited(target = 0)
     public String applyAgentChanges(@ToolArg(description = "Agent ID (required)") String agentId,
                                     @ToolArg(description = "Current Agent version (required)") Integer agentVersion,
                                     @ToolArg(description = "JSON array of URI mappings (required): [{\"oldUri\":\"eddi://...?version=1\",\"newUri\":\"eddi://...?version=2\"}, ...]") String resourceMappings,
@@ -778,9 +801,8 @@ public class McpAdminTools {
             var result = cascadeService.cascade(agentId, ver, mappings, Boolean.TRUE.equals(redeploy), parseEnvironment(environment),
                     Boolean.TRUE.equals(compatible));
             return resultJson("cascaded", result.toMap());
-        } catch (AgentCascadeService.CascadeException e) {
-            return errorJson(e.getMessage());
         } catch (Exception e) {
+            // A CascadeException is caller-facing (McpToolUtils.isCallerFacing): described.
             return toolFailure(LOGGER, "apply_agent_changes", "Failed to apply Agent changes", e);
         }
     }
@@ -865,7 +887,7 @@ public class McpAdminTools {
                     // Only a failure the caller can act on is described; a server-side
                     // one is logged, not echoed.
                     LOGGER.debugf(wfErr, "list_agent_resources could not read workflow %s", wfId);
-                    wfInfo.put("error", "Failed to read workflow" + (isCallerFacing(wfErr) ? ": " + describe(wfErr) : ""));
+                    wfInfo.put("error", "Failed to read workflow" + (isCallerFacing(wfErr) ? ": " + safeMessage(wfErr, "") : ""));
                 }
 
                 workflows.add(wfInfo);
@@ -1044,6 +1066,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_agent_trigger", description = "Create a Agent trigger that maps an intent to one or more agents. "
             + "Once created, the intent can be used with chat_managed to talk to the agent. "
             + "The config must include: intent (string) and agentDeployments (array of {agentId, environment}).")
@@ -1072,6 +1095,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_agent_trigger", description = "Update an existing Agent trigger. " + "Changes the Agent deployments for a given intent.")
     public String updateAgentTrigger(@ToolArg(description = "Intent to update (required)") String intent,
                                      @ToolArg(description = "Full JSON configuration: "
@@ -1098,6 +1122,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent_trigger", description = "Delete a Agent trigger for a given intent.")
     public String deleteAgentTrigger(@ToolArg(description = "Intent to delete (required)") String intent) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_agent_trigger"));
@@ -1128,6 +1153,7 @@ public class McpAdminTools {
             + "Validated, defaulted and stamped with you as its creator exactly as POST /schedulestore/schedules does; a refusal "
             + "answers errorCode invalid_schedule with the reason. "
             + "Returns the created schedule with human-readable description and next fire time.")
+    @McpAudited(target = 0, subject = 8)
     public String createSchedule(@ToolArg(description = "Agent ID to trigger (required)") String agentId,
                                  @ToolArg(description = "Trigger type: 'CRON' or 'HEARTBEAT' (default: CRON; HEARTBEAT whenever heartbeatIntervalSeconds is given)",
                                           required = false) String triggerType,
@@ -1291,7 +1317,7 @@ public class McpAdminTools {
             result.put("conversationStrategy", schedule.getConversationStrategy());
             result.put("environment", schedule.getEnvironment());
             result.put("maxCostPerFire", schedule.getMaxCostPerFire());
-            result.put("recentFires", fireLogs);
+            result.put("recentFires", fireLogs == null ? null : fireLogs.stream().map(McpToolUtils::fireLogForCaller).toList());
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             return toolFailure(LOGGER, "read_schedule", "Failed to read schedule", e);
@@ -1299,6 +1325,7 @@ public class McpAdminTools {
     }
 
     @Tool(name = "delete_schedule", description = "Delete a scheduled Agent trigger.")
+    @McpAudited(target = 0)
     public String deleteSchedule(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_schedule"));
         if (scheduleId == null || scheduleId.isBlank())
@@ -1321,6 +1348,7 @@ public class McpAdminTools {
             + "a HITL approval timeout or a conversation's continuation never (CONFLICT), a schedule that cannot be claimed "
             + "right now (CONFLICT, with its state), and an ingestion, email-poll, team-cadence or lesson schedule without EDIT "
             + "on what it drives (FORBIDDEN). A fire past its bound answers TIMEOUT. Returns the fire result with conversation ID.")
+    @McpAudited(target = 0)
     public String fireScheduleNow(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("fire_schedule_now"));
         if (scheduleId == null || scheduleId.isBlank())
@@ -1346,7 +1374,7 @@ public class McpAdminTools {
                             ? (fireLog.completedAt().toEpochMilli() - fireLog.startedAt().toEpochMilli()) + "ms"
                             : null);
             if (fireLog.errorMessage() != null) {
-                result.put("error", fireLog.errorMessage());
+                result.put("error", fireErrorForCaller(fireLog.errorMessage()));
             }
             return resultJson("schedule_fired", result);
         } catch (Exception e) {
@@ -1356,6 +1384,7 @@ public class McpAdminTools {
 
     @Tool(name = "retry_failed_schedule", description = "Re-queue a dead-lettered schedule for another fire attempt. "
             + "Use after investigating and fixing the cause of failure.")
+    @McpAudited(target = 0)
     public String retryFailedSchedule(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("retry_failed_schedule"));
         if (scheduleId == null || scheduleId.isBlank())
@@ -1421,6 +1450,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true)
     @Tool(name = "create_channel_integration", description = "Create a new channel integration configuration. "
             + "Requires JSON body with name, channelType, platformConfig, targets[], and defaultTargetName. "
             + "channelType is 'slack' (platformConfig: channelId, botToken, signingSecret) or 'webhook' — a signed inbound "
@@ -1484,6 +1514,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_channel_integration", description = "Update an existing channel integration configuration. The body has "
             + "the same shape as create_channel_integration's; for email, switching mode between 'trigger' and 'conversation' keeps the "
             + "mailbox and its cursor, and the other mode's keys must be removed. Send emailControl back unchanged unless you mean to "
@@ -1554,6 +1585,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_channel_integration", description = "Delete a channel integration configuration.")
     public String deleteChannelIntegration(
                                            @ToolArg(description = "Channel integration resource ID (required)") String resourceId,
@@ -1580,6 +1612,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "run_email_self_test", description = "Run or read the sending-health self-test of an email channel integration. "
             + "Without token: sends one short mail from the integration to its own address through its SMTP relay (platformConfig.smtpHost, "
             + "trigger mode too), S/MIME-signed as emailControl.smime says, and returns {status: 'waiting', token, expiresAt}; the token "

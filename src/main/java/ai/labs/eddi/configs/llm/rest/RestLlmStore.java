@@ -196,7 +196,7 @@ public class RestLlmStore implements IRestLlmStore {
         LlmConfiguration llmConfiguration = restVersionInfo.read(id, version);
         // A copy is a new resource authored by whoever duplicates it.
         requireMayAuthorCallerToken(llmConfiguration);
-        // A copy of a stored config: the save-time structure checks only warn.
+        // A copy of a config that exists: the save-time checks only warn.
         return LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration));
     }
 
