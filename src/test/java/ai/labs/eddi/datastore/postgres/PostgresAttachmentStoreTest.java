@@ -17,6 +17,7 @@ import org.mockito.InOrder;
 import javax.sql.DataSource;
 import java.lang.reflect.Field;
 import java.sql.*;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -230,14 +231,22 @@ class PostgresAttachmentStoreTest {
         PreparedStatement bulkDelete = mock(PreparedStatement.class);
         when(connection.prepareStatement(contains("root_ref IS NULL ORDER BY storage_ref FOR UPDATE"))).thenReturn(lock);
         when(connection.prepareStatement(contains("DELETE FROM attachments WHERE conversation_id = ?"))).thenReturn(bulkDelete);
-        when(bulkDelete.executeQuery()).thenReturn(resultSet);
+        List<String> executed = new ArrayList<>();
+        when(lock.execute()).thenAnswer(invocation -> {
+            executed.add("lock");
+            return true;
+        });
+        when(bulkDelete.executeQuery()).thenAnswer(invocation -> {
+            executed.add("bulkDelete");
+            return resultSet;
+        });
         when(resultSet.next()).thenReturn(false);
 
         sut.deleteByConversation("conv-1");
 
-        InOrder order = inOrder(lock, bulkDelete);
-        order.verify(lock).execute();
-        order.verify(bulkDelete).executeQuery();
+        assertEquals(List.of("lock", "bulkDelete"), executed);
+        // the cursor of the bulk delete is released, not left to the connection
+        verify(resultSet).close();
     }
 
     @Test

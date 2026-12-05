@@ -53,6 +53,10 @@ The store can now hold **views of an uploaded file** (its manifest, page-window 
 - Tests: the lease fixture answers by filter (old token fails, successor's passes); the secondary-miss test checks the secondary is asked first; the lock-order and grant-insert tests use statements of their own and check execution order; the delete-a-view contract case checks which view survives; `PostgresAttachmentStoreIT` waits until the delete is blocked by the writer's backend (`pg_blocking_pids`), not by any lock wait. New: `GridFsAttachmentStoreIT` covers the resumed eviction, no chunks left after a root delete, and the ownerless root.
 - **Not changed:** a GridFS dedup hit can still return a view whose writer, stalled past its 60 s lease, takes it back moments later. Closing that needs a "settled" marker on uploads that dedup and readers respect; it is noted for the follow-up that adds quota reservations (WP-2a.3).
 
+### Review follow-up (2026-12-05, third round)
+
+- `PostgresAttachmentStoreTest`: the lock-order test records execution order from the statements' own answers instead of re-calling `executeQuery()` inside an `InOrder` verification (which discarded a `ResultSet` and drew a code-quality resource-leak finding), and now also checks the bulk delete's `ResultSet` is closed.
+
 ### What's next
 
 WP-2a.3 (quota reservations) builds on these stores. WP-2a.5a stores the first real views (manifests) and listens to `AttachmentRootDeleted` for its structure cache.
