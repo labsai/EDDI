@@ -31,6 +31,15 @@ The store can now hold **views of an uploaded file** (its manifest, page-window 
 
 `AttachmentStoreContract` gains 19 cases run on both databases by `GridFsAttachmentStoreIT` and `PostgresAttachmentStoreIT` (46 each, green locally): grantee-written view owned by the root owner and surviving the grantee; same bytes across owners share nothing; stranger told "not found" by every method; root delete leaves no lineage or grants and fires once; conversation delete fires per root; deleting a view; roots-only listings and counts; text and slices leave the upload quota unchanged while media count exactly once; view of a view; parent from another root refused; `findDerived` exact key and newest; the media cap; slice LRU eviction; grant on a view; page count; view of a deleted root; a root stored before this release (no owner key); the owning user's byte quota. `PostgresAttachmentStoreIT` also plays both delete races with a raw connection holding the root `FOR SHARE`; `GridFsAttachmentStoreIT` covers a view of a blob known only by its ObjectId. 29 mutants were run against these tests and all were killed. `DerivedCapsTest` and `DerivedBlobsTest` cover the pure parts; `DocumentSettingsDefaultsTest` the defaults.
 
+### Review follow-up (2026-12-04)
+
+- **GridFS root delete is retryable.** `GridFsAttachmentStore.delete` removes a root's lineage before the root, then sweeps once more; a failure part way leaves the root for a retry, and once the root is gone its `AttachmentRootDeleted` fires even if the clean-up after it fails (a stray grant row is pruned by `pruneGrantsWithoutBlob`).
+- **A view its writer already took back counts as deleted** in every GridFS sweep (`deleteIfPresent` accepts only the driver's "No file found with the id" error).
+- **A writer that lost its lease cannot keep its view.** After the upload `storeDerived` checks it still holds every lock it checked the caps under, and takes its view back if not.
+- **A ref read from the primary is found again.** `findFileByRef` retries a miss on the primary, so `load` or `getMetadata` right after `findDerived` or `listDerived` does not report "not found" from a lagging secondary.
+- **PostgreSQL.** `grantAccess` inserts the grant row on the root the legacy `UPDATE ... RETURNING` locked; `deleteByConversation` locks the conversation's roots in `storage_ref` order before its bulk DELETE (no deadlock with a `storeDerived` evicting slices) and fires the root events once the deletion committed, even if the legacy prune after it fails; a derived row records `clock_timestamp()` as `created_at`, so the writer that took the source lock last is the newest.
+- `application.properties` now says which derived caps count media only and that the slice and text budgets are separate. `PostgresAttachmentStoreIT` runs its delete callback in a `FutureTask`, so an assertion in it fails the test.
+
 ### What's next
 
 WP-2a.3 (quota reservations) builds on these stores. WP-2a.5a stores the first real views (manifests) and listens to `AttachmentRootDeleted` for its structure cache.

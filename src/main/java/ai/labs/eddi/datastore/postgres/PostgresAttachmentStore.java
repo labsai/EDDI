@@ -151,7 +151,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private static final String LINEAGE_FROM = " FROM attachments a JOIN attachments r "
             + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL WHERE a.storage_ref = ?";
     private static final String INSERT_GRANT_ON_ROOT = "INSERT INTO attachment_grants (storage_ref, conversation_id) "
-            + "SELECT COALESCE(root_ref, storage_ref), ? FROM attachments WHERE storage_ref = ? ON CONFLICT DO NOTHING";
+            + "VALUES (?, ?) ON CONFLICT DO NOTHING";
     /** The kinds whose bytes count toward the owner's byte quota, as SQL. */
     private static final String MEDIA_KINDS_SQL = Arrays.stream(Kind.values()).filter(DerivedCaps::countsTowardOwnerQuota)
             .map(kind -> "'" + kind.name() + "'").collect(Collectors.joining(", ", "(", ")"));
@@ -339,29 +339,36 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // One transaction, both shapes, always on the root (a derived ref grants its
         // root). The legacy UPDATE goes first: it locks the root's row, so a
         // concurrent delete either finished before (no row: not found) or waits for
-        // this commit and then deletes the grant row with it.
+        // this commit and then deletes the grant row with it. The UPDATE returns the
+        // root it locked, and the grant row goes on that ref: resolving a derived ref
+        // a second time could miss a view deleted in between and insert nothing.
         String legacy = "UPDATE attachments SET grants = "
                 + "CASE WHEN ? = ANY(COALESCE(grants, '{}')) THEN grants "
                 + "ELSE array_append(COALESCE(grants, '{}'), ?) END "
-                + "WHERE storage_ref = COALESCE((SELECT root_ref FROM attachments WHERE storage_ref = ?), ?) AND root_ref IS NULL";
+                + "WHERE storage_ref = COALESCE((SELECT root_ref FROM attachments WHERE storage_ref = ?), ?) AND root_ref IS NULL "
+                + "RETURNING storage_ref";
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             inTransaction(conn, () -> {
-                int updated;
+                String rootRef = null;
                 try (PreparedStatement ps = conn.prepareStatement(legacy)) {
                     ps.setString(1, conversationId);
                     ps.setString(2, conversationId);
                     ps.setString(3, storageRef);
                     ps.setString(4, storageRef);
-                    updated = ps.executeUpdate();
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            rootRef = rs.getString(1);
+                        }
+                    }
                 }
-                if (updated == 0) {
+                if (rootRef == null) {
                     // The same subtype the MongoDB store throws, so a caller telling "gone"
                     // from "the store failed" gets the same answer on both backends.
                     throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
                 }
                 try (PreparedStatement ps = conn.prepareStatement(INSERT_GRANT_ON_ROOT)) {
-                    ps.setString(1, conversationId);
-                    ps.setString(2, storageRef);
+                    ps.setString(1, rootRef);
+                    ps.setString(2, conversationId);
                     return ps.executeUpdate() > 0;
                 }
             });
@@ -601,6 +608,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * <em>other</em> conversations' blob rows, and holding this conversation's
      * deleted rows at the same time let two such deletes wait on each other in
      * opposite order (A's blob granted to B, B's blob granted to A).
+     * <p>
+     * The conversation's roots are locked first, in a fixed order, before the bulk
+     * DELETE touches any view: that statement locks rows in no defined order, and a
+     * {@code storeDerived} holding a root FOR SHARE while it evicts that root's
+     * slices would otherwise wait on a slice this delete holds while this delete
+     * waits on the root. The roots' events are fired once the deletion committed,
+     * even when the legacy prune after it fails: a retry finds the roots gone and
+     * would have nothing left to announce.
      *
      * @return the number of roots deleted
      */
@@ -608,9 +623,17 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     public long deleteByConversation(String conversationId) {
         ensureSchema();
         List<AttachmentRootDeleted> roots = new ArrayList<>();
+        boolean committed = false;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             List<String> refs = new ArrayList<>();
             int held = inTransaction(conn, () -> {
+                // An aggregate over the locking subquery, so every root is locked on the
+                // server before this statement returns, whatever the fetch size.
+                try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM attachments "
+                        + "WHERE conversation_id = ? AND root_ref IS NULL ORDER BY storage_ref FOR UPDATE) locked_roots")) {
+                    ps.setString(1, conversationId);
+                    ps.execute();
+                }
                 try (PreparedStatement ps = conn.prepareStatement(
                         "DELETE FROM attachments WHERE conversation_id = ? RETURNING storage_ref, root_ref, owner_scope, owner_key, user_id")) {
                     ps.setString(1, conversationId);
@@ -640,6 +663,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     return ps.executeUpdate();
                 }
             });
+            committed = true;
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE attachments SET grants = array_remove(grants, ?) WHERE grants @> ARRAY[?]::text[]")) {
                 ps.setString(1, conversationId);
@@ -652,8 +676,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
         } catch (SQLException | AttachmentStoreException e) {
             throw new RuntimeException("Failed to delete attachments", e);
+        } finally {
+            if (committed) {
+                DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
+            }
         }
-        DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
         return roots.size();
     }
 
@@ -947,9 +974,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private static void insertDerived(Connection conn, String storageRef, Lineage root, String ownerKey, String filename, String mime,
                                       byte[] bytes, Derivation derivation)
             throws SQLException {
+        // clock_timestamp(), not the column default NOW(): NOW() is the transaction's
+        // start, so a writer that began first but took the source lock second would
+        // record the older time and its newer view would lose to the one it replaced
+        // (findDerived) or be evicted first. The source lock serialises these inserts,
+        // so the wall-clock time at the insert orders them.
         String sql = "INSERT INTO attachments (storage_ref, conversation_id, tenant_id, user_id, filename, mime_type, size_bytes, data, "
-                + "owner_scope, owner_key, root_ref, parent_ref, kind, unit_id, page, sha256, last_accessed_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+                + "owner_scope, owner_key, root_ref, parent_ref, kind, unit_id, page, sha256, created_at, last_accessed_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, clock_timestamp(), clock_timestamp())";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, storageRef);
             ps.setString(2, root.conversationId());

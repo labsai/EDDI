@@ -4,12 +4,15 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import javax.sql.DataSource;
 import java.lang.reflect.Field;
@@ -220,6 +223,34 @@ class PostgresAttachmentStoreTest {
     }
 
     @Test
+    void deleteByConversation_locksTheRootsBeforeTheBulkDeleteTouchesAView() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+
+        sut.deleteByConversation("conv-1");
+
+        InOrder order = inOrder(connection);
+        order.verify(connection).prepareStatement(contains("root_ref IS NULL ORDER BY storage_ref FOR UPDATE"));
+        order.verify(connection).prepareStatement(contains("DELETE FROM attachments WHERE conversation_id = ?"));
+    }
+
+    @Test
+    void deleteByConversation_announcesTheDeletedRootsEvenWhenTheLegacyPruneFails() throws Exception {
+        // The roots are gone once the deletion committed; a retry would find nothing
+        // to announce, so a failing prune after it must not swallow the events.
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString(1)).thenReturn("root-1");
+        when(connection.prepareStatement(contains("array_remove"))).thenThrow(new SQLException("prune failed"));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        Field eventField = PostgresAttachmentStore.class.getDeclaredField("rootDeletedEvent");
+        eventField.setAccessible(true);
+        eventField.set(sut, events);
+
+        assertThrows(RuntimeException.class, () -> sut.deleteByConversation("conv-1"));
+        verify(connection).commit();
+        assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
+    }
+
+    @Test
     void deleteByConversation_prunesTheGrantsTheConversationHeldInBothShapes() throws Exception {
         when(resultSet.next()).thenReturn(false);
 
@@ -333,9 +364,25 @@ class PostgresAttachmentStoreTest {
     }
     @Test
     void grantAccess_unknownBlob_throwsNotFound_likeTheMongoStore() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(0);
+        when(resultSet.next()).thenReturn(false);
 
         assertThrows(IAttachmentStore.AttachmentNotFoundException.class, () -> sut.grantAccess("missing-ref", "conv-2"));
+    }
+
+    @Test
+    void grantAccess_throughADerivedRef_insertsTheGrantOnTheRootTheUpdateLocked() throws Exception {
+        // The legacy UPDATE returns the root it locked; the grant row goes on that ref,
+        // not on the derived ref resolved again (a view deleted in between would
+        // leave the root with a legacy grant and no grant row).
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString(1)).thenReturn("root-ref");
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        sut.grantAccess("derived-ref", "conv-2");
+
+        verify(preparedStatement).setString(1, "root-ref");
+        verify(preparedStatement, times(2)).setString(2, "conv-2");
+        verify(connection).commit();
     }
     @Test
     void delete_rowWithNoOwner_isAllowed() throws Exception {

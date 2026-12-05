@@ -31,10 +31,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -234,7 +234,10 @@ class PostgresAttachmentStoreIT extends PostgresTestBase implements AttachmentSt
                 ps.setString(1, root);
                 ps.executeQuery().close();
             }
-            Thread deleter = Thread.ofVirtual().start(delete);
+            // A FutureTask, so an assertion or exception inside the callback fails this
+            // test instead of only ending the thread it ran on.
+            FutureTask<Void> deleter = new FutureTask<>(delete, null);
+            Thread.ofVirtual().start(deleter);
             awaitALockWait();
             try (PreparedStatement ps = writer.prepareStatement("INSERT INTO attachments (storage_ref, conversation_id, mime_type, size_bytes, "
                     + "data, owner_key, root_ref, kind) VALUES ('8d4f6f1e-0000-4000-8000-0000000000ff', ?, 'text/plain', 1, 'x', ?, ?, 'TEXT_PART')")) {
@@ -244,8 +247,7 @@ class PostgresAttachmentStoreIT extends PostgresTestBase implements AttachmentSt
                 ps.executeUpdate();
             }
             writer.commit();
-            deleter.join(TimeUnit.SECONDS.toMillis(30));
-            assertFalse(deleter.isAlive(), "the delete finished");
+            deleter.get(30, TimeUnit.SECONDS);
         }
         assertEquals(0, lineageRows(root), "no view outlives its root");
     }
