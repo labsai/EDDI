@@ -562,6 +562,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
+     * Whether text of this task's model phase is on the client and cannot be taken
+     * back, for a complete answer that validation rejected afterwards. A live
+     * answer ({@link LiveAnswerStream#live()}) streams only to a client that can
+     * retract it, so the fallback retracts it ({@code stream_retracted}, reason
+     * {@code fallback}) instead of failing the turn. A stream that broke off is not
+     * such a case: that failure is handled where the model call fails.
+     */
+    private static boolean textStuckOnClient(TextObservingEventSink observer, LiveAnswerStream liveAnswer) {
+        return !(liveAnswer != null && liveAnswer.live()) && textReachedClient(observer);
+    }
+
+    /**
      * Whether a {@code responseValidation} policy can replace a complete, non-empty
      * answer with the fallback: {@code fallback} on {@code onTruncation},
      * {@code onContentFilter}, {@code onRefusal} and — under
@@ -1315,7 +1327,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // deliberate failure of the model phase: with onError=fallback it is
                 // absorbed like any other — unless the answer's text already reached the
                 // client, which fails the turn as a failure after streamed text does.
-                if (!fallbackOnError || memory.isCancelled() || textReachedClient(textObserver)
+                if (!fallbackOnError || memory.isCancelled() || textStuckOnClient(textObserver, liveAnswer)
                         || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     if (streamTimedOutEmpty) {
                         recordStreamingTimeout(currentStep, timedOutModel, HealthFailure.NONE, failureMark);
@@ -2708,7 +2720,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             } catch (LifecycleException validationFailure) {
                 // As on the live path: text that already reached the client cannot be
                 // replaced by the onError fallback, so the turn fails.
-                if (!fallbackOnError || memory.isCancelled() || textReachedClient(textObserver)
+                if (!fallbackOnError || memory.isCancelled() || textStuckOnClient(textObserver, liveAnswer)
                         || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     // The resumed answer was paid for before it was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);

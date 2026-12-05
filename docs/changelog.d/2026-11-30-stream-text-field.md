@@ -116,6 +116,11 @@ and wanted the answer to appear as it is written.
   - A `responseValidation` policy that can serve the fallback buffers a task with
     no live answer, as on `main`. A live answer streams only to a client that can
     retract, and it retracts for the fallback.
+  - A live answer that validation rejects afterwards (`error` with `onError:
+    fallback`) is retracted and the fallback is served; on the merged code it
+    failed the turn. `textStuckOnClient` exempts only an answer the client can
+    take back. A test with the turn's text observer really in the sink chain covers
+    it, and it fails without the fix.
   - A failure after streamed text still fails the turn (#1487). Text that was
     later retracted still counts as streamed for that rule. Retraction covers only
     a re-ask, a guardrail change and a fallback; a stream that breaks off, an idle

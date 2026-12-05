@@ -51,6 +51,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +60,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -473,6 +475,34 @@ class LlmTaskStreamTextFieldTest {
             order.verify(sink).onToken("lo");
             order.verify(sink).onStreamRetracted("fallback", "taskA", 5);
             order.verify(sink).onToken("Sorry, try again.");
+        }
+
+        @Test
+        @DisplayName("with the turn's text observer in the chain: a streamed field answer that validation rejects (error, onError "
+                + "fallback) is retracted and the fallback served, not the turn failed")
+        void validationErrorFallbackRetractsThroughObserver() throws Exception {
+            // A memory that really holds its sink, so LlmTask's per-task observer sits in
+            // the live answer's chain as it does in production.
+            var current = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> current.get());
+            doAnswer(inv -> {
+                current.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+            var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = fallbackTask();
+            task.getResponseValidation().setOnSchemaMismatch("error");
+            var onError = new LlmConfiguration.OnError();
+            onError.setAction("fallback");
+            task.setOnError(onError);
+
+            run(task);
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("lo");
+            order.verify(sink).onStreamRetracted("fallback", "taskA", 5);
+            order.verify(sink).onToken(anyString());
         }
 
         @Test
