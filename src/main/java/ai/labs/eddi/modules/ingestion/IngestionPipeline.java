@@ -1625,28 +1625,20 @@ public class IngestionPipeline {
         }
 
         /**
-         * A document left alone because the run could not confirm it still owns its
-         * source.
-         *
-         * <p>
-         * The run learned nothing about the document, so it must not count as missing:
-         * left unmarked, the reconciliation at the end of the run bumps its miss
-         * counter, and a store that stays unwell for {@code tombstoneAfterMissedRuns}
-         * runs deletes pages that are still there. It is marked the way an unreachable
-         * page is, and counted as inconclusive, which also keeps the orphan sweep from
-         * running on an incomplete picture.
-         */
-        /**
          * A document this source ingested before whose text now converts to nothing —
-         * every word of it hidden, once {@code visibleTextOnly} is on, say. Its earlier
-         * chunks, hidden text and all, would stay retrievable until reconciliation
-         * tombstoned it after {@code tombstoneAfterMissedRuns} complete runs. They are
-         * removed now and the document tombstoned, vectors first, as for a deleted
-         * document. A removal that fails leaves the row as it is and the run
-         * inconclusive, so the next run tries again.
+         * every word of it hidden, with {@code visibleTextOnly} on. Its earlier chunks,
+         * hidden text and all, would stay retrievable until reconciliation tombstoned
+         * it after {@code tombstoneAfterMissedRuns} complete runs. They are removed now
+         * and the document tombstoned, vectors first, as for a deleted document. A
+         * removal that fails leaves the row as it is and the run inconclusive, so the
+         * next run tries again.
+         * <p>
+         * Only under {@code visibleTextOnly}, the setting that withholds text on
+         * purpose. Otherwise an empty conversion — an error page, a page whose content
+         * script draws — keeps the grace period of {@code tombstoneAfterMissedRuns}.
          */
         private void withdrawBlanked(String documentId) {
-            if (mode != Mode.INGEST) {
+            if (mode != Mode.INGEST || !source.settings().visibleTextOnlyOrDefault(source.isUpload())) {
                 return;
             }
             var existing = stateStore.lookup(sourceKey, documentId);
@@ -1673,6 +1665,18 @@ public class IngestionPipeline {
             stateStore.markTombstoned(sourceKey, List.of(documentId));
         }
 
+        /**
+         * A document left alone because the run could not confirm it still owns its
+         * source.
+         *
+         * <p>
+         * The run learned nothing about the document, so it must not count as missing:
+         * left unmarked, the reconciliation at the end of the run bumps its miss
+         * counter, and a store that stays unwell for {@code tombstoneAfterMissedRuns}
+         * runs deletes pages that are still there. It is marked the way an unreachable
+         * page is, and counted as inconclusive, which also keeps the orphan sweep from
+         * running on an incomplete picture.
+         */
         private void ownershipUnverified(String documentId, boolean known) {
             inconclusive++;
             if (known && mode == Mode.INGEST) {

@@ -1123,7 +1123,10 @@ no record counts as extracted with `visibleTextOnly: false`. Each document's hid
 once that run has processed the document: a run that stops at `settings.timeBudgetMinutes` leaves the rest
 for the next run. And only what the filters above recognise leaves — a PDF's invisible text, the rows and
 styles listed above as not recognised, and anything else the table does not name stay. Changing
-`visibleTextOnly` on any source later does the same on its next run.
+`visibleTextOnly` on any source later does the same on its next run. A document whose text is now hidden
+entirely converts to nothing: with `visibleTextOnly` on, that run removes its earlier chunks and tombstones
+it, rather than waiting `tombstoneAfterMissedRuns` runs. With the setting off, a document that converts to
+nothing (an error page, say) keeps its chunks until reconciliation removes it.
 
 #### Limits, and why each one is there
 

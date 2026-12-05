@@ -171,19 +171,7 @@ class VisibleTextOnlySettingTest {
     @DisplayName("a page whose every word is hidden loses its earlier chunks when visibleTextOnly turns on, not runs later")
     void aPageThatBecomesBlankLosesItsChunks() {
         String hiddenOnly = "<html><body><main><p style=\"display:none\">HIDDEN-ONLY-TEXT</p></main></body></html>";
-        EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
-        EmbeddingModel model = mock(EmbeddingModel.class);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
-        when(model.embedAll(any())).thenAnswer(invocation -> {
-            List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
-        });
-        var hiddenPipeline = new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", hiddenOnly)), new HtmlToMarkdownConverter(),
-                stateStore, fileStore, new DocumentExtractors(List.of(new HtmlDocumentExtractor(new HtmlToMarkdownConverter()))),
-                modelFactory, storeFactory, new SimpleMeterRegistry());
+        IngestionPipeline hiddenPipeline = pipelineServing(hiddenOnly);
         hiddenPipeline.run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);
         assertTrue(storedText().contains("HIDDEN-ONLY-TEXT"), "crawled with the default, the hidden text was indexed");
 
@@ -194,6 +182,35 @@ class VisibleTextOnlySettingTest {
         hiddenPipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
 
         assertFalse(storedText().contains("HIDDEN-ONLY-TEXT"), storedText());
+    }
+
+    @Test
+    @DisplayName("without visibleTextOnly, a page that comes back empty once keeps its chunks until reconciliation")
+    void withoutTheSettingAnEmptyPageKeepsItsChunks() {
+        pipelineServing("<html><body><main><p>Visible words about returns.</p></main></body></html>")
+                .run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);
+        assertTrue(storedText().contains("Visible words about returns."), storedText());
+
+        // An error page, a page whose content script draws: it converts to nothing.
+        pipelineServing("<html><body><main></main></body></html>").run(KB_ID, knowledgeBase(), webSource(), Mode.INGEST);
+
+        assertTrue(storedText().contains("Visible words about returns."), storedText());
+    }
+
+    private IngestionPipeline pipelineServing(String html) {
+        EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(model.embedAll(any())).thenAnswer(invocation -> {
+            List<TextSegment> segments = invocation.getArgument(0);
+            return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f, 0.2f})).toList());
+        });
+        return new IngestionPipeline(new WebCrawler(new FakeSite().page(SITE + "/", html)), new HtmlToMarkdownConverter(), stateStore,
+                fileStore, new DocumentExtractors(List.of(new HtmlDocumentExtractor(new HtmlToMarkdownConverter()))), modelFactory,
+                storeFactory, new SimpleMeterRegistry());
     }
 
     @Test

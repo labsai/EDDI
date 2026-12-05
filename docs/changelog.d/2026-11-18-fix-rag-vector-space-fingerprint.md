@@ -395,9 +395,10 @@ this branch.
   collections). The collision check still folds case. Test: `KnowledgeBaseStorageTest.atlasCollectionCaseIsKept`.
 - **Excel: a table part is read once per workbook** however many relationships name it, and counts once.
   Test: `HiddenContentExtractionTest.aTableNamedManyTimesIsReadOnce`.
-- **A document that now converts to nothing loses its earlier chunks in the same run** (all of a page
-  hidden, once `visibleTextOnly` is on), instead of after `tombstoneAfterMissedRuns` complete runs, and is
-  tombstoned. Test: `VisibleTextOnlySettingTest.aPageThatBecomesBlankLosesItsChunks`.
+- **Under `visibleTextOnly`, a document that now converts to nothing loses its earlier chunks in the same
+  run** (all of it hidden), instead of after `tombstoneAfterMissedRuns` complete runs, and is tombstoned.
+  Without the setting an empty conversion (an error page) keeps the grace period. Tests:
+  `VisibleTextOnlySettingTest.aPageThatBecomesBlankLosesItsChunks`, `withoutTheSettingAnEmptyPageKeepsItsChunks`.
 - Docs: the `REEMBED_INCOMPLETE` row says when the knowledge base may be unmarked; the known limits name the
   one that can leave old-model vectors; the H5 entry above limits "no DDL on a read" to an absent table.
 

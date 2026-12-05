@@ -75,7 +75,8 @@ class EmbeddingModelFactoryTest {
     @Test
     @DisplayName("a model reports the space its ${vars:...} resolved to when it was built, not what it resolves to now")
     void aModelKeepsTheSpaceItWasBuiltIn() {
-        var config = createConfig("openai", Map.of("model", "${vars:embedding-model}", "apiKey", "test-key"));
+        // Bedrock: its client is built without opening a socket.
+        var config = createConfig("bedrock", Map.of("model", "${vars:embedding-model}", "region", "eu-west-1"));
         var current = new String[]{"emb-a"};
         when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> {
             Map<String, String> resolved = new HashMap<>(inv.<Map<String, String>>getArgument(0));
