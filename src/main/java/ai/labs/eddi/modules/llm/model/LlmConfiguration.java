@@ -257,6 +257,13 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          */
         private ConversationSummaryConfig conversationSummary;
 
+        /**
+         * Cross-turn tool context: a bounded digest of this task's tool calls in
+         * earlier turns, added to the system message next to the rolling summary. Null
+         * is off (the prompt is unchanged); see {@link ToolContextConfig}.
+         */
+        private ToolContextConfig toolContext;
+
         // === RAG Configuration (Phase 8c) ===
 
         /**
@@ -1493,6 +1500,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setConversationSummary(ConversationSummaryConfig conversationSummary) {
             this.conversationSummary = conversationSummary;
+        }
+
+        public ToolContextConfig getToolContext() {
+            return toolContext;
+        }
+
+        public void setToolContext(ToolContextConfig toolContext) {
+            this.toolContext = toolContext;
         }
 
         public CounterweightConfig getCounterweight() {

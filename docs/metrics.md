@@ -764,6 +764,9 @@ eddi_streaming_disconnect_dropped_total     # Disconnect cancels whose store par
 eddi_llm_stream_idle_timeouts_total         # A stream went silent for streaming.idleTimeoutSeconds after its first event; tag: path (legacy|tool_loop)
 eddi_llm_stream_incomplete_total            # A stream ended without a finish reason (a connection that closed mid-answer) and was failed; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)
+eddi_llm_tool_context_entries               # toolContext block: earlier tool calls shown per turn (distribution summary — `_count`/`_sum`/`_max`)
+eddi_llm_tool_context_tokens                # toolContext block: estimated tokens per turn (distribution summary)
+eddi_llm_tool_context_dropped               # toolContext block: earlier tool calls that did not fit the budget per turn (distribution summary)
 ```
 
 `still_over_budget` means eviction ran and the context *remains* too large — the
