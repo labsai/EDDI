@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.oversight.samples.SampledAuditRecorder;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.hitl.tools.AllowedToolCallObserver;
@@ -26,6 +27,7 @@ import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
@@ -309,11 +311,12 @@ class AgentOrchestrator implements IAgentOrchestrator {
 
     /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
-     * so a share is capped at it. 0 under direct construction, read as the built-in
-     * default.
+     * so a share is capped at it; non-positive means no cap, as for the turn. The
+     * initializer is the built-in default for direct construction, where nothing
+     * injects the property.
      */
     @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
-    int maxAttachmentsPerTurn;
+    int maxAttachmentsPerTurn = AttachmentContextExtractor.DEFAULT_MAX_ATTACHMENTS_PER_TURN;
 
     /**
      * I5's two dependencies, field-injected rather than constructor-injected for
@@ -383,6 +386,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile GuardrailService guardrailService;
+
+    /**
+     * Puts an agent's suspended earned-autonomy categories on the gate of a
+     * <em>resumed</em> tool loop, as {@code LlmTask} does on the live one.
+     * Field-injected for the same reason as the fields above; null under direct
+     * construction, where no suspension is overlaid.
+     */
+    @Inject
+    volatile AutonomyOverlayService autonomyOverlay;
 
     /**
      * Hands the {@code toolCallGuardrails} engine to the tool loop, which is not a

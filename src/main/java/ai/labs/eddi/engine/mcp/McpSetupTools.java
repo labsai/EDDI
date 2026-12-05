@@ -27,6 +27,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.*;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
 public class McpSetupTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpSetupTools.class);
@@ -49,6 +50,7 @@ public class McpSetupTools {
             + "This creates all necessary resources (behavior rules, LLM connection, "
             + "output set, workflow, agent), names them, and optionally deploys the agent. "
             + "This is the fastest way to get a new Agent running.")
+    @McpAudited
     public String setupAgent(@ToolArg(description = "Agent name (required)") String agentName,
                              @ToolArg(description = "System prompt / role for the LLM (required). "
                                      + "Describes the agent's personality and purpose.") String systemPrompt,
@@ -78,7 +80,7 @@ public class McpSetupTools {
                                       defaultValue = "production") String environment) {
         // Admin-only, exactly like REST /administration/agents/setup: provisioning
         // writes the caller's API key into the vault and picks the new agent's tools.
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("setup_agent"));
         try {
             // hitlConfig is deliberately null and has no @ToolArg: this tool already
             // lets the caller choose the created agent's own tool surface
@@ -102,10 +104,10 @@ public class McpSetupTools {
             var result = agentSetupService.setupAgent(request);
             return jsonSerialization.serialize(result);
         } catch (AgentSetupException e) {
-            return errorJson(e.getMessage());
+            return errorJson(safeMessage(e, "Setup refused"));
         } catch (Exception e) {
             LOGGER.error("MCP setup_agent failed", e);
-            return errorJson("Failed to set up agent", e);
+            return toolFailure(LOGGER, "setup_agent", "Failed to set up agent", e);
         }
     }
 
@@ -114,6 +116,7 @@ public class McpSetupTools {
             + "creates behavior rules with API-specific actions, and deploys a Agent that the LLM "
             + "can use to call the API endpoints. Endpoints are grouped by OpenAPI tag into separate "
             + "ApiCalls resources. Deprecated endpoints are automatically skipped.")
+    @McpAudited
     public String createApIAgent(@ToolArg(description = "Agent name (required)") String agentName,
                                  @ToolArg(description = "System prompt for the LLM (required). "
                                          + "Include instructions on how to use the API.") String systemPrompt,
@@ -141,7 +144,7 @@ public class McpSetupTools {
                                           required = false) String llmBaseUrl,
                                  @ToolArg(description = "Comma-separated MCP server URLs whose tools the agent should also get, alongside the ones generated from the OpenAPI spec (optional).",
                                           required = false) String mcpServerUrls) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_api_agent"));
         try {
             // hitlConfig is deliberately null and has no @ToolArg: this tool already
             // provisions an agent with a caller-chosen endpoint filter, so also letting
@@ -157,10 +160,10 @@ public class McpSetupTools {
             var result = agentSetupService.createApiAgent(request);
             return jsonSerialization.serialize(result);
         } catch (AgentSetupException e) {
-            return errorJson(e.getMessage());
+            return errorJson(safeMessage(e, "Setup refused"));
         } catch (Exception e) {
             LOGGER.error("MCP create_api_agent failed", e);
-            return errorJson("Failed to create API agent", e);
+            return toolFailure(LOGGER, "create_api_agent", "Failed to create API agent", e);
         }
     }
 }

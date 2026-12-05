@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.a2a;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.MimeValidator;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
 
 import java.time.Duration;
@@ -23,7 +24,10 @@ import java.util.UUID;
  * An attachment store in memory with the rules of the real ones that inbound
  * A2A files depend on: the size limit, the MIME check by signature,
  * owner-or-grant reads, owner-only deletes, and an optional per-user file
- * quota.
+ * quota. It holds roots only: inbound A2A files never store derived views, so
+ * {@link #storeDerived} is unsupported and every lineage query answers for a
+ * root (no derivation, no views, itself as its root, its conversation as
+ * owner), after the same read check.
  */
 final class FakeAttachmentStore implements IAttachmentStore {
 
@@ -148,47 +152,55 @@ final class FakeAttachmentStore implements IAttachmentStore {
         return result;
     }
 
-    // --- not used by the inbound A2A tests: the derived-blob and quota methods
-    // (2a.2, 2a.3) ---
-
     @Override
-    public Attachment storeDerived(byte[] bytes, String mimeType, String filename, Derivation derivation, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public Attachment storeDerived(byte[] bytes, String mimeType, String filename, Derivation derivation,
+                                   String requestingConversationId) {
+        throw new UnsupportedOperationException("inbound A2A files store roots only");
     }
 
     @Override
-    public Optional<Derivation> getDerivation(String storageRef, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public synchronized Optional<Derivation> getDerivation(String storageRef, String requestingConversationId)
+            throws AttachmentStoreException {
+        readable(storageRef, requestingConversationId);
+        return Optional.empty();
     }
 
     @Override
-    public List<Attachment> listDerived(String rootRef, Derivation.Kind kind, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public synchronized List<Attachment> listDerived(String rootRef, Derivation.Kind kind, String requestingConversationId)
+            throws AttachmentStoreException {
+        readable(rootRef, requestingConversationId);
+        return List.of();
     }
 
     @Override
-    public Optional<Attachment> findDerived(String rootRef, Derivation.Kind kind, String unitId, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public synchronized Optional<Attachment> findDerived(String rootRef, Derivation.Kind kind, String unitId,
+                                                         String requestingConversationId)
+            throws AttachmentStoreException {
+        readable(rootRef, requestingConversationId);
+        return Optional.empty();
     }
 
     @Override
-    public String rootOf(String storageRef, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public synchronized String rootOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        readable(storageRef, requestingConversationId);
+        return storageRef;
     }
 
     @Override
-    public OwnerRef ownerOf(String storageRef, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public synchronized OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        Blob blob = readable(storageRef, requestingConversationId);
+        return new OwnerRef(OwnerScope.CONVERSATION, blob.conversationId(), blob.userId());
     }
 
     @Override
-    public Integer pageCount(String rootRef, String requestingConversationId) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    public synchronized Integer pageCount(String rootRef, String requestingConversationId) throws AttachmentStoreException {
+        readable(rootRef, requestingConversationId);
+        return null;
     }
 
     @Override
     public void setPageCount(String rootRef, int pages) {
-        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+        // page counts are not tracked here
     }
 
     @Override

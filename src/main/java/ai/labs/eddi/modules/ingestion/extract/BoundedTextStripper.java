@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.extract;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
+import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -17,8 +18,10 @@ import org.apache.pdfbox.text.TextPosition;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -57,6 +60,12 @@ import java.util.List;
  * bound, for the attachment extractor to word.
  *
  * <p>
+ * A page cut at its allowance has its open marked-content sequences closed, so
+ * an {@code /ActualText} it was inside does not swallow the next page's text.
+ * {@link #readPages} reads a range of pages in one pass over the page tree,
+ * which reading them one {@code getText} at a time does not.
+ *
+ * <p>
  * <b>Positions.</b> With a {@link LineListener} set, every laid-out line is
  * also reported with its position and font size. The listener only observes:
  * the text {@link #getText} returns is the same with or without one.
@@ -91,8 +100,15 @@ public final class BoundedTextStripper extends PDFTextStripper {
          *            1 and scaled by the text matrix counts at its real size. Not
          *            {@code TextPosition.getFontSizeInPt()}, which rounds 17.5 down to
          *            17 and would split headings meant alike
+         * @param segments
+         *            the line's runs of glyphs as left and right edges, in pairs
+         *            ({@code x0, xEnd0, x1, xEnd1, …}), a new run begun wherever a gap
+         *            of at least {@link PageLayout#MIN_COLUMN_GAP} opens before a
+         *            glyph. PDFBox lays out two column entries written one after the
+         *            other on the same baseline as one line; the runs keep the gutter
+         *            between them visible
          */
-        void line(int page, String text, float x, float xEnd, float top, float fontSize);
+        void line(int page, String text, float x, float xEnd, float top, float fontSize, float[] segments);
     }
 
     private final long maxOperators;
@@ -103,6 +119,15 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private String tripped;
     private long glyphsLeft;
     private boolean pageWasCut;
+    /** Marked-content sequences begun and not yet ended on the current page. */
+    private int markedContentDepth;
+
+    /** Set while {@link #readPages} runs. */
+    private PageVisitor visitor;
+    /** Where the page being read is written, while {@link #readPages} runs. */
+    private StringWriter visited;
+    /** {@link #readPages}: the visitor asked for no further page. */
+    private boolean stopped;
 
     private LineListener listener;
     private final StringBuilder line = new StringBuilder();
@@ -111,6 +136,11 @@ public final class BoundedTextStripper extends PDFTextStripper {
     private float lineTop;
     private float lineFontSize;
     private boolean lineStarted;
+    /**
+     * The current line's runs of glyphs, as {@link LineListener#line} reports them.
+     */
+    private float[] segments = new float[8];
+    private int segmentEnds;
 
     /**
      * The ingestion bounds: no operator cap, the deadline the whole read shares, a
@@ -177,6 +207,69 @@ public final class BoundedTextStripper extends PDFTextStripper {
     }
 
     /**
+     * Pages read one after another in a single pass, by {@link #readPages}.
+     */
+    interface PageVisitor {
+        /** The glyphs the next page may lay out, asked just before it is read. */
+        long allowance();
+
+        /**
+         * Page {@code page} is laid out: its text (lines end in {@code \n}) and whether
+         * it was stopped at its allowance. False reads no further page.
+         */
+        boolean ended(int page, String text, boolean cut);
+    }
+
+    /**
+     * Lays out pages {@code first..last} in ONE pass over the page tree, each with
+     * the allowance {@code visitor} gives it, and hands each page's text to
+     * {@code visitor} as it ends. A pass per page visited every page of the tree
+     * each time: at 250,000 pages and 500 read, 125 million visits. Lines end in
+     * {@code \n} whatever the host, so the same PDF gives the same text everywhere.
+     * Only one page's text is held at a time. The deadline is checked before every
+     * page as well as every {@value #OPERATORS_PER_DEADLINE_CHECK} operators.
+     */
+    void readPages(PDDocument document, int first, int last, PageVisitor visitor) throws IOException {
+        setStartPage(first);
+        setEndPage(last);
+        setLineSeparator("\n");
+        this.visitor = visitor;
+        this.visited = new StringWriter();
+        this.stopped = false;
+        try {
+            writeText(document, visited);
+        } finally {
+            this.visitor = null;
+            this.visited = null;
+        }
+        if (tripped != null) {
+            throw refusal();
+        }
+    }
+
+    /**
+     * Each page's character count after {@link String#strip()}, pages
+     * {@code first..last} in one pass, each with an allowance of
+     * {@code glyphsPerPage}; page {@code first} first.
+     */
+    int[] measurePages(PDDocument document, int first, int last, long glyphsPerPage) throws IOException {
+        int[] measured = new int[last - first + 1];
+        readPages(document, first, last, new PageVisitor() {
+            @Override
+            public long allowance() {
+                return glyphsPerPage;
+            }
+
+            @Override
+            public boolean ended(int page, String text, boolean cut) {
+                measured[page - first] = text.strip().length();
+                return true;
+            }
+        });
+        return measured;
+    }
+
+    /**
      * A page stopped at its glyph allowance still lays out the glyphs it gave
      * before that: dropping them made a readable PDF whose first page is dense — a
      * small-font table, a large drawing — look like a scan with no text layer.
@@ -195,7 +288,17 @@ public final class BoundedTextStripper extends PDFTextStripper {
      */
     @Override
     public void processPage(PDPage page) throws IOException {
-        if (glyphsLeft < 0 || getCurrentPageNo() < getStartPage() || getCurrentPageNo() > getEndPage()) {
+        if (getCurrentPageNo() < getStartPage() || getCurrentPageNo() > getEndPage()) {
+            return;
+        }
+        if (visitor != null) {
+            if (stopped) {
+                return;
+            }
+            checkDeadline();
+            allowGlyphs(visitor.allowance());
+        }
+        if (glyphsLeft < 0) {
             return;
         }
         chargePageContents(page);
@@ -203,8 +306,65 @@ public final class BoundedTextStripper extends PDFTextStripper {
             super.processPage(page);
         } catch (GlyphsExhausted e) {
             pageWasCut = true;
+            closeOpenMarkedContent();
             writePage();
             endPage(page);
+        } finally {
+            closeOpenMarkedContent();
+        }
+    }
+
+    @Override
+    protected void startPage(PDPage page) throws IOException {
+        if (visited != null) {
+            visited.getBuffer().setLength(0);
+        }
+        super.startPage(page);
+    }
+
+    @Override
+    public void beginMarkedContentSequence(COSName tag, COSDictionary properties) {
+        markedContentDepth++;
+        super.beginMarkedContentSequence(tag, properties);
+    }
+
+    @Override
+    public void endMarkedContentSequence() {
+        if (markedContentDepth > 0) {
+            markedContentDepth--;
+        }
+        super.endMarkedContentSequence();
+    }
+
+    /**
+     * Ends every marked-content sequence the page left open. A page cut at its
+     * glyph allowance inside an {@code /ActualText} sequence never reaches its
+     * {@code EMC}, and PDFBox keeps the replacement text pending — across pages and
+     * across {@code getText} calls — so the next page's first glyph would read as
+     * the previous page's replacement and the rest as nothing.
+     */
+    private void closeOpenMarkedContent() {
+        while (markedContentDepth > 0) {
+            endMarkedContentSequence();
+        }
+    }
+
+    /**
+     * The deadline and interrupt checks, made now rather than at the next 256th
+     * operator.
+     */
+    private void checkDeadline() throws IOException {
+        if (tripped == null) {
+            if (System.nanoTime() - deadlineNanos > 0) {
+                tripped = deadlineDescription == null
+                        ? "text extraction ran past its deadline"
+                        : "text extraction exceeded " + deadlineDescription.toSeconds() + " seconds";
+            } else if (Thread.currentThread().isInterrupted()) {
+                tripped = "text extraction was interrupted";
+            }
+        }
+        if (tripped != null) {
+            throw refusal();
         }
     }
 
@@ -291,6 +451,9 @@ public final class BoundedTextStripper extends PDFTextStripper {
     protected void endPage(PDPage page) throws IOException {
         flushLine();
         super.endPage(page);
+        if (visitor != null && !visitor.ended(getCurrentPageNo(), visited.toString(), pageWasCut)) {
+            stopped = true;
+        }
     }
 
     private void observe(String text, List<TextPosition> positions) {
@@ -305,7 +468,15 @@ public final class BoundedTextStripper extends PDFTextStripper {
                 lineXEnd = right;
                 lineTop = top;
                 lineFontSize = position.getYScale();
+                segmentEnds = 0;
+                addSegment(x, right);
                 continue;
+            }
+            if (x - segments[segmentEnds - 1] >= PageLayout.MIN_COLUMN_GAP) {
+                addSegment(x, right);
+            } else {
+                segments[segmentEnds - 2] = Math.min(segments[segmentEnds - 2], x);
+                segments[segmentEnds - 1] = Math.max(segments[segmentEnds - 1], right);
             }
             lineX = Math.min(lineX, x);
             lineXEnd = Math.max(lineXEnd, right);
@@ -314,9 +485,18 @@ public final class BoundedTextStripper extends PDFTextStripper {
         }
     }
 
+    private void addSegment(float x, float right) {
+        if (segmentEnds == segments.length) {
+            segments = Arrays.copyOf(segments, segments.length * 2);
+        }
+        segments[segmentEnds++] = x;
+        segments[segmentEnds++] = right;
+    }
+
     private void flushLine() {
         if (listener != null && lineStarted && !line.isEmpty()) {
-            listener.line(getCurrentPageNo(), line.toString(), lineX, lineXEnd, lineTop, lineFontSize);
+            listener.line(getCurrentPageNo(), line.toString(), lineX, lineXEnd, lineTop, lineFontSize,
+                    Arrays.copyOf(segments, segmentEnds));
         }
         line.setLength(0);
         lineStarted = false;

@@ -387,6 +387,14 @@ public class A2ATaskHandler {
         }
     }
 
+    /**
+     * {@code eddi.a2a.max-concurrent-requests}: how many A2A turns may run at once,
+     * and how many A2A streams a node holds open between them.
+     */
+    int maxConcurrentTasks() {
+        return limiter.capacity();
+    }
+
     private Permit acquireSlot() {
         Permit permit = limiter.tryAcquire((long) taskTimeoutSeconds + SLOT_LEASE_GRACE_SECONDS);
         if (permit == null) {
@@ -556,20 +564,37 @@ public class A2ATaskHandler {
             }
             // The context's conversation has ended (or belongs to another agent): the
             // context carries on in a fresh one rather than failing every later task.
+            String fresh;
             try {
-                String fresh = startConversation(prepared.agentId(), prepared.principal());
+                fresh = startConversation(prepared.agentId(), prepared.principal());
+            } catch (Exception startFailure) {
+                // The message is refused: its files must not stay in the ended conversation.
+                inboundFiles.discard(prepared.attachments(), prepared.record().conversationId());
+                failTurn(settler, startFailure);
+                return;
+            }
+            try {
                 // The message's files belong to the ended conversation: copy them into
-                // the fresh one, or its turn could not read them.
+                // the fresh one, or its turn could not read them. A refused copy removes
+                // every file of the message itself.
                 Prepared moved = prepared.withConversation(fresh,
                         inboundFiles.rehome(prepared.attachments(), prepared.record().conversationId(), fresh, prepared.principal()));
-                taskStore.bindContext(moved.principal(), moved.record().contextId(), fresh);
-                taskStore.saveTask(moved.principal(), moved.record());
+                try {
+                    taskStore.bindContext(moved.principal(), moved.record().contextId(), fresh);
+                    taskStore.saveTask(moved.principal(), moved.record());
+                } catch (RuntimeException persistFailure) {
+                    // No turn will read the moved files: remove them from the fresh conversation.
+                    inboundFiles.discard(moved.attachments(), fresh);
+                    throw persistFailure;
+                }
                 settler.retarget(moved);
                 runTurn(moved, settler, sink);
             } catch (Exception retryFailure) {
                 failTurn(settler, retryFailure);
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
+            // The message was not taken: no turn will read the files stored for it.
+            inboundFiles.discard(prepared.attachments(), prepared.record().conversationId());
             settler.settle(TaskState.input_required, STATUS_SKIPPED_AWAITING_APPROVAL, null);
         } catch (Exception e) {
             failTurn(settler, e);

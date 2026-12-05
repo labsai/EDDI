@@ -33,10 +33,10 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -175,6 +175,13 @@ class PostgresAttachmentStoreIT extends PostgresTestBase implements AttachmentSt
         }
     }
 
+    private static long countAll(String sql) throws SQLException {
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
     private static long count(String sql, String param) {
         try (Connection conn = DATA_SOURCE.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, param);
@@ -274,12 +281,20 @@ class PostgresAttachmentStoreIT extends PostgresTestBase implements AttachmentSt
     private void assertADeleteWaitingOnTheRootRemovesAViewCommittedMeanwhile(String root, Runnable delete) throws Exception {
         try (Connection writer = DATA_SOURCE.getConnection()) {
             writer.setAutoCommit(false);
+            int writerPid;
+            try (Statement stmt = writer.createStatement(); ResultSet rs = stmt.executeQuery("SELECT pg_backend_pid()")) {
+                rs.next();
+                writerPid = rs.getInt(1);
+            }
             try (PreparedStatement ps = writer.prepareStatement("SELECT 1 FROM attachments WHERE storage_ref = ? FOR SHARE")) {
                 ps.setString(1, root);
                 ps.executeQuery().close();
             }
-            Thread deleter = Thread.ofVirtual().start(delete);
-            awaitALockWait();
+            // A FutureTask, so an assertion or exception inside the callback fails this
+            // test instead of only ending the thread it ran on.
+            FutureTask<Void> deleter = new FutureTask<>(delete, null);
+            Thread.ofVirtual().start(deleter);
+            awaitBlockedBy(writerPid);
             try (PreparedStatement ps = writer.prepareStatement("INSERT INTO attachments (storage_ref, conversation_id, mime_type, size_bytes, "
                     + "data, owner_key, root_ref, kind) VALUES ('8d4f6f1e-0000-4000-8000-0000000000ff', ?, 'text/plain', 1, 'x', ?, ?, 'TEXT_PART')")) {
                 ps.setString(1, OWNER);
@@ -288,29 +303,33 @@ class PostgresAttachmentStoreIT extends PostgresTestBase implements AttachmentSt
                 ps.executeUpdate();
             }
             writer.commit();
-            deleter.join(TimeUnit.SECONDS.toMillis(30));
-            assertFalse(deleter.isAlive(), "the delete finished");
+            deleter.get(30, TimeUnit.SECONDS);
         }
         assertEquals(0, lineageRows(root), "no view outlives its root");
     }
 
-    /** Waits until some backend waits on a row lock, i.e. the delete is blocked. */
-    private static void awaitALockWait() throws Exception {
+    /**
+     * Waits until a backend running a delete on {@code attachments} is blocked by
+     * the writer's backend, i.e. the delete waits on the root the writer holds. A
+     * lock wait anywhere else does not count.
+     */
+    private static void awaitBlockedBy(int writerPid) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
-            if (countAll("SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'") > 0) {
-                return;
+            try (Connection conn = DATA_SOURCE.getConnection();
+                    PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) "
+                            + "AND query ILIKE '%attachments%'")) {
+                ps.setInt(1, writerPid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    if (rs.getLong(1) > 0) {
+                        return;
+                    }
+                }
             }
             Thread.sleep(20);
         }
-        throw new AssertionError("the delete never waited on the root's row");
-    }
-
-    private static long countAll(String sql) throws SQLException {
-        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
-            rs.next();
-            return rs.getLong(1);
-        }
+        throw new AssertionError("the delete never waited on the root the writer holds");
     }
 
     @Test
