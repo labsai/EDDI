@@ -204,3 +204,6 @@ turn carried.
 - `EmailApprovalGate.overlay` keeps the mandatory-approval markers when it rebuilds a split; without this the merge
   dropped them for every batch the email gate added calls to.
 - `eddi.email.approval-gate.expiry` is listed in the configuration reference.
+- Pre-push review: when a continued conversation's target is unknown, the strictest policy of the agent targets now
+  applies. The earlier fallback to `actions` ran the agent on a mail that an `everyTurn` target would have held. This
+  replaces the "fails closed with `actions`" statement above.

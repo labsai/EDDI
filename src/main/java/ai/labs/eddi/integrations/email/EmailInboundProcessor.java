@@ -488,20 +488,21 @@ public class EmailInboundProcessor {
         // the plus-tag and the subject word are the sender's to choose, and a reply
         // continues its thread's conversation whatever target it routes to. Unknown
         // (the conversation's agent cannot be read, or no single target names it):
-        // fail closed, as EmailApprovalGate does for a gate it cannot read.
+        // fail closed. Every tool call waits, and the mail is held before the agent
+        // runs whenever any agent target would hold one.
         ChannelTarget gateTarget = existingConversation == null || target.getType() == ChannelTarget.TargetType.GROUP
                 ? target
                 : gateTargetOf(ctx.integration(), target, existingConversation);
         if (gateTarget == null) {
-            LOGGER.warnf("Email integration %s: mail %s continues conversation %s, whose target could not be determined; its turn runs "
-                    + "with every tool call waiting for approval", sanitize(id), row.id(), sanitize(existingConversation));
+            LOGGER.warnf("Email integration %s: mail %s continues conversation %s, whose target could not be determined; the strictest "
+                    + "approval gate of its agent targets applies", sanitize(id), row.id(), sanitize(existingConversation));
         } else if (gateTarget != target) {
             LOGGER.infof("Email integration %s: mail %s was routed to target '%s' but continues a conversation of target '%s', whose "
                     + "approval gate applies", sanitize(id), row.id(), sanitize(target.getName()), sanitize(gateTarget.getName()));
         }
         ChannelTarget.ApprovalPolicy approvalPolicy = target.getType() == ChannelTarget.TargetType.GROUP
                 ? ChannelTarget.ApprovalPolicy.NONE
-                : gateTarget == null ? ChannelTarget.ApprovalPolicy.ACTIONS : gateTarget.effectiveApprovalPolicy();
+                : gateTarget == null ? strictestPolicy(ctx.integration()) : gateTarget.effectiveApprovalPolicy();
         // The approval binds the mail that was held, not its Message-ID (which any mail
         // can carry): only a mail hashing as the held one did runs without a second
         // hold. Kept in its own field, so a deferral or a retry in between keeps it.
@@ -513,8 +514,8 @@ public class EmailInboundProcessor {
                     + "waits for approval again", sanitize(id), row.id());
         }
         boolean preRun = !approvedMail && (approvalPolicy == ChannelTarget.ApprovalPolicy.EVERY_TURN
-                || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT && gateTarget != null
-                        && isFirstContact(id, sender, authenticated, gateTarget, row));
+                || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT
+                        && (gateTarget == null || isFirstContact(id, sender, authenticated, gateTarget, row)));
         ChannelTarget gateSource = gateTarget != null ? gateTarget : target;
         Context approvalGate = EmailApprovalGate.contextValue(approvalPolicy.json(), gateTarget == null ? List.of() : gateTarget.getReadOnlyTools(),
                 preRun, rejectedReply(gateSource, settings), preRunReason(gateSource, authenticated), preRun ? heldMailView(parsed) : null);
@@ -891,6 +892,28 @@ public class EmailInboundProcessor {
             }
         }
         return own;
+    }
+
+    /**
+     * The policy for a mail whose conversation's target is unknown: it may be any
+     * agent target's, so the one that holds the most; never less than
+     * {@code actions}.
+     */
+    private static ChannelTarget.ApprovalPolicy strictestPolicy(ChannelIntegrationConfiguration integration) {
+        var strictest = ChannelTarget.ApprovalPolicy.ACTIONS;
+        for (ChannelTarget candidate : integration.getTargets()) {
+            if (candidate == null || candidate.getType() == ChannelTarget.TargetType.GROUP) {
+                continue;
+            }
+            var policy = candidate.effectiveApprovalPolicy();
+            if (policy == ChannelTarget.ApprovalPolicy.EVERY_TURN) {
+                return policy;
+            }
+            if (policy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT) {
+                strictest = policy;
+            }
+        }
+        return strictest;
     }
 
     /** Whether two targets carry the same approval policy and read-only tools. */

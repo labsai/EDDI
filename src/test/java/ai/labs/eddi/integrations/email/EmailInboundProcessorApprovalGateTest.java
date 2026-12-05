@@ -365,20 +365,21 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     @Test
-    @DisplayName("a continued conversation whose agent cannot be read, or that no target names, fails closed: every tool call waits")
+    @DisplayName("a continued conversation whose agent cannot be read, or that no target names, fails closed: the strictest target's hold applies")
     void unknownConversationTargetFailsClosed() throws Exception {
         IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), opsTarget());
         // not stubbed: the conversation cannot be read
         processor.process(ctx, untaggedReply().polled(2), Instant.now());
         Map<String, Object> unreadable = gateOf(inputs.get(0).getContext());
-        assertEquals("actions", unreadable.get("policy"));
+        assertEquals("everyTurn", unreadable.get("policy"), "the conversation may be the everyTurn target's");
+        assertEquals(true, unreadable.get("preRun"));
         assertEquals(List.of(), unreadable.get("readOnlyTools"));
 
         var removedTarget = new SimpleConversationMemorySnapshot();
         removedTarget.setAgentId("ffffffffffffffffffffffff");
         when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(removedTarget);
         processor.process(ctx, untaggedReply().polled(3), Instant.now());
-        assertEquals("actions", gateOf(inputs.get(1).getContext()).get("policy"), "no target of the integration names that agent");
+        assertEquals("everyTurn", gateOf(inputs.get(1).getContext()).get("policy"), "no target of the integration names that agent");
     }
 
     @Test

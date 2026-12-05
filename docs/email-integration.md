@@ -657,8 +657,9 @@ everything the one before it does.
   conversation whatever it is routed to. So for a continued conversation the gate is taken from the target of the
   conversation's own agent, not from the routed one: a reply that falls to a default target without a gate still
   waits, pauses and is refused as the thread's target says. When the conversation's agent cannot be read, or no single
-  target of the integration names it (the target was removed), the turn **fails closed** as under `actions` with no
-  `readOnlyTools`. Targets that all carry the same policy and `readOnlyTools` need no lookup. Two targets of the
+  target of the integration names it (the target was removed), the turn **fails closed**: no `readOnlyTools`, every
+  tool call waits, and the strictest policy of the integration's agent targets applies, so with an `everyTurn` or
+  `firstContact` target among them the mail also waits before the agent runs. Targets that all carry the same policy and `readOnlyTools` need no lookup. Two targets of the
   *same* agent are not told apart: either may run that agent.
 - **Later turns of the conversation.** The gate reaches a turn in the reserved context key `emailApproval`, which
   every mail turn carries — `policy: "none"` included. It is also **recorded on the conversation** (snapshot field
