@@ -200,6 +200,58 @@ class ConversationHitlService {
     }
 
     /**
+     * The store part of a cancel decided for one turn and applied later (a stream's
+     * disconnect cancel, which waits in a bounded queue). It acts only while
+     * {@code turn} is still the turn of the conversation on this node, and then
+     * touches nothing in the store's conversation state: no pending approval, no
+     * other node, no state compare-and-set a later turn could own. The flagged turn
+     * settles its own state as it unwinds (a say turn through
+     * {@code ConversationStepRunner.settleCancelledTurn}, a resume through its
+     * cancelled-resume settle); what is left here is raising the flag (idempotent)
+     * and withdrawing queued self-continuations.
+     * <p>
+     * The withdrawal deletes by conversation in the shared schedule store, so it is
+     * also fenced against other nodes: a turn whose conversation lease is lost only
+     * gets its flag. Another node may already run a later turn of the conversation
+     * and arm that turn's continuation, which this one must not delete. While the
+     * lease is not lost no other node can hold it — a holder that cannot renew
+     * counts its lease lost before the lease store would let another node take it
+     * over (KvLeaseManager) — and the check sits under the same per-conversation
+     * lock as the withdrawal.
+     *
+     * @return {@link IConversationService.CancelOutcome#NOTHING_TO_CANCEL} once the
+     *         turn no longer runs here
+     */
+    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) {
+        if (turn == null || conversationId == null) {
+            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
+        var acted = new AtomicBoolean();
+        // The identity check, the flag and the withdrawal run under the map's lock for
+        // this conversation: while they do, the turn cannot be unregistered and no
+        // later
+        // turn can register (registration comes before a turn's body, and so before it
+        // arms a continuation). The withdrawal therefore cannot delete a continuation a
+        // later turn armed after the check. A cancelled turn never arms one itself
+        // (ConversationContinuations.armIfDecided), so what it withdraws is older.
+        inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
+            if (inFlightMemory == turn) {
+                inFlightMemory.setCancelled(true);
+                if (!inFlightMemory.isLeaseLost()) {
+                    conversationService.disarmContinuations(id);
+                }
+                acted.set(true);
+            }
+            return inFlightMemory;
+        });
+        if (!acted.get()) {
+            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
+        LOGGER.infof("Signalled in-flight cancellation of conversation %s (%s)", sanitize(conversationId), cancelledBy);
+        return IConversationService.CancelOutcome.CANCELLED;
+    }
+
+    /**
      * The approver's cancel: the {@code AWAITING_HUMAN} compare-and-set alone. No
      * in-flight signal, no {@code IN_PROGRESS} transition — so a resume that lands
      * between the caller's authorization and this call leaves nothing for the
@@ -901,6 +953,12 @@ class ConversationHitlService {
                         var memorySnapshot = convertSimpleConversationMemorySnapshot(returnMemory, returnDetailed, returnCurrentStepOnly,
                                 returningFields);
                         memorySnapshot.setEnvironment(environment);
+                        // Same as a say turn: a resume cancelled between its tasks ends through
+                        // the stop path, so its memory says ENDED while the store will record
+                        // EXECUTION_INTERRUPTED (settleCancelledResume). The caller, and the
+                        // state cached below, are told what the store will hold; a conversation
+                        // that really was ended keeps ENDED.
+                        conversationService.reportCancelledTurnAsInterrupted(conversationId, returnMemory, memorySnapshot);
                         // Same as a say turn: a failed turn carries its reason (and with it
                         // Retry-After). No input data, so no idempotency key is recorded.
                         conversationService.recordTurnOutcome(returnMemory, memorySnapshot, null);
@@ -979,6 +1037,13 @@ class ConversationHitlService {
                     }
                     return null;
                 }
+                // The handle a disconnect cancel of this resume is bound to (the memory,
+                // registered in flight above), reported as the resume starts running and
+                // before its first event, so a cancel decided for it never reaches a
+                // later turn.
+                if (streaming != null) {
+                    streaming.onTurnBound(memory);
+                }
                 announceResumeAccepted.run();
                 try {
                     conversation.resume(decision);
@@ -1014,9 +1079,42 @@ class ConversationHitlService {
                     }
                 }
 
+                private void settleCancelledResume() {
+                    // Cluster mode: fenced, so the settlement stands only while no node that
+                    // took the conversation over has started on it — an IN_PROGRESS of a
+                    // successor is never this resume's to end.
+                    Long fence = memory.getFenceToken();
+                    try {
+                        boolean settled = fence != null
+                                ? conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS,
+                                        ConversationState.EXECUTION_INTERRUPTED, fence)
+                                : conversationMemoryStore.compareAndSetState(conversationId, ConversationState.IN_PROGRESS,
+                                        ConversationState.EXECUTION_INTERRUPTED);
+                        if (settled) {
+                            conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
+                        }
+                    } catch (Exception e) {
+                        LOGGER.warnf("Could not record EXECUTION_INTERRUPTED for cancelled resume of conversation %s: %s",
+                                sanitize(conversationId), e.getMessage());
+                    }
+                }
+
                 private void persistResumeOutcome() {
                     if (memory.isCancelled()) {
-                        // aborted before execution — the cancel path owns the state
+                        // Cancelled (before or during execution): nothing of it is persisted.
+                        // A lost lease raises the same flag, but it is no caller's cancel:
+                        // the resume's own task restores the pause under its fence once this
+                        // returns (settleLostResume), which a state moved on here would
+                        // defeat. So nothing is written for it here.
+                        if (resumeLeaseLost.get() || memory.isLeaseLost()) {
+                            return;
+                        }
+                        // A canceller that went through the store has already moved the state
+                        // on; one that only raised the flag (a stream's disconnect cancel,
+                        // whose store part may be late, dropped or find this resume gone)
+                        // has not, so the resume settles its own IN_PROGRESS here, by CAS:
+                        // a terminal state another writer committed stands.
+                        settleCancelledResume();
                         return;
                     }
                     try {
@@ -1178,9 +1276,12 @@ class ConversationHitlService {
                         }
                         memory.setFenceToken(held.fence());
                         memory.setLeaseLostCheck(held::isLost);
+                        // As on the say path: the lease-lost mark goes first, and the turn is
+                        // abandoned rather than cancelled — no caller asked it to stop, so its
+                        // completion must never settle it as a cancel.
                         held.onLost(() -> {
                             resumeLeaseLost.set(true);
-                            memory.setCancelled(true);
+                            memory.abandon();
                         });
                     }
                     try {

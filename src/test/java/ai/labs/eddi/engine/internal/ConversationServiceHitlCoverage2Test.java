@@ -557,6 +557,61 @@ class ConversationServiceHitlCoverage2Test {
         }
 
         @Test
+        @DisplayName("A5: a lease-lost resume is not settled as a cancel, so the fenced restore still finds IN_PROGRESS")
+        void lostLeaseIsNotSettledAsACancel() throws Exception {
+            ILeaseAwareTask task = acceptedResume();
+            doAnswer(inv -> {
+                leaseLost.set(true);
+                lostCallbacks.forEach(Runnable::run);
+                IRuntime.IFinishedExecution<Void> done = inv.getArgument(1);
+                done.onComplete(null);
+                return CompletableFuture.completedFuture(null);
+            }).when(runtime).submitCallable(any(), any(), any());
+            // A real store would accept both moves out of IN_PROGRESS: whichever runs
+            // first decides whether the pause survives.
+            lenient().doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            lenient().doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
+
+            assertThrows(ConversationStepRunner.TurnLeaseLostException.class, task::call);
+
+            verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
+            assertFalse(liveMemory.isCancelRequested(), "a lost lease abandons the resume; nobody asked it to stop");
+        }
+
+        @Test
+        @DisplayName("a caller's cancel of a leased resume settles IN_PROGRESS under the resume's fence")
+        void callerCancelOfALeasedResumeIsFenced() throws Exception {
+            ILeaseAwareTask task = acceptedResume();
+            doAnswer(inv -> {
+                // a stream's disconnect cancel raises the flag while the resume runs
+                liveMemory.setCancelled(true);
+                IRuntime.IFinishedExecution<Void> done = inv.getArgument(1);
+                done.onComplete(null);
+                return CompletableFuture.completedFuture(null);
+            }).when(runtime).submitCallable(any(), any(), any());
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+
+            task.call();
+
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+            verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
+        }
+
+        @Test
         @DisplayName("A5: the restored pause re-arms its timeout from the stored bookmark, not the cleared live one")
         void lostLeaseRearmsTheTimeoutFromTheStore() throws Exception {
             ILeaseAwareTask task = acceptedResume(snapshot -> {
