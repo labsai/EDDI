@@ -285,7 +285,10 @@
     "createNamingFailed": "Agent créé, mais son nom n'a pas pu être enregistré. Renommez-le depuis sa page.",
     "deleted": "{{name}} supprimé",
     "confirmDeleteNamed": "Supprimer {{name}} ?",
-    "deleteReload": "Recharger la version actuelle"
+    "deleteReload": "Recharger la version actuelle",
+    "deleteOpenConversations": "Non supprimé : l'agent est déployé et a {{n}} conversation(s) active(s). Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
+    "deleteOpenConversationsNoCount": "Non supprimé : l'agent est déployé et a des conversations actives. Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
+    "deleteEndConversationsConfirm": "Terminer les conversations et supprimer"
   },
   "agentDetail": {
     "a2aDescHint": "Affiché dans l'Agent Card — aide les autres agents à comprendre ce que fait cet agent",

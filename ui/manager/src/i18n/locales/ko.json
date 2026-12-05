@@ -284,7 +284,10 @@
     "createNamingFailed": "에이전트는 생성되었지만 이름을 저장하지 못했습니다. 에이전트 페이지에서 이름을 바꾸세요.",
     "deleted": "{{name}}을(를) 삭제했습니다",
     "confirmDeleteNamed": "{{name}}을(를) 삭제할까요?",
-    "deleteReload": "현재 버전 다시 불러오기"
+    "deleteReload": "현재 버전 다시 불러오기",
+    "deleteOpenConversations": "삭제되지 않았습니다: 에이전트가 배포되어 있고 활성 대화가 {{n}}개 있습니다. 삭제하면 해당 대화가 종료됩니다. 사람의 승인을 기다리는 대화는 그대로 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteOpenConversationsNoCount": "삭제되지 않았습니다: 에이전트가 배포되어 있고 활성 대화가 있습니다. 삭제하면 해당 대화가 종료됩니다. 사람의 승인을 기다리는 대화는 그대로 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteEndConversationsConfirm": "대화 종료 후 삭제"
   },
   "agentDetail": {
     "a2aDescHint": "에이전트 카드에 표시됩니다 — 다른 에이전트가 이 에이전트의 기능을 이해하는 데 도움이 됩니다",

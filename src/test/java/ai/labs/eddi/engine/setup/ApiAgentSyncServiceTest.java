@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
@@ -27,6 +28,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
@@ -104,10 +107,12 @@ class ApiAgentSyncServiceTest {
     private LlmConfiguration llm;
     private ApiAgentSyncService service;
     private ISecretProvider secretProvider;
+    private IRestInterfaceFactory factory;
+    private AgentSetupService setup;
 
     @BeforeEach
     void setUp() throws Exception {
-        var factory = mock(IRestInterfaceFactory.class);
+        factory = mock(IRestInterfaceFactory.class);
         agentStore = mock(IRestAgentStore.class);
         workflowStore = mock(IRestWorkflowStore.class);
         apiCallsStore = mock(IRestApiCallsStore.class);
@@ -117,7 +122,7 @@ class ApiAgentSyncServiceTest {
         when(factory.get(IRestApiCallsStore.class)).thenReturn(apiCallsStore);
         when(factory.get(IRestLlmStore.class)).thenReturn(llmStore);
         secretProvider = mock(ISecretProvider.class);
-        var setup = new AgentSetupService(factory, mock(IRestAgentAdministration.class), secretProvider, "http://localhost:11434");
+        setup = new AgentSetupService(factory, mock(IRestAgentAdministration.class), secretProvider, "http://localhost:11434");
         service = new ApiAgentSyncService(factory, setup);
 
         // The state a setup-api call with SPEC_V1 leaves behind.
@@ -173,6 +178,85 @@ class ApiAgentSyncServiceTest {
         verify(apiCallsStore, never()).createApiCalls(any());
         verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
         verify(workflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
+        verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+    }
+
+    /**
+     * The LLM config and the workflow are rewritten through the REST beans in this
+     * process (so the save-time checks can only warn), which skips
+     * {@code DocumentDescriptorFilter}: over HTTP it moves a resource's descriptor
+     * to the version a PUT wrote. Without the move done here the synced agent
+     * pointed at versions whose descriptor still named the old one.
+     */
+    @Test
+    @DisplayName("an in-process rewrite moves the LLM config's and the workflow's descriptors to the versions it wrote")
+    void inProcessRewriteAdvancesTheDescriptors() throws Exception {
+        var descriptors = mock(IDocumentDescriptorStore.class);
+        var llmDescriptor = new DocumentDescriptor();
+        llmDescriptor.setResource(URI.create(LLM_LOC));
+        var workflowDescriptor = new DocumentDescriptor();
+        workflowDescriptor.setResource(URI.create(WORKFLOW_LOC));
+        when(descriptors.readDescriptor(LLM_ID, 1)).thenReturn(llmDescriptor);
+        when(descriptors.readDescriptor(WORKFLOW_ID, 1)).thenReturn(workflowDescriptor);
+        var inProcess = new ApiAgentSyncService(factory, setup) {
+            @Override
+            @SuppressWarnings("unchecked")
+            <S> S inProcessBean(Class<S> type) {
+                if (type == IRestLlmStore.class) {
+                    return (S) llmStore;
+                }
+                if (type == IRestWorkflowStore.class) {
+                    return (S) workflowStore;
+                }
+                if (type == IDocumentDescriptorStore.class) {
+                    return (S) descriptors;
+                }
+                throw new IllegalStateException("no bean " + type);
+            }
+        };
+
+        inProcess.sync(AGENT_ID, request(SPEC_V2, null, null));
+
+        verify(descriptors).updateDescriptor(eq(LLM_ID), eq(1), eq(llmDescriptor));
+        assertEquals(URI.create("eddi://ai.labs.llm/llmstore/llms/" + LLM_ID + "?version=2"), llmDescriptor.getResource());
+        verify(descriptors).updateDescriptor(eq(WORKFLOW_ID), eq(1), eq(workflowDescriptor));
+        assertEquals(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW_ID + "?version=2"),
+                workflowDescriptor.getResource());
+    }
+
+    /**
+     * The in-process REST beans rethrow the stores' checked exceptions unchanged.
+     * The sync's compensation boundary catches RuntimeException, so a version
+     * conflict on the LLM config used to escape it raw: no rollback of what the
+     * sync had created, and not the sync's own failure answer.
+     */
+    @Test
+    @DisplayName("a checked store exception from an in-process rewrite takes the sync's failure path, with the agent unchanged")
+    void checkedStoreExceptionFromAnInProcessWriteRollsBack() throws Exception {
+        when(llmStore.updateLlm(anyString(), anyInt(), any())).thenAnswer(inv -> {
+            throw new IResourceStore.ResourceModifiedException("stale version");
+        });
+        var inProcess = new ApiAgentSyncService(factory, setup) {
+            @Override
+            @SuppressWarnings("unchecked")
+            <S> S inProcessBean(Class<S> type) {
+                if (type == IRestLlmStore.class) {
+                    return (S) llmStore;
+                }
+                if (type == IRestWorkflowStore.class) {
+                    return (S) workflowStore;
+                }
+                if (type == IDocumentDescriptorStore.class) {
+                    return (S) mock(IDocumentDescriptorStore.class);
+                }
+                throw new IllegalStateException("no bean " + type);
+            }
+        };
+
+        var failure = assertThrows(AgentSetupService.AgentSetupInternalException.class,
+                () -> inProcess.sync(AGENT_ID, request(SPEC_V2, null, null)));
+
+        assertTrue(failure.getMessage().contains("was NOT changed"), failure.getMessage());
         verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
     }
 

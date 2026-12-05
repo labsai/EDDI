@@ -314,7 +314,10 @@
     "createNamingFailed": "Agent created, but its name could not be saved. Rename it from its page.",
     "deleted": "{{name}} deleted",
     "confirmDeleteNamed": "Delete {{name}}?",
-    "deleteReload": "Reload the current version"
+    "deleteReload": "Reload the current version",
+    "deleteOpenConversations": "It was not deleted: the agent is deployed and has {{n}} active conversation(s). Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "deleteOpenConversationsNoCount": "It was not deleted: the agent is deployed and has active conversations. Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "deleteEndConversationsConfirm": "End conversations and delete"
   },
   "agentDetail": {
     "a2aDescHint": "Shown in the Agent Card — helps other agents understand what this agent does",
