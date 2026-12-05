@@ -393,6 +393,23 @@ class A2AInboundFilesTest {
         }
 
         @Test
+        @DisplayName("a copy refused part-way removes the copies made and the originals not yet moved")
+        void partialFailureLeavesNoFile() {
+            A2AInboundFiles inbound = files(InboundFileMode.INLINE);
+            Map<String, Context> original = inbound.store(
+                    List.of(inline("a.pdf", "application/pdf", PDF), inline("b.pdf", "application/pdf", PDF),
+                            inline("c.pdf", "application/pdf", PDF)),
+                    CONVERSATION, PEER);
+            // stores 1-3 were the originals; the 4th is the first copy, the 5th (refused)
+            // the second
+            store.failOnStore(5);
+
+            refused(() -> inbound.rehome(original, CONVERSATION, OTHER_CONVERSATION, PEER));
+
+            assertTrue(store.blobs.isEmpty(), "neither a copy nor an unmoved original stays behind");
+        }
+
+        @Test
         @DisplayName("a reference the source conversation cannot read is refused")
         void unreadableRefused() {
             Map<String, Context> foreign = Map.of("attachment_0",
