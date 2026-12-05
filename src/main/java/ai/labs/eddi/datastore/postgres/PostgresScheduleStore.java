@@ -237,6 +237,15 @@ public class PostgresScheduleStore implements IScheduleStore {
             CREATE INDEX IF NOT EXISTS idx_fire_logs_started_at ON eddi_schedule_fire_logs (started_at);
             """;
 
+    /** The columns of {@code eddi_schedules} added after its first release. */
+    private static final List<String> SCHEDULE_COLUMNS = scheduleColumns();
+
+    private static List<String> scheduleColumns() {
+        List<String> statements = new ArrayList<>(List.of(ADD_METADATA_COLUMN, ADD_USER_ID_COLUMN));
+        statements.addAll(List.of(ADD_PAYLOAD_COLUMNS));
+        return List.copyOf(PostgresSchema.addedColumns(statements.toArray(String[]::new)));
+    }
+
     private final Instance<DataSource> dataSourceInstance;
     private final IJsonSerialization jsonSerialization;
     /**
@@ -284,25 +293,30 @@ public class PostgresScheduleStore implements IScheduleStore {
         if (schemaInitialized)
             return;
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresScheduleStore", stmt -> {
-                stmt.execute(CREATE_SCHEDULES_TABLE);
-                // the name is whatever the caller chose; a 600-character one answered 500 here
-                // and 201 on MongoDB
-                PostgresSchema.widenToText(stmt, "eddi_schedules", "name");
-                stmt.execute(ADD_METADATA_COLUMN); // idempotent upgrade for pre-existing tables
-                stmt.execute(ADD_USER_ID_COLUMN); // idempotent upgrade for pre-existing tables (GDPR erasure)
-                for (String addColumn : ADD_PAYLOAD_COLUMNS) {
-                    stmt.execute(addColumn); // idempotent upgrade for pre-existing tables (schedule payload)
-                }
-                warnAboutUnattributableSchedules(stmt);
-                stmt.execute(CREATE_FIRE_LOGS_TABLE);
-                for (String idx : CREATE_INDEXES.split(";")) {
-                    String trimmed = idx.trim();
-                    if (!trimmed.isEmpty()) {
-                        stmt.execute(trimmed);
-                    }
-                }
-            });
+            // A runtime role that may read and write the provisioned tables but not run
+            // DDL keeps working, as it did before the schema step was shared: the step's
+            // failure is fatal only when a table or a column the statements need is
+            // missing.
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresScheduleStore", Map.of("eddi_schedules", SCHEDULE_COLUMNS,
+                    "eddi_schedule_fire_logs", List.of()), stmt -> {
+                        stmt.execute(CREATE_SCHEDULES_TABLE);
+                        // the name is whatever the caller chose; a 600-character one answered 500 here
+                        // and 201 on MongoDB
+                        PostgresSchema.widenToText(stmt, "eddi_schedules", "name");
+                        stmt.execute(ADD_METADATA_COLUMN); // idempotent upgrade for pre-existing tables
+                        stmt.execute(ADD_USER_ID_COLUMN); // idempotent upgrade for pre-existing tables (GDPR erasure)
+                        for (String addColumn : ADD_PAYLOAD_COLUMNS) {
+                            stmt.execute(addColumn); // idempotent upgrade for pre-existing tables (schedule payload)
+                        }
+                        warnAboutUnattributableSchedules(stmt);
+                        stmt.execute(CREATE_FIRE_LOGS_TABLE);
+                        for (String idx : CREATE_INDEXES.split(";")) {
+                            String trimmed = idx.trim();
+                            if (!trimmed.isEmpty()) {
+                                stmt.execute(trimmed);
+                            }
+                        }
+                    });
             schemaInitialized = true;
             LOGGER.info("PostgresScheduleStore schema initialized");
         } catch (SQLException e) {

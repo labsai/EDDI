@@ -184,16 +184,19 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
         if (schemaInitialized)
             return;
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresUserMemoryStore", stmt -> {
-                stmt.execute(CREATE_TABLE);
-                stmt.execute(ADD_LAST_WRITER_COLUMN);
-                for (String sql : (UPGRADE_COLUMNS + CREATE_INDEXES).split(";")) {
-                    sql = sql.trim();
-                    if (!sql.isEmpty()) {
-                        stmt.execute(sql);
-                    }
-                }
-            });
+            // A runtime role without DDL rights keeps using the provisioned table, as it
+            // did before the schema step was shared; a missing table or column still fails.
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresUserMemoryStore", "usermemories",
+                    PostgresSchema.addedColumns(ADD_LAST_WRITER_COLUMN, UPGRADE_COLUMNS), stmt -> {
+                        stmt.execute(CREATE_TABLE);
+                        stmt.execute(ADD_LAST_WRITER_COLUMN);
+                        for (String sql : (UPGRADE_COLUMNS + CREATE_INDEXES).split(";")) {
+                            sql = sql.trim();
+                            if (!sql.isEmpty()) {
+                                stmt.execute(sql);
+                            }
+                        }
+                    });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to initialize usermemories table", e);

@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -1032,5 +1033,37 @@ class PostgresUserMemoryStoreUnitTest {
         verify(preparedStatement).setString(10, "agent-1");
         verify(preparedStatement).setString(11, "id-1");
         verify(preparedStatement).setTimestamp(12, Timestamp.from(readAt));
+    }
+
+    // ─── a role without DDL rights (schema step refused) ────────
+
+    private PreparedStatement catalogueAnswers(boolean present) throws SQLException {
+        ResultSet found = mock(ResultSet.class);
+        when(found.next()).thenReturn(present);
+        PreparedStatement probe = mock(PreparedStatement.class,
+                invocation -> "executeQuery".equals(invocation.getMethod().getName()) ? found : RETURNS_DEFAULTS.answer(invocation));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
+        return probe;
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithTheProvisionedTablePresent_usesIt() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        PreparedStatement probe = catalogueAnswers(true);
+        when(resultSet.next()).thenReturn(false);
+
+        assertDoesNotThrow(() -> sut.readProperties("user-1"), "the read runs although the CREATE was refused");
+
+        verify(probe, atLeastOnce()).setString(1, "usermemories");
+        verify(probe, atLeastOnce()).setString(2, "last_writer_agent_id");
+        verify(probe, atLeastOnce()).setString(2, "source_entry_ids");
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithTheTableMissing_stillFails() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        catalogueAnswers(false);
+
+        assertThrows(IllegalStateException.class, () -> sut.readProperties("user-1"));
     }
 }

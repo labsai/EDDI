@@ -28,8 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetEncoder;
@@ -1359,7 +1360,20 @@ public class AuditLedgerService implements UserErasureParticipant {
      * An entry the store answered with a refusal of its own content, and why. It is
      * dead-lettered by itself and does not count against the store's availability.
      */
-    private record RejectedEntry(AuditEntry entry, String reason) {
+    private record RejectedEntry(AuditEntry entry, String reason, boolean erasureOwed) {
+        RejectedEntry(AuditEntry entry, String reason) {
+            this(entry, reason, false);
+        }
+
+        /**
+         * This entry, still unprepared, with the erasure it must undergo before any
+         * sink sees it: preparing it failed while its user's erasure applied, and the
+         * user-level mark expires after {@link #ERASED_USER_REWRITE_WINDOW} while the
+         * entry can wait longer than that.
+         */
+        RejectedEntry owingErasure() {
+            return erasureOwed ? this : new RejectedEntry(entry, reason, true);
+        }
     }
 
     /**
@@ -1726,8 +1740,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      * (any number of ids collapse onto one, a lone surrogate at any position does).
      * Past either bound, an entry queued before the erasure under an id that is not
      * remembered is still caught once the erasing node's {@code gdpr.user-erased}
-     * event for the stored form arrives ({@link #markUserErased}), but not by the
-     * {@code gdpr-stop} handshake alone.
+     * event for the stored form arrives ({@link #markUserErased}), and by the
+     * {@code gdpr-stop} handshake itself when the erasing node also names the
+     * stored form ({@link #noteStoredUserIdHash}; an older release does not).
      */
     private final Cache<String, Set<String>> callerUserIdHashes = Caffeine.newBuilder().maximumSize(10_000).build();
 
@@ -1789,6 +1804,19 @@ public class AuditLedgerService implements UserErasureParticipant {
         // intentionally empty: acquiring the monitor is the wait
     }
 
+    /**
+     * Cluster mode: the erasing node's {@code gdpr-stop} also names the stored form
+     * of the id when its store changes it. An entry this node queued carries that
+     * form, and the alias cache ({@code callerUserIdHashes}) is bounded, so the
+     * stored form is marked here, before {@link #stopInFlightWorkByHash} waits for
+     * the running flush, rather than only once the {@code gdpr.user-erased} event
+     * for it arrives.
+     */
+    @Override
+    public void noteStoredUserIdHash(String storedUserIdHash) {
+        markUserErasedHash(storedUserIdHash);
+    }
+
     /** An erasure started on another node; see {@link #markUserErased}. */
     public void markUserErasedHash(String userIdHash) {
         if (userIdHash == null) {
@@ -1848,10 +1876,40 @@ public class AuditLedgerService implements UserErasureParticipant {
         // the caller's id on the submit path, its stored form on the drain path: both
         // map to the same key
         String key = erasureKey(userId);
-        Instant until = recentlyErasedUsers.get(key);
-        if ((until == null || until.isBefore(Instant.now())) && !erasedElsewhere(userId, key)) {
+        if (!erasureApplies(userId, key)) {
             return entry;
         }
+        return rewriteForErasure(entry, key, queued);
+    }
+
+    /**
+     * Whether an erasure applies to entries of {@code userId} right now: one
+     * started on this node within {@link #ERASED_USER_REWRITE_WINDOW}, or announced
+     * by another.
+     */
+    private boolean erasureApplies(String userId, String key) {
+        Instant until = recentlyErasedUsers.get(key);
+        return (until != null && !until.isBefore(Instant.now())) || erasedElsewhere(userId, key);
+    }
+
+    /**
+     * {@link #erasureApplies} for an entry; {@code false} for one without a user.
+     */
+    private boolean erasureApplies(AuditEntry entry) {
+        String userId = entry.userId();
+        if (userId == null || (recentlyErasedUsers.isEmpty() && recentlyErasedUserHashes.isEmpty())) {
+            return false;
+        }
+        return erasureApplies(userId, erasureKey(userId));
+    }
+
+    /**
+     * The rewrite {@link #pseudonymiseIfErased} applies once it found the erasure
+     * applies. The counters move only after the entry was prepared: a failure (the
+     * re-signing below verifies first, and that can throw) leaves the entry as it
+     * was, so it must not be reported as redacted.
+     */
+    AuditEntry rewriteForErasure(AuditEntry entry, String key, boolean queued) {
         AuditEntry rewritten = entry.withUserId(pseudonymForErasure(key));
         if (!redactContentOnErasure || isComplianceRecord(entry)) {
             return rewritten;
@@ -1870,9 +1928,10 @@ public class AuditLedgerService implements UserErasureParticipant {
         AuditVerificationStatus before = entry.hmac() != null ? verifyHmac(entry, newRecoveryBudget()) : null;
         AuditEntry redacted = rewritten.withPayload(redactionMarker(entry.hmac(), before), null, null, null);
         boolean verified = before == AuditVerificationStatus.VALID || before == AuditVerificationStatus.VALID_RECOVERED;
+        AuditEntry prepared = verified ? reseal(redacted) : redacted;
         DrainCounts counts = drainCountsFor(key);
         (verified ? counts.resealed() : counts.keptUnverified()).incrementAndGet();
-        return verified ? reseal(redacted) : redacted;
+        return prepared;
     }
 
     /**
@@ -2185,7 +2244,7 @@ public class AuditLedgerService implements UserErasureParticipant {
      * plain form 6.7.0 and earlier wrote would otherwise become a genuine
      * signature.
      */
-    private AuditEntry reseal(AuditEntry entry) {
+    AuditEntry reseal(AuditEntry entry) {
         AuditHmac.SigningKey signingKey = keyring != null ? keyring.signingKey() : null;
         if (signingKey == null) {
             return entry;
@@ -2454,9 +2513,11 @@ public class AuditLedgerService implements UserErasureParticipant {
      * erasure that landed while they waited applies to them as it does at drain
      * time. Preparing an entry can fail (re-signing a redacted entry verifies it
      * first, and that can throw when the agent's key cannot be read): such an entry
-     * stays held as it was, never offered unredacted, and the others go on. Nothing
-     * escapes to {@link #flush()}, whose scheduled task would otherwise stop
-     * running.
+     * stays held as it was, never offered unredacted, and the others go on. If the
+     * erasure applied when it failed, the entry keeps that obligation itself, so
+     * the erasure mark expiring later cannot make it deliverable unredacted.
+     * Nothing escapes to {@link #flush()}, whose scheduled task would otherwise
+     * stop running.
      */
     private void retryPendingDeadLetters(int count) {
         int n = Math.min(count, pendingDeadLetters.size());
@@ -2467,10 +2528,16 @@ public class AuditLedgerService implements UserErasureParticipant {
         List<RejectedEntry> pending = new ArrayList<>(n);
         List<RejectedEntry> unprepared = new ArrayList<>();
         for (RejectedEntry r : held) {
+            // Decided before the attempt: the user-level mark can expire while this entry
+            // waits, but an entry whose preparation failed while it applied still owes it.
+            boolean owed = r.erasureOwed() || erasureApplies(r.entry());
             try {
-                pending.add(new RejectedEntry(pseudonymiseIfErased(r.entry(), true), r.reason()));
+                AuditEntry prepared = r.erasureOwed()
+                        ? rewriteForErasure(r.entry(), erasureKey(r.entry().userId()), true)
+                        : pseudonymiseIfErased(r.entry(), true);
+                pending.add(new RejectedEntry(prepared, r.reason()));
             } catch (RuntimeException e) {
-                unprepared.add(r);
+                unprepared.add(owed ? r.owingErasure() : r);
                 AuditEntry entry = r.entry();
                 LOGGER.errorv("Could not prepare held audit entry {0} (conversation {1}, sequence {2}) for the dead-letter sink ({3}); "
                         + "it stays held", sanitize(entry.id()), sanitize(entry.conversationId()), entry.sequence(), e.getMessage());
@@ -2532,18 +2599,32 @@ public class AuditLedgerService implements UserErasureParticipant {
             }
             // One line at a time, each encoded leniently: a malformed character (an
             // unpaired surrogate in a payload) becomes U+FFFD in that line instead of
-            // throwing, so it can neither lose the lines after it nor itself.
+            // throwing, so it can neither lose the lines after it nor itself. A record
+            // that cannot be serialised is skipped before any of its bytes are written.
             List<AuditEntry> notWritten = new ArrayList<>();
-            try (OutputStream out = Files.newOutputStream(dlPath, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-                for (AuditEntry entry : entries) {
-                    try {
-                        out.write(lenientUtf8(serializeDeadLetterEntry(entry, null, reasonOf.apply(entry)) + "\n"));
-                        out.flush();
-                    } catch (IOException | RuntimeException e) {
-                        notWritten.add(entry);
-                        LOGGER.errorv("Could not write audit entry {0} (conversation {1}, sequence {2}) to the dead-letter log: {3}",
-                                sanitize(entry.id()), sanitize(entry.conversationId()), entry.sequence(), e.getMessage());
-                    }
+            List<AuditEntry> serialised = new ArrayList<>(entries.size());
+            List<byte[]> records = new ArrayList<>(entries.size());
+            for (AuditEntry entry : entries) {
+                try {
+                    records.add(lenientUtf8(serializeDeadLetterEntry(entry, null, reasonOf.apply(entry)) + "\n"));
+                    serialised.add(entry);
+                } catch (RuntimeException e) {
+                    notWritten.add(entry);
+                    LOGGER.errorv("Could not write audit entry {0} (conversation {1}, sequence {2}) to the dead-letter log: {3}",
+                            sanitize(entry.id()), sanitize(entry.conversationId()), entry.sequence(), e.getMessage());
+                }
+            }
+            if (!records.isEmpty()) {
+                DeadLetterAppend appended;
+                try (FileChannel channel = FileChannel.open(dlPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+                    appended = appendDeadLetterRecords(channel, records, deadLetterTailTorn);
+                }
+                deadLetterTailTorn = appended.tailTorn();
+                for (int i : appended.notWritten()) {
+                    AuditEntry entry = serialised.get(i);
+                    notWritten.add(entry);
+                    LOGGER.errorv("Could not write audit entry {0} (conversation {1}, sequence {2}) to the dead-letter log", sanitize(entry.id()),
+                            sanitize(entry.conversationId()), entry.sequence());
                 }
             }
             LOGGER.infov("Wrote {0} of {1} entries to dead-letter log: {2}", entries.size() - notWritten.size(), entries.size(),
@@ -2552,6 +2633,80 @@ public class AuditLedgerService implements UserErasureParticipant {
         } catch (Exception e) {
             LOGGER.errorv("Failed to write to dead-letter log: {0}", e.getMessage());
             return entries;
+        }
+    }
+
+    /**
+     * The dead-letter file ends in the partial bytes of a record whose write failed
+     * and that could not be cut off again: the next record written there starts on
+     * a new line, so the fragment stays a line of its own instead of running into
+     * the record appended after it. Only touched by the flush, which is
+     * synchronized.
+     */
+    private boolean deadLetterTailTorn;
+
+    /**
+     * What {@link #appendDeadLetterRecords} wrote.
+     *
+     * @param notWritten
+     *            indexes of the records not confirmed as written, in order
+     * @param tailTorn
+     *            whether the file now ends in a partial record
+     */
+    record DeadLetterAppend(List<Integer> notWritten, boolean tailTorn) {
+    }
+
+    /**
+     * Appends each record (a complete line) to {@code channel}, keeping record
+     * boundaries intact. A write that fails part-way is cut back to where its
+     * record began, and the next record goes on. When the cut fails as well, the
+     * file ends in a fragment, so nothing more is written through this channel:
+     * that record and every one after it are reported not written, and the next
+     * write starts with a line break ({@code tailTorn}).
+     */
+    static DeadLetterAppend appendDeadLetterRecords(SeekableByteChannel channel, List<byte[]> records, boolean tailTorn) {
+        List<Integer> notWritten = new ArrayList<>();
+        if (tailTorn) {
+            try {
+                writeFully(channel, new byte[]{'\n'});
+            } catch (IOException e) {
+                addRange(notWritten, 0, records.size());
+                return new DeadLetterAppend(notWritten, true);
+            }
+        }
+        for (int i = 0; i < records.size(); i++) {
+            long start;
+            try {
+                start = channel.size();
+            } catch (IOException e) {
+                addRange(notWritten, i, records.size());
+                return new DeadLetterAppend(notWritten, false);
+            }
+            try {
+                writeFully(channel, records.get(i));
+            } catch (IOException e) {
+                notWritten.add(i);
+                try {
+                    channel.truncate(start);
+                } catch (IOException cut) {
+                    addRange(notWritten, i + 1, records.size());
+                    return new DeadLetterAppend(notWritten, true);
+                }
+            }
+        }
+        return new DeadLetterAppend(notWritten, false);
+    }
+
+    private static void addRange(List<Integer> into, int from, int to) {
+        for (int i = from; i < to; i++) {
+            into.add(i);
+        }
+    }
+
+    private static void writeFully(SeekableByteChannel channel, byte[] bytes) throws IOException {
+        ByteBuffer buffer = ByteBuffer.wrap(bytes);
+        while (buffer.hasRemaining()) {
+            channel.write(buffer);
         }
     }
 

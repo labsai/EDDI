@@ -12,14 +12,18 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -243,22 +247,62 @@ public final class PostgresSchema {
      *             check failed (added to the original as suppressed)
      */
     public static void runOnceOrUseExisting(DataSource dataSource, String name, String table, List<String> columns, Work work) throws SQLException {
+        runOnceOrUseExisting(dataSource, name, Map.of(table, columns), work);
+    }
+
+    /**
+     * {@link #runOnceOrUseExisting(DataSource, String, String, List, Work)} for a
+     * store whose statements use several tables: the failure is not fatal only when
+     * every one of them exists with its columns.
+     *
+     * @param tables
+     *            each table the store's statements need, with the columns the DDL
+     *            adds to it and the statements need
+     */
+    public static void runOnceOrUseExisting(DataSource dataSource, String name, Map<String, List<String>> tables, Work work) throws SQLException {
         try {
             runOnce(dataSource, name, work);
         } catch (SQLException failure) {
-            boolean usable;
+            boolean usable = true;
             try {
-                usable = tableHasColumns(dataSource, table, columns);
+                for (Map.Entry<String, List<String>> table : new TreeMap<>(tables).entrySet()) {
+                    if (!tableHasColumns(dataSource, table.getKey(), table.getValue())) {
+                        usable = false;
+                        break;
+                    }
+                }
             } catch (SQLException | RuntimeException probe) {
-                failure.addSuppressed(probe);
+                if (probe != failure) {
+                    // the same exception when the data source answers every call with it
+                    failure.addSuppressed(probe);
+                }
                 throw failure;
             }
             if (!usable) {
                 throw failure;
             }
-            LOGGER.warnf("Creating the PostgreSQL schema for %s failed (%s), but table %s and its columns exist; using them as they are", name,
-                    failure.getMessage(), table);
+            LOGGER.warnf("Creating the PostgreSQL schema for %s failed (%s), but tables %s and their columns exist; using them as they are", name,
+                    failure.getMessage(), new TreeMap<>(tables).keySet());
         }
+    }
+
+    private static final Pattern ADDED_COLUMN = Pattern.compile("(?i)\\bADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+([a-z_][a-z0-9_]*)");
+
+    /**
+     * The columns that {@code ALTER TABLE ... ADD COLUMN IF NOT EXISTS} statements
+     * add, in order: what a store passes to {@link #runOnceOrUseExisting} as the
+     * columns its statements need beyond those of the table's first release, read
+     * from the same statements so the two lists cannot drift apart.
+     */
+    public static List<String> addedColumns(String... statements) {
+        List<String> columns = new ArrayList<>();
+        for (String statement : statements) {
+            Matcher matcher = ADDED_COLUMN.matcher(statement);
+            while (matcher.find()) {
+                columns.add(matcher.group(1).toLowerCase(Locale.ROOT));
+            }
+        }
+        return columns;
     }
 
     /**

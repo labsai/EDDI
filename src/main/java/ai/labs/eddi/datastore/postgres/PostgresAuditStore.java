@@ -632,8 +632,11 @@ public class PostgresAuditStore implements IAuditStore {
      * pseudonym, as before.
      */
     @Override
-    public long pseudonymizeByUserId(String userId, String pseudonym) {
+    public long pseudonymizeByUserId(String rawUserId, String pseudonym) {
         ensureSchema();
+        // the keyed pseudonyms are derived from the id as the rows hold it — the form
+        // the ledger signed (see storableText) — not from the caller's spelling
+        String userId = PostgresText.text(rawUserId);
         Map<String, String> keyed = keyring != null && keyring.isResolvable() ? keyring.get().keyedPseudonymsFor(userId) : Map.of();
         String keyedSql = "UPDATE audit_ledger SET user_id = ? WHERE user_id = ? AND hmac LIKE ?";
         String sql = "UPDATE audit_ledger SET user_id = ? WHERE user_id = ?";

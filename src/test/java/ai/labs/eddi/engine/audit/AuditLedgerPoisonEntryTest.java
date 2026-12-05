@@ -30,6 +30,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
+import java.lang.reflect.Field;
+import java.nio.channels.SeekableByteChannel;
+import java.io.IOException;
+import java.util.Arrays;
+import ai.labs.eddi.engine.cluster.KvKeys;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -48,6 +53,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * One entry the store refuses on its own content must cost nothing but that
@@ -451,5 +458,175 @@ class AuditLedgerPoisonEntryTest {
         AuditEntry replaced = AuditLedgerService.withStorablePayload(entry("x-2", "conv-a", input), POSTGRES_TEXT);
         assertEquals(List.of("a", "b�", "c"), List.copyOf(replaced.input().keySet()));
         assertEquals(List.of("x", "y�", "z"), replaced.input().get("b�"));
+    }
+
+    @Test
+    @DisplayName("a held entry whose erasure could not be prepared still owes it after the erasure mark expires")
+    void anUnpreparedErasureOutlivesTheErasureMark() throws Exception {
+        storeRejectsPoisonEntries();
+        Path blocker = Files.createFile(tempDir.resolve("blocker"));
+        deadLetter = blocker.resolve("deadletter.jsonl");
+        var service = ledger();
+        service.submit(entry("poison-1", "conv-b", Map.of("text", "private words")));
+        service.flush();
+        assertEquals(1, service.getPendingDeadLetterCount());
+
+        AtomicBoolean preparationFails = new AtomicBoolean(true);
+        var spy = spy(service);
+        doAnswer(invocation -> {
+            if (preparationFails.get()) {
+                throw new IllegalStateException("agent key store unreadable");
+            }
+            return invocation.callRealMethod();
+        }).when(spy).rewriteForErasure(any(), anyString(), eq(true));
+        spy.markUserErased("user");
+        Files.delete(blocker);
+
+        spy.flush();
+
+        assertEquals(1, spy.getPendingDeadLetterCount(), "kept while the erasure cannot be applied");
+        assertFalse(Files.exists(deadLetter), "and not published unredacted");
+
+        // an hour later: the user-level mark is gone, the entry's obligation is not
+        expireErasureMarks(spy);
+        preparationFails.set(false);
+        spy.flush();
+
+        assertEquals(0, spy.getPendingDeadLetterCount());
+        List<String> lines = Files.readAllLines(deadLetter);
+        assertEquals(1, lines.size(), lines.toString());
+        assertFalse(lines.get(0).contains("private words"), "delivered redacted: " + lines.get(0));
+        assertFalse(lines.get(0).contains("\"userId\":\"user\""), "under the pseudonym: " + lines.get(0));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void expireErasureMarks(AuditLedgerService service) throws ReflectiveOperationException {
+        Field marks = AuditLedgerService.class.getDeclaredField("recentlyErasedUsers");
+        marks.setAccessible(true);
+        ((Map<String, Instant>) marks.get(service)).replaceAll((user, until) -> Instant.EPOCH);
+    }
+
+    @Test
+    @DisplayName("a record whose write fails part-way is cut off, so the next record keeps a line of its own")
+    void aPartialDeadLetterWriteIsCutBack() {
+        var channel = new FlakyChannel(2, false);
+
+        var result = AuditLedgerService.appendDeadLetterRecords(channel, records("a", "bb", "c"), false);
+
+        assertEquals(List.of(1), result.notWritten(), "only the failed record is reported");
+        assertFalse(result.tailTorn());
+        assertEquals("a\nc\n", channel.text());
+    }
+
+    @Test
+    @DisplayName("a partial record that cannot be cut off stops the writes, and the next write starts on a new line")
+    void anUncutPartialDeadLetterWriteStopsTheBatch() {
+        var channel = new FlakyChannel(2, true);
+
+        var result = AuditLedgerService.appendDeadLetterRecords(channel, records("a", "bb", "c"), false);
+
+        assertEquals(List.of(1, 2), result.notWritten(), "the failed record and every one after it");
+        assertTrue(result.tailTorn());
+        assertEquals("a\nb", channel.text());
+
+        var next = AuditLedgerService.appendDeadLetterRecords(channel, records("d"), true);
+
+        assertEquals(List.of(), next.notWritten());
+        assertFalse(next.tailTorn());
+        assertEquals("a\nb\nd\n", channel.text(), "the fragment is a line of its own; d is whole");
+    }
+
+    private static List<byte[]> records(String... lines) {
+        List<byte[]> records = new ArrayList<>();
+        for (String line : lines) {
+            records.add((line + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        return records;
+    }
+
+    /** A file channel whose n-th write stores half its bytes and then fails. */
+    private static final class FlakyChannel implements SeekableByteChannel {
+        private final int failingWrite;
+        private final boolean truncateFails;
+        private byte[] data = new byte[0];
+        private int writes;
+
+        FlakyChannel(int failingWrite, boolean truncateFails) {
+            this.failingWrite = failingWrite;
+            this.truncateFails = truncateFails;
+        }
+
+        @Override
+        public int write(ByteBuffer src) throws IOException {
+            writes++;
+            if (writes == failingWrite) {
+                append(src, src.remaining() / 2);
+                throw new IOException("No space left on device");
+            }
+            int n = src.remaining();
+            append(src, n);
+            return n;
+        }
+
+        private void append(ByteBuffer src, int n) {
+            byte[] bytes = new byte[n];
+            src.get(bytes);
+            data = Arrays.copyOf(data, data.length + n);
+            System.arraycopy(bytes, 0, data, data.length - n, n);
+        }
+
+        @Override
+        public SeekableByteChannel truncate(long size) throws IOException {
+            if (truncateFails) {
+                throw new IOException("I/O error");
+            }
+            data = Arrays.copyOf(data, (int) Math.min(size, data.length));
+            return this;
+        }
+
+        @Override
+        public long size() {
+            return data.length;
+        }
+
+        @Override
+        public long position() {
+            return data.length;
+        }
+
+        @Override
+        public SeekableByteChannel position(long newPosition) {
+            return this;
+        }
+
+        @Override
+        public int read(ByteBuffer dst) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+        }
+
+        String text() {
+            return new String(data, StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    @DisplayName("a gdpr-stop naming the stored form marks it: a queued entry under that form is rewritten on drain")
+    void theStoredFormNamedByAGdprStopIsMarked() {
+        doReturn(POSTGRES_TEXT).when(store).storableText();
+        var service = ledger();
+        AuditEntry queued = entry("e-1", "conv-a", Map.of("text", "x")).withUserId("us\uFFFDer");
+
+        service.noteStoredUserIdHash(KvKeys.sha256("us\uFFFDer"));
+
+        assertNotEquals("us\uFFFDer", service.pseudonymiseIfErased(queued, true).userId(), "the queued entry is pseudonymised");
     }
 }

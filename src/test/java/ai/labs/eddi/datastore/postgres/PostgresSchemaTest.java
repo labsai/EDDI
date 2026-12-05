@@ -404,4 +404,13 @@ class PostgresSchemaTest {
         }
         assertThrows(IllegalArgumentException.class, () -> PostgresSchema.columnMissing(statement, "audit_ledger'; DROP TABLE x; --", "c"));
     }
+
+    @Test
+    void addedColumnsReadsTheAddColumnStatements() {
+        assertEquals(List.of("metadata", "assessment", "superseded_by"),
+                PostgresSchema.addedColumns("ALTER TABLE t ADD COLUMN IF NOT EXISTS metadata JSONB",
+                        "ALTER TABLE x ADD COLUMN IF NOT EXISTS assessment VARCHAR(20) NOT NULL DEFAULT 'A';\n"
+                                + "alter table x add column if not exists Superseded_By VARCHAR(64);"));
+        assertEquals(List.of(), PostgresSchema.addedColumns("CREATE INDEX IF NOT EXISTS idx ON t (c)"));
+    }
 }
