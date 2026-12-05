@@ -88,10 +88,10 @@ EDDI runs on JDK 25. Which TLS key-exchange groups it offers depends on the JDK 
 | JDK | Default named groups |
 |---|---|
 | The production image, `ubi10/openjdk-25-runtime:1.24` at the pinned digest (Red Hat OpenJDK 25.0.5.1+2-LTS) | **`X25519MLKEM768`**, x25519, secp256r1, secp384r1, secp521r1, x448, ffdhe2048 … ffdhe8192 |
-| Eclipse Temurin 25.0.5.1+2-LTS (`eclipse-temurin:25-jre` on 2026-12-05) | **`X25519MLKEM768`** first, the same list |
-| Eclipse Temurin 25.0.4.1+1-LTS (the build `mise.toml` pins), Temurin 25.0.1 and Oracle JDK 25.0.1 | x25519, secp256r1, secp384r1, secp521r1, x448, ffdhe2048 … ffdhe8192 — **no hybrid group** |
+| Eclipse Temurin 25.0.5.1+2-LTS (`eclipse-temurin:25-jre` on 2026-12-05, and the build `mise.toml` pins) | **`X25519MLKEM768`** first, the same list |
+| Eclipse Temurin 25.0.4.1+1-LTS, Temurin 25.0.1 and Oracle JDK 25.0.1 | x25519, secp256r1, secp384r1, secp521r1, x448, ffdhe2048 … ffdhe8192 — **no hybrid group** |
 
-`X25519MLKEM768` combines ML-KEM-768 (FIPS 203) with X25519: the session stays secret as long as either half holds, so it protects against harvest-now-decrypt-later and against a classical break of X25519 alike. It exists only in TLS 1.3. Local runs (`quarkus:dev`, the jar on a developer JDK, including the JDK `mise.toml` pins) therefore use classical key exchange unless their JDK has the group, and log the WARN described below; the image test keeps the published image from losing it.
+`X25519MLKEM768` combines ML-KEM-768 (FIPS 203) with X25519: the session stays secret as long as either half holds, so it protects against harvest-now-decrypt-later and against a classical break of X25519 alike. It exists only in TLS 1.3. Local runs (`quarkus:dev`, the jar on a developer JDK) therefore use classical key exchange unless their JDK has the group, and log the WARN described below; the image test keeps the published image from losing it.
 
 **What was verified from the production image**, reading the server's choice (the `key_share` of the ServerHello) from `-Djavax.net.debug=ssl:handshake`:
 
