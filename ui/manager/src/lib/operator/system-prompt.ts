@@ -1940,6 +1940,21 @@ your tool schemas do not cover it, not as a routine first step:
   Edit & approve on a rule pause also needs platformConfig.hitlShareRuleDrafts
   "true" on the integration. You still never approve, reject or edit. Fields,
   categories, reason codes and the decision audit: docs "hitl-review-and-audit".
+- Who may decide a tool call: hitlConfig.toolApprovals.deciders OWNER_OR_ROLE
+  (default: the conversation's owner, an eddi-admin or an eddi-approver) or
+  ROLE_ONLY (admins, approvers and the Slack approver list only; the owner
+  still sees the pending approval but gets 403 deciding it — recommend it for
+  tools with real-world side effects). allowArgumentAmendments false makes
+  amendedArguments a 400; requirePauseId true (or deployment-wide
+  eddi.hitl.require-pause-id, groups included) makes a person's decision
+  without the pauseId from approval-status a 400. A task-level toolApprovals
+  can narrow these three, never loosen them; system:* decisions (timeouts) are
+  not affected. A call marked argsTruncated (arguments over 32 KB) never runs
+  on approval; a Slack card showing only a call's first 300 characters still
+  runs the whole call on Approve, so review long calls in the manager or
+  approval-status first. Earned-autonomy apply, dismiss and lift need
+  eddi-admin or eddi-editor (an approver alone gets 403). Docs "hitl" (Who May
+  Decide).
 - Plan binding: every pause carries a planHash over exactly what it would let
   run; approval-status reports it next to pauseId. A decision that sends a
   different one is 409 "planHash does not match" (MCP PLAN_CHANGED): nothing
@@ -2036,8 +2051,32 @@ your tool schemas do not cover it, not as a routine first step:
   is sent to one address — a permanent bounce put it on the integration's
   suppression list, which an admin clears via
   /channelstore/channels/<id>/email-suppressions (you have no tool for it).
+  Addressing: actWhen "addressed" (the Manager's default for new
+  integrations; "always" runs every mail) runs a mail only when it addresses
+  the mailbox: a reply to a platform mail, an @handle of a target in the
+  sender's own text, or the mailbox, an alias or a target address newly in To;
+  otherwise it is refused not_addressed. A noise filter, not security.
+  aliases (up to 20) are extra addresses of the mailbox. Routing reads
+  DKIM-signed headers only, first match wins: targets[].addresses in To then
+  Cc, a plus-tag naming a trigger, targets[].mentions (@handle), a subject
+  trigger word, the default target. targets[].allowedSenders limits a target
+  to matching authenticated senders; others are refused
+  blocked:target_not_allowed, never rerouted. A continuation keeps its
+  conversation's agent even when the mail names another target
+  (mail.route.redirectRefused).
   Every platformConfig field, Exchange Online setup and metrics: docs
-  "email-integration".
+  "email-integration". A continuation's sender passes when any target of
+  its agent admits it; the routed target's allowedSenders decide only when
+  no target names that agent any more.
+  A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
+  connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
+  eddi-admin links each mailbox on the connection's page ("Link mailbox", signing
+  in to Google AS the mailbox, never as themselves). Save warning
+  email.mailbox-not-linked or poll failures NOT_CONNECTED (owner notice
+  mailbox_not_linked) mean no usable grant: read GET
+  /connections/{name}/mailbox-grants and tell the admin to link it again. A
+  MAILBOX grant serves only the email channel's IMAP/SMTP login; httpcalls, MCP,
+  A2A and the system mailer are refused.
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: use the helpdesk's trigger
   to call a platform "webhook" channel, and answer through httpcalls against the

@@ -201,12 +201,13 @@ eddi_tool_execution_timeout_total           # Executions abandoned at their per-
 eddi_tool_execution_abandoned               # Timed-out workers still running, nobody waiting (gauge)
 eddi_tool_repeat_refused_total             # Repeated identical failing calls refused without running (tags: source, reason)
 eddi_tool_arguments_refused_total          # Calls refused before the approval gate because their arguments violate the tool's argumentSchema (tag: source)
+eddi_httpcalls_tool_argument_refused_total # httpcall tool request attempts the argument guard refused, before the first send or on a retry after an attempt was sent (`raw_alias` is a template error, refused whatever the value); tagged by reason, not tool (tag: reason = structure | not_json | bare_value | empty | reference | header | raw_alias)
 eddi_tool_quota_decisions_total            # toolQuotas decisions per call (tags: tool, outcome = allowed | refused | precheck_refused | unavailable | released)
 eddi_tool_quota_store_failures_total      # toolQuotas counter-store operations that failed, calls refused fail closed (tag: operation = reserve | precheck | release)
 eddi_tool_execution_duration_seconds        # Execution duration (timer)
 ```
 
-All execution metrics support a `tool` label for per-tool breakdown:
+All execution metrics support a `tool` label for per-tool breakdown (except `eddi_httpcalls_tool_argument_refused_total`, which is labelled by `reason` only):
 ```promql
 rate(eddi_tool_execution_success_total{tool="weather"}[5m])
 ```
@@ -230,6 +231,7 @@ and the propagation rules are in the
 eddi_tool_cache_hits_total                  # Cache hits
 eddi_tool_cache_misses_total                # Cache misses
 eddi_tool_cache_puts_by_tool_total{tool}    # Cache puts (per tool; there is no untagged variant)
+eddi_tool_cache_skipped_oversized_total{tool}  # Results not cached: longer than eddi.tools.cache.max-entry-chars (counter)
 eddi_tool_cache_hits_by_tool_total{tool}    # Cache hits, per tool
 eddi_tool_cache_misses_by_tool_total{tool}  # Cache misses, per tool
 eddi_tool_cache_get_duration_seconds        # Get latency (timer)
@@ -390,6 +392,7 @@ eddi_schedule_fire_count_total              # Schedules fired
 eddi_schedule_fire_failed_total             # Fire failures
 eddi_schedule_fire_skipped_total            # Fires the coordinator dropped without running the turn
 eddi_schedule_fire_timedout_total           # Fires interrupted at eddi.schedule.fire-timeout (recorded FAILED, retried)
+eddi_schedule_nextfire_exhausted_total      # Fires that completed with no next fire to arm (the schedule is disabled, reason no-next-fire)
 eddi_schedule_claim_conflict_total          # Claim conflicts (multi-instance)
 eddi_schedule_fire_deadlettered_total       # Dead-lettered schedules
 eddi_schedule_fire_duration_seconds         # Fire latency (timer)
@@ -450,7 +453,8 @@ eddi_continuation_refused_total             # Continuations ignored or stopped; 
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
 18), `undeployed`, `interrupted`, `duplicate` and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
-any). Every reason except
+any) and `access_revoked` (enforced workspaces: the owner may no longer use the
+agent). Every reason except
 `undeployed` ends the chain; an `undeployed` fire is retried with the schedule
 backoff and dead-lettered like any failed fire. A steady `disabled` rate means a
 rule emits the action on an agent that never opted in. `duplicate` counts
@@ -634,6 +638,7 @@ eddi_llm_request_duration_seconds           # Provider call latency (timer); tag
 eddi_llm_tokens_total                       # Tokens consumed; tags: provider, model, type (input|output|cache_read|cache_write|reasoning) — cache_* are subsets of input, reasoning of output
 eddi_llm_cost_usd_total                     # Priced LLM spend in USD per model phase; tags: provider, model, source (task|catalog|mixed|unpriced)
 eddi_llm_calls_unpriced_total               # Model calls with no price ($0); tags: provider, model, site (llm_task|group_system|…)
+eddi_llm_pricing_explicit_zero_calls_total  # Calls priced at an explicit 0 on a hosted (non-local) provider; tag: provider (a known provider type, else `other`). A partial zero counts too. Their spend is invisible to budgets
 eddi_llm_pricing_refused_total              # Calls refused by the strict unpriced policy; tags: site, reason (the policy)
 eddi_llm_price_catalog_entries              # Entries in the deployment price catalog (gauge)
 eddi_llm_price_catalog_oldest_asof_days     # Age of the oldest asOf in the catalog (gauge)
@@ -702,13 +707,14 @@ eddi_llm_cascade_step_errors_total          # Per-step failures; tags: provider,
 eddi_llm_failure_total                      # Failed model calls by failure class: each failed cascade step, and each failed single-model task (a cascade's overall failure is not counted twice); tags: class (TRANSIENT, RATE_LIMITED, QUOTA_EXHAUSTED, AUTH, ...), model (the resolved name, not a ${vars:...} template)
 eddi_llm_cascade_ceiling_exceeded_total     # Run cut short; tag: kind (cost|duration|spend — the conversation ceiling or tenant budget refused the next step)
 eddi_llm_turn_deadline_exceeded_total       # A layer stopped because the turn deadline left no room; tag: stage (attempt|sleep|attempt_timeout|cascade|tool|httpcall|httpcall_retry)
-eddi_llm_cancelled_total                    # An attempt / cascade step abandoned on timeout; tag: scope (attempt|cascade_step)
+eddi_llm_cancelled_total                    # An attempt / cascade step abandoned on timeout, or a streamed call stopped because its turn was cancelled; tag: scope (attempt|cascade_step|stream)
 eddi_llm_lazy_tools_activated_total         # Tools discover_tools loaded into the request (toolLoadingStrategy LAZY)
 eddi_llm_lazy_tools_refused_total           # Calls to a lazily-loaded tool the model had not loaded, refused NOT_EXECUTED before the gate; tag: source
 eddi_llm_cascade_tokens_total               # Tokens consumed; tag: provider
 eddi_llm_cascade_cost_total                 # Dollars spent; tag: provider
 eddi_llm_cascade_step_latency_seconds       # Per-step latency (timer); tag: provider
 eddi_llm_cascade_confidence                 # Confidence scores (distribution summary — `_count`/`_sum`/`_max`, no `_seconds`)
+eddi_llm_confidence_unusable_total          # Confidences that could not be read, so the step escalated (a task-force bid counts 0.0); tag: source (judge_unavailable|judge_failed|judge_value|structured_output|bid). Counted also when heuristic.fallbackWhenJudgeUnavailable scores the answer instead
 ```
 
 **`accepted_step` is the metric that says whether cascading is working.** Mass at
@@ -744,6 +750,14 @@ eddi_llm_recovery_total                     # Recovery actions of the LLM task; 
                                             # every action also writes one INFO line, "LLM recovery conversationId=... action=..." (see llm-resilience.md)
 eddi_llm_streaming_no_partials_total        # Provider streamed, but emitted no partial tokens
 eddi_llm_stream_timeouts_total              # EDDI abandoned a stream at its own backstop; tag: path (legacy|tool_loop)
+eddi_llm_stream_no_finish_reason_accepted_total # A lenient endpoint's stream completed without a finish reason and was accepted; tag: path
+eddi_streaming_active                       # Gauge: SSE streams open on this node; tag: kind (agent|group|openai|a2a)
+eddi_streaming_closed_total                 # Native SSE streams ended; tags: kind, reason (completed|failed|cancelled|client_gone|idle_timeout|backpressure|refused)
+eddi_streaming_refused_total                # Streams refused because the node was at eddi.streaming.max-concurrent-streams; tag: kind
+eddi_streaming_first_token_seconds          # Timer: from opening a stream to its first token; tag: kind
+eddi_streaming_disconnect_dropped_total     # Disconnect cancels whose store part was dropped because eddi.streaming.disconnect-queue-capacity was full (the turn's cancel flag was raised regardless)
+eddi_llm_stream_idle_timeouts_total         # A stream went silent for streaming.idleTimeoutSeconds after its first event; tag: path (legacy|tool_loop)
+eddi_llm_stream_incomplete_total            # A stream ended without a finish reason (a connection that closed mid-answer) and was failed; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)
 ```
 
@@ -760,11 +774,15 @@ eddi_attachment_forwarded_total             # Attachments converted to LLM conte
 eddi_attachment_reinlined_total             # Extracted text stitched back into history
 eddi_attachment_errors_total                # Drops, cap-skips and capability gates
 eddi_attachments_quota_rejected_total       # Uploads refused by a quota; tag: scope (conversation, user)
+eddi_attachment_derived_stored_total        # Derived files (views of an upload) newly stored; a deduplicated write is not counted; tag: kind
+eddi_attachment_derived_bytes_total         # Bytes of those derived files; tag: kind
 eddi_attachment_shared_total                # Files shared from one conversation to another; tag: path (delegation, nested_group, …)
 eddi_attachment_share_refused_total         # Share requests refused; tag: reason (not_found, depth, shares_per_turn, …)
 ```
 
 The share meters are recorded by `AttachmentShareService`; the full tag lists are in [attachments-guide.md → Sharing between agents](attachments-guide.md#sharing-between-agents--the-rule).
+
+`kind` is one of `MANIFEST`, `MANIFEST_PART`, `TEXT_PART`, `IMAGE`, `TABLE`, `AUDIO`, `PDF_SLICE`, `SUMMARY`, `DESCRIPTION`, `EMBEDDED`. No file name or reference is ever a tag. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
 
 ### Outbound HTTP Metrics
 
@@ -839,7 +857,7 @@ eddi_autonomy_suspension_gated_total        # Calls the suspension overlay gated
 **Email notifications** ([hitl.md → Email notifications](hitl.md#email-notifications)):
 
 ```text
-eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|no_output)
+eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply|self_test), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|no_output|held), signed (true only for a message that left S/MIME-signed)
 eddi_email_ledger_pending                   # Email ledger rows not yet sent, failed or suppressed (gauge)
 ```
 
@@ -876,13 +894,14 @@ record lookups than `eddi.email.dns.max-lookups-per-message` allows, and the loo
 **Email channel** ([email-integration.md](email-integration.md#metrics)):
 
 ```text
-eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|failed)
+eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|not_addressed|failed)
 eddi_email_poll_duration_seconds            # One mailbox poll (timer); tags: integration, transport, mode, outcome (ok|error)
 eddi_email_poll_cursor_resets_total         # UIDVALIDITY changes that restarted a folder scan; tags: integration, transport, mode
 eddi_email_poll_marked_total                # Processed mail marked in the mailbox; tags: integration, transport, mode, result (flagged|moved|flagged_not_moved|nothing)
 eddi_email_ledger_stranded_recovered_total  # Claims given back and submitted turns resolved after a crash; tag: outcome (requeued|done|failed|awaiting_human|lost|resubmitted|reply_rebuilt)
 eddi_email_outbound_latency_seconds         # Conversation mode: from a reply being queued to the relay accepting it, retries included (timer); tag: kind (reply)
 eddi_email_suppressions_total               # Addresses added to an integration's suppression list; tag: reason (bounce)
+eddi_email_smime_certificate_days_left      # Days until an email integration's S/MIME signing certificate expires, negative once expired (gauge, set by the daily check); tag: integration
 ```
 
 `integration` is the channel integration's resource id, never an address. `processed` means a turn was submitted;
@@ -978,6 +997,26 @@ No tag carries an agent id (a rule over every agent would mint a series per agen
 worker cannot keep up — see [Alerts](alerts.md#operating-alerts). A Grafana alert
 rule on `outcome="gave_up"` is in the
 [Monitoring Guide](monitoring/monitoring-guide.md#alerting-on-alert-delivery).
+
+### Slack Metrics
+
+```text
+eddi_slack_thread_replies_ignored_total   # Unmentioned thread replies dropped because the bot takes no part in the thread
+eddi_slack_late_answers_total             # Turns that outlived the wait; tag: outcome (posted|failed|expired)
+```
+
+`eddi_slack_thread_replies_ignored_total` is not an error: it is the rule "the bot answers an unmentioned
+thread reply only in a thread it already takes part in" working. A high rate means the Slack app receives a lot
+of conversation between people (`message.channels` is subscribed); none of it reaches a model. See
+[Slack Integration](slack-integration.md#when-the-bot-answers).
+
+`eddi_slack_late_answers_total` counts the turns that did not finish within `eddi.slack.request-timeout-seconds`:
+`posted` — the answer was posted to the thread when the turn completed; `failed` — the turn ended in an error and the
+thread got a failure notice; `expired` — the turn was still running after `eddi.slack.late-answer-window-seconds`
+and the thread was told to ask again. A steady `expired` rate means turns routinely run longer than both limits.
+The series of an outcome appears with its first count, so a query over an instance that has had no late answer
+finds none. An observer's turn is never deferred and is not counted here.
+See [Slack Integration](slack-integration.md#slow-answers).
 
 ### Agent Health Metrics
 
@@ -1110,6 +1149,7 @@ eddi_a2a_tool_schema_governed_total         # Peer tool parameter schemas change
 eddi_a2a_requests_total                     # A2A JSON-RPC calls; tags: method (send|stream|get|cancel|..., disabled when A2A is off), dialect (1.0|0.3|legacy|none), outcome (ok|error|invalid|busy)
 eddi_a2a_tasks_total                        # A2A tasks by the state their turn settled in; tag: state
 eddi_a2a_in_flight                          # A2A turns holding an in-flight slot (gauge; cap: eddi.a2a.max-concurrent-requests)
+eddi_a2a_files_total                        # Files taken in over A2A and stored (eddi.a2a.files.inbound); tag: direction (inbound)
 eddi_caller_identity_resolution_total       # Caller-identity resolutions; tags: outcome, reference
 eddi_httpcalls_context_reference_total      # ${context:<key>} header resolutions from secret context; tag: outcome (resolved|missing|not_secret|expired|cross_origin|insecure_transport|mixed|not_configured|misplaced)
 eddi_setup_api_total                        # setup-api dry runs and re-syncs; tags: operation (api_agent|sync), outcome (dry_run|synced|unchanged|dangling_reference|unmarked)
@@ -1293,8 +1333,8 @@ eddi_connection_resolve_count_total         # Connection resolutions; tags: auth
 eddi_connection_resolve_time_seconds        # Connection resolution duration (timer); tags: authType, binding
 eddi_connection_grant_missing_count_total   # Resolutions refused for a missing grant; tag: binding
 eddi_connection_oauth_authorize_count_total # Per-user OAuth link flows started; tags: outcome (issued), authType
-eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: outcome (success, bad_state, binding_mismatch, provider_error, exchange_failed), authType
-eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient)
+eddi_connection_oauth_callback_count_total  # OAuth callback outcomes; tags: outcome (success, bad_state, binding_mismatch, provider_error, exchange_failed, account_mismatch, account_unverified, own_mailbox), authType
+eddi_connection_token_refresh_count_total   # Token endpoint outcomes; tag: outcome (success, minted, invalid_grant, transient, account_mismatch)
 eddi_connection_token_refresh_claim_count_total # Refresh lease protocol; tag: outcome (claimed, awaited, lease_released, lease_expired)
 ```
 
@@ -1359,7 +1399,7 @@ eddi_cluster_events_resync_total            # Full local cache flushes after pos
 eddi_cluster_events_resync_coalesced_total  # Resync requests that joined one already queued (N nodes asking at once flush each node once more, not N times)
 eddi_cluster_events_dispatch_queue          # Received events waiting to be handled on this node, both lanes (gauge)
 eddi_cluster_events_dropped_total           # Received events a full dispatch lane could not take (each one triggers a resync)
-eddi_cluster_signing_rejected_total         # Cluster messages refused {kind=rpc|rpc-reply|event, reason=unsigned|malformed|unknown_key|bad_signature|expired|replayed}
+eddi_cluster_signing_rejected_total         # Cluster messages refused {kind=rpc|rpc-reply|event, reason=unsigned|malformed|unknown_key|bad_signature|expired|replayed|nonce_capacity}
 eddi_cluster_signing_unsigned_total         # Unsigned cluster messages accepted because eddi.cluster.signing.required=false {kind}
 eddi_cluster_payload_newer_total            # Messages of a newer payload version than this node knows {kind}
 eddi_cluster_rpc_seconds                    # Node RPCs {op, outcome} (timer)

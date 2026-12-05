@@ -3,6 +3,8 @@ import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { parseChannelResourceUri, webhookEndpointUrl } from "@/lib/api/channels";
+import { getChannelCurrentVersion } from "@/lib/api/channels";
+import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
 import { ErrorState } from "@/components/shared/error-state";
@@ -23,8 +25,15 @@ import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useChannel, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
-import { EmailPlatformFields, EmailSecurityNotes } from "@/components/channels/email-settings";
-import { emailConfigProblems, emailMode, withEmailFixedKeys } from "@/lib/email-channel";
+import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
+import {
+  EMAIL_TARGET_RULE_FIELDS,
+  emailConfigProblems,
+  emailMode,
+  emailTargetProblems,
+  withEmailFixedKeys,
+  withoutEmailTargetRules,
+} from "@/lib/email-channel";
 import { platformConfigForType } from "@/lib/channel-platform-config";
 import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import {
@@ -58,14 +67,24 @@ function TargetCard({
   const { t } = useTranslation();
   const uid = useId();
   const [triggerInput, setTriggerInput] = useState("");
+  /** Why the last Add did nothing — it used to refuse "help" without a word. */
+  const [triggerNote, setTriggerNote] = useState<"reserved" | "duplicate" | null>(null);
   const [expanded, setExpanded] = useState(true);
 
   const addTrigger = () => {
     const tr = triggerInput.trim().toLowerCase();
-    if (tr && !target.triggers.includes(tr) && tr !== "help") {
-      onUpdate({ ...target, triggers: [...target.triggers, tr] });
-      setTriggerInput("");
+    if (!tr) return;
+    if (tr === "help") {
+      setTriggerNote("reserved");
+      return;
     }
+    if (target.triggers.includes(tr)) {
+      setTriggerNote("duplicate");
+      return;
+    }
+    setTriggerNote(null);
+    onUpdate({ ...target, triggers: [...target.triggers, tr] });
+    setTriggerInput("");
   };
 
   return (
@@ -157,10 +176,25 @@ function TargetCard({
               ))}
             </div>
             <div className="flex gap-1">
-              <Input id={`${uid}-trigger`} data-testid={`target-trigger-input-${index}`} className="h-7 text-xs" value={triggerInput} onChange={(e) => setTriggerInput(e.target.value)} placeholder={t("channelDetail.addTrigger", "Add trigger...")} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); addTrigger(); } }} />
+              <Input id={`${uid}-trigger`} data-testid={`target-trigger-input-${index}`} className="h-7 text-xs" value={triggerInput} onChange={(e) => { setTriggerInput(e.target.value); setTriggerNote(null); }} placeholder={t("channelDetail.addTrigger", "Add trigger...")} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); addTrigger(); } }} />
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={addTrigger}>{t("common.add", "Add")}</Button>
             </div>
+            {triggerNote && (
+              <p className="text-xs text-warn-700 dark:text-warn-300" role="status" data-testid={`target-trigger-note-${index}`}>
+                {triggerNote === "reserved"
+                  ? t("channelDetail.triggerReserved", "\"help\" is reserved: the bot answers it with the list of targets, so it cannot be a trigger.")
+                  : t("channelDetail.triggerDuplicate", "This trigger is already on this target.")}
+              </p>
+            )}
           </div>
+
+          {mailTriggers && (
+            <EmailTargetRules
+              target={target}
+              index={index}
+              onChange={(rules) => onUpdate({ ...withoutEmailTargetRules(target), ...rules })}
+            />
+          )}
 
           {/* Observe Mode — hidden until backend implements support */}
 
@@ -241,10 +275,16 @@ export function ChannelDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const parsedVersion = Number(searchParams.get("version") ?? "1");
-  const version = Number.isFinite(parsedVersion) ? parsedVersion : 1;
+  // A bare link (no ?version) opens the CURRENT version, not version 1 — saving
+  // from version 1 of a resource that has moved on is a conflict.
+  const {
+    version: resolvedVersion,
+    lookupFailed: versionLookupFailed,
+    retry: retryVersionLookup,
+  } = useResolvedVersion(["channels"], id, searchParams.get("version"), getChannelCurrentVersion);
+  const version = resolvedVersion ?? 1;
 
-  const { data: config, isLoading, isError, error, refetch } = useChannel(id!, version);
+  const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
   const updateMutation = useUpdateChannel();
   const deleteMutation = useDeleteChannel();
 
@@ -320,12 +360,16 @@ export function ChannelDetailPage() {
     // spares the round trip. Its fixed keys are written whatever was loaded.
     let toSave = draft;
     if (isEmail) {
-      const problems = emailConfigProblems(draft.platformConfig);
+      const problems = [...emailConfigProblems(draft.platformConfig), ...emailTargetProblems(draft.targets, draft.platformConfig)];
       if (problems.length > 0) {
         toast.error(emailProblemMessage(problems[0]!, t));
         return;
       }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
+    } else if (draft.targets.some((target) => EMAIL_TARGET_RULE_FIELDS.some((field) => target[field] !== undefined))) {
+      // Email-only target rules left over from a switch of the channel type: the
+      // backend refuses them on any other type.
+      toSave = { ...draft, targets: draft.targets.map(withoutEmailTargetRules) };
     }
     const sentDraft = JSON.stringify(draft);
     const sentRoute = routeRef.current;
@@ -357,7 +401,10 @@ export function ChannelDetailPage() {
       }
       if (!editedSinceSent && toSave !== draft) setDraft(toSave);
       setBaseline(JSON.stringify(toSave));
-      toast.success(t("channelDetail.saveSuccess", "Channel saved"));
+      toast.success(t("channelDetail.saveSuccess", "Channel saved"), {
+        // The router reads the integrations on a timer, not on every save.
+        description: t("channelDetail.routerRefreshNote", "The message router picks up changes within about a minute."),
+      });
       toastChannelWarnings(result?.warnings ?? [], t);
     } catch (err) {
       // Backend rejects duplicate/reserved triggers, missing targetId, a
@@ -441,6 +488,18 @@ export function ChannelDetailPage() {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+
+  if (versionLookupFailed) {
+    return (
+      <div data-testid="channel-version-error">
+        <ErrorState
+          message={t("common.versionLookupFailed", "Could not find the current version.")}
+          onRetry={retryVersionLookup}
+          retryLabel={t("common.retry")}
+        />
+      </div>
+    );
+  }
 
   // A missing channel or bad version previously left the skeleton spinning
   // forever, because only `isLoading` was consulted.
@@ -554,7 +613,12 @@ export function ChannelDetailPage() {
         <div className="space-y-3">
           <div className="space-y-1">
             <label htmlFor={`${uid}-channelid`} className="text-xs font-medium">{t("channelDetail.channelId", "Slack Channel ID")}</label>
-            <Input id={`${uid}-channelid`} data-testid="channel-id-input" value={draft.platformConfig.channelId ?? ""} onChange={(e) => setDraft({ ...draft, platformConfig: { ...draft.platformConfig, channelId: e.target.value } })} placeholder="C0123ABCDEF" />
+            <Input id={`${uid}-channelid`} data-testid="channel-id-input" value={draft.platformConfig.channelId ?? ""} onChange={(e) => setDraft({ ...draft, platformConfig: { ...draft.platformConfig, channelId: e.target.value } })} placeholder="C0123ABCDEF" aria-invalid={!draft.platformConfig.channelId?.trim() || undefined} />
+            {!draft.platformConfig.channelId?.trim() && (
+              <p className="text-xs text-warn-700 dark:text-warn-300" role="status" data-testid="channel-id-empty-warning">
+                {t("channelDetail.channelIdEmpty", "Without a channel ID the router ignores this integration: no Slack message reaches it.")}
+              </p>
+            )}
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-bot`} className="text-xs font-medium">{t("channelDetail.botToken", "Bot Token")}</label>

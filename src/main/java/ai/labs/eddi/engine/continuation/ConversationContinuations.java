@@ -20,10 +20,14 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
+import ai.labs.eddi.integrations.email.EmailUserIdentity;
+import ai.labs.eddi.integrations.slack.SlackUserIdentity;
+import ai.labs.eddi.integrations.webhook.WebhookEventHandler;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,6 +37,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalDouble;
 
@@ -98,6 +103,19 @@ public class ConversationContinuations {
     public static final String STEP_NEXT = "continuation:next";
     /** Step key: why this turn's {@code CONTINUE_CONVERSATION} was ignored. */
     public static final String STEP_REFUSED = "continuation:refused";
+    /**
+     * Step key of a continuation turn: whether its chain was booked by an
+     * administrator — see {@link #bookedByAdmin}.
+     */
+    public static final String STEP_BOOKED_BY_ADMIN = "continuation:bookedByAdmin";
+    /**
+     * Step key of a turn no signed-in person drove in a conversation no person
+     * owns: no caller was bound to it, and the owner is the user id an inbound
+     * channel minted ({@link #isChannelUser} — a Slack, email or webhook sender). A
+     * chain such a turn starts is not re-checked against that owner — see
+     * {@link #bookedByAdmin}.
+     */
+    public static final String STEP_STARTED_BY_NO_PERSON = "continuation:startedByNoPerson";
 
     /** Context key of a continuation turn, reserved for the engine. */
     public static final String CONTEXT_KEY = ClientContextGuard.KEY_SELF_CONTINUATION;
@@ -112,6 +130,13 @@ public class ConversationContinuations {
     public static final String METADATA_NUMBER_KEY = "continuationNumber";
     /** Metadata key: the agent's {@code maxContinuations} when it was armed. */
     public static final String METADATA_MAX_KEY = "maxContinuations";
+    /**
+     * Metadata key: whether the chain was booked by an administrator acting in
+     * their own conversation ({@link #bookedByAdmin}). Absent on a chain booked
+     * before it existed. Engine-written only: a schedule write from outside that
+     * carries the continuation marker is refused.
+     */
+    public static final String METADATA_BOOKED_BY_ADMIN_KEY = "bookedByAdmin";
 
     private static final String NAME_PREFIX = "continuation-";
 
@@ -153,6 +178,12 @@ public class ConversationContinuations {
     public static final String REASON_OWNER_MISMATCH = "owner_mismatch";
     /** At fire time: this continuation already ran (re-delivered schedule). */
     public static final String REASON_DUPLICATE = "duplicate";
+    /**
+     * At fire time, under enforced workspaces: the conversation's owner may no
+     * longer {@code USE} its agent (the grant or share was withdrawn). The same
+     * re-check every other scheduled fire gets; the chain stops.
+     */
+    public static final String REASON_ACCESS_REVOKED = "access_revoked";
 
     private final IScheduleStore scheduleStore;
     private final MeterRegistry meterRegistry;
@@ -195,6 +226,11 @@ public class ConversationContinuations {
         var marker = new Data<Object>(STEP_NUMBER, inputData.getContinuationNumber());
         marker.setPublic(false);
         step.storeData(marker);
+        if (inputData.getContinuationBookedByAdmin() != null) {
+            var booked = new Data<Object>(STEP_BOOKED_BY_ADMIN, inputData.getContinuationBookedByAdmin());
+            booked.setPublic(false);
+            step.storeData(booked);
+        }
     }
 
     // --- step 2: decide, before the persist
@@ -363,7 +399,12 @@ public class ConversationContinuations {
             schedule.setNextFire(now);
             schedule.setEnabled(true);
             schedule.setCreatedAt(now);
-            schedule.setMetadata(metadata(conversationId, number.intValue(), policy.maxContinuations()));
+            Map<String, Object> metadata = metadata(conversationId, number.intValue(), policy.maxContinuations());
+            Boolean bookedByAdmin = bookedByAdmin(step, memory.getUserId());
+            if (bookedByAdmin != null) {
+                metadata.put(METADATA_BOOKED_BY_ADMIN_KEY, bookedByAdmin);
+            }
+            schedule.setMetadata(metadata);
             createWithRetry(schedule);
             if (memory.isCancelled()) {
                 // The cancel landed while the schedule was being written: its disarm
@@ -455,6 +496,122 @@ public class ConversationContinuations {
                 }
             }
         }
+    }
+
+    /**
+     * Records on the turn's step who drove it — read later by
+     * {@link #bookedByAdmin} when the turn's continuation is armed: an
+     * administrator acting in their own conversation, or no person at all.
+     * <p>
+     * Called while the turn's caller is still bound: the arm runs from the
+     * pipeline's completion callback, after {@code CallerIdentityContext} has
+     * restored the previous binding (or on another thread), so reading the live
+     * caller there recorded every administrator's booking as an ordinary one. A
+     * non-admin caller records {@value #STEP_BOOKED_BY_ADMIN} {@code false}: a
+     * rerun reuses the step, so whatever an earlier run recorded on it is replaced
+     * by this caller's classification, never inherited. A {@code null} caller in a
+     * conversation whose owner is a {@linkplain #isChannelUser channel user}
+     * records {@value #STEP_STARTED_BY_NO_PERSON}, unless the turn is itself a
+     * continuation ({@code continuationTurn}): that one runs with no caller by
+     * design and carries its chain's marker instead.
+     * <p>
+     * A {@code null} caller alone proves nothing about who the chain belongs to: a
+     * schedule fire runs unbound in the conversation of the person it runs as, and
+     * a schedule a non-admin created may run as {@code system:scheduler}. Such a
+     * chain records {@code false} and stays re-checked against its owner.
+     */
+    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn) {
+        IWritableConversationStep step = memory != null ? memory.getCurrentStep() : null;
+        if (step == null) {
+            return;
+        }
+        if (caller == null) {
+            if (continuationTurn) {
+                return;
+            }
+            if (isChannelUser(memory.getUserId())) {
+                var marker = new Data<Object>(STEP_STARTED_BY_NO_PERSON, Boolean.TRUE);
+                marker.setPublic(false);
+                step.storeData(marker);
+                // A rerun reuses the step: a booking marker an earlier run left on it
+                // must not stand for this one, and it is replaced by the re-checked one.
+                if (step.getData(STEP_BOOKED_BY_ADMIN) != null) {
+                    storeBookedByAdmin(step, false);
+                }
+                return;
+            }
+            storeBookedByAdmin(step, false);
+            return;
+        }
+        // Written for every caller, not only an administrator: a rerun reuses the
+        // step, so the classification of an earlier run on it (an administrator's
+        // booking) is replaced by this caller's, never inherited.
+        storeBookedByAdmin(step, caller.isAdminActingAs(memory.getUserId()));
+    }
+
+    private static void storeBookedByAdmin(IWritableConversationStep step, boolean bookedByAdmin) {
+        var marker = new Data<Object>(STEP_BOOKED_BY_ADMIN, bookedByAdmin);
+        marker.setPublic(false);
+        step.storeData(marker);
+    }
+
+    /**
+     * {@link #recordBookingCaller(IConversationMemory, CallerIdentity, boolean)}
+     * for a turn that is not a continuation (the {@code CONVERSATION_START} turn).
+     */
+    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller) {
+        recordBookingCaller(memory, caller, false);
+    }
+
+    /**
+     * Whether the chain this continuation belongs to was booked by an administrator
+     * acting in their own conversation — the continuation's equivalent of a
+     * schedule's {@code creatorAdmin}, which the fire-time {@code USE} re-check
+     * honours ({@code ContinuationFireHandler}).
+     * <p>
+     * Read from the step, never from the live caller: a turn a person drove carries
+     * {@value #STEP_BOOKED_BY_ADMIN} — {@code true} when
+     * {@link #recordBookingCaller} saw an administrator in their own conversation,
+     * {@code false} for anyone else, rewritten on every run of the step so a rerun
+     * never inherits an earlier run's — and a continuation turn carries what the
+     * schedule that started it recorded (set from the schedule by the fire).
+     * {@code null} — no marker is written, so the chain is not re-checked against
+     * the owner — for a continuation of a chain booked before the marker existed,
+     * as before, and for a chain no person started in a conversation no person owns
+     * ({@value #STEP_STARTED_BY_NO_PERSON}): its owner is a user id a channel
+     * minted, which is no signed-in user and is not what admitted the turn — the
+     * integration's creator passed a {@code USE} check on its targets when it was
+     * configured — so a re-check of the owner stopped every channel chain on its
+     * first link. The marker counts only while {@code owner} is a channel user, so
+     * a stray one never exempts anybody else's conversation. A step with no marker
+     * at all is an ordinary booking ({@code false}), so a path that records nothing
+     * stays re-checked.
+     */
+    static Boolean bookedByAdmin(IConversationStep step, String owner) {
+        IData<Object> recorded = step.getData(STEP_BOOKED_BY_ADMIN);
+        if (recorded != null && recorded.getResult() instanceof Boolean b) {
+            return b;
+        }
+        if (step.getData(STEP_STARTED_BY_NO_PERSON) != null && isChannelUser(owner)) {
+            return null;
+        }
+        return step.getData(STEP_NUMBER) != null ? null : Boolean.FALSE;
+    }
+
+    /**
+     * Whether {@code owner} is a user id an inbound channel minted for its sender:
+     * {@code slack:…}, {@code email:…}, {@code email-anon:…} or {@code webhook:…}.
+     * No signed-in user can carry one ({@code ReservedPrincipals}). Deliberately
+     * not every reserved principal: {@code system:scheduler} is what a schedule a
+     * non-admin created runs as, and its chains stay re-checked.
+     */
+    static boolean isChannelUser(String owner) {
+        if (owner == null) {
+            return false;
+        }
+        String lowered = owner.strip().toLowerCase(Locale.ROOT);
+        return lowered.startsWith(SlackUserIdentity.PREFIX) || lowered.startsWith(EmailUserIdentity.PREFIX)
+                || lowered.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX) || lowered.startsWith(WebhookEventHandler.USER_PREFIX);
     }
 
     public static Map<String, Object> metadata(String conversationId, int number, int max) {
