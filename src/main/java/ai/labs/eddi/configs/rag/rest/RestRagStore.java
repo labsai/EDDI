@@ -611,6 +611,9 @@ public class RestRagStore implements IRestRagStore {
         // and cron would run against the original's documents — replacing and
         // tombstoning them while the original's state still says "unchanged".
         detachIngestionSources(config);
+        // The copy names the original's connections, and its owner may run them: the
+        // rule create applies. VIEW on a published original is no USE on its Drive.
+        requireMayUseSourceConnections(config);
         // A copy is a new knowledge base, so it gets a store of its own. A copy of a
         // 6.5.0 name-layout knowledge base used to share the original's store
         // through the name it inherits — and so read, and overwrite, its documents.

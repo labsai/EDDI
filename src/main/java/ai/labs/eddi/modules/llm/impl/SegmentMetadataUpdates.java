@@ -4,8 +4,6 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
-import dev.langchain4j.exception.UnsupportedFeatureException;
-
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -31,15 +29,16 @@ public interface SegmentMetadataUpdates {
      * has each of {@code match}'s keys with exactly that value. Keys not in
      * {@code values} keep their values.
      *
+     * <p>
+     * A store that cannot do it after all throws langchain4j's
+     * {@code UnsupportedFeatureException}, which the caller treats as a store
+     * without the capability. An empty {@code match}, which would change every
+     * segment, or a key outside {@link #METADATA_KEY} is refused with an
+     * {@link IllegalArgumentException}.
+     *
      * @return how many segments were changed
-     * @throws UnsupportedFeatureException
-     *             when this store cannot do it after all, which the caller treats
-     *             as a store without the capability
-     * @throws IllegalArgumentException
-     *             for an empty {@code match}, which would change every segment, or
-     *             a key outside {@link #METADATA_KEY}
      */
-    int updateMetadata(Map<String, String> match, Map<String, String> values) throws UnsupportedFeatureException;
+    int updateMetadata(Map<String, String> match, Map<String, String> values);
 
     /** The argument checks every implementation applies. */
     static void requireValid(Map<String, String> match, Map<String, String> values) {

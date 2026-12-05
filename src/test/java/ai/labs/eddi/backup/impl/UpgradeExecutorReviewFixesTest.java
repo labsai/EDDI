@@ -29,6 +29,7 @@ import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.RestUtilities;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -235,6 +236,26 @@ class UpgradeExecutorReviewFixesTest {
         var stored = ArgumentCaptor.forClass(RagConfiguration.class);
         verify(ragStore).create(stored.capture());
         assertEquals(KnowledgeBaseStorage.NAMESPACE_ID, stored.getValue().getStoreNamespace());
+    }
+
+    @Test
+    @DisplayName("a created knowledge base naming a connection the caller may not use fails as that resource, unwritten")
+    void createdRagOnAnUnusableConnectionFailsAsThatResource() throws Exception {
+        var rag = new RagConfiguration();
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUseAll(rag);
+        executor.useSourceConnectionAccess(access);
+        var ragStore = mock(IRagStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+        when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+
+        var source = newWorkflowWithRag(ragWorkflow());
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "rag".equals(f.resourceType())), "got: " + result.failures());
     }
 
     @Test

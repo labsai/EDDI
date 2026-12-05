@@ -876,6 +876,26 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("validators are not put back once the content was invalidated, but the sighting still counts")
+    default void validatorsStayClearedAfterContentWasInvalidated() {
+        // A run that read the row before another run's cleanup cleared it must not
+        // restore validators: the next conditional request would then come back 304
+        // for a document whose chunks are gone.
+        String runId = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", "\"v1\"", "Wed, 21 Oct 2026 07:28:00 GMT", runId);
+        store().invalidateContent(SOURCE);
+
+        store().recordSeen(SOURCE, DOC, runId, "\"v2\"", "Thu, 22 Oct 2026 07:28:00 GMT");
+
+        DocumentState state = store().lookup(SOURCE, DOC).orElseThrow();
+        assertNull(state.etag());
+        assertNull(state.lastModified());
+        assertNull(state.contentHash());
+        assertEquals(runId, state.lastRunId(), "the run still saw the document");
+        assertEquals(0, state.missedRuns());
+    }
+
+    @Test
     @DisplayName("refreshing validators is fenced like every other document write")
     default void staleRunCannotRefreshValidators() {
         String stale = openRun(SOURCE);

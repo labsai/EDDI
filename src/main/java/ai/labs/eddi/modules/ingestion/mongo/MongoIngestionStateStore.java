@@ -235,12 +235,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified) {
-        translating("record a document as seen",
-                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+        recordSeen(sourceId, documentId, runId);
+        // The validators only while the row still records what was embedded: once
+        // invalidateContent has cleared the hash, a run that read the row before that
+        // must not put back validators that would let the next request come back 304
+        // for a document whose chunks are gone. Conditional in the same update that
+        // writes them.
+        translating("record a document's validators",
+                () -> documents.updateOne(
+                        Filters.and(ownedDocument(sourceId, documentId, runId), Filters.ne(FIELD_CONTENT_HASH, null)),
                         Updates.combine(
-                                Updates.set(FIELD_LAST_RUN_ID, runId),
-                                Updates.set(FIELD_MISSED_RUNS, 0),
-                                Updates.set(FIELD_TOMBSTONED, false),
                                 Updates.set(FIELD_ETAG, etag),
                                 Updates.set(FIELD_LAST_MODIFIED, lastModified)),
                         new UpdateOptions().upsert(false)));

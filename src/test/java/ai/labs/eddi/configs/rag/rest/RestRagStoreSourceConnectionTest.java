@@ -106,6 +106,26 @@ class RestRagStoreSourceConnectionTest {
         verify(ragStore).create(any());
     }
 
+    @Test
+    @DisplayName("duplicating a knowledge base whose source names a connection the caller may not use is refused")
+    void duplicateWithForbiddenConnectionIsRefused() throws Exception {
+        when(ragStore.read(RAG_ID, 1)).thenReturn(knowledgeBase(FORBIDDEN));
+
+        assertThrows(BadRequestException.class, () -> restRagStore.duplicateRag(RAG_ID, 1));
+
+        verify(ragStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("duplicating a knowledge base on a connection the caller may use is allowed")
+    void duplicateWithUsableConnection() throws Exception {
+        when(ragStore.read(RAG_ID, 1)).thenReturn(knowledgeBase(ALLOWED));
+
+        restRagStore.duplicateRag(RAG_ID, 1);
+
+        verify(ragStore).create(any());
+    }
+
     private static IResourceStore.IResourceId resourceId(String id, Integer version) {
         return new IResourceStore.IResourceId() {
             @Override

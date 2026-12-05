@@ -89,4 +89,18 @@ class RestImportServiceRagConnectionTest {
     void usableConnectionIsImported() {
         assertDoesNotThrow(() -> importService.prepareImportedRag(knowledgeBase(ALLOWED)));
     }
+
+    @Test
+    @DisplayName("a merge over a knowledge base naming a connection the importer may not use is refused before writing, "
+            + "since its rollback could not write that version back")
+    void mergeOverAnUnusableConnectionIsRefused() {
+        assertThrows(ForbiddenException.class,
+                () -> importService.requireRestorable(knowledgeBase(FORBIDDEN), "c0ffee000000000000000099"));
+    }
+
+    @Test
+    @DisplayName("a merge over a knowledge base on a usable connection may go ahead")
+    void mergeOverAUsableConnectionIsAllowed() {
+        assertDoesNotThrow(() -> importService.requireRestorable(knowledgeBase(ALLOWED), "c0ffee000000000000000099"));
+    }
 }

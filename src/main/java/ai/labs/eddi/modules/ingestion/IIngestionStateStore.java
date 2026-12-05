@@ -176,7 +176,11 @@ public interface IIngestionStateStore {
      *
      * <p>
      * Fenced on {@code runId} and ignored for a document with no row, exactly like
-     * {@link #recordSeen}.
+     * {@link #recordSeen}. The validators are written only while the row still has
+     * a content hash, checked in the same write: {@link #invalidateContent} is not
+     * fenced, and a run that read the row before it must not restore validators —
+     * the next conditional request would come back 304 for a document whose chunks
+     * are gone. The sighting itself is recorded either way.
      */
     void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified);
 

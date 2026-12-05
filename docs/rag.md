@@ -697,7 +697,12 @@ known: an upload source and a Drive stored file from the listing (so the file is
 Doc and a crawled page whose `<title>` changed from the fetched content. On a vector store that cannot
 update metadata in place (see [Store support](#store-support-for-replacement)) the renamed document is
 embedded again instead, once. Rows written before the fingerprint existed adopt the current one on the
-next run rather than counting as renamed, so an upgrade rewrites nothing.
+next run rather than counting as renamed, so an upgrade rewrites nothing. The rewrite is a
+compare-and-set: every chunk carries the fingerprint it was written or last re-cited with
+(`citationHash` in its metadata), and only chunks that still carry the one the run read are rewritten.
+A run superseded between its ownership check and the write therefore changes nothing rather than putting
+back a title a newer run already replaced. Chunks written before the key existed match no rewrite and are
+embedded again on their next rename, once.
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
@@ -951,12 +956,20 @@ Drive's listing query; the connection name is held to the connections framework'
 the connection's account can read into it, so naming a connection is using it, and the caller needs
 **USE on the connection** — the rule a connection-backed channel integration applies to its
 `platformConfig.connection`. It is checked when the knowledge base is created, updated or imported
-(`400`, or `403` on import), and again when a caller runs or previews the source (`403`), for the
-version asked for. A connection that does not exist gets the same answer as one the caller may not
-use. Administrators, and every caller where workspaces are not enforced, pass. A **scheduled** run
-has no caller: it runs on the authority of the save that scheduled it, as a channel's sends run on
-its save, so taking USE away from someone does not stop a schedule they already saved — save the
-knowledge base again, or remove the source.
+(`400`, or `403` on import), when an upgrade or sync creates it (that resource fails, the rest of the
+run goes on), when it is duplicated (`400`), and again when a caller runs or previews the source, or
+fires its schedule by hand (`403`), for the version that run would use. A merge that updates an existing
+knowledge base also needs USE on the connections its current version names, since rolling a failed
+import back writes that version again. A connection that does not exist gets the same answer as one the
+caller may not use. Administrators, and every caller where workspaces are not enforced, pass.
+
+A **scheduled** run has no caller: it runs on the authority of the save that scheduled it, as a
+channel's sends run on its save. So taking USE away from someone does not stop a schedule they already
+saved, and saving the knowledge base again does not stop it either — the save re-creates the schedule of
+every enabled source with a `cron`. To stop it, someone who still has USE on the connection, or an
+administrator, disables the source, clears its `cron` or removes the source (removing it also deletes
+what it indexed). The editor who lost USE cannot make that save: every save checks every connection the
+document names. Revoking the service account's access to the drive stops the reads at Google's end.
 
 #### Setting up the service account
 
@@ -1068,14 +1081,10 @@ in an id or a service account that is not a member fails at once with that expla
   then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
   error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
   the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
-- **A rename racing a newer run.** A citation is rewritten in place after the run checks that it
-  still owns the source, but the rewrite matches the document, not a version: a run superseded
-  between the check and the write can put its title on chunks the newer run has already
-  re-titled. Both runs read the same listing, so the title is normally the same one; the next rename
-  rewrites it again.
 - **Preview and metadata updates.** A preview counts a renamed document as a re-embedding where the
   store cannot update metadata in place. A store that offers the update and then refuses it is only
-  found out by a run.
+  found out by a run, and so is a document whose chunks predate the `citationHash` key: a preview counts
+  its rename as unchanged, the run embeds it again, once.
 
 **Preview lists without downloading.** A Drive preview walks the listing only — no export, no
 download — and its `message` describes what it found: the number of files by format, the bytes of the
@@ -1175,7 +1184,8 @@ with a `warning` instead.
 
 Updating a renamed document's citation in place needs more than langchain4j offers, so it exists only
 on the two stores EDDI extends: `in-memory` (the chunks are replaced under the same ids and vectors) and
-`pgvector` (one `UPDATE` merging `title` and `url` into the metadata, on both the `json` and the `jsonb`
+`pgvector` (one `UPDATE` merging `title`, `url` and `citationHash` into the metadata, conditional on the
+`citationHash` the run read, on both the `json` and the `jsonb`
 table layout — verified by `PgVectorMetadataUpdateIT`). On `mongodb-atlas`, `elasticsearch`, `qdrant`
 and `chroma` a renamed document is embedded again instead, which costs what a content change costs.
 

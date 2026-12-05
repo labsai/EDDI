@@ -155,9 +155,11 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (existing == null || !owns(key(sourceId, documentId), runId)) {
             return;
         }
+        // Validators only while the hash is there, as both backends do.
+        boolean keepValidators = existing.contentHash() == null;
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, existing.contentHash(),
-                etag, lastModified, existing.firstIngestedAt(), existing.lastIngestedAt(), runId, 0, false,
-                existing.citationHash()));
+                keepValidators ? existing.etag() : etag, keepValidators ? existing.lastModified() : lastModified,
+                existing.firstIngestedAt(), existing.lastIngestedAt(), runId, 0, false, existing.citationHash()));
     }
 
     @Override

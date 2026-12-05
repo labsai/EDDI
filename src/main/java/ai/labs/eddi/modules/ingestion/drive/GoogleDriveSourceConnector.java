@@ -84,7 +84,9 @@ import java.util.regex.Pattern;
  * listing that finds nothing deletes the whole knowledge base. So a root whose
  * listing comes back empty has its access checked again explicitly
  * ({@code drives.get}, {@code files.get}) before the listing counts as
- * coverage, and the run fails if access is gone.
+ * coverage, and the run fails if access is gone. Any other folder that lists
+ * empty is asked about once more ({@code files.get}); if it cannot be confirmed
+ * as listable and inside the drive, the run is partial and deletes nothing.
  *
  * <h2>Change detection</h2>
  * <ul>
@@ -152,7 +154,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     @Override
     public void verifyAccess(SourceContext context, Partition partition) throws SourceException {
         GoogleDriveSource drive = drive(context);
-        DriveApi api = api(context, clock.get().plus(FETCH_RETRY_WINDOW));
+        DriveApi api = api(context, requestDeadline(context));
         requireDrive(api, drive);
         for (String folderId : drive.getFolderIds()) {
             requireFolder(api, drive, folderId);
@@ -216,27 +218,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     complete = false;
                     incompleteReason = "Google Drive reported an incomplete listing";
                 }
-                if (folder.verify() && folder.listable() && pageToken == null && page.files().isEmpty()) {
-                    // Reached by a shortcut, so nothing said whether this account may
-                    // list it: ask before an empty answer counts as coverage.
-                    try {
-                        JsonNode meta = api.getFile(folder.id());
-                        String targetDrive = meta.path("driveId").asText("");
-                        if (targetDrive.isEmpty()) {
-                            // Where the target lives is unconfirmed: not believed.
-                            complete = false;
-                            incompleteReason = "could not confirm where " + folder.label() + " lives";
-                        } else if (drive.getSharedDriveId().equals(targetDrive)
-                                && !meta.path("capabilities").path("canListChildren").asBoolean(false)) {
-                            complete = false;
-                            incompleteReason = "the service account cannot confirm it can list " + folder.label();
-                        }
-                    } catch (SourceException e) {
-                        if (e.error().kind() == SourceError.Kind.AUTH) {
-                            throw e;
-                        }
+                if (!folder.root() && folder.listable() && pageToken == null && page.files().isEmpty()) {
+                    String unconfirmed = unconfirmedEmptyFolder(api, drive, folder);
+                    if (unconfirmed != null) {
                         complete = false;
-                        incompleteReason = "could not confirm access to " + folder.label();
+                        incompleteReason = unconfirmed;
                     }
                 }
                 if (!folder.listable() && pageToken == null && page.files().isEmpty()) {
@@ -323,7 +309,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     validators, false, metadata);
         }
 
-        DriveApi api = api(context, clock.get().plus(FETCH_RETRY_WINDOW));
+        DriveApi api = api(context, requestDeadline(context));
         long maxBytes = drive.maxFileBytesOrDefault();
         DriveResponse response;
         try {
@@ -341,12 +327,25 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     metadata);
         }
 
-        Content content = switch (format) {
-            case GOOGLE_DOCS -> googleDoc(response);
-            case GOOGLE_SHEETS -> new Content.FileBytes(response.body(), DriveFormat.XLSX_MIME);
-            case GOOGLE_SLIDES -> new Content.FileBytes(response.body(), "text/plain");
-            default -> storedFile(response.body(), name, format);
-        };
+        Content content;
+        if (format.isNative()) {
+            content = switch (format) {
+                case GOOGLE_DOCS -> googleDoc(response);
+                case GOOGLE_SHEETS -> new Content.FileBytes(response.body(), DriveFormat.XLSX_MIME);
+                default -> new Content.FileBytes(response.body(), "text/plain");
+            };
+        } else {
+            String detectedMime = storedFileMime(response.body(), name, format);
+            DriveFormat detected = DriveFormat.of(baseMime(detectedMime));
+            if (detected != null && !drive.formatsOrDefault().contains(detected.key())) {
+                // googleDrive.mimeTypes chose formats, and the listing's type is only what
+                // the uploader's browser claimed: a PDF listed as text/plain would
+                // otherwise be indexed by a source told to read text only.
+                return skipped(item, context, name, "its content is " + detected.key()
+                        + ", which is not in googleDrive.mimeTypes", metadata);
+            }
+            content = new Content.FileBytes(response.body(), detectedMime);
+        }
         return new SourceDocument(item.documentId(), content, downloadedVersion(versionToken, response.body()),
                 validators, false, metadata);
     }
@@ -468,17 +467,26 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     }
 
     /**
-     * A stored file, its type confirmed from its bytes: Drive's MIME type is what
-     * the uploader's browser claimed, and a renamed file would otherwise reach the
+     * A stored file's type, confirmed from its bytes: Drive's MIME type is what the
+     * uploader's browser claimed, and a renamed file would otherwise reach the
      * wrong extractor and fail as damaged.
      */
-    private Content storedFile(byte[] bytes, String name, DriveFormat format) throws SourceException {
+    private String storedFileMime(byte[] bytes, String name, DriveFormat format) throws SourceException {
         String fileName = name.toLowerCase(Locale.ROOT).endsWith(format.extension()) ? name : name + format.extension();
         try {
-            return new Content.FileBytes(bytes, extractors.resolveMimeType(fileName, bytes));
+            return extractors.resolveMimeType(fileName, bytes);
         } catch (UnreadableDocumentException e) {
             throw new SourceException(new SourceError.Permanent(e.getMessage()), e);
         }
+    }
+
+    /** A MIME type without its parameters ({@code ; charset=…}). */
+    private static String baseMime(String mime) {
+        if (mime == null) {
+            return null;
+        }
+        int semicolon = mime.indexOf(';');
+        return (semicolon < 0 ? mime : mime.substring(0, semicolon)).trim();
     }
 
     /**
@@ -528,6 +536,59 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return metadata;
     }
 
+    /**
+     * Why an empty folder below a root cannot count as coverage, or null when it
+     * can. Roots are confirmed at the end of discovery; this is every other folder.
+     *
+     * <p>
+     * Whether a folder may be listed was said by the listing of its parent — or by
+     * nothing, for one reached through a shortcut — and access can be taken away
+     * between that listing and this one. A folder whose children can no longer be
+     * listed lists as empty, and believed, that empty answer deletes everything
+     * indexed from it. So an empty folder is asked about once more
+     * ({@code files.get}) before it counts.
+     *
+     * <p>
+     * A shortcut can point out of the drive. Every listing is scoped to the drive,
+     * so such a target lists nothing whether or not it has files: its emptiness
+     * says nothing about the drive and does not make the run partial. Drive gives a
+     * {@code driveId} only to items in a Shared Drive, and the request asks for it,
+     * so a well-formed answer without one is a target in someone's My Drive. A
+     * folder listed directly in the drive must carry the drive's id.
+     */
+    private static String unconfirmedEmptyFolder(DriveApi api, GoogleDriveSource drive, Folder folder)
+            throws SourceException {
+        JsonNode meta;
+        try {
+            meta = api.getFile(folder.id());
+        } catch (SourceException e) {
+            if (e.error().kind() == SourceError.Kind.AUTH) {
+                throw e;
+            }
+            return "could not confirm access to " + folder.label();
+        }
+        boolean wellFormed = folder.id().equals(meta.path("id").asText(null))
+                && DriveFormat.FOLDER_MIME.equals(meta.path("mimeType").asText(null));
+        if (!wellFormed) {
+            return "could not confirm where " + folder.label() + " lives";
+        }
+        String targetDrive = meta.path("driveId").asText("");
+        if (targetDrive.isEmpty()) {
+            // Outside every Shared Drive: out of scope for a shortcut, impossible for a
+            // folder listed in the drive.
+            return folder.verify() ? null : "could not confirm where " + folder.label() + " lives";
+        }
+        if (!drive.getSharedDriveId().equals(targetDrive)) {
+            // A shortcut into another Shared Drive: out of scope, listed as nothing.
+            return null;
+        }
+        if (!meta.path("capabilities").path("canListChildren").asBoolean(false)
+                || meta.path("trashed").asBoolean(false)) {
+            return "the service account cannot confirm it can list " + folder.label();
+        }
+        return null;
+    }
+
     private static void requireDrive(DriveApi api, GoogleDriveSource drive) throws SourceException {
         try {
             api.getDrive(drive.getSharedDriveId());
@@ -570,6 +631,18 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             throw new SourceException(new SourceError.Auth("Folder " + folderId + " is in the trash. Restore it, or "
                     + "remove it from googleDrive.folderIds."));
         }
+    }
+
+    /**
+     * How long a request outside discovery's own loop — the access check, a fetch —
+     * may spend on Drive's rate limit: {@link #FETCH_RETRY_WINDOW}, but never past
+     * the run's deadline. A file reached in the run's last second must not open a
+     * fresh two-minute window that discovery then waits out.
+     */
+    private Instant requestDeadline(SourceContext context) {
+        Instant window = clock.get().plus(FETCH_RETRY_WINDOW);
+        Instant run = context.deadline();
+        return run != null && run.isBefore(window) ? run : window;
     }
 
     private DriveApi api(SourceContext context, Instant deadline) {

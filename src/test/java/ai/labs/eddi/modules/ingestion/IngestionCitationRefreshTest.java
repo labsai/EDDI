@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -73,14 +74,14 @@ class IngestionCitationRefreshTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         modelFactory = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenAnswer(_ -> embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenAnswer(_ -> embeddingStore);
-        when(storeFactory.updatesMetadataInPlace(anyString(), any(RagConfiguration.class))).thenReturn(true);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
+        when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(true);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             embedCalls.incrementAndGet();
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(_ -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
         connector = new Versioned();
     }
@@ -192,6 +193,61 @@ class IngestionCitationRefreshTest {
     }
 
     @Test
+    @DisplayName("a run superseded between its ownership check and its citation write changes nothing")
+    void supersededRunDoesNotOverwriteANewerCitation() {
+        run();
+        String newer = ContentHashes.citation("newer.txt", "https://drive.example/newer");
+        embeddingStore.beforeNextMetadataUpdate(() -> {
+            // Another run takes the source and re-cites the chunks first.
+            var stale = stateStore.activeRun(key()).orElseThrow();
+            stateStore.finishRun(new IIngestionStateStore.IngestionRun(stale.runId(), key(),
+                    IIngestionStateStore.IngestionRun.Status.FAILED, null, null, 0, 0, 0, 0, 0, 0, 0.0, null));
+            stateStore.startRun(key()).orElseThrow();
+            List<TextSegment> segments = embeddingStore.segments();
+            for (int i = 0; i < segments.size(); i++) {
+                var metadata = segments.get(i).metadata().copy()
+                        .put(IngestionPipeline.METADATA_TITLE, "newer.txt")
+                        .put(IngestionPipeline.METADATA_URL, "https://drive.example/newer")
+                        .put(IngestionPipeline.METADATA_CITATION, newer);
+                segments.set(i, TextSegment.from(segments.get(i).text(), metadata));
+            }
+        });
+        connector.name = "stale.txt";
+
+        run();
+
+        TextSegment chunk = onlyChunk();
+        assertEquals("newer.txt", chunk.metadata().getString(IngestionPipeline.METADATA_TITLE));
+        assertEquals(newer, chunk.metadata().getString(IngestionPipeline.METADATA_CITATION));
+        assertEquals(1, embedCalls.get(), "the superseded run embeds nothing either");
+    }
+
+    @Test
+    @DisplayName("chunks written before they carried a citation fingerprint are embedded again on a rename, once")
+    void chunksWithoutAFingerprintAreReembeddedOnce() {
+        run();
+        List<TextSegment> segments = embeddingStore.segments();
+        for (int i = 0; i < segments.size(); i++) {
+            var metadata = segments.get(i).metadata().copy();
+            metadata.remove(IngestionPipeline.METADATA_CITATION);
+            segments.set(i, TextSegment.from(segments.get(i).text(), metadata));
+        }
+        connector.name = "policy.txt";
+
+        IngestionReport renamed = run();
+
+        assertEquals(1, renamed.documentsIngested());
+        assertEquals(2, embedCalls.get());
+        assertEquals("policy.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+
+        connector.name = "policy-v2.txt";
+        IngestionReport again = run();
+        assertEquals(0, again.documentsIngested(), "now carrying the fingerprint, a rename is an in-place update");
+        assertEquals(2, embedCalls.get());
+        assertEquals("policy-v2.txt", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
+    }
+
+    @Test
     @DisplayName("an unchanged file costs no metadata write, run after run")
     void unchangedCostsNothing() {
         run();
@@ -268,7 +324,7 @@ class IngestionCitationRefreshTest {
     void previewReportsTheReembeddingARunWouldPay() {
         run();
         connector.name = "policy.txt";
-        when(storeFactory.updatesMetadataInPlace(anyString(), any(RagConfiguration.class))).thenReturn(false);
+        when(storeFactory.updatesMetadataInPlace(any(RagConfiguration.class))).thenReturn(false);
         int writeStoreRequests = mockingDetails(storeFactory).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("getOrCreateForIngestion")).toList().size();
 

@@ -13,7 +13,11 @@ import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.store.embedding.chroma.ChromaEmbeddingStore;
+import dev.langchain4j.store.embedding.elasticsearch.ElasticsearchEmbeddingStore;
 import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
+import dev.langchain4j.store.embedding.mongodb.MongoDbEmbeddingStore;
+import dev.langchain4j.store.embedding.qdrant.QdrantEmbeddingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -586,14 +590,40 @@ class EmbeddingStoreFactoryInMemoryTest {
         @Test
         @DisplayName("an in-memory knowledge base can, and asking creates no store")
         void inMemoryCanWithoutCreatingAStore() {
-            assertTrue(factory.updatesMetadataInPlace(KB_ID, inMemory()));
+            assertTrue(factory.updatesMetadataInPlace(inMemory()));
             assertEquals(EmbeddingStoreFactory.FINGERPRINT_NO_STORE, factory.previewIngestionFingerprint(KB_ID, inMemory()));
         }
 
         @Test
         @DisplayName("an external store without the capability cannot")
         void externalStoreWithoutTheInterfaceCannot() {
-            assertFalse(factory.updatesMetadataInPlace(KB_ID, elasticsearch()));
+            assertFalse(factory.updatesMetadataInPlace(elasticsearch()));
+        }
+
+        @Test
+        @DisplayName("pgvector can, and asking opens no store (no pgvector server is reachable here)")
+        void pgvectorCanWithoutOpeningTheStore() {
+            var pgvector = new RagConfiguration();
+            pgvector.setName(KB);
+            pgvector.setStoreType("pgvector");
+            pgvector.setStoreParameters(Map.of("host", "pgvector.invalid", "password", "unused"));
+
+            assertTrue(factory.updatesMetadataInPlace(pgvector));
+        }
+
+        @Test
+        @DisplayName("the store types answered true are exactly those whose store class implements the interface")
+        void typeListMatchesTheStoreClasses() {
+            Map<String, Class<?>> storeClassByType = Map.of(
+                    "in-memory", CappedInMemoryEmbeddingStore.class,
+                    "pgvector", EddiPgVectorEmbeddingStore.class,
+                    "mongodb-atlas", MongoDbEmbeddingStore.class,
+                    "elasticsearch", ElasticsearchEmbeddingStore.class,
+                    "qdrant", QdrantEmbeddingStore.class,
+                    "chroma", ChromaEmbeddingStore.class);
+            storeClassByType.forEach((type, storeClass) -> assertEquals(
+                    SegmentMetadataUpdates.class.isAssignableFrom(storeClass),
+                    EmbeddingStoreFactory.STORE_TYPES_UPDATING_METADATA.contains(type), type));
         }
     }
 }

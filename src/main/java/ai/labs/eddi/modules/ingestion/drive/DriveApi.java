@@ -164,6 +164,12 @@ final class DriveApi {
      */
     private DriveResponse call(String url, long maxBytes) throws SourceException {
         URI uri = URI.create(url);
+        if (!clock.get().isBefore(deadline)) {
+            // No budget left to start a request in: a run past its deadline only
+            // waits for the answer.
+            throw new SourceException(new SourceError.Transient("The run's time budget is spent; the Google Drive "
+                    + "API was not called"));
+        }
         for (int attempt = 0;; attempt++) {
             SourceException failure;
             try {

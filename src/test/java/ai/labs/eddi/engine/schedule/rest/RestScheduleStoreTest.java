@@ -20,6 +20,10 @@ import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -2727,6 +2731,45 @@ class RestScheduleStoreTest {
         doThrow(new ForbiddenException("no")).when(guard).requireAccess("kb-1", AccessLevel.EDIT, "RAG configuration");
 
         assertThrows(ForbiddenException.class, () -> rest.fireNow("i1"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_ingestionWithoutUseOnTheSourceConnection_is403AndDoesNotFire() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var ingestion = makeCronSchedule("i2");
+        ingestion.setMetadata(RagIngestionSchedules.metadata("kb-1", 3, "src-1"));
+        when(scheduleStore.readSchedule("i2")).thenReturn(ingestion);
+        var source = new IngestionSource();
+        source.setId("src-1");
+        var knowledgeBase = new RagConfiguration();
+        knowledgeBase.setSources(List.of(source));
+        var ragStore = mock(IRagStore.class);
+        // The version the fire itself will run, from the schedule's metadata.
+        when(ragStore.read("kb-1", 3)).thenReturn(knowledgeBase);
+        var access = mock(SourceConnectionAccess.class);
+        doThrow(new ForbiddenException("no usable connection")).when(access).requireMayUse(source);
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", access);
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i2"));
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    void fireNow_ingestionWhoseKnowledgeBaseCannotBeRead_isRefusedNotWavedThrough() throws Exception {
+        asEditor("editor-1");
+        enforcedGuard();
+        var ingestion = makeCronSchedule("i3");
+        ingestion.setMetadata(RagIngestionSchedules.metadata("kb-1", 1, "src-1"));
+        when(scheduleStore.readSchedule("i3")).thenReturn(ingestion);
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.read("kb-1", 1)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        setField(rest, "ragStore", ragStore);
+        setField(rest, "sourceConnectionAccess", mock(SourceConnectionAccess.class));
+
+        assertThrows(ForbiddenException.class, () -> rest.fireNow("i3"));
         verify(fireExecutor, never()).fire(any(), any(), anyInt());
     }
 

@@ -142,6 +142,17 @@ public class IngestionPipeline {
     public static final String METADATA_SOURCE_KEY = "sourceKey";
     public static final String METADATA_INGESTED_AT = "ingestedAt";
 
+    /**
+     * The citation fingerprint ({@code ContentHashes.citation} of the title and
+     * URL) a chunk was written or last re-cited with — the compare-and-set
+     * condition of an in-place citation update. A run rewrites only the chunks that
+     * still carry the fingerprint it read from the document's state, so a run that
+     * has since been superseded cannot put back a title a newer run already
+     * replaced. Chunks written before it existed carry none, match no update, and
+     * are embedded again on their next rename — once.
+     */
+    public static final String METADATA_CITATION = "citationHash";
+
     private final SourceConnectors connectors;
     private final HtmlToMarkdownConverter converter;
     private final IIngestionStateStore stateStore;
@@ -469,6 +480,15 @@ public class IngestionPipeline {
             LOGGER.infof("Not reconciling deletions for source '%s': the run stopped at %s rather than covering "
                     + "the source", LogSanitizer.sanitize(source.getName()),
                     sourceRun.incompleteReason() != null ? sourceRun.incompleteReason() : sourceRun.stopReason());
+            return 0;
+        }
+        if (collector.unreachableMarkLost) {
+            // A document the source listed could not be marked as looked at: counted
+            // now, it would be a miss, and with tombstoneAfterMissedRuns=1 its chunks
+            // would go although the source still has it. The next run reconciles.
+            collector.tombstoningSkipped = true;
+            LOGGER.infof("Not reconciling deletions for source '%s': a document the run saw but could not process "
+                    + "could not be marked as seen", LogSanitizer.sanitize(source.getName()));
             return 0;
         }
         List<DocumentState> gone = stateStore.bumpAndFindMissing(
@@ -835,8 +855,12 @@ public class IngestionPipeline {
      */
     private SourceRun discover(SourceConnector connector, IngestionSource source, String sourceKey, String runId,
                                Mode mode, Collector collector) {
+        // Set before the access check, not after it: the check, discovery and every
+        // fetch draw on one budget, so a request or a retry cannot start a fresh
+        // allowance past the point the run has to stop.
+        Instant deadline = uploadDeadline(Instant.now(), source);
         SourceContext context = new SourceContext(source, sourceKey, runId, mode == Mode.PREVIEW,
-                sourceCredentials);
+                sourceCredentials, deadline);
         DiscoveryResult result;
         try {
             List<Partition> partitions = connector.listPartitions(context);
@@ -848,7 +872,6 @@ public class IngestionPipeline {
             }
             Partition partition = partitions.get(0);
             connector.verifyAccess(context, partition);
-            Instant deadline = uploadDeadline(Instant.now(), source);
             result = connector.discover(new Discovery(connector, context, partition, deadline, collector));
         } catch (SourceException e) {
             throw new IllegalStateException(e.getMessage(), e);
@@ -1105,6 +1128,13 @@ public class IngestionPipeline {
         private int tombstoned;
         private boolean replaceUnsupported;
         private boolean tombstoningSkipped;
+
+        /**
+         * A document this run saw but could not process, whose "looked at, not missing"
+         * mark could not be written. Reconciliation would count it as missing, so the
+         * run reconciles nothing — set where such a write failure is swallowed.
+         */
+        private boolean unreachableMarkLost;
         private boolean budgetExhausted;
         /**
          * The run no longer owns its source: it was reaped, or the source was purged or
@@ -1375,10 +1405,14 @@ public class IngestionPipeline {
             Map<String, String> values = new HashMap<>();
             values.put(METADATA_TITLE, chunkTitle);
             values.put(METADATA_URL, url);
+            values.put(METADATA_CITATION, current);
             int updated;
             try {
-                updated = updates.updateMetadata(
-                        Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID, documentId), values);
+                // Conditional on the fingerprint this run read: the ownership check above
+                // and this write are not atomic, so a run superseded in between must find
+                // nothing to change rather than overwrite the newer run's title.
+                updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
+                        documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
                 return CitationCheck.REEMBED;
             } catch (RuntimeException e) {
@@ -1388,6 +1422,13 @@ public class IngestionPipeline {
                         + "previous title until the next run", LogSanitizer.sanitize(documentId),
                         LogSanitizer.sanitize(source.getName()));
                 return CitationCheck.PENDING;
+            }
+            if (updated == 0) {
+                // No chunk carries the fingerprint read: they predate it, or another run
+                // re-cited or replaced them meanwhile. Embedding again is correct for the
+                // first and, for the second, fenced like every write of a run that no
+                // longer owns its source.
+                return CitationCheck.REEMBED;
             }
             stateStore.recordCitation(sourceKey, documentId, runId, current);
             LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
@@ -1402,7 +1443,7 @@ public class IngestionPipeline {
         private boolean previewUpdatesMetadataInPlace() {
             if (previewMetadataUpdates == null) {
                 try {
-                    previewMetadataUpdates = embeddingStoreFactory.updatesMetadataInPlace(ragConfigId, knowledgeBase);
+                    previewMetadataUpdates = embeddingStoreFactory.updatesMetadataInPlace(knowledgeBase);
                 } catch (RuntimeException e) {
                     // A store that cannot be reached must not fail a dry run over this
                     // detail: the rename is counted as unchanged, as it always was.
@@ -1648,6 +1689,7 @@ public class IngestionPipeline {
                 try {
                     stateStore.recordUnreachable(sourceKey, documentId, runId);
                 } catch (RuntimeException markFailure) {
+                    unreachableMarkLost = true;
                     LOGGER.debugf(markFailure, "Could not mark document %s unreachable",
                             LogSanitizer.sanitize(documentId));
                 }
@@ -1768,7 +1810,9 @@ public class IngestionPipeline {
                     stateStore.recordUnreachable(sourceKey, documentId, runId);
                 } catch (RuntimeException e) {
                     // The same store that could not answer may not take this either; the
-                    // run is inconclusive regardless, which keeps the sweep away.
+                    // run is inconclusive regardless, which keeps the sweep away, and
+                    // reconciles nothing, since the document would count as missing.
+                    unreachableMarkLost = true;
                     LOGGER.debugf(e, "Could not mark document %s unreachable", LogSanitizer.sanitize(documentId));
                 }
             }
@@ -1822,6 +1866,7 @@ public class IngestionPipeline {
                     .put(METADATA_SOURCE_KEY, sourceKey)
                     .put(METADATA_RUN_ID, runId)
                     .put(METADATA_INGESTED_AT, Instant.now().toString())
+                    .put(METADATA_CITATION, ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url))
                     // What retrieval filters on in the per-id layout. Without it a
                     // crawled chunk would be invisible to its own knowledge base.
                     .put(KnowledgeBaseStorage.METADATA_KB_ID, chunkKbId);

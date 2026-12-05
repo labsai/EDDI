@@ -155,6 +155,26 @@ public final class FakeDrive implements DriveTransport {
         return this;
     }
 
+    /** Folders in someone's My Drive: {@code files.get} reports no driveId. */
+    final Set<String> outsideSharedDrives = new HashSet<>();
+
+    /**
+     * Folders whose parent's listing still says they can be listed, while
+     * {@code files.get} — asked later — says they cannot: access taken away between
+     * the two requests.
+     */
+    final Set<String> revokedAfterListing = new HashSet<>();
+
+    public FakeDrive outsideSharedDrives(String id) {
+        outsideSharedDrives.add(id);
+        return this;
+    }
+
+    public FakeDrive revokedAfterListing(String id) {
+        revokedAfterListing.add(id);
+        return this;
+    }
+
     public int countRequests(String fragment) {
         return (int) requests.stream().filter(uri -> uri.toString().contains(fragment)).count();
     }
@@ -208,9 +228,14 @@ public final class FakeDrive implements DriveTransport {
                     : new DriveResponse(200, Map.of(), content, false);
         }
         ObjectNode file = JSON.createObjectNode().put("id", id).put("name", item.name())
-                .put("mimeType", item.mimeType()).put("driveId", driveId).put("trashed", item.trashed());
+                .put("mimeType", item.mimeType()).put("trashed", item.trashed());
+        if (!outsideSharedDrives.contains(id)) {
+            // Drive gives a driveId to Shared Drive items only.
+            file.put("driveId", driveId);
+        }
         if (!omitCapabilities) {
-            file.putObject("capabilities").put("canListChildren", !unlistable.contains(id));
+            file.putObject("capabilities").put("canListChildren",
+                    !unlistable.contains(id) && !revokedAfterListing.contains(id));
         }
         return ok(file, maxBytes);
     }

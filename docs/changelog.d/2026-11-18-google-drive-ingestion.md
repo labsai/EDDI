@@ -94,6 +94,36 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   `md5Checksum` and nothing else for a binary file; it detects change only, never secrecy. The
   sources section's `testId` prop, which `main` had added to `Section` too, is declared once.
 
+### Review follow-up (2026-12-05)
+
+- **USE on the connection is checked on every remaining way in.** An upgrade or sync that creates a
+  knowledge base (`UpgradeExecutor`, recorded as that resource failing), a duplicate (`RestRagStore`,
+  `400`), and a manual fire of an ingestion schedule (`RestScheduleStore.fireNow`, `403`, against the
+  version the fire runs; a knowledge base that cannot be read is refused). A merge that updates an
+  existing knowledge base also needs USE on the connections its current version names
+  (`RestImportService.requireRestorable`), since a failed import writes that version back and
+  `RestRagStore.updateRag` would refuse it, leaving the merged version and its schedules in place.
+- **Citation updates are a compare-and-set.** Chunks carry `citationHash` in their metadata and an
+  in-place update matches it, so a run superseded between its ownership check and the write changes
+  nothing. Chunks from before the key re-embed on their next rename, once. The known limit is gone
+  from `rag.md`.
+- **No validators over a cleared hash.** `recordSeen` with validators writes them only while the row
+  has a content hash, in the same write (MongoDB and PostgreSQL), so a stale run cannot restore them
+  after `invalidateContent`. Contract test `validatorsStayClearedAfterContentWasInvalidated`.
+- **A lost seen-mark stops reconciliation.** When a listed document fails and its `recordUnreachable`
+  write fails too, the run reconciles nothing rather than count the document missing.
+- **Drive discovery.** Every empty folder below a root is confirmed with `files.get` before it counts
+  as coverage, not only shortcut targets. A shortcut target in someone's My Drive (no `driveId` in a
+  well-formed answer) is out of scope and no longer makes every run partial. A stored file whose bytes
+  are a format `mimeTypes` leaves out is skipped. The run's deadline is set before the access check and
+  carried on `SourceContext`, so the access check and every fetch wait on Drive's rate limit only
+  within it, and no request starts after it.
+- `EmbeddingStoreFactory.updatesMetadataInPlace` answers from the store type, without opening a
+  store; a test pins the type list against the store classes. MD5 is allowed in
+  `GoogleDriveSourceConnector` only (`CryptoInventoryTest.CONFINED`).
+- Code-quality: the impossible `@throws` tags are prose, `SourceConnectionAccess` throws directly,
+  and the test stubs no longer have unused lambda parameters.
+
 ### Not done
 
 - No save-time check of the connection's binding or allowlist (the run refuses, naming the rule);

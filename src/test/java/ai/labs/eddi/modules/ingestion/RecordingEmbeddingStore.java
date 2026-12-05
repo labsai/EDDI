@@ -68,6 +68,17 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    private Runnable beforeNextMetadataUpdate;
+
+    /**
+     * Runs {@code action} just before the next metadata update is applied — a
+     * writer that gets in between a run's ownership check and its update.
+     */
+    public RecordingEmbeddingStore beforeNextMetadataUpdate(Runnable action) {
+        this.beforeNextMetadataUpdate = action;
+        return this;
+    }
+
     /** How many metadata updates were applied. */
     public int metadataUpdates() {
         return metadataUpdates;
@@ -82,6 +93,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         if (metadataFailuresLeft > 0) {
             metadataFailuresLeft--;
             throw new IllegalStateException("vector store is unwell");
+        }
+        if (beforeNextMetadataUpdate != null) {
+            Runnable action = beforeNextMetadataUpdate;
+            beforeNextMetadataUpdate = null;
+            action.run();
         }
         metadataUpdates++;
         int changed = 0;

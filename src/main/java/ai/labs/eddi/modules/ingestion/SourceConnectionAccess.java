@@ -104,24 +104,25 @@ public class SourceConnectionAccess {
     }
 
     /**
-     * @throws ForbiddenException
-     *             when the caller may not use {@code source}'s connection
+     * Refuses, with a {@link ForbiddenException}, a caller who may not use
+     * {@code source}'s connection.
      */
     public void requireMayUse(IngestionSource source) {
-        refusalFor(source).ifPresent(refusal -> {
-            throw new ForbiddenException(refusal);
-        });
+        Optional<String> refusal = refusalFor(source);
+        if (refusal.isPresent()) {
+            throw new ForbiddenException(refusal.get());
+        }
     }
 
     /**
-     * @throws ForbiddenException
-     *             when the caller may not use a connection one of the sources of
-     *             {@code knowledgeBase} names
+     * Refuses, with a {@link ForbiddenException}, a caller who may not use a
+     * connection one of the sources of {@code knowledgeBase} names.
      */
     public void requireMayUseAll(RagConfiguration knowledgeBase) {
-        refusalFor(knowledgeBase).ifPresent(refusal -> {
-            throw new ForbiddenException(refusal);
-        });
+        Optional<String> refusal = refusalFor(knowledgeBase);
+        if (refusal.isPresent()) {
+            throw new ForbiddenException(refusal.get());
+        }
     }
 
     /** The connection a source names, or null for a source that names none. */

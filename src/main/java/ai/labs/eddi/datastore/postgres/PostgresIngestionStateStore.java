@@ -270,9 +270,15 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordSeen(String sourceId, String documentId, String runId, String etag, String lastModified) {
+        // The validators only while the row still records what was embedded: once
+        // invalidateContent has cleared the hash, a run that read the row before that
+        // must not put back validators that would let the next request come back 304
+        // for a document whose chunks are gone.
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET last_run_id = ?, missed_runs = 0, tombstoned = FALSE, etag = ?, last_modified = ?
+                   SET last_run_id = ?, missed_runs = 0, tombstoned = FALSE,
+                       etag = CASE WHEN content_hash IS NULL THEN etag ELSE ? END,
+                       last_modified = CASE WHEN content_hash IS NULL THEN last_modified ELSE ? END
                  WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {

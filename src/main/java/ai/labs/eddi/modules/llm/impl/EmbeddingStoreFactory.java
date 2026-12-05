@@ -485,16 +485,27 @@ public class EmbeddingStoreFactory {
     /**
      * Whether ingestion into this knowledge base can rewrite a document's chunk
      * metadata in place ({@link SegmentMetadataUpdates}) rather than embed it again
-     * — for a preview, so it reports the cost a run would pay. Creates and replaces
-     * no in-memory store: those all support it. An external store is reached as
-     * retrieval reaches it.
+     * — for a preview, so it reports the cost a run would pay.
+     *
+     * <p>
+     * Answered from the store type alone, without opening any store: a preview
+     * writes nothing, and building a pgvector store on a cache miss creates its
+     * missing indexes, which can block the table's writers. The answer matches the
+     * classes {@link #build} returns — {@link CappedInMemoryEmbeddingStore} and
+     * {@link EddiPgVectorEmbeddingStore} implement the interface, the other stores
+     * do not; {@code EmbeddingStoreFactoryInMemoryTest} pins the two lists
+     * together.
      */
-    public boolean updatesMetadataInPlace(String ragConfigId, RagConfiguration config) {
-        if (isInMemory(config)) {
-            return true;
-        }
-        return getOrCreate(ragConfigId, config) instanceof SegmentMetadataUpdates;
+    public boolean updatesMetadataInPlace(RagConfiguration config) {
+        return config != null && STORE_TYPES_UPDATING_METADATA.contains(config.getStoreType());
     }
+
+    /**
+     * The store types whose store implements {@link SegmentMetadataUpdates}. Kept
+     * next to {@link #updatesMetadataInPlace} and pinned by a test against the
+     * store classes, so a store that gains the capability is not answered wrong.
+     */
+    static final Set<String> STORE_TYPES_UPDATING_METADATA = Set.of(IN_MEMORY, "pgvector");
 
     /**
      * {@link #ingestionFingerprint} without its side effects, for a preview: it

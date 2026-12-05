@@ -28,6 +28,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -51,7 +53,8 @@ class GoogleDriveIngestionPipelineTest {
     private static final String DRIVE = "0AdriveAAA";
 
     private FakeDrive drive;
-    private InMemoryIngestionStateStore stateStore;
+    private MarkFailingStateStore stateStore;
+    private EmbeddingModel model;
     private RecordingEmbeddingStore embeddingStore;
     private IngestionPipeline pipeline;
     private IngestionSource source;
@@ -59,17 +62,17 @@ class GoogleDriveIngestionPipelineTest {
     @BeforeEach
     void setUp() {
         drive = new FakeDrive(DRIVE);
-        stateStore = new InMemoryIngestionStateStore();
+        stateStore = new MarkFailingStateStore();
         embeddingStore = new RecordingEmbeddingStore();
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
-        EmbeddingModel model = mock(EmbeddingModel.class);
+        model = mock(EmbeddingModel.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(_ -> Embedding.from(new float[]{0.1f})).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
 
         var connector = new GoogleDriveSourceConnector(drive,
@@ -227,6 +230,37 @@ class GoogleDriveIngestionPipelineTest {
         assertEquals(0, first.documentsTombstoned() + second.documentsTombstoned());
         assertEquals(segments, embeddingStore.segments().size());
         assertTrue(second.message().contains("not a member"), second.message());
+    }
+
+    @Test
+    @DisplayName("a listed file that failed to embed, and whose seen-mark could not be written, is not reconciled away")
+    void lostSeenMarkSuppressesReconciliation() {
+        run(Mode.INGEST);
+        int leaveChunks = embeddingStore.segmentsOf("d1").size();
+        assertTrue(leaveChunks > 0);
+        drive.nativeFile("d1", "Leave policy", FakeDrive.DOC, DRIVE, 5,
+                Map.of("text/markdown", utf8("# Leave\n\nThirty days a year.")));
+        doThrow(new IllegalStateException("embedding provider is down")).when(model).embedAll(any());
+        stateStore.failMarks = true;
+
+        IngestionReport report = run(Mode.INGEST);
+
+        assertTrue(report.tombstoningSkipped(), String.valueOf(report));
+        assertEquals(0, report.documentsTombstoned());
+        assertEquals(leaveChunks, embeddingStore.segmentsOf("d1").size(), "Drive still lists it");
+    }
+
+    /** A state store whose "looked at, not missing" marks can be made to fail. */
+    private static final class MarkFailingStateStore extends InMemoryIngestionStateStore {
+        boolean failMarks;
+
+        @Override
+        public synchronized void recordUnreachable(String sourceId, String documentId, String runId) {
+            if (failMarks) {
+                throw new IllegalStateException("state store is unwell");
+            }
+            super.recordUnreachable(sourceId, documentId, runId);
+        }
     }
 
     @Test

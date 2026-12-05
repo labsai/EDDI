@@ -227,6 +227,48 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("an empty shortcut target in someone's My Drive is out of scope, not a reason for partial coverage")
+        void shortcutToMyDriveFolderIsFullCoverage() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s0", "personal", DRIVE, "fm", FakeDrive.FOLDER)
+                    .folder("fm", "Personal", "my-drive-root").outsideSharedDrives("fm");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("an empty folder listed in the drive without its driveId is not believed")
+        void directFolderWithoutDriveIdIsPartial() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Odd", DRIVE).outsideSharedDrives("fx");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("an empty subfolder whose access was taken away after its parent was listed is not believed")
+        void directFolderRevokedAfterListingIsPartial() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Shared", DRIVE).revokedAfterListing("fx");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(1, fake.countRequests("/drive/v3/files/fx"));
+        }
+
+        @Test
+        @DisplayName("an accessible, genuinely empty subfolder still counts as full coverage")
+        void directEmptyFolderStillFullCoverage() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Empty", DRIVE);
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+        }
+
+        @Test
         @DisplayName("a stop that arrives during the final access check is not reported as complete")
         void cancelledDuringAccessCheck() throws SourceException {
             Recorder recorder = new Recorder(context(false));
@@ -463,6 +505,30 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a file whose bytes are a format mimeTypes leaves out is skipped, whatever Drive listed it as")
+        void detectedFormatOutsideMimeTypesIsSkipped() throws SourceException {
+            byte[] pdf = "%PDF-1.4\n%\u0000\u0001binary\n".getBytes(StandardCharsets.ISO_8859_1);
+            fake.file("p1", "notes.txt", "text/plain", DRIVE, pdf, GoogleDriveSourceConnector.md5Hex(pdf));
+            config.setMimeTypes(List.of("text"));
+
+            SourceDocument document = fetch("p1", false);
+
+            assertEquals("", assertInstanceOf(Content.Text.class, document.content()).text());
+            assertNull(document.versionToken(), "a skip is not recorded as the file's version");
+        }
+
+        @Test
+        @DisplayName("the same file is read when its detected format is enabled")
+        void detectedFormatInsideMimeTypesIsRead() throws SourceException {
+            byte[] pdf = "%PDF-1.4\n%\u0000\u0001binary\n".getBytes(StandardCharsets.ISO_8859_1);
+            fake.file("p1", "notes.txt", "text/plain", DRIVE, pdf, GoogleDriveSourceConnector.md5Hex(pdf));
+            config.setMimeTypes(List.of("text", "pdf"));
+
+            assertEquals("application/pdf",
+                    assertInstanceOf(Content.FileBytes.class, fetch("p1", false).content()).mimeType());
+        }
+
+        @Test
         @DisplayName("a file whose bytes are not what Drive says is a permanent failure")
         void mislabelled() throws SourceException {
             fake.file("pdf", "manual.pdf", "application/pdf", DRIVE, "just text");
@@ -529,6 +595,41 @@ class GoogleDriveSourceConnectorTest {
             assertEquals(StopReason.CANCELLED, run.result.stopReason());
             assertEquals(SourceError.Kind.THROTTLED, run.failures.get(0).kind());
             assertEquals(4, fake.countRequests("/drive/v3/files?"));
+        }
+
+        @Test
+        @DisplayName("a fetch near the run's deadline does not wait on a rate limit past it")
+        void fetchRetriesStopAtTheRunDeadline() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            WorkItem item = listing.item("f1");
+            fake.script("alt=media", FakeDrive.error(429, "rateLimitExceeded", "Rate Limit Exceeded", "5"));
+            Instant now = Instant.now();
+            connector.clock = () -> now;
+            Instant runDeadline = now.plus(Duration.ofSeconds(2));
+            var nearDeadline = new SourceContext(source, "kb/handbook", "run-1", false, credentials, runDeadline);
+
+            var failure = assertThrows(SourceException.class, () -> connector.fetch(item, nearDeadline));
+
+            assertEquals(SourceError.Kind.THROTTLED, failure.error().kind());
+            assertEquals(List.of(), waits, "a five-second wait would end past the run's deadline");
+        }
+
+        @Test
+        @DisplayName("a fetch after the run's deadline sends no request")
+        void fetchAfterTheRunDeadlineSendsNothing() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            WorkItem item = listing.item("f1");
+            var spent = new SourceContext(source, "kb/handbook", "run-1", false, credentials,
+                    Instant.now().minus(Duration.ofSeconds(1)));
+
+            var failure = assertThrows(SourceException.class, () -> connector.fetch(item, spent));
+
+            assertEquals(SourceError.Kind.TRANSIENT, failure.error().kind());
+            assertEquals(0, fake.countRequests("alt=media"));
         }
 
         @Test
