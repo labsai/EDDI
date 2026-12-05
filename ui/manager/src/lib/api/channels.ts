@@ -19,15 +19,28 @@ export function teamsMessagingEndpointUrl(origin: string): string {
   return `${origin}/integrations/teams/messages`;
 }
 
+/** The app-package endpoint answered with an error; the caller words it. */
+export class TeamsAppPackageError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Teams app package download failed: HTTP ${status}`);
+    this.name = "TeamsAppPackageError";
+    this.status = status;
+  }
+}
+
 /**
  * Downloads the Teams app package (manifest.json and icons) of a `teams`
  * integration. A blob download, so a raw `fetch` with the auth header.
+ *
+ * @throws TeamsAppPackageError when the endpoint answers with an error
  */
 export async function downloadTeamsAppPackage(id: string, version: number): Promise<void> {
   const url = `${api.getBaseUrl()}/channelstore/teams/${seg(id)}/app-package?version=${version}`;
   const res = await fetch(url, { headers: api.getAuthHeader() });
   if (!res.ok) {
-    throw new Error(`Download failed: ${res.status} ${res.statusText}`);
+    throw new TeamsAppPackageError(res.status);
   }
   const blob = await res.blob();
   const a = document.createElement("a");

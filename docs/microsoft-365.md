@@ -64,8 +64,16 @@ Three rules run through every section:
    connection to it, then deleting the old one in Entra.
 
 **Client secret instead** (last resort): *Certificates & secrets → Client secrets → New client secret*, vault the value,
-and set `clientSecret: "${vault:…}"` instead of `privateKey` / `certificateThumbprint`. Record its expiry: Entra secrets
-expire, and nothing in EDDI warns you before they do.
+and set `clientSecret: "${vault:…}"` instead of `privateKey`, `certificateThumbprint` and
+`certificateThumbprintHeader`. Change `clientAuthMethod` too, to `client_secret_basic` (or `client_secret_post`, or leave
+the field out for the `client_secret_basic` default): a `private_key_jwt` connection refuses a `clientSecret`.
+
+```json
+"clientAuthMethod": "client_secret_basic",
+"clientSecret": "${vault:eddi-teams-bot-secret}",
+```
+
+Record its expiry: Entra secrets expire, and nothing in EDDI warns you before they do.
 
 ## Feature by feature
 
@@ -108,6 +116,8 @@ What the [email integration](email-integration.md) uses today.
    ```powershell
    New-ServicePrincipal -AppId <application-id> -ObjectId <enterprise-application-object-id>
    Add-MailboxPermission -Identity "invoices@contoso.com" -User <service-principal-object-id> -AccessRights FullAccess
+   # conversation mode only: sending as the mailbox over client credentials needs SendAs as well
+   Add-RecipientPermission -Identity "invoices@contoso.com" -Trustee <service-principal-object-id> -AccessRights SendAs
    ```
 
    Exchange's RBAC for Applications does not cover `IMAP.AccessAsApp`, so the IMAP path keeps

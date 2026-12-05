@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -59,6 +60,13 @@ public class RestTeamsAppPackage {
     static final String MANIFEST_VERSION = "1.29";
     static final String MANIFEST_SCHEMA = "https://developer.microsoft.com/json-schemas/teams/v1.29/MicrosoftTeams.schema.json";
     static final String DEFAULT_WEBSITE = "https://eddi.technology";
+    /**
+     * The first install's app version. Teams refuses an update of an installed app
+     * whose version did not increase, so a changed package is downloaded with a
+     * higher {@code packageVersion}.
+     */
+    static final String DEFAULT_PACKAGE_VERSION = "1.0.0";
+    private static final Pattern PACKAGE_VERSION = Pattern.compile("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$");
 
     private final IRestChannelIntegrationStore channels;
     private final ObjectMapper objectMapper;
@@ -80,7 +88,9 @@ public class RestTeamsAppPackage {
                                @DefaultValue(DEFAULT_WEBSITE) String websiteUrl,
                                @QueryParam("privacyUrl") String privacyUrl, @QueryParam("termsOfUseUrl") String termsOfUseUrl,
                                @QueryParam("accentColor")
-                               @DefaultValue("#4F46E5") String accentColor) {
+                               @DefaultValue("#4F46E5") String accentColor,
+                               @QueryParam("packageVersion")
+                               @DefaultValue(DEFAULT_PACKAGE_VERSION) String packageVersion) {
         if (version == null || version < 1) {
             throw new BadRequestException("The query parameter version is required.");
         }
@@ -88,6 +98,10 @@ public class RestTeamsAppPackage {
         developerName = developerName == null || developerName.isBlank() ? "EDDI" : developerName.trim();
         websiteUrl = websiteUrl == null || websiteUrl.isBlank() ? DEFAULT_WEBSITE : websiteUrl.trim();
         accentColor = accentColor == null || accentColor.isBlank() ? "#4F46E5" : accentColor.trim();
+        packageVersion = packageVersion == null || packageVersion.isBlank() ? DEFAULT_PACKAGE_VERSION : packageVersion.trim();
+        if (!PACKAGE_VERSION.matcher(packageVersion).matches()) {
+            throw new BadRequestException("packageVersion must be a version such as 1.0.1 (three numbers of at most three digits).");
+        }
         ChannelIntegrationConfiguration integration = channels.readChannel(id, version);
         if (integration == null || !TeamsChannelType.ID.equals(integration.getChannelType())) {
             throw new BadRequestException("Channel integration " + id + " is not a Teams integration.");
@@ -105,7 +119,8 @@ public class RestTeamsAppPackage {
             throw new BadRequestException("accentColor must be a hex colour such as #4F46E5.");
         }
         try {
-            byte[] zip = build(manifest(integration, appId.toLowerCase(Locale.ROOT), developerName, websiteUrl, privacy, terms, accentColor),
+            byte[] zip = build(manifest(integration, appId.toLowerCase(Locale.ROOT), developerName, websiteUrl, privacy, terms, accentColor,
+                    packageVersion),
                     Color.decode(accentColor));
             String fileName = "teams-app-" + safeFileName(integration.getName()) + ".zip";
             return Response.ok(zip).header("Content-Disposition", "attachment; filename=\"" + fileName + "\"").build();
@@ -115,13 +130,13 @@ public class RestTeamsAppPackage {
     }
 
     Map<String, Object> manifest(ChannelIntegrationConfiguration integration, String appId, String developerName, String websiteUrl,
-                                 String privacyUrl, String termsOfUseUrl, String accentColor) {
+                                 String privacyUrl, String termsOfUseUrl, String accentColor, String packageVersion) {
         String name = integration.getName() == null ? "EDDI" : integration.getName();
         String description = "An EDDI agent in Microsoft Teams.";
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("$schema", MANIFEST_SCHEMA);
         manifest.put("manifestVersion", MANIFEST_VERSION);
-        manifest.put("version", "1.0.0");
+        manifest.put("version", packageVersion);
         manifest.put("id", appId);
         manifest.put("developer", Map.of("name", truncate(developerName, 32), "websiteUrl", websiteUrl, "privacyUrl", privacyUrl,
                 "termsOfUseUrl", termsOfUseUrl));

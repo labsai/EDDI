@@ -6318,6 +6318,8 @@
     "allowedTenantIdsHint": "선택 사항, 쉼표로 구분. 비워 두면 봇 자신의 테넌트만 허용합니다.",
     "conversationId": "채널 또는 그룹 채팅 ID",
     "conversationIdHint": "선택 사항. 이 통합이 응답하는 19:… 대화입니다. 개인 채팅을 처리하려면 비워 두세요.",
+    "downloadFailed": "앱 패키지를 다운로드할 수 없습니다(HTTP {{status}}).",
+    "saveBeforeDownload": "앱 패키지를 다운로드하려면 채널을 Teams 통합으로 저장하세요.",
     "endpointHint": "이 URL을 Azure Bot의 구성 → 메시징 엔드포인트 필드에 붙여 넣으세요. 모든 Teams 통합이 공유합니다.",
     "appPackageHint": "Teams(앱 → 앱 관리 → 앱 업로드) 또는 Teams 관리 센터에서 앱 패키지를 업로드하세요.",
     "downloadAppPackage": "앱 패키지 다운로드"

@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TeamsTokenVerifierTest {
 
-    static final String APP_ID = "11111111-2222-3333-4444-555555555555";
+    static final String APP_ID = "1a2b3c4d-2222-3333-4444-5555aaaaffff";
     static final String SERVICE_URL = "https://smba.trafficmanager.net/emea/";
     static final String KID = "key-1";
     static final Instant NOW = Instant.parse("2026-11-21T12:00:00Z");

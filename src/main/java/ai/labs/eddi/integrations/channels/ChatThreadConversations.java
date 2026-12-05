@@ -140,12 +140,27 @@ public class ChatThreadConversations {
         } catch (IResourceStore.ResourceAlreadyExistsException e) {
             // Another message of the same thread created the mapping first: the stored
             // one wins and ours is an orphan.
-            UserConversation winner = userConversationStore.readUserConversation(intent, eddiUserId);
-            if (winner != null && winner.getConversationId() != null) {
+            UserConversation winner;
+            try {
+                winner = userConversationStore.readUserConversation(intent, eddiUserId);
+            } catch (Exception readFailure) {
                 endOrphaned(result.conversationId());
+                throw readFailure;
+            }
+            endOrphaned(result.conversationId());
+            if (winner != null && winner.getConversationId() != null) {
                 return new CreatedConversation(winner.getConversationId(), false);
             }
-            LOGGER.warnf("Create conflict for %s/%s but no stored mapping could be read", sanitize(intent), sanitize(eddiUserId));
+            // The winner vanished between the conflict and the read. Ours is not stored
+            // either, so the next lookup could not find it: fail rather than answer
+            // from a conversation nobody can reach again.
+            throw new IResourceStore.ResourceStoreException(
+                    "Create conflict for " + sanitize(intent) + "/" + sanitize(eddiUserId) + " but no stored mapping could be read");
+        } catch (Exception e) {
+            // The mapping could not be written: a conversation without one is
+            // unreachable, so it is ended before the failure is passed on.
+            endOrphaned(result.conversationId());
+            throw e;
         }
         return new CreatedConversation(result.conversationId(), true);
     }

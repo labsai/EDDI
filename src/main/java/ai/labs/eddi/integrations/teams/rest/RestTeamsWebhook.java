@@ -121,15 +121,27 @@ public class RestTeamsWebhook {
         }
         String activityId = text(activity, "id");
         String conversationId = text(activity.path("conversation"), "id");
+        String key = null;
         if (activityId != null && conversationId != null) {
-            String key = verification.appId() + "|" + conversationId + "|" + activityId;
+            key = verification.appId() + "|" + conversationId + "|" + activityId;
             if (dedup.putIfAbsent(key, Boolean.TRUE) != null) {
                 LOGGER.debugf("Duplicate Teams activity %s — skipping", sanitize(activityId));
                 metrics.activity(TeamsMetrics.DUPLICATE);
                 return Response.ok().build();
             }
         }
-        handler.handleAsync(verification.appId(), activity);
+        try {
+            handler.handleAsync(verification.appId(), activity);
+        } catch (RuntimeException e) {
+            // Nothing took the activity (the node is shutting down): release the key so
+            // the Bot Connector's retry, perhaps on another node, is handled, not
+            // dropped as a duplicate.
+            if (key != null) {
+                dedup.remove(key, Boolean.TRUE);
+            }
+            LOGGER.warnf("Teams activity %s could not be handed on: %s", sanitize(activityId), e.getMessage());
+            return Response.status(503).build();
+        }
         return Response.ok().build();
     }
 

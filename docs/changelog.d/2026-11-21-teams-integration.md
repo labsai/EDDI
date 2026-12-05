@@ -115,6 +115,34 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   for the 10-minute window, instead of a fixed 10,000 that started evicting at about 17 a second.
 - Tests for each fix, mutation-checked.
 
+### Fixes from the PR review (#1588, after merging `main` again)
+
+- **CI.** `teams:` joined `ReservedPrincipals.PREFIXES` (`ReservedPrincipalsTest`): a Teams user id is a synthetic
+  principal no signed-in user may carry. `main` had moved the operator to revision 86 meanwhile, so Teams takes 87
+  (fingerprint `1d6cea620a004c7d`); merging `main` also brought DOMPurify 3.5.1 (the Trivy finding). The Teams dashboard panel moved
+  to id 480, since `main`'s streaming panel had taken 469 (`MetricsDashboardCoverageTest.panelIdsAreUnique`).
+- **A SERVICE connection that changes its OAuth identity drops its stored tokens.** Client credentials mint a token
+  that is kept as a grant and reused until it expires. Grants were deleted only when the auth type or binding changed,
+  so after a change of client id, token endpoint, scopes or audience, calls (Teams replies included) went out with the
+  old app's token while the new identity had been proven. `RestConnectionStore.deleteGrantsOfAChangedServiceIdentity`
+  deletes them; an edit that keeps the identity keeps a valid token.
+- **The integration that runs the target must accept the activity.** The route comes from the router's current
+  configuration, which may be newer than the snapshot the activity was checked against, and the two were compared by
+  name only. The running configuration must now itself declare the app and accept the tenant, and only it is used for
+  the turn and the reply.
+- **No orphaned or unreachable thread conversations.** `ChatThreadConversations` ends the conversation it started when
+  the mapping cannot be written or the competing mapping cannot be read, and fails instead of answering from a
+  conversation that was never stored.
+- **A refused hand-off releases its dedup key.** If nothing takes an activity (the node is shutting down), the webhook
+  answers 503 and removes the key, so the Bot Connector's retry is handled rather than skipped as a duplicate.
+- **Retries are paced** like first sends, and `Retry-After` is a floor (jitter only adds to it).
+- **App package version.** `packageVersion` (default `1.0.0`, validated), since Teams refuses an update whose version
+  did not increase.
+- **Manager.** The download is offered only once the saved channel is a Teams integration, and a failed download is
+  reported in the user's language with its status (two strings, eleven locales).
+- **Docs.** `microsoft-365.md`: the client-secret alternative now switches `clientAuthMethod`, and conversation mode
+  over IMAP/SMTP grants `SendAs`. A test fixture's app id now has hex letters, so the case-normalisation test can fail.
+
 ### Design decisions
 
 - **Routing keys follow the Phase 0 default** (`conversationId`, else the app key), not "both": indexing both would

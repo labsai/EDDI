@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -149,5 +150,37 @@ class TeamsConnectorClientTest {
         ArgumentCaptor<OutboundRequest> request = ArgumentCaptor.forClass(OutboundRequest.class);
         verify(http).send(request.capture(), any());
         assertTrue(String.valueOf(request.getValue().body()).contains("extendedmarkdown"), String.valueOf(request.getValue().body()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void respondWithRetryAfter(String seconds) throws Exception {
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class)))
+                .thenReturn(new OutboundResponse<>(429, "", Map.of("Retry-After", List.of(seconds)), URI.create(SERVICE_URL), List.of(), "", false))
+                .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{\"id\":\"m\"}", false));
+    }
+
+    @Test
+    @DisplayName("Retry-After is a floor: the wait is never shorter than the service asked")
+    void retryAfterIsAFloor() throws Exception {
+        for (int i = 0; i < 20; i++) {
+            sleeps.clear();
+            reset(http);
+            respondWithRetryAfter("10");
+            client.sendText(integration, SERVICE_URL, "a:" + i, null, "hi");
+            assertTrue(sleeps.get(0) >= 10_000 && sleeps.get(0) <= 12_000, "waited " + sleeps);
+        }
+    }
+
+    @Test
+    @DisplayName("a retry is paced like a first send: it cannot pass the hourly cap")
+    void retriesArePaced() throws Exception {
+        String key = TeamsConnectorClient.paceKey(integration, "a:1");
+        for (int i = 0; i < 1_799; i++) {
+            client.pace(key);
+            now.addAndGet(1_000);
+        }
+        respond(429, 200);
+        assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+        verify(http, times(1)).send(any(), any());
     }
 }

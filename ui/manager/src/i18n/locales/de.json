@@ -6318,6 +6318,8 @@
     "allowedTenantIdsHint": "Optional, durch Kommas getrennt. Leer bedeutet: nur der eigene Mandant des Bots.",
     "conversationId": "Kanal- oder Gruppenchat-ID",
     "conversationIdHint": "Optional. Eine 19:…-Unterhaltung, in der diese Integration antwortet. Leer lassen, um persönliche Chats zu bedienen.",
+    "downloadFailed": "Das App-Paket konnte nicht heruntergeladen werden (HTTP {{status}}).",
+    "saveBeforeDownload": "Speichern Sie den Kanal als Teams-Integration, um sein App-Paket herunterzuladen.",
     "endpointHint": "Fügen Sie diese URL im Azure Bot unter Konfiguration → Messaging-Endpunkt ein. Alle Teams-Integrationen nutzen sie gemeinsam.",
     "appPackageHint": "Laden Sie das App-Paket in Teams hoch (Apps → Apps verwalten → App hochladen) oder im Teams Admin Center.",
     "downloadAppPackage": "App-Paket herunterladen"

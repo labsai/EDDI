@@ -21,10 +21,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -50,6 +52,7 @@ class RestTeamsWebhookTest {
         ICache<String, Boolean> cache = mock(ICache.class);
         Map<String, Boolean> seen = new ConcurrentHashMap<>();
         when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> seen.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
+        when(cache.remove(any(), any())).thenAnswer(inv -> seen.remove(inv.getArgument(0), inv.getArgument(1)));
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.TEAMS_ACTIVITY_DEDUP), any(Duration.class))).thenReturn(cache);
         webhook = new RestTeamsWebhook(verifier, handler, new ObjectMapper(), cacheFactory, TeamsMetrics.none(), 1024);
     }
@@ -91,5 +94,16 @@ class RestTeamsWebhookTest {
     void garbage() {
         when(verifier.verify(any(), eq(null), eq(null), any())).thenReturn(new Verification(Outcome.MISSING, null));
         assertEquals(401, webhook.messages(null, "not json".getBytes(StandardCharsets.UTF_8)).getStatus());
+    }
+
+    @Test
+    @DisplayName("an activity nothing could take answers 503 and its retry is handled, not skipped as a duplicate")
+    void refusedHandOffReleasesTheKey() {
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        doThrow(new RejectedExecutionException("shutting down")).doNothing().when(handler).handleAsync(any(), any());
+
+        assertEquals(503, webhook.messages("Bearer x", BODY).getStatus());
+        assertEquals(200, webhook.messages("Bearer x", BODY).getStatus());
+        verify(handler, times(2)).handleAsync(eq(APP), any());
     }
 }

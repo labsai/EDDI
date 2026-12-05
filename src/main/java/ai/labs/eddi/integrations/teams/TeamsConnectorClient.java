@@ -145,8 +145,11 @@ public class TeamsConnectorClient {
             throw new TeamsDeliveryException("Could not serialize the activity", e);
         }
         String integrationName = integration == null ? null : integration.getName();
-        pace(paceKey(integration, conversationId));
+        String paceKey = paceKey(integration, conversationId);
         for (int attempt = 0;; attempt++) {
+            // Every attempt is a request Teams counts against the conversation, a retry
+            // as much as the first send.
+            pace(paceKey);
             ResolvedCredential credential;
             try {
                 credential = credentials.resolve(integration, target);
@@ -214,7 +217,7 @@ public class TeamsConnectorClient {
         return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private static String paceKey(ChannelIntegrationConfiguration integration, String conversationId) {
+    static String paceKey(ChannelIntegrationConfiguration integration, String conversationId) {
         String appId = integration == null || integration.getPlatformConfig() == null
                 ? ""
                 : String.valueOf(integration.getPlatformConfig().get(TeamsChannelType.KEY_APP_ID));
@@ -271,7 +274,7 @@ public class TeamsConnectorClient {
                 break;
             }
         }
-        if (inWindow < max) {
+        if (inWindow < max || oldestInWindow == null) {
             return 0;
         }
         return oldestInWindow + length - now + 1;
@@ -279,14 +282,19 @@ public class TeamsConnectorClient {
 
     private void backoff(int attempt, String retryAfter) {
         long delay = Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS << attempt);
+        boolean told = false;
         if (retryAfter != null) {
             try {
                 delay = Math.min(MAX_BACKOFF_MS, Math.max(0, Long.parseLong(retryAfter.trim()) * 1000));
+                told = true;
             } catch (NumberFormatException ignored) {
                 // An HTTP date: keep the computed backoff.
             }
         }
-        long jitter = (long) (delay * 0.2 * (ThreadLocalRandom.current().nextDouble() * 2 - 1));
+        // Retry-After is a floor: jitter only ever adds to it. The computed backoff
+        // spreads both ways.
+        double spread = ThreadLocalRandom.current().nextDouble();
+        long jitter = (long) (delay * 0.2 * (told ? spread : spread * 2 - 1));
         try {
             sleeper.sleep(Math.max(0, delay + jitter));
         } catch (InterruptedException e) {

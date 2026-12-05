@@ -260,6 +260,11 @@ public class TeamsActivityHandler {
         return router.getIntegrationForApplication(TeamsChannelType.ID, appId);
     }
 
+    /** Whether {@code integration} declares the app and accepts the tenant. */
+    boolean stillAccepts(ChannelIntegrationConfiguration integration, String appId, String tenantId) {
+        return declaresApp(integration, appId) && TeamsChannelType.acceptedTenants(integration.getPlatformConfig()).contains(tenantId);
+    }
+
     private boolean declaresApp(ChannelIntegrationConfiguration integration, String appId) {
         return integration != null && channelType.applicationId(integration.getPlatformConfig()).filter(appId::equals).isPresent();
     }
@@ -312,13 +317,24 @@ public class TeamsActivityHandler {
                     sanitize(activity.baseConversationId()));
             return;
         }
+        // The route comes from the router's current configuration, which may be newer
+        // than the snapshot the activity was checked against. The configuration that
+        // runs the target and posts the reply must itself declare the app and accept
+        // the tenant; from here on only that one is used.
+        ChannelIntegrationConfiguration running = resolved.integration();
+        if (!stillAccepts(running, appId, tenantId)) {
+            LOGGER.warnf("[TEAMS] Integration '%s' changed while the activity was routed and no longer accepts it — ignoring",
+                    sanitize(running.getName()));
+            metrics.activity(TeamsMetrics.TENANT_REFUSED);
+            return;
+        }
         router.lockThreadTarget(TeamsChannelType.ID, activity.baseConversationId(), threadKey(appId, activity), resolved.target());
 
         ChannelTarget target = resolved.target();
         switch (target.getType()) {
-            case AGENT -> converse(integration, activity, appId, userId, target.getTargetId(),
+            case AGENT -> converse(running, activity, appId, userId, target.getTargetId(),
                     resolved.strippedMessage() != null ? resolved.strippedMessage() : text);
-            case GROUP -> reply(integration, activity, GROUP_NOT_SUPPORTED);
+            case GROUP -> reply(running, activity, GROUP_NOT_SUPPORTED);
             default -> LOGGER.warnf("[TEAMS] Unsupported target type %s", target.getType());
         }
     }

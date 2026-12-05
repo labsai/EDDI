@@ -11,7 +11,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.BadRequestException;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -47,7 +49,7 @@ class RestTeamsAppPackageTest {
 
     @Test
     void packageHoldsManifestAndIcons() throws Exception {
-        var response = endpoint("teams", APP.toUpperCase()).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5");
+        var response = endpoint("teams", APP.toUpperCase()).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5", null);
         byte[] zip = (byte[]) response.getEntity();
         Map<String, byte[]> entries = new HashMap<>();
         try (var in = new ZipInputStream(new ByteArrayInputStream(zip))) {
@@ -67,19 +69,19 @@ class RestTeamsAppPackageTest {
 
     @Test
     void emptyParametersFallBackToDefaults() {
-        var response = endpoint("teams", APP).appPackage("abc", 1, null, null, null, null, null);
+        var response = endpoint("teams", APP).appPackage("abc", 1, null, null, null, null, null, null);
         assertEquals(200, response.getStatus());
-        assertThrows(BadRequestException.class, () -> endpoint("teams", APP).appPackage("abc", null, null, null, null, null, null));
+        assertThrows(BadRequestException.class, () -> endpoint("teams", APP).appPackage("abc", null, null, null, null, null, null, null));
     }
 
     @Test
     void refusesOtherTypesAndPlainHttp() {
         assertThrows(BadRequestException.class,
-                () -> endpoint("slack", APP).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5"));
+                () -> endpoint("slack", APP).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "#4F46E5", null));
         assertThrows(BadRequestException.class,
-                () -> endpoint("teams", APP).appPackage("abc", 1, "EDDI", "http://eddi.technology", null, null, "#4F46E5"));
+                () -> endpoint("teams", APP).appPackage("abc", 1, "EDDI", "http://eddi.technology", null, null, "#4F46E5", null));
         assertThrows(BadRequestException.class,
-                () -> endpoint("teams", APP).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "red"));
+                () -> endpoint("teams", APP).appPackage("abc", 1, "EDDI", "https://eddi.technology", null, null, "red", null));
     }
 
     @Test
@@ -98,5 +100,26 @@ class RestTeamsAppPackageTest {
         when(context.request()).thenReturn(request);
         when(context.normalizedPath()).thenReturn(path);
         return context;
+    }
+
+    @Test
+    @DisplayName("the app version is 1.0.0 unless a higher one is asked for, and must be three numbers")
+    void packageVersion() throws Exception {
+        var endpoint = endpoint("teams", APP);
+        assertEquals("1.0.0", manifestOf(endpoint.appPackage("abc", 1, null, null, null, null, null, null)).get("version").asText());
+        assertEquals("1.2.3", manifestOf(endpoint.appPackage("abc", 1, null, null, null, null, null, " 1.2.3 ")).get("version").asText());
+        assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "1.2"));
+        assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "1.2.3-beta"));
+    }
+
+    private JsonNode manifestOf(Response response) throws Exception {
+        try (var in = new ZipInputStream(new ByteArrayInputStream((byte[]) response.getEntity()))) {
+            for (var entry = in.getNextEntry(); entry != null; entry = in.getNextEntry()) {
+                if ("manifest.json".equals(entry.getName())) {
+                    return mapper.readTree(in.readAllBytes());
+                }
+            }
+        }
+        throw new AssertionError("no manifest.json");
     }
 }

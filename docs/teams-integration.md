@@ -104,8 +104,13 @@ through it, but not take over the bot's direct messages.
 Download the app package from the channel's page in the Manager (*Download app package*), or call
 `GET /channelstore/teams/<integrationId>/app-package?version=<n>` (roles `eddi-admin`, `eddi-editor`). The zip holds a
 `manifest.json` (schema 1.29) for the bot with the personal, team and group-chat scopes, and the two icons Teams
-requires. Optional query parameters: `developerName`, `websiteUrl`, `privacyUrl`, `termsOfUseUrl` (https only) and
-`accentColor`. Upload it in Teams (*Apps → Manage your apps → Upload an app*) or in the Teams admin center.
+requires. Optional query parameters: `developerName`, `websiteUrl`, `privacyUrl`, `termsOfUseUrl` (https only),
+`accentColor` and `packageVersion`. Upload it in Teams (*Apps → Manage your apps → Upload an app*) or in the Teams admin
+center. The Manager offers the download once the channel is saved as a Teams integration.
+
+The app's version is `1.0.0`. Teams refuses an update of an installed app whose version did not increase, so download a
+changed package (a new name, say) with a higher `packageVersion`, e.g. `&packageVersion=1.0.1`: three numbers of at
+most three digits each.
 
 ## How a message is handled
 

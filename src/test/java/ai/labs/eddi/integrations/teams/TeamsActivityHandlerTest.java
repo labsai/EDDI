@@ -356,4 +356,17 @@ class TeamsActivityHandlerTest {
         assertEquals("ask <at>Ann</at>", TeamsActivityHandler.stripBotMentions("<at>Bot</at> ask <at>Ann</at>", (JsonNode) activity,
                 "28:bot"));
     }
+
+    @Test
+    @DisplayName("the configuration that runs the target must itself declare the app and accept the tenant")
+    void stillAccepts() throws Exception {
+        var config = integration("dm", APP, null, "agent-dm");
+        assertTrue(handler.stillAccepts(config, APP, TENANT));
+        assertFalse(handler.stillAccepts(config, OTHER_APP, TENANT), "another app");
+        assertFalse(handler.stillAccepts(config, APP, FOREIGN_TENANT), "a tenant it does not accept");
+        Map<String, String> widened = new HashMap<>(config.getPlatformConfig());
+        widened.put("allowedTenantIds", FOREIGN_TENANT);
+        config.setPlatformConfig(widened);
+        assertTrue(handler.stillAccepts(config, APP, FOREIGN_TENANT));
+    }
 }

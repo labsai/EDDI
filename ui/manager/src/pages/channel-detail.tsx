@@ -4,6 +4,7 @@ import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import {
   downloadTeamsAppPackage,
+  TeamsAppPackageError,
   getChannelCurrentVersion,
   parseChannelResourceUri,
   teamsMessagingEndpointUrl,
@@ -681,11 +682,25 @@ export function ChannelDetailPage() {
               size="sm"
               variant="outline"
               data-testid="teams-app-package-download"
-              disabled={!id}
-              onClick={() => { if (id) downloadTeamsAppPackage(id, version).catch((err) => toast.error(getErrorMessage(err))); }}
+              disabled={!id || config?.channelType !== "teams"}
+              onClick={() => {
+                if (!id) return;
+                downloadTeamsAppPackage(id, version).catch((err) =>
+                  toast.error(
+                    err instanceof TeamsAppPackageError
+                      ? t("teamsChannel.downloadFailed", "Could not download the app package (HTTP {{status}}).", { status: err.status })
+                      : getErrorMessage(err),
+                  ),
+                );
+              }}
             >
               {t("teamsChannel.downloadAppPackage", "Download app package")}
             </Button>
+            {config?.channelType !== "teams" && (
+              <p data-testid="teams-app-package-save-first">
+                {t("teamsChannel.saveBeforeDownload", "Save the channel as a Teams integration to download its app package.")}
+              </p>
+            )}
           </div>
         ) : (
         <div className="text-xs text-muted-foreground space-y-1">

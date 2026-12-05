@@ -6373,6 +6373,8 @@
     "allowedTenantIdsHint": "Opcional, separados por comas. Vacío significa solo el inquilino del bot.",
     "conversationId": "ID de canal o chat de grupo",
     "conversationIdHint": "Opcional. Una conversación 19:… en la que responde esta integración. Déjelo vacío para chats personales.",
+    "downloadFailed": "No se pudo descargar el paquete de la aplicación (HTTP {{status}}).",
+    "saveBeforeDownload": "Guarde el canal como integración de Teams para descargar su paquete de aplicación.",
     "endpointHint": "Pegue esta URL en Configuración → Punto de conexión de mensajería del bot de Azure. Todas las integraciones de Teams la comparten.",
     "appPackageHint": "Cargue el paquete de la aplicación en Teams (Aplicaciones → Administrar sus aplicaciones → Cargar una aplicación) o en el centro de administración de Teams.",
     "downloadAppPackage": "Descargar paquete de aplicación"
