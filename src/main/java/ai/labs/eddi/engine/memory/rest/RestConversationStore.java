@@ -1540,7 +1540,8 @@ public class RestConversationStore implements IRestConversationStore {
      * reason is stored on the conversation and shown to its user by clients, so it
      * must be a code they know, never caller-supplied prose.
      */
-    static final Set<String> ACCEPTED_END_REASONS = Set.of(IConversationService.END_REASON_AGENT_VERSION_RETIRED);
+    static final Set<String> ACCEPTED_END_REASONS = Set.of(IConversationService.END_REASON_AGENT_VERSION_RETIRED,
+            IConversationService.END_REASON_AGENT_DELETED);
 
     /**
      * Ends the listed conversations. Only the conversation ids are read from the
@@ -1585,6 +1586,23 @@ public class RestConversationStore implements IRestConversationStore {
      */
     @Override
     public Response endActiveConversations(List<ConversationStatus> conversationStatuses, String endReason) {
+        return endActive(conversationStatuses, endReason, false);
+    }
+
+    /**
+     * {@link #endActiveConversations}, leaving every conversation that is paused
+     * for a human ({@code AWAITING_HUMAN}) as it is, including one that pauses
+     * while this runs: each end is
+     * {@link IConversationService#endConversationUnlessAwaitingHuman}, a
+     * compare-and-set on the state. Not an endpoint; the agent delete calls it
+     * ({@code ResourceInUseGuard.endOpenConversations}). A conversation left alone
+     * is reported under {@code skipped}.
+     */
+    public Response endActiveConversationsLeavingPaused(List<ConversationStatus> conversationStatuses, String endReason) {
+        return endActive(conversationStatuses, endReason, true);
+    }
+
+    private Response endActive(List<ConversationStatus> conversationStatuses, String endReason, boolean leavePaused) {
         if (conversationStatuses == null) {
             throw new BadRequestException("A list of conversations to end is required");
         }
@@ -1613,7 +1631,7 @@ public class RestConversationStore implements IRestConversationStore {
                 if (checkedAgents.add(String.valueOf(agentId))) {
                     resourceAccessGuard.requireAccess(agentId, AccessLevel.EDIT, "agent");
                 }
-                if (state == ConversationState.ENDED) {
+                if (state == ConversationState.ENDED || leavePaused && state == ConversationState.AWAITING_HUMAN) {
                     skipped.add(conversationId);
                 } else {
                     toEnd.add(conversationId);
@@ -1624,7 +1642,13 @@ public class RestConversationStore implements IRestConversationStore {
             List<String> failed = new LinkedList<>();
             for (String conversationId : toEnd) {
                 try {
-                    if (reason == null) {
+                    if (leavePaused) {
+                        // The state read above is advisory; the compare-and-set inside decides.
+                        if (!conversationService.endConversationUnlessAwaitingHuman(conversationId, actor, reason)) {
+                            skipped.add(conversationId);
+                            continue;
+                        }
+                    } else if (reason == null) {
                         conversationService.endConversation(conversationId, actor);
                     } else {
                         conversationService.endConversation(conversationId, actor, reason);

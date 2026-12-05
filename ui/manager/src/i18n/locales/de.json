@@ -284,7 +284,10 @@
     "createNamingFailed": "Agent erstellt, aber sein Name konnte nicht gespeichert werden. Benennen Sie ihn auf seiner Seite um.",
     "deleted": "{{name}} gelöscht",
     "confirmDeleteNamed": "{{name}} löschen?",
-    "deleteReload": "Aktuelle Version neu laden"
+    "deleteReload": "Aktuelle Version neu laden",
+    "deleteOpenConversations": "Nicht gelöscht: Der Agent ist bereitgestellt und hat {{n}} aktive Unterhaltung(en). Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "deleteOpenConversationsNoCount": "Nicht gelöscht: Der Agent ist bereitgestellt und hat aktive Unterhaltungen. Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "deleteEndConversationsConfirm": "Unterhaltungen beenden und löschen"
   },
   "agentDetail": {
     "a2aDescHint": "Wird in der Agent Card angezeigt — hilft anderen Agenten zu verstehen, was dieser Agent tut",
