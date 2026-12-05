@@ -60,7 +60,8 @@ final class UnitImages {
     private final BlockOptions.Images options;
     private final ImageLimits limits;
     private final ImageNormalizer normalizer;
-    private boolean truncated;
+    /** What the unit's windows have used of the collector's caps. */
+    private PdfImageCollector.Tally tally = PdfImageCollector.Tally.NONE;
     private int taken;
 
     UnitImages(BlockOptions.Images options, ImageNormalizer normalizer) {
@@ -69,9 +70,14 @@ final class UnitImages {
         this.limits = ImageLimits.defaults().withMaxPixels(options.maxPixels()).withMaxEdgePx(options.maxEdgePx());
     }
 
-    /** Whether a listing stopped at a cap before the last page of its window. */
-    boolean truncated() {
-        return truncated;
+    /**
+     * Whether a cap stopped the listing on a page at or before {@code lastRead}:
+     * images of the pages read are missing. A cap reached only on pages the text
+     * read never got to does not count, so the answer is the same however the unit
+     * was split into windows.
+     */
+    boolean truncatedBy(int lastRead) {
+        return tally.stopped() && tally.stoppedOnPage() <= lastRead;
     }
 
     /**
@@ -80,10 +86,8 @@ final class UnitImages {
      */
     Window window(PDDocument document, int firstPage, int lastPage, Instant deadline) throws IOException {
         PdfImageCollector.Collection collection = PdfImageCollector.collect(document, firstPage, lastPage, limits,
-                deadline);
-        if (collection.truncated()) {
-            truncated = true;
-        }
+                deadline, tally);
+        tally = collection.tally();
         return new Window(collection, deadline);
     }
 

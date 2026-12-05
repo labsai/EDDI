@@ -1136,7 +1136,7 @@ public class PdfStructureExtractor {
                 result.add(endNote(result, read, "[Only the first " + (read - unit.firstPage() + 1) + " pages of "
                         + "this part were read; pages " + (read + 1) + "–" + unit.lastPage() + " are not included.]"));
             }
-            if (images != null && images.truncated()) {
+            if (images != null && images.truncatedBy(read)) {
                 result.add(endNote(result, read, "[This part draws more images than are looked at in one read; "
                         + "images past that point are not included.]"));
             }

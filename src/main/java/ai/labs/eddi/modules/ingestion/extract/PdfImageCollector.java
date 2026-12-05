@@ -115,10 +115,31 @@ public final class PdfImageCollector {
      * @param truncated
      *            whether the operator or image cap stopped the collection before
      *            the last page was finished
+     * @param tally
+     *            what the collection used of its caps, counting what it was started
+     *            with: pass it to the next window's collection
      */
-    public record Collection(List<Placement> images, boolean truncated) {
+    public record Collection(List<Placement> images, boolean truncated, Tally tally) {
         public Collection {
             images = Collections.unmodifiableList(images);
+        }
+    }
+
+    /**
+     * What a read has used of the operator, draw and inline-byte caps so far, and
+     * the page a cap stopped it on (0 while none has). Plain data: a read made a
+     * window of pages at a time hands it from one window's collection to the next,
+     * so the caps hold for the whole read as they do when one document holds every
+     * page, and no window collects after a cap has stopped an earlier one.
+     */
+    public record Tally(long operators, long inlineBytes, int draws, int stoppedOnPage) {
+
+        /** Nothing used yet. */
+        public static final Tally NONE = new Tally(0, 0, 0, 0);
+
+        /** Whether a cap has stopped the read. */
+        public boolean stopped() {
+            return stoppedOnPage > 0;
         }
     }
 
@@ -255,7 +276,19 @@ public final class PdfImageCollector {
     public static Collection collect(PDDocument document, int firstPage, int lastPage, ImageLimits limits,
                                      Instant deadline)
             throws IOException {
+        return collect(document, firstPage, lastPage, limits, deadline, Tally.NONE);
+    }
+
+    /**
+     * {@link #collect(PDDocument, int, int, ImageLimits, Instant)} continuing a
+     * read whose earlier pages used {@code carried} of the caps. When a cap has
+     * already stopped the read, nothing is collected and the result is truncated.
+     */
+    public static Collection collect(PDDocument document, int firstPage, int lastPage, ImageLimits limits,
+                                     Instant deadline, Tally carried)
+            throws IOException {
         Objects.requireNonNull(document, "document");
+        Objects.requireNonNull(carried, "carried");
         Objects.requireNonNull(deadline, "deadline");
         ImageLimits bounds = limits == null ? ImageLimits.defaults() : limits;
         int pageCount = document.getNumberOfPages();
@@ -263,7 +296,10 @@ public final class PdfImageCollector {
             throw new IllegalArgumentException(
                     "Pages " + firstPage + ".." + lastPage + " are not within 1.." + pageCount);
         }
-        var engine = new Engine(bounds, deadline);
+        if (carried.stopped()) {
+            return new Collection(List.of(), true, carried);
+        }
+        var engine = new Engine(bounds, deadline, carried);
         for (int page = firstPage; page <= lastPage; page++) {
             requireBefore(deadline);
             if (!engine.process(document.getPage(page - 1), page)) {
@@ -271,7 +307,7 @@ public final class PdfImageCollector {
             }
         }
         PdfDecodeBudget.requireNotExceeded();
-        return new Collection(engine.images, engine.truncated);
+        return new Collection(engine.images, engine.truncated, engine.tally());
     }
 
     private static void requireBefore(Instant deadline) {
@@ -303,13 +339,24 @@ public final class PdfImageCollector {
         private int pageNumber;
         private int drawsOnPage;
         private boolean truncated;
+        /** Draws recorded by earlier windows of the same read. */
+        private final int earlierDraws;
+        private int stoppedOnPage;
 
-        Engine(ImageLimits limits, Instant deadline) {
+        Engine(ImageLimits limits, Instant deadline, Tally carried) {
             this.limits = limits;
             this.deadline = deadline;
+            this.operators = carried.operators();
+            this.inlineBytes = carried.inlineBytes();
+            this.earlierDraws = carried.draws();
             addOperator(new Save(this));
             addOperator(new Restore(this));
             addOperator(new Concatenate(this));
+        }
+
+        /** What this read has used of the caps, earlier windows included. */
+        Tally tally() {
+            return new Tally(operators, inlineBytes, earlierDraws + images.size(), stoppedOnPage);
         }
 
         /** @return false once a cap stopped the collection */
@@ -327,6 +374,7 @@ public final class PdfImageCollector {
                 return true;
             } catch (Stop stop) {
                 truncated = true;
+                stoppedOnPage = number;
                 return false;
             }
         }
@@ -439,7 +487,7 @@ public final class PdfImageCollector {
         }
 
         private void record(COSDictionary dictionary, COSStream stream, byte[] inlineData, PDResources resources) {
-            if (images.size() >= limits.maxImages()) {
+            if (earlierDraws + images.size() >= limits.maxImages()) {
                 throw new Stop();
             }
             drawsOnPage++;

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.modules.ingestion.extract.PdfImageCollector.Collection;
 import ai.labs.eddi.modules.ingestion.extract.PdfImageCollector.Placement;
+import ai.labs.eddi.modules.ingestion.extract.PdfImageCollector.Tally;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -18,6 +19,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -267,6 +269,80 @@ class PdfImageCollectorTest {
                 var out = new ByteArrayOutputStream();
                 document.save(out);
                 return out.toByteArray();
+            }
+        }
+    }
+
+    @Nested
+    @DisplayName("a read made a window of pages at a time")
+    class Windows {
+
+        /**
+         * Pages 1..3, one collection per page, each continuing from the last's tally.
+         */
+        private static Collection pageByPage(byte[] pdf, ImageLimits limits) throws IOException {
+            List<Placement> images = new ArrayList<>();
+            Tally tally = Tally.NONE;
+            boolean truncated = false;
+            for (int page = 1; page <= 3; page++) {
+                try (PDDocument document = Loader.loadPDF(pdf);
+                        var budget = PdfDecodeBudget.open(ExtractionLimits.defaults().maxDecodedBytes())) {
+                    Collection window = PdfImageCollector.collect(document, page, page, limits,
+                            Instant.now().plusSeconds(60), tally);
+                    images.addAll(window.images());
+                    truncated |= window.truncated();
+                    tally = window.tally();
+                }
+            }
+            return new Collection(images, truncated, tally);
+        }
+
+        @Test
+        @DisplayName("the image cap holds for the whole read: windows stop where one collection stops")
+        void imageCapAcrossWindows() throws IOException {
+            byte[] pdf = PdfFixtures.imageBombMany(18, 6, 2);
+            for (int cap : new int[]{4, 8, 100}) {
+                var limits = new ImageLimits(0, 0, 0, cap, 0);
+
+                Collection whole = collect(pdf, 1, 3, limits);
+                Collection windows = pageByPage(pdf, limits);
+
+                assertEquals(whole.images().stream().map(Placement::imageId).toList(),
+                        windows.images().stream().map(Placement::imageId).toList(), "cap " + cap);
+                assertEquals(whole.truncated(), windows.truncated(), "cap " + cap);
+                assertEquals(whole.tally(), windows.tally(), "cap " + cap);
+            }
+            assertEquals(2, collect(pdf, 1, 3, new ImageLimits(0, 0, 0, 8, 0)).tally().stoppedOnPage(),
+                    "a cap of 8 stops on the second page");
+        }
+
+        @Test
+        @DisplayName("the operator cap holds for the whole read")
+        void operatorCapAcrossWindows() throws IOException {
+            byte[] pdf = PdfFixtures.imageBombMany(18, 6, 2);
+            var limits = new ImageLimits(0, 0, 0, 0, 40);
+
+            Collection whole = collect(pdf, 1, 3, limits);
+            Collection windows = pageByPage(pdf, limits);
+
+            assertTrue(whole.truncated());
+            assertEquals(whole.images().size(), windows.images().size());
+            assertEquals(whole.tally(), windows.tally());
+        }
+
+        @Test
+        @DisplayName("once a cap has stopped the read, a later window collects nothing")
+        void stoppedReadCollectsNothing() throws IOException {
+            try (PDDocument document = Loader.loadPDF(PdfFixtures.withImages(3));
+                    var budget = PdfDecodeBudget.open(ExtractionLimits.defaults().maxDecodedBytes())) {
+                var stopped = new Tally(10, 0, 5, 1);
+
+                Collection collection = PdfImageCollector.collect(document, 2, 2, null, Instant.now().plusSeconds(60),
+                        stopped);
+
+                assertTrue(collection.images().isEmpty());
+                assertTrue(collection.truncated());
+                assertSame(stopped, collection.tally());
             }
         }
     }
