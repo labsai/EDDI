@@ -228,6 +228,13 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         storeFingerprints.put(sourceId, fingerprint);
     }
 
+    /**
+     * For a test: state as it was before a fingerprint was recorded under this key.
+     */
+    synchronized void forgetStoreFingerprint(String key) {
+        storeFingerprints.remove(key);
+    }
+
     @Override
     public synchronized List<DocumentState> listDocuments(String sourceId, int limit) {
         return documents.values().stream()

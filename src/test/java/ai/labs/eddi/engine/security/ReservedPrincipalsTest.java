@@ -95,6 +95,8 @@ class ReservedPrincipalsTest {
             Map.entry("pool:", "tool quota counter name (ToolQuotaRules)"),
             Map.entry("status:", "ingestion status cache key (RagIngestionService)"),
             Map.entry("warning:", "ingestion warning cache key (RagIngestionService)"),
+            Map.entry("extraction-policy:",
+                    "ingestion state-store key of a source's recorded visibleTextOnly policy (IngestionPipeline), not a principal"),
             Map.entry("rule:", "derived HITL approval category of a rule pause (ApprovalCategories)"),
             Map.entry("hitl:", "transcript speaker id of a reviewer's SYNTHESIS edit (GroupReviewEditor)"),
             Map.entry("v2:", "ciphertext/HMAC format version"),
