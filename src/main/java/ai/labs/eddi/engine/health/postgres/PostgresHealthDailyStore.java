@@ -33,8 +33,13 @@ import java.util.TreeMap;
  * {@code health_daily}, primary key
  * {@code (agent_id, agent_version, origin, day)} with the counters in a
  * {@code JSONB} column ({@link HealthDailyCodec}). A row without a version is
- * stored as version {@code -1} (a primary-key column cannot be null). The
- * schema is created on first use.
+ * stored as version {@code -1} (a primary-key column cannot be null). The day's
+ * claimed generation ({@link #claimDay}) is a row of
+ * {@code health_daily_fence}, primary key {@code (agent_id, day)}: it outlives
+ * a day with no rows. {@link #replaceDay} locks that row and checks it in the
+ * transaction that replaces the rows, so a claim made meanwhile waits for the
+ * commit, and a superseded rollup stores nothing. The schema is created on
+ * first use.
  */
 @ApplicationScoped
 @DefaultBean
@@ -57,8 +62,23 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
             )
             """;
 
+    static final String CREATE_FENCE_TABLE = """
+            CREATE TABLE IF NOT EXISTS health_daily_fence (
+                agent_id VARCHAR(255) NOT NULL,
+                day DATE NOT NULL,
+                generation BIGINT NOT NULL,
+                PRIMARY KEY (agent_id, day)
+            )
+            """;
+
     static final String[] CREATE_INDEXES = {"CREATE INDEX IF NOT EXISTS idx_health_daily_agent_day ON health_daily (agent_id, day)",
-            "CREATE INDEX IF NOT EXISTS idx_health_daily_day ON health_daily (day)"};
+            "CREATE INDEX IF NOT EXISTS idx_health_daily_day ON health_daily (day)",
+            "CREATE INDEX IF NOT EXISTS idx_health_daily_fence_day ON health_daily_fence (day)"};
+
+    static final String CLAIM = "INSERT INTO health_daily_fence (agent_id, day, generation) VALUES (?, ?, 1) ON CONFLICT (agent_id, day) "
+            + "DO UPDATE SET generation = health_daily_fence.generation + 1 RETURNING generation";
+    /** Locks the day's claim for the replace, if it is still {@code generation}. */
+    static final String HOLD_CLAIM = "SELECT 1 FROM health_daily_fence WHERE agent_id = ? AND day = ? AND generation = ? FOR UPDATE";
 
     static final String UPSERT = "INSERT INTO health_daily (agent_id, agent_version, origin, day, counters) VALUES (?, ?, ?, ?, CAST(? AS JSONB)) "
             + "ON CONFLICT (agent_id, agent_version, origin, day) DO UPDATE SET counters = EXCLUDED.counters";
@@ -82,6 +102,7 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
+            statement.execute(CREATE_FENCE_TABLE);
             for (String index : CREATE_INDEXES) {
                 statement.execute(index);
             }
@@ -101,12 +122,42 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
     }
 
     @Override
-    public void replaceDay(String agentId, LocalDate day, List<HealthTurnAggregate> rows) {
+    public long claimDay(String agentId, LocalDate day) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(CLAIM)) {
+            statement.setString(1, agentId);
+            statement.setObject(2, day);
+            try (ResultSet r = statement.executeQuery()) {
+                if (!r.next()) {
+                    throw new HealthStoreException("Could not claim an agent's day for the health rollup", null);
+                }
+                return r.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not claim an agent's day for the health rollup", e);
+        }
+    }
+
+    @Override
+    public boolean replaceDay(String agentId, LocalDate day, long generation, List<HealthTurnAggregate> rows) {
         ensureSchema();
         try (Connection connection = dataSourceInstance.get().getConnection()) {
             boolean autoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
+                // Holds the claim until the commit: a newer claim waits for it, and a claim
+                // already newer than this rollup's means its rows are stale.
+                try (PreparedStatement hold = connection.prepareStatement(HOLD_CLAIM)) {
+                    hold.setString(1, agentId);
+                    hold.setObject(2, day);
+                    hold.setLong(3, generation);
+                    try (ResultSet r = hold.executeQuery()) {
+                        if (!r.next()) {
+                            connection.rollback();
+                            return false;
+                        }
+                    }
+                }
                 try (PreparedStatement upsert = connection.prepareStatement(UPSERT)) {
                     for (HealthTurnAggregate row : rows) {
                         upsert.setString(1, row.agentId());
@@ -131,6 +182,7 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
                     delete.executeUpdate();
                 }
                 connection.commit();
+                return true;
             } catch (SQLException | JsonProcessingException | RuntimeException e) {
                 connection.rollback();
                 throw e;
@@ -220,9 +272,13 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
     public long deleteOlderThan(LocalDate day) {
         ensureSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement("DELETE FROM health_daily WHERE day < ?")) {
-            statement.setObject(1, day);
-            return statement.executeUpdate();
+                PreparedStatement rows = connection.prepareStatement("DELETE FROM health_daily WHERE day < ?");
+                PreparedStatement fences = connection.prepareStatement("DELETE FROM health_daily_fence WHERE day < ?")) {
+            rows.setObject(1, day);
+            long deleted = rows.executeUpdate();
+            fences.setObject(1, day);
+            fences.executeUpdate();
+            return deleted;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not delete expired daily health rows", e);
         }
