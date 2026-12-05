@@ -209,5 +209,4 @@ public class DocumentSettings {
             return DEFAULT_IMAGES_MAX_PER_DOCUMENT;
         }
     }
-
 }
