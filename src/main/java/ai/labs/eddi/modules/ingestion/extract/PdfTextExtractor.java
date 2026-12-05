@@ -5,7 +5,6 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import jakarta.enterprise.context.ApplicationScoped;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
@@ -25,9 +24,12 @@ import java.time.Instant;
  * <p>
  * PDFBox reads whatever it is given with no limit of its own, and a PDF is a
  * container of compressed streams and of page descriptions that are small
- * programs. Three bounds, each on a different way a file can take the process
+ * programs. Four bounds, each on a different way a file can take the process
  * down with it:
  * <ul>
+ * <li><b>Memory, while the file is opened.</b> PDFBox stores every
+ * cross-reference entry a file declares, and a 150-byte file can declare two
+ * billion; {@link BoundedPdfLoader} caps them.</li>
  * <li><b>Memory, per stream and per document.</b> {@link PdfStreamBudget}
  * measures what every compressed stream expands to before the file is opened,
  * because PDFBox decodes a stream whole into memory and a deflate bomb is a few
@@ -107,7 +109,7 @@ public class PdfTextExtractor implements DocumentTextExtractor {
     }
 
     private String read(byte[] content, ExtractionLimits limits, Instant deadline) {
-        try (PDDocument document = Loader.loadPDF(content, "", null, null,
+        try (PDDocument document = BoundedPdfLoader.load(content,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (document.isEncrypted()) {
                 // PDFBox opens some encrypted files with an empty password and then
@@ -139,6 +141,9 @@ public class PdfTextExtractor implements DocumentTextExtractor {
                     break;
                 }
             }
+            // PDFBox swallows a refusal raised inside a few of its own catch-alls, so
+            // text read after one is not returned as if the file were whole.
+            BoundedPdfLoader.requireWithinCap(document);
             return Extraction.capped(markdown.toString(), limits.maxCharacters());
         } catch (InvalidPasswordException e) {
             // The other way PDFBox refuses an encrypted file. Without this the

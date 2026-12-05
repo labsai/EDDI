@@ -347,6 +347,48 @@ class PdfStructureExtractorTest {
     }
 
     @Nested
+    @DisplayName("measuring pages")
+    class Measuring {
+
+        private final SplitConfig onePagePerUnit = new SplitConfig(SplitStrategy.PAGES, 1, 100_000, 0, 1_000);
+
+        @Test
+        @DisplayName("a page cut inside an /ActualText span does not hand its replacement to the next page")
+        void aCutDoesNotLeakActualText() {
+            // Page 1 is cut at 10 glyphs, inside the span; page 2 is "Hello": 5 characters,
+            // 2 tokens.
+            var tight = new ExtractionLimits(10, 500, 5_000, 64, 64L * 1024 * 1024);
+            byte[] pdf = PdfFixtures.actualTextThenPlain(40, "R".repeat(60), "Hello");
+
+            DocumentManifest manifest = extractor.manifest(pdf, "ref-1", onePagePerUnit, tight);
+
+            assertEquals("u1:1-1 u2:2-2", shape(manifest));
+            assertEquals(2, manifest.units().get(1).estimatedTokens());
+        }
+
+        @Test
+        @DisplayName("counts a line break as one character on every host")
+        void lineBreaksAreOneCharacter() {
+            // "A", a line break, "BC": four characters with \n, one token; five with \r\n.
+            DocumentManifest manifest = extractor.manifest(PdfFixtures.twoLines("A", "BC"), "ref-1",
+                    onePagePerUnit, limits);
+
+            assertEquals(1, manifest.units().get(0).estimatedTokens());
+        }
+
+        @Test
+        @DisplayName("measures every page in one pass and still gives each its own estimate")
+        void eachPageItsOwnEstimate() {
+            DocumentManifest manifest = extractor.manifest(PdfFixtures.actualTextThenPlain(3, "XYZ", "Hello world"),
+                    "ref-1", onePagePerUnit, limits);
+
+            // Page 1: the span's replacement "XYZ" stands for its three glyphs; page 2: 11
+            // characters.
+            assertEquals(List.of(1, 3), manifest.units().stream().map(DocumentUnit::estimatedTokens).toList());
+        }
+    }
+
+    @Nested
     @DisplayName("stability")
     class Stability {
 
@@ -410,6 +452,8 @@ class PdfStructureExtractorTest {
             fixtures.put("blank", () -> PdfFixtures.blank(7));
             fixtures.put("headings", PdfFixtures::headingsOnly);
             fixtures.put("columns", PdfFixtures::twoColumn);
+            fixtures.put("rows", PdfFixtures::twoColumnRowByRow);
+            fixtures.put("contents", PdfFixtures::contentsPage);
             List<SplitConfig> splits = List.of(SplitConfig.defaults(), unfitted(SplitStrategy.OUTLINE),
                     new SplitConfig(SplitStrategy.AUTO, 3, 700, 400, 4),
                     new SplitConfig(SplitStrategy.OUTLINE, 5, 1_000, 0, 100),
@@ -793,6 +837,24 @@ class PdfStructureExtractorTest {
         }
 
         @Test
+        @DisplayName("finds columns written row by row, where PDFBox lays a row of both out as one line")
+        void rowByRow() {
+            DocumentManifest manifest = manifest(PdfFixtures.twoColumnRowByRow(), SplitConfig.defaults());
+
+            assertEquals(List.of(PdfStructureExtractor.WARNING_NO_OUTLINE_OR_HEADINGS,
+                    PdfStructureExtractor.multiColumnWarning(List.of(1))), manifest.warnings());
+        }
+
+        @Test
+        @DisplayName("does not take a contents page's column of page numbers for a column of text")
+        void contentsPageIsNotColumns() {
+            DocumentManifest manifest = manifest(PdfFixtures.contentsPage(), SplitConfig.defaults());
+
+            assertTrue(manifest.warnings().stream().noneMatch(warning -> warning.startsWith("Text in columns")),
+                    manifest.warnings().toString());
+        }
+
+        @Test
         @DisplayName("lists runs of pages as ranges and stops naming them after twenty")
         void warningText() {
             assertEquals("Text in columns was found on pages 2–4, 7; it is read top to bottom across the columns, "
@@ -853,6 +915,18 @@ class PdfStructureExtractorTest {
 
             assertEquals("5:H:3 Outlook", outline(blocks(pdf, unit(pdf, "u3"), limits)).getFirst());
             assertEquals("1:H:Annual Report 2026", outline(blocks(pdf, unit(pdf, "u1"), limits)).getFirst());
+        }
+
+        @Test
+        @DisplayName("adds no note when the unit's heading opens its page and the same heading recurs below")
+        void noNoteForARepeatedHeading() {
+            byte[] pdf = PdfFixtures.repeatedHeading();
+            var chapter = new DocumentUnit("u2", "Overview", 1, null, 2, 2, 0, 0, 0, 0);
+
+            List<String> blocks = outline(blocks(pdf, chapter, limits));
+
+            assertEquals("2:H:Overview", blocks.getFirst(), blocks.toString());
+            assertEquals(2, blocks.stream().filter("2:H:Overview"::equals).count(), blocks.toString());
         }
 
         @Test

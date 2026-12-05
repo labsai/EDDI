@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
@@ -26,11 +27,13 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -88,6 +91,27 @@ public class ConverseWithAgentTool {
      * ({@code ClientContextGuard}), so a client cannot set it.
      */
     public static final String CONTEXT_ATTACHMENT_SHARE_DEPTH = ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH;
+
+    /**
+     * Context key carrying the hop limit the shared files travel under: the sharing
+     * agent's effective {@code documents.sharing.maxDepth}, itself already no
+     * looser than the limit its own files arrived with. The receiver applies the
+     * stricter of this and its own, so no delegate can carry a file further than
+     * the agent that first shared it allowed. Reserved through its
+     * {@code attachmentShareDepth} prefix
+     * ({@code ClientContextGuard#shadowsReserved}), like
+     * {@link #CONTEXT_DELEGATION_DEPTH_MAX}.
+     */
+    public static final String CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX = ClientContextGuard.KEY_ATTACHMENT_SHARE_DEPTH + "Max";
+
+    /**
+     * States in which a continued conversation will not run the message turn —
+     * busy, paused for an approval, or no longer active — so the delivery would be
+     * skipped. Files are not shared into them: a grant would make the file readable
+     * there without the turn that carries it, and without the hop count.
+     */
+    private static final Set<ConversationState> NOT_RECEIVING = EnumSet.of(ConversationState.IN_PROGRESS,
+            ConversationState.AWAITING_HUMAN, ConversationState.ENDED, ConversationState.EXECUTION_INTERRUPTED);
 
     private final IConversationService conversationService;
     private final String userId;
@@ -413,9 +437,13 @@ public class ConverseWithAgentTool {
             }
 
             String response = extractResponse(snapshot);
-            if (response == null && snapshot != null
+            if ((response == null || response.isEmpty()) && snapshot != null
                     && snapshot.getConversationState() == ConversationState.ERROR) {
-                response = "[Agent failed to produce output — conversation entered ERROR state]";
+                // A failure, reported as one — never as text the delegating model
+                // could take for the other agent's answer.
+                LOGGER.warnf("[CONVERSE] Agent '%s' ended in ERROR without an answer in conversation '%s'", agentId, convId);
+                return "❌ Agent '%s' failed to produce an answer: its conversation (%s) ended in ERROR. This is not the agent's "
+                        .formatted(agentId, convId) + "answer; retry later or proceed without it.";
             }
 
             LOGGER.debugf("[CONVERSE] Agent '%s' responded in conversation '%s'", agentId, convId);
@@ -465,10 +493,24 @@ public class ConverseWithAgentTool {
         }
         // A continued conversation must also still run the agent the model names: the
         // engine refuses the message otherwise, and the grant would be made — and
-        // audited — for an agent that never receives the files.
-        ShareResult result = continuation && !runsAgent(targetConversationId, agentId)
-                ? shareBinding.refuseAll(attachments, Refusal.TARGET)
-                : shareBinding.shareTo(targetConversationId, agentId, attachments);
+        // audited — for an agent that never receives the files. And it must be able
+        // to take the turn now: a grant into a busy, paused or ended conversation
+        // would be readable there without the turn that carries the file.
+        ShareResult result;
+        if (continuation) {
+            ConversationMemorySnapshot target = targetSnapshot(targetConversationId);
+            if (target == null || !agentId.equals(target.getAgentId())) {
+                result = shareBinding.refuseAll(attachments, Refusal.TARGET);
+            } else if (target.getConversationState() != null && NOT_RECEIVING.contains(target.getConversationState())) {
+                result = shareBinding.refuseAll(attachments,
+                        "the agent's conversation cannot take a message now (" + target.getConversationState()
+                                + "); name the files again once it can");
+            } else {
+                result = shareBinding.shareTo(targetConversationId, agentId, attachments);
+            }
+        } else {
+            result = shareBinding.shareTo(targetConversationId, agentId, attachments);
+        }
         int index = 0;
         for (ShareResult.Shared shared : result.shared()) {
             Map<String, Object> value = new LinkedHashMap<>();
@@ -481,6 +523,8 @@ public class ConverseWithAgentTool {
         if (!result.shared().isEmpty()) {
             turnContext.put(CONTEXT_ATTACHMENT_SHARE_DEPTH,
                     new Context(Context.ContextType.string, String.valueOf(shareBinding.currentDepth() + 1)));
+            turnContext.put(CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX,
+                    new Context(Context.ContextType.string, String.valueOf(shareBinding.maxDepth())));
             filesNote.append("📎 Shared with the agent: ")
                     .append(String.join(", ", result.shared().stream().map(ShareResult.Shared::fileName).toList())).append(".\n");
         }
@@ -502,17 +546,17 @@ public class ConverseWithAgentTool {
     }
 
     /**
-     * Whether {@code conversationId} is a conversation of {@code agentId}. Any
-     * failure to tell counts as no.
+     * The snapshot of a continued target conversation — its agent and state — or
+     * {@code null} when it cannot be read, which counts as a target that may not
+     * receive files.
      */
-    private boolean runsAgent(String conversationId, String agentId) {
+    private ConversationMemorySnapshot targetSnapshot(String conversationId) {
         try {
-            var snapshot = conversationService.getConversationMemorySnapshot(conversationId);
-            return snapshot != null && agentId.equals(snapshot.getAgentId());
+            return conversationService.getConversationMemorySnapshot(conversationId);
         } catch (Exception e) {
             LOGGER.debugf("[CONVERSE] Could not read the agent of conversation '%s': %s", sanitize(conversationId),
                     sanitize(e.getMessage()));
-            return false;
+            return null;
         }
     }
 
