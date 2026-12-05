@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationStat
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationAwaitingApprovalException;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
@@ -29,6 +30,7 @@ import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetCeilings;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
@@ -41,6 +43,7 @@ import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -200,6 +203,36 @@ public class MemberTurnExecutor {
                                             DiscussionPhase phase, String targetAgentId, GroupDiscussionEventListener listener,
                                             GroupConversationService.MemberTurnCancellation cancellation, String conversationKey)
             throws GroupDiscussionException {
+        return executeTurn(member, gc, input, protocol, phaseIdx, phase, targetAgentId, listener, cancellation, conversationKey, List.of());
+    }
+
+    /**
+     * A member's turn for a task that carries file parts (WP 3.1): the turn is
+     * given exactly {@code taskAttachments} — granted and injected as
+     * {@code attachment_*} context, whether or not it is the member's first turn —
+     * and not the discussion-wide set. A GROUP member hands the parts to its
+     * sub-group in place of the discussion's attachments. A task without parts uses
+     * {@link #executeAgentTurn} unchanged.
+     *
+     * @param taskAttachments
+     *            the task's resolved selectors; must not be empty
+     */
+    public TranscriptEntry executeTaskTurn(GroupMember member, GroupConversation gc, String input, ProtocolConfig protocol, int phaseIdx,
+                                           DiscussionPhase phase, GroupDiscussionEventListener listener,
+                                           GroupConversationService.MemberTurnCancellation cancellation,
+                                           List<AttachmentSelector> taskAttachments)
+            throws GroupDiscussionException {
+        if (taskAttachments == null || taskAttachments.isEmpty()) {
+            throw new IllegalArgumentException("a task turn with file parts needs at least one part");
+        }
+        return executeTurn(member, gc, input, protocol, phaseIdx, phase, null, listener, cancellation, null, List.copyOf(taskAttachments));
+    }
+
+    private TranscriptEntry executeTurn(GroupMember member, GroupConversation gc, String input, ProtocolConfig protocol, int phaseIdx,
+                                        DiscussionPhase phase, String targetAgentId, GroupDiscussionEventListener listener,
+                                        GroupConversationService.MemberTurnCancellation cancellation, String conversationKey,
+                                        List<AttachmentSelector> taskAttachments)
+            throws GroupDiscussionException {
         // S4: every member or engine turn — phase speakers, convergence judge,
         // facilitator, dissent round, vote tie-break, task-force plan/verify/bids —
         // refuses to start once the discussion is cancelled, and a turn without its
@@ -209,7 +242,7 @@ public class MemberTurnExecutor {
         DiscussionCancellation.Link link = cancellation == null && token != null ? DiscussionCancellation.link(token) : null;
         try {
             return doExecuteAgentTurn(member, gc, input, protocol, phaseIdx, phase, targetAgentId, listener,
-                    link != null ? link.cancellation() : cancellation, conversationKey);
+                    link != null ? link.cancellation() : cancellation, conversationKey, taskAttachments);
         } finally {
             if (link != null) {
                 link.close();
@@ -328,7 +361,8 @@ public class MemberTurnExecutor {
 
     private TranscriptEntry doExecuteAgentTurn(GroupMember member, GroupConversation gc, String input, ProtocolConfig protocol, int phaseIdx,
                                                DiscussionPhase phase, String targetAgentId, GroupDiscussionEventListener listener,
-                                               GroupConversationService.MemberTurnCancellation cancellation, String conversationKey)
+                                               GroupConversationService.MemberTurnCancellation cancellation, String conversationKey,
+                                               List<AttachmentSelector> taskAttachments)
             throws GroupDiscussionException {
 
         if (cancellation != null && cancellation.isCancelled()) {
@@ -339,7 +373,8 @@ public class MemberTurnExecutor {
 
         // --- GROUP member: delegate to a nested sub-group discussion ---
         if (member.memberType() == AgentGroupConfiguration.MemberType.GROUP) {
-            return executeGroupMemberTurn(member, gc, input, protocol, phaseIdx, phase, entryType, targetAgentId, listener);
+            return executeGroupMemberTurn(member, gc, input, protocol, phaseIdx, phase, entryType, targetAgentId, listener,
+                    taskAttachments.isEmpty() ? gc.getAttachments() : taskPartsForSubGroup(gc, taskAttachments));
         }
 
         // --- HUMAN member (I6): defense in depth, never the main path ---
@@ -453,9 +488,9 @@ public class MemberTurnExecutor {
         // Share discussion attachments with this member on its first turn: grant the
         // member conversation access to group-owned blobs and inject attachment_*.
         // Later phases rely on extraction-in-history and the readAttachment tool.
-        if (firstMemberTurn) {
-            groupConversationService.grantAndInjectAttachments(gc, privateConvId, context);
-        }
+        // A task turn with file parts (WP 3.1) is given exactly those parts — on any
+        // turn, first or not — and not the discussion-wide set.
+        injectAttachments(gc, privateConvId, context, firstMemberTurn, taskAttachments);
 
         inputData.setContext(context);
 
@@ -702,7 +737,7 @@ public class MemberTurnExecutor {
                         // ended one's total under the same key.
                         GroupCostLedger.retireConversation(gc, convKey, endedConvId);
                         privateConvId = startMemberConversation(gc, member, convKey);
-                        groupConversationService.grantAndInjectAttachments(gc, privateConvId, context);
+                        injectAttachments(gc, privateConvId, context, true, taskAttachments);
                         LOGGER.infof("Member %s's conversation %s had ended; continuing in %s", LogSanitizer.sanitize(member.agentId()),
                                 LogSanitizer.sanitize(endedConvId), LogSanitizer.sanitize(privateConvId));
                         continue;
@@ -722,6 +757,39 @@ public class MemberTurnExecutor {
                 return handleAgentFailure(member, phaseIdx, phase, protocol, cause, REASON_EXECUTION_FAILED, targetAgentId);
             }
         }
+    }
+
+    /**
+     * Grants and injects what this turn is given: a task's file parts when it has
+     * any, else the discussion's attachments on the member's first turn.
+     */
+    private void injectAttachments(GroupConversation gc, String memberConvId, Map<String, Context> context, boolean firstMemberTurn,
+                                   List<AttachmentSelector> taskAttachments) {
+        if (!taskAttachments.isEmpty()) {
+            groupConversationService.grantAndInjectAttachments(gc, memberConvId, context, taskAttachments);
+        } else if (firstMemberTurn) {
+            groupConversationService.grantAndInjectAttachments(gc, memberConvId, context);
+        }
+    }
+
+    /**
+     * A task's file parts as the attachments a sub-group discussion is started
+     * with: each the stored file with its part in the metadata, so the sub-group's
+     * members are given those pages and never the whole file. The sub-group accepts
+     * a reference only if this discussion can read it, as for any nested group.
+     */
+    static List<Attachment> taskPartsForSubGroup(GroupConversation gc, List<AttachmentSelector> taskAttachments) {
+        List<Attachment> parts = new ArrayList<>(taskAttachments.size());
+        for (AttachmentSelector selector : taskAttachments) {
+            Attachment known = gc.getAttachments() == null
+                    ? null
+                    : gc.getAttachments().stream().filter(a -> selector.storageRef().equals(a.getStorageRef())).findFirst().orElse(null);
+            Attachment part = new Attachment(known != null ? known.getMimeType() : null, known != null ? known.getFileName() : null,
+                    known != null ? known.getSizeBytes() : 0, selector.storageRef());
+            part.setMetadata(selector.toMetadata());
+            parts.add(part);
+        }
+        return parts;
     }
 
     /**
@@ -1033,6 +1101,17 @@ public class MemberTurnExecutor {
                                                   DiscussionPhase phase, TranscriptEntryType entryType, String targetAgentId,
                                                   GroupDiscussionEventListener listener)
             throws GroupDiscussionException {
+        return executeGroupMemberTurn(member, gc, input, protocol, phaseIdx, phase, entryType, targetAgentId, listener, gc.getAttachments());
+    }
+
+    /**
+     * As above, handing the sub-group {@code attachments} — the discussion's, or a
+     * task's file parts ({@link #taskPartsForSubGroup}).
+     */
+    private TranscriptEntry executeGroupMemberTurn(GroupMember member, GroupConversation gc, String input, ProtocolConfig protocol,
+                                                   int phaseIdx, DiscussionPhase phase, TranscriptEntryType entryType, String targetAgentId,
+                                                   GroupDiscussionEventListener listener, List<Attachment> attachments)
+            throws GroupDiscussionException {
         try {
             // member.agentId() is actually a groupId for GROUP members
             String subGroupId = member.agentId();
@@ -1081,7 +1160,7 @@ public class MemberTurnExecutor {
             int childTurns = claimedTurns != null ? claimedTurns : 0;
             try {
                 subConversation = groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                        gc.getAttachments(), remainingBudget, gc.getId(), parentToken, claimedTurns);
+                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns);
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

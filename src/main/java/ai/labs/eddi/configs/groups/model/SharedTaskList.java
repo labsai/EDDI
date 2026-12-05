@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.configs.groups.model;
 
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -82,7 +85,29 @@ public class SharedTaskList {
             Instant createdAt,
             Instant completedAt,
             String createdByAgentId,
-            Bet bet) {
+            Bet bet,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<AttachmentSelector> attachments) {
+
+        /**
+         * {@code attachments} (WP 3.1): the parts of the discussion's files this task
+         * works on, resolved when the task was created — each with its authoritative
+         * {@code pages}, and the {@code unit} and {@code split} the pages came from.
+         * Persisted so that a resumed discussion sends the member the same pages. Empty
+         * — the default, and what a document written before the field reads as — means
+         * the task carries no file parts and its member gets the discussion's files as
+         * before. Every transition below carries the list forward unchanged.
+         */
+        public TaskItem {
+            attachments = attachments == null ? List.of() : List.copyOf(attachments);
+        }
+
+        /** The 15-component form that predates {@code attachments}: no file parts. */
+        public TaskItem(String id, String subject, String description, TaskStatus status, String assignedAgentId,
+                String assignedDisplayName, List<String> dependsOnIds, String result, String verificationNote,
+                boolean verified, int priority, Instant createdAt, Instant completedAt, String createdByAgentId, Bet bet) {
+            this(id, subject, description, status, assignedAgentId, assignedDisplayName, dependsOnIds, result, verificationNote,
+                    verified, priority, createdAt, completedAt, createdByAgentId, bet, List.of());
+        }
 
         /**
          * Convenience constructor for creating a new pending task, authored by config
@@ -112,13 +137,19 @@ public class SharedTaskList {
         /** This task as filed by agent {@code agentId} (or by no agent). */
         public TaskItem filedBy(String agentId) {
             return new TaskItem(id, subject, description, status, assignedAgentId, assignedDisplayName, dependsOnIds,
-                    result, verificationNote, verified, priority, createdAt, completedAt, agentId, bet);
+                    result, verificationNote, verified, priority, createdAt, completedAt, agentId, bet, attachments);
+        }
+
+        /** This task carrying the given file parts (or none). */
+        public TaskItem withAttachments(List<AttachmentSelector> parts) {
+            return new TaskItem(id, subject, description, status, assignedAgentId, assignedDisplayName, dependsOnIds,
+                    result, verificationNote, verified, priority, createdAt, completedAt, createdByAgentId, bet, parts);
         }
 
         /** This task with a different bet (or none). */
         public TaskItem withBet(Bet newBet) {
             return new TaskItem(id, subject, description, status, assignedAgentId, assignedDisplayName, dependsOnIds,
-                    result, verificationNote, verified, priority, createdAt, completedAt, createdByAgentId, newBet);
+                    result, verificationNote, verified, priority, createdAt, completedAt, createdByAgentId, newBet, attachments);
         }
 
         /**
@@ -483,7 +514,8 @@ public class SharedTaskList {
                 TaskStatus.ASSIGNED, agentId, displayName,
                 existing.dependsOnIds(), existing.result(),
                 existing.verificationNote(), existing.verified(),
-                existing.priority(), existing.createdAt(), existing.completedAt(), existing.createdByAgentId(), existing.bet());
+                existing.priority(), existing.createdAt(), existing.completedAt(), existing.createdByAgentId(), existing.bet(),
+                existing.attachments());
         replaceTask(taskId, updated);
         return updated;
     }
@@ -502,7 +534,8 @@ public class SharedTaskList {
                 TaskStatus.IN_PROGRESS, existing.assignedAgentId(), existing.assignedDisplayName(),
                 existing.dependsOnIds(), existing.result(),
                 existing.verificationNote(), existing.verified(),
-                existing.priority(), existing.createdAt(), existing.completedAt(), existing.createdByAgentId(), existing.bet());
+                existing.priority(), existing.createdAt(), existing.completedAt(), existing.createdByAgentId(), existing.bet(),
+                existing.attachments());
         replaceTask(taskId, updated);
         return updated;
     }
@@ -522,7 +555,8 @@ public class SharedTaskList {
                 TaskStatus.COMPLETED, existing.assignedAgentId(), existing.assignedDisplayName(),
                 existing.dependsOnIds(), result,
                 existing.verificationNote(), existing.verified(),
-                existing.priority(), existing.createdAt(), Instant.now(), existing.createdByAgentId(), existing.bet());
+                existing.priority(), existing.createdAt(), Instant.now(), existing.createdByAgentId(), existing.bet(),
+                existing.attachments());
         replaceTask(taskId, updated);
         return updated;
     }
@@ -539,7 +573,8 @@ public class SharedTaskList {
                 newStatus, existing.assignedAgentId(), existing.assignedDisplayName(),
                 existing.dependsOnIds(), existing.result(),
                 note, passed,
-                existing.priority(), existing.createdAt(), existing.completedAt(), existing.createdByAgentId(), existing.bet());
+                existing.priority(), existing.createdAt(), existing.completedAt(), existing.createdByAgentId(), existing.bet(),
+                existing.attachments());
         replaceTask(taskId, updated);
         return updated;
     }
@@ -565,7 +600,8 @@ public class SharedTaskList {
                 TaskStatus.FAILED, existing.assignedAgentId(), existing.assignedDisplayName(),
                 existing.dependsOnIds(), existing.result(),
                 reason, false,
-                existing.priority(), existing.createdAt(), when, existing.createdByAgentId(), existing.bet());
+                existing.priority(), existing.createdAt(), when, existing.createdByAgentId(), existing.bet(),
+                existing.attachments());
         replaceTask(taskId, updated);
         return updated;
     }
@@ -592,7 +628,8 @@ public class SharedTaskList {
         requireResult(taskId, result, "submitForApproval");
         TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.AWAITING_APPROVAL,
                 t.assignedAgentId(), t.assignedDisplayName(), t.dependsOnIds(), result,
-                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), t.completedAt(), t.createdByAgentId(), t.bet());
+                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), t.completedAt(), t.createdByAgentId(), t.bet(),
+                t.attachments());
         replaceTask(taskId, u);
         return u;
     }
@@ -622,7 +659,8 @@ public class SharedTaskList {
             throw new IllegalStateException("approveTask '%s': expected AWAITING_APPROVAL but was %s".formatted(taskId, t.status()));
         TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.COMPLETED,
                 t.assignedAgentId(), t.assignedDisplayName(), t.dependsOnIds(), t.result(),
-                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), Instant.now(), t.createdByAgentId(), t.bet());
+                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), Instant.now(), t.createdByAgentId(), t.bet(),
+                t.attachments());
         replaceTask(taskId, u);
         approvals.put(taskId, new TaskApproval(decidedBy, Instant.now().toString(), false));
         return u;
@@ -635,7 +673,8 @@ public class SharedTaskList {
             throw new IllegalStateException("rejectTask '%s': expected AWAITING_APPROVAL but was %s".formatted(taskId, t.status()));
         TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.FAILED,
                 t.assignedAgentId(), t.assignedDisplayName(), t.dependsOnIds(), t.result(),
-                rejectionNote, false, t.priority(), t.createdAt(), Instant.now(), t.createdByAgentId(), t.bet());
+                rejectionNote, false, t.priority(), t.createdAt(), Instant.now(), t.createdByAgentId(), t.bet(),
+                t.attachments());
         replaceTask(taskId, u);
         return u;
     }
@@ -647,7 +686,8 @@ public class SharedTaskList {
             throw new IllegalStateException("resetToAssigned '%s': expected IN_PROGRESS but was %s".formatted(taskId, t.status()));
         TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.ASSIGNED,
                 t.assignedAgentId(), t.assignedDisplayName(), t.dependsOnIds(), t.result(),
-                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), t.completedAt(), t.createdByAgentId(), t.bet());
+                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), t.completedAt(), t.createdByAgentId(), t.bet(),
+                t.attachments());
         replaceTask(taskId, u);
         return u;
     }
@@ -673,7 +713,8 @@ public class SharedTaskList {
         }
         TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.ASSIGNED,
                 t.assignedAgentId(), t.assignedDisplayName(), t.dependsOnIds(), null,
-                reviewerFeedback, false, t.priority(), t.createdAt(), null, t.createdByAgentId(), t.bet());
+                reviewerFeedback, false, t.priority(), t.createdAt(), null, t.createdByAgentId(), t.bet(),
+                t.attachments());
         replaceTask(taskId, u);
         // the next result is a new one: an edit (or approval) recorded against the
         // superseded result no longer describes it
@@ -863,7 +904,8 @@ public class SharedTaskList {
                     "approveTaskWithEditedResult '%s': expected AWAITING_APPROVAL but was %s".formatted(taskId, t.status()));
         TaskItem u = new TaskItem(t.id(), t.subject(), t.description(), TaskStatus.COMPLETED,
                 t.assignedAgentId(), t.assignedDisplayName(), t.dependsOnIds(), editedResult,
-                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), Instant.now(), t.createdByAgentId(), t.bet());
+                t.verificationNote(), t.verified(), t.priority(), t.createdAt(), Instant.now(), t.createdByAgentId(), t.bet(),
+                t.attachments());
         replaceTask(taskId, u);
         if (edit != null) {
             reviewerEdits.put(taskId, edit);

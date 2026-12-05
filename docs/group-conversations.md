@@ -876,7 +876,7 @@ Over MCP, `discuss_with_group` takes the same entries as its `attachments` argum
 
 Inline `data` is stored in the blob store owned by the group conversation, so it is granted to members and reaped with the conversation. Hosted `url` references pass through as-is. A ref carrying neither is skipped, as is a `url` ref with no `mimeType`.
 
-**How members receive them.** On a member's **first** turn the orchestrator grants that member's private conversation access to the group's blobs and injects them as `attachment_*` context — from there the ordinary single-agent attachment path applies (multimodal forwarding for vision models, PDF/text extraction otherwise). On **later** turns the member's own conversation history carries them: `AttachmentForwarder` notes the earlier attachments and the `readAttachment` tool is auto-enabled for any conversation that has them, independently of `builtInToolsWhitelist`. A recruited member gets the same grant on its own first turn, and a nested `GROUP` member propagates the whole set down.
+**How members receive them.** On a member's **first** turn the orchestrator grants that member's private conversation access to the group's blobs and injects them as `attachment_*` context — from there the ordinary single-agent attachment path applies (multimodal forwarding for vision models, PDF/text extraction otherwise). On **later** turns the member's own conversation history carries them: `AttachmentForwarder` notes the earlier attachments and the `readAttachment` tool is auto-enabled for any conversation that has them, independently of `builtInToolsWhitelist`. A recruited member gets the same grant on its own first turn, and a nested `GROUP` member propagates the whole set down. A configured task that names [file parts](#task-file-parts-tasksattachments) is the exception: its turn carries only those parts.
 
 **Bounds worth knowing:**
 
@@ -1178,6 +1178,81 @@ When `tasks` is provided, the system posts `[System] "Pre-configured task plan: 
 A `CUSTOM` group whose phases include `EXECUTE` but no `PLAN` gets the same
 materialization at the start of `EXECUTE`. A `requiresApproval` gate on a PLAN
 phase does not apply there, because there is no plan phase to pause after.
+An EXECUTE phase materializes the configured tasks only while the task list is
+empty, so an EXECUTE after a PLAN never files them twice.
+
+#### Task file parts (`tasks[].attachments`)
+
+A configured task can work on part of a file the discussion was started with — "pages 12–19 of the
+report" — instead of every member getting the whole file. Each entry of a task's `attachments` names a file
+by its **position** among the discussion's attachments and, optionally, which part of it:
+
+```json
+{
+  "name": "Report Review",
+  "style": "TASK_FORCE",
+  "moderatorAgentId": "moderator-id",
+  "members": [
+    {"agentId": "analyst-a", "displayName": "Analyst A"},
+    {"agentId": "analyst-b", "displayName": "Analyst B"}
+  ],
+  "tasks": [
+    {
+      "subject": "Market overview",
+      "description": "Summarize the market overview chapter in five bullet points.",
+      "attachments": [{"attachmentIndex": 0, "unit": "u3"}]
+    },
+    {
+      "subject": "Risks",
+      "description": "List every risk the report names, with its page.",
+      "attachments": [{"attachmentIndex": 0, "pages": "80-91"}]
+    },
+    {
+      "subject": "Merge",
+      "description": "Combine both summaries into one page.",
+      "dependsOn": ["Market overview", "Risks"]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `attachmentIndex` | Required. 0-based position of the file among the discussion's `attachments`, in the order they were sent. It must be a stored file (inline `data`, or a stored file a nested group passed down); a hosted `url` cannot be sent in parts. |
+| `pages` | `"<from>-<to>"`, 1-based and inclusive. Authoritative. |
+| `unit` | A chapter id such as `u3` or `u3.1`, as the document's structure numbers it under the group's split. A group has no split setting yet, so this is the default split every agent gets (one unit per outline chapter where the PDF has an outline). It is turned into pages when the task is created. |
+
+Neither `unit` nor `pages` sends the whole file. Both must name the same pages. A file part is only for a
+PDF.
+
+**What a member receives.** The member's turn for that task carries exactly the task's parts — granted to its
+conversation and injected as `attachment_*` context, on that turn whether or not it is the member's first —
+and **not** the discussion-wide set. Each part travels with its pages, so the member gets those pages even
+when its own agent cuts the file into different chapters. A document-capable model receives a PDF of only
+those pages; other models receive the pages' text (see
+[What the model receives](attachments-guide.md#what-the-model-receives)). The task prompt says which pages are attached ("This task
+covers pages 80-91 of the discussion's file(s)."). A task without `attachments` behaves as before: its
+member gets the discussion's files on its first turn. A member whose first turn is a task with
+`attachments` is never given the discussion-wide set, not even on a later turn for a task without them. A nested `GROUP` member assigned such a task hands
+its sub-group the parts, not the whole files.
+
+**When parts cannot be sent, the task fails before it runs** — with the reason in its `verificationNote` and
+an `ERROR` entry in the transcript — and is never assigned. It is never run with the whole file instead. This
+happens when the index is past the last attachment, the file is a hosted `url`, a part of a non-PDF file is
+asked for, the chapter does not exist or the pages lie outside the document, a `unit` and `pages` disagree,
+the discussion cannot read the file, or the task names more parts than a member turn takes
+(`eddi.attachments.max-per-turn`, default 5; each part counts as one attachment). A task that depends on a
+failed task does not run either. At save time a group is refused when an index is negative or missing, a
+page range is not written `first-last`, a unit is not written `u3`/`u3.1`, or a task names more than 20
+parts.
+
+The resolved parts (storage reference, pages, chapter id and split hash) are stored on the task, so a
+restarted or resumed discussion sends the same pages. A part is granted exactly as the discussion's files
+are granted to every member, so it gives a member access to nothing beyond them: it limits what is *sent*,
+not what the member could read with `readAttachment`. A part is given only when the discussion itself can
+read the file. If the discussion is resumed before its tasks are created, the attachment list is rebuilt
+from the store, which holds stored files only — so name stored files first if a group also takes `url`
+attachments.
 
 #### Task Dependencies
 
