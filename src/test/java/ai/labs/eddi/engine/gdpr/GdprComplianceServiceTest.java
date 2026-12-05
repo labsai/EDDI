@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
@@ -51,9 +52,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
+import ai.labs.eddi.engine.cluster.KvKeys;
+import java.time.Duration;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 /**
  * Unit tests for {@link GdprComplianceService}. Verifies cascade deletion order
@@ -2360,5 +2369,53 @@ class GdprComplianceServiceTest {
 
             assertTrue(result.failedSteps().contains("databaseLogs"));
         }
+    }
+
+    @Test
+    void auditPseudonymisationUsesTheIdAsTheStoreHoldsIt() throws Exception {
+        // PostgreSQL stores a NUL as U+FFFD: the rows hold that form, and the v1-v4
+        // HMAC covers the unkeyed pseudonym of it
+        String raw = "us" + (char) 0 + "er";
+        String stored = "us\uFFFDer";
+        when(auditStore.storableText()).thenReturn(text -> text.replace((char) 0, '\uFFFD'));
+
+        service.deleteUserData(raw);
+
+        verify(auditStore).pseudonymizeByUserId(stored, AuditHmac.pseudonymFor(stored));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theClusterStopAlsoNamesTheIdAsTheAuditStoreHoldsIt() throws Exception {
+        IClusterRpc rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        when(rpc.expectedPeerIds()).thenReturn(Set.of("n2"));
+        when(rpc.callAllAwaiting(eq(IClusterRpc.GDPR_STOP), anyMap(), any(Duration.class), anySet())).thenReturn(Map.of("n2", Map.of("stopped", 0)));
+        service.clusterRpc = rpc;
+        when(auditStore.storableText()).thenReturn(text -> text.replace((char) 0, '\uFFFD'));
+
+        service.deleteUserData("us" + (char) 0 + "er");
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP), request.capture(), any(Duration.class), anySet());
+        assertEquals(KvKeys.sha256("us" + (char) 0 + "er"), request.getValue().get("userIdHash"));
+        assertEquals(KvKeys.sha256("us\uFFFDer"), request.getValue().get("storedUserIdHash"),
+                "a peer's queued audit entries carry the stored form");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theClusterStopSendsNoStoredFormWhenTheStoreKeepsTheId() throws Exception {
+        IClusterRpc rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        when(rpc.expectedPeerIds()).thenReturn(Set.of("n2"));
+        when(rpc.callAllAwaiting(eq(IClusterRpc.GDPR_STOP), anyMap(), any(Duration.class), anySet())).thenReturn(Map.of("n2", Map.of("stopped", 0)));
+        service.clusterRpc = rpc;
+
+        service.deleteUserData(USER_ID);
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP), request.capture(), any(Duration.class), anySet());
+        assertFalse(request.getValue().containsKey("storedUserIdHash"));
     }
 }

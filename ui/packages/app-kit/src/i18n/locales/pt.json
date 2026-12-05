@@ -784,7 +784,17 @@
     "finishEditingFirst": "Guarde ou cancele primeiro a secção que está a editar",
     "editBasics": "Editar nome, membros e definições",
     "hitlApprovalCompletesBacklogTask": "A aprovação conta como concluída no backlog",
-    "hitlApprovalCompletesBacklogTaskHelp": "Equipes permanentes: uma tarefa aprovada por uma pessoa permanece concluída quando a execução da cadência é gravada, em vez de voltar ao backlog e ser executada novamente. Aprovações automáticas por tempo limite não contam."
+    "hitlApprovalCompletesBacklogTaskHelp": "Equipes permanentes: uma tarefa aprovada por uma pessoa permanece concluída quando a execução da cadência é gravada, em vez de voltar ao backlog e ser executada novamente. Aprovações automáticas por tempo limite não contam.",
+    "endConversationsTitle": "Encerrar as conversas ativas?",
+    "endConversationsDesc": "Estes agentes membros estão implantados e têm conversas ativas, por isso não foram excluídos. Excluí-los encerra essas conversas; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "activeConversationsN": "conversas ativas: {{n}}",
+    "endConversationsConfirm": "Encerrar conversas e excluir",
+    "keepTheseAgents": "Manter estes agentes",
+    "endConversationsUnavailable": "Não foi possível carregar a pergunta sobre os membros com conversas ativas, provavelmente porque o EDDI foi atualizado. Esses membros não foram excluídos. Recarregue a página e exclua-os novamente.",
+    "reloadPage": "Recarregar página",
+    "deleteMembersKeptOpenConversations": "Estes agentes membros foram mantidos porque têm conversas ativas: {{names}}.",
+    "deleteGroupDeletedState": "O grupo foi excluído.",
+    "deleteGroupKeptState": "O grupo foi mantido."
   },
   "taskBoard": {
     "failed": "Falhou",
