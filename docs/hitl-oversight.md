@@ -164,7 +164,9 @@ POST /hitl/autonomy/{agentId}/apply?category=tool:http.post:*
 { "recommendationId": "…", "expectedAgentVersion": 7 }
 ```
 
-Administrators, or `EDIT` on the agent. Apply re-checks the evidence **now** (409 `EVIDENCE_CHANGED`), requires the
+Administrators, or an `eddi-editor` holding `EDIT` on the agent (with workspaces off, every editor). `eddi-approver`
+alone is refused with 403 `NOT_PERMITTED` whether or not workspaces are enforced: apply, dismiss and lift take a gate
+away, which is not an approver's to decide. Apply re-checks the evidence **now** (409 `EVIDENCE_CHANGED`), requires the
 agent to still be at `expectedAgentVersion` (409 `AGENT_CHANGED`), validates the result, and writes a **new agent
 version** through the agent store — it does **not** deploy it; deploying is the usual separate step. It writes an
 `autonomy.promotion` ledger entry and resets the category's evidence. `POST …/dismiss {recommendationId, note}` dismisses
@@ -184,20 +186,22 @@ A suspension:
 - resets the evidence and starts the cooldown;
 - opens a `REVERT` recommendation ("make permanent"): applying it writes the gate back into configuration and clears
   the suspension;
-- **never expires**. `POST …/lift {note}` (administrators or `EDIT`) lifts it and writes `autonomy.suspension.lifted`.
+- **never expires**. `POST …/lift {note}` (administrators, or editors with `EDIT`; never approvers) lifts it and writes `autonomy.suspension.lifted`.
 
 Each node caches an agent's suspensions for `eddi.hitl.autonomy.suspension-cache-ttl` (default 15 s) and drops its own
 cache on a write, so a suspension reaches every pod within that time, plus the turn in progress. If the store cannot be
 read, the last known list is used, otherwise no extra gate (logged as an error) — a database blip must not pause every
 exempt call of a deployment. During a rolling upgrade, pods without this feature ignore suspensions.
 
-A resumed tool loop in `eddi.hitl.tool.task-approvals.mode=replace` with a task-level `toolApprovals` does not see a
-suspension until the next turn.
+A resumed tool loop sees the same suspensions as the live one, whatever `eddi.hitl.tool.task-approvals.mode` says:
+both put the overlay on the gate after combining the agent- and task-level configs, so a task-level `toolApprovals`
+under `mode=replace` cannot drop it after an approval.
 
 ## REST API
 
 All under the `HITL Oversight` OpenAPI tag; roles `eddi-admin`, `eddi-editor`, `eddi-approver`. Administrators and
 approvers see every agent; anyone else must pass an `agentId` they hold `EDIT` on (400 `AGENT_ID_REQUIRED`, 403).
+Apply, dismiss and lift are narrower: `eddi-admin` or `eddi-editor` only.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -238,6 +242,12 @@ Neither an agent nor a model can influence its own promotion:
   `eddi.hitl.oversight.self-hosts`.
 - **The self-ungating guard** refuses an approved tool call that writes to those paths, and an agent-document write that
   changes `hitlConfig.oversight` (an agent could otherwise lower its own sample rate or loosen its own policy).
+- **The agent store refuses it too, on arrival.** A `PUT /agentstore/agents/{id}` carrying `X-EDDI-Agent-Call` that
+  changes the stored `hitlConfig.oversight` — lowers a rate, loosens a policy, adds the block or drops it — answers 403,
+  whether or not the call needed approval. A write that leaves the block as stored passes, and an unmarked request (a
+  human's edit) is unaffected. A marked merge import or upgrade/sync (`/backup/import`) whose agent would change an
+  existing agent's oversight block is refused the same way, before any workflow or extension is written. No MCP tool writes an existing agent's `hitlConfig`: `update_agent` changes the
+  descriptor only, and `update_resource` has no agent type.
 - **The overlay field is transient** (`@JsonIgnore`): configuration can neither pre-set nor clear a suspension.
 - **Apply** re-checks the evidence server-side, requires the reviewed agent version, validates, writes through the agent
   store and is audited; it never deploys.
@@ -263,6 +273,69 @@ The `hitlOversight` participant: deletes the audit samples of the user's convers
 reviewer, as a decider in the decision facts and as the actor in the autonomy state with the ledger's keyed pseudonym;
 removes the `userId` from the decision facts of their conversations (the rows stay — they hold no content, and keep the
 analytics correct). Export includes their samples and decision rows.
+
+A rebuild (`POST /hitl/analytics/rebuild`, or the first-start one) does not undo this. The decision facts are a
+projection of the `hitl.approval` ledger entries, and an entry is filed under the conversation owner while it names the
+decider in `output.decidedBy` — so erasing a decider who is not the owner leaves the entry as it was, and a rebuild that
+re-inserted a row it had lost (retention, a failed write, a pre-6.7 entry imported for the first time) used to name the
+erased person again. Erasure now writes the person to the `gdpr_erased_subjects` record first (see
+[GDPR Compliance](gdpr-compliance.md#1-right-to-erasure-gdpr-art-17--ccpa-1798105)), and the projector checks both
+identities of every row against it: for a decision made no later than the erasure it stores what erasure leaves — no
+`userId`, the same keyed pseudonym as decider — so the rebuilt counts match the erased ones. A decision made after the
+erasure (a returning user) keeps its id. A "not erased" answer is never cached.
+
+What rests in the store is the erased form, with one bounded exception described at the end of this paragraph: a row
+caught between writing its identities back and confirming them. A row with an identity is inserted **masked** (no `userId`, decider
+pseudonymised) and **pending**, and a pending row is left out of every read: the analytics queries and counts, and the
+GDPR export (`readByUser`). It is then settled: a fresh check says which identities may be kept, they are written back to
+that row alone with a compare-and-set (still pending), a second fresh check confirms them or reverts the row if an
+erasure was recorded in between, and only then is the pending mark cleared. Every compare-and-set is bound to a
+settlement version that each identity write increments, erasure's included, so a stale settler cannot match a row that
+erasure masked back to the very values it expected; a stored row starts at a random version, so a stale settler of a
+row deleted by retention cannot match a row stored again under the same id either. An owner the ledger entry itself
+names by pseudonym (`erasure-mode=pseudonymize`) is stored as no owner, as erasure leaves it. A live decision is
+handed to earned autonomy *before* its pending
+mark is cleared, so the mark also records that the hand-off is owed: a demote-coded rejection resets the evidence
+window even when the hand-off failed or the process stopped, because the row is still pending and is handed over again
+when it is settled. A repeated hand-off counts nothing twice — a rejection the evidence was already reset at or past
+changes nothing. A row a rebuild stored is never handed over: its pending mark records that no hand-off is owed, so
+reconciling it later does not touch earned autonomy either (a row stored pending before this was recorded is treated as
+live). A failure or a crash at any step leaves the row pending and hidden; the hourly maintenance run settles pending
+rows again, reading their identities back from the ledger entry of their conversation.
+Each run takes the next 1,000 pending rows in id order after the last row the previous run read, and starts over at
+the end, so rows that stay pending cannot keep later ones waiting (the cursor is kept in memory, per node; a restart
+starts from the first). A rebuild also settles pending rows when it ends, but only those decided inside the window it
+rebuilt (from the first 1,000 pending rows, without moving that cursor), so a date-limited rebuild looks up no ledger
+entries and hands nothing to earned autonomy outside its window (the store applies the window before the 1,000-row
+cap). A pending row whose entry is gone or redacted settles in its masked form — but only once it was decided more
+than an hour ago, since the ledger writes asynchronously and a live decision's entry may not be persisted yet; until
+then it stays pending. One whose entry is not found within the lookup bound (10,000 entries of its conversation)
+stays pending. Only a failure in the moment between writing an identity back and confirming it leaves that
+identity at rest, still pending and hidden, until a maintenance run reaches the row (with more than 1,000 rows pending,
+that can take several runs).
+
+Earned autonomy is the one reader that sees pending rows (`queryIncludingPending`): it reads outcomes and reason codes,
+never identities, and a rejection still waiting for its settlement must block a promotion exactly as it will once
+settled — in the recommendation evaluation and in the re-check when a human applies one.
+
+**Upgrading and rolling back.** The pending mark is new in this release; earlier releases do not know it and read every
+row. On a node of an earlier release — during a rolling upgrade, or after a rollback — a pending row is therefore
+visible to the analytics and to the GDPR export. Pending rows are masked, except one caught by a failure between the
+write-back and the confirming check (above), which can hold a raw owner or decider id. Earlier releases also neither
+record erasures in `gdpr_erased_subjects` nor increment the settlement version, so an erasure an older node runs does
+not get the guarantees of this section. Therefore:
+
+- **Upgrade every node before relying on it**, and re-run erasures made during the rollout (as for the [other erasure
+  guarantees](gdpr-compliance.md#residual-limits-of-the-erasure-guarantee)).
+- **Before rolling back**, first stop every node of this release, and keep them stopped: a running node can store a
+  new pending row at any time, so a check made while one runs proves nothing. Then, with no node of this release
+  running, count the pending rows: MongoDB `db.approval_decisions.countDocuments({pendingCheck: true})`, PostgreSQL
+  `SELECT COUNT(*) FROM approval_decisions WHERE pending_check`. If any remain, delete them before an earlier-release
+  node starts — `deleteMany({pendingCheck: true})` / `DELETE FROM approval_decisions WHERE pending_check` — since these
+  rows are derived from the ledger, not evidence. (Letting an hourly maintenance run settle them before the stop
+  leaves fewer to delete, but only the count after the stop is a guarantee.) A deleted rejection no longer counts as
+  earned-autonomy evidence, so review open promotion recommendations after the rollback. Do not run an analytics rebuild
+  on the earlier release after an erasure: it does not consult the erased-subject record.
 
 ## Metrics and properties
 

@@ -7,24 +7,34 @@ package ai.labs.eddi.modules.llm.tools;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -101,7 +111,11 @@ class ConverseWithAgentToolAttachmentsTest {
     }
 
     private SharePolicy policy(int maxFiles, int currentDepth) {
-        return new SharePolicy(maxFiles, 10, 3, currentDepth, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
+        return policy(maxFiles, currentDepth, 3);
+    }
+
+    private SharePolicy policy(int maxFiles, int currentDepth, int maxDepth) {
+        return new SharePolicy(maxFiles, 10, maxDepth, currentDepth, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
     }
 
     private ConverseWithAgentAndFilesTool tool(SharePolicy policy) {
@@ -141,6 +155,32 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(store.isGranted(REPORT, STARTED));
         assertEquals(1, store.grantCount(REPORT));
         assertEquals(0, store.grantCount(NOTES));
+    }
+
+    @Test
+    @DisplayName("a chapter reaches the delegate as the sender's pages, and the grant is on the whole file")
+    void aChapterReachesTheDelegateAsItsPages() throws Exception {
+        String book = "2123456789abcdef01234567";
+        store.put(book, "book.pdf", "application/pdf", PdfFixtures.outlined(4, 3), CALLER);
+        var structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        DocumentUnit u3 = structure.manifest(book, CALLER, SplitConfig.defaults()).units().stream().filter(u -> u.id().equals("u3"))
+                .findFirst().orElseThrow();
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null, structure), store, policy(5, 0));
+        var tool = new ConverseWithAgentAndFilesTool(
+                new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0, null, null, TurnCounter.local(), binding));
+
+        String result = tool.converseWithAgent("agent-b", "summarise chapter 3", null, List.of("book.pdf#u3"));
+
+        assertTrue(result.startsWith("📎 Shared with the agent: book.pdf — u3, p."), result);
+        Map<String, Object> value = attachmentValue(sentInput(), 0);
+        assertEquals(book, value.get(AttachmentContextExtractor.FIELD_STORAGE_REF));
+        assertEquals(u3.firstPage() + "-" + u3.lastPage(), value.get(AttachmentContextExtractor.FIELD_PAGES));
+        assertEquals("u3", value.get(AttachmentContextExtractor.FIELD_UNIT));
+        assertEquals(SplitConfig.defaults().hash(), value.get(AttachmentContextExtractor.FIELD_SPLIT));
+        // The delegate's intake reads the same pages back.
+        List<Attachment> parsed = AttachmentContextExtractor.extractAttachments(sentInput().getContext());
+        assertEquals(u3.firstPage() + "-" + u3.lastPage(), AttachmentSelector.fromAttachment(parsed.get(0)).pages());
+        assertTrue(store.isGranted(book, STARTED), "a part is a read grant on the whole file");
     }
 
     @Test
@@ -192,6 +232,36 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(result.startsWith("📎 Shared with the agent: notes.txt."), result);
         assertTrue(store.isGranted(NOTES, OTHER_OF_SAME_USER));
         assertEquals(NOTES, attachmentValue(sentInput(), 0).get("storageRef"));
+    }
+
+    @Test
+    @DisplayName("the hop limit travels with the files: the delegate is told the caller's effective maxDepth")
+    void hopLimitTravelsWithTheFiles() throws Exception {
+        tool(policy(5, 1, 2)).converseWithAgent("agent-b", "please summarise", null, List.of("report.pdf"));
+
+        InputData input = sentInput();
+        assertEquals("2", String.valueOf(input.getContext().get(ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH).getValue()));
+        assertEquals("2", String.valueOf(input.getContext().get(ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX).getValue()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ConversationState.class, names = {"IN_PROGRESS", "AWAITING_HUMAN", "ENDED", "EXECUTION_INTERRUPTED"})
+    @DisplayName("a continued conversation that cannot take the turn now receives no file: no grant without the turn that carries it")
+    void conversationThatCannotTakeTheTurnGetsNoFile(ConversationState state) throws Exception {
+        var busy = new ConversationMemorySnapshot();
+        busy.setUserId("user-1");
+        busy.setAgentId("agent-b");
+        busy.setConversationState(state);
+        lenient().when(conversationService.getConversationMemorySnapshot(OTHER_OF_SAME_USER)).thenReturn(busy);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.DELEGATIONS_STARTED.key(), List.of(OTHER_OF_SAME_USER)));
+        memory.startNextStep();
+
+        String result = tool().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER, List.of("notes.txt"));
+
+        verify(store, never()).grantAccess(any(), any());
+        assertTrue(result.startsWith("⚠️ Not shared: notes.txt (the agent's conversation cannot take a message now (" + state + ")"),
+                result);
+        assertNull(memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_SHARED));
     }
 
     @Test

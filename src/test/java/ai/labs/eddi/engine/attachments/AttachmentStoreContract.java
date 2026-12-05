@@ -437,6 +437,40 @@ public interface AttachmentStoreContract {
     }
 
     @Test
+    default void aFailureOnAnEarlierStartKeepsTheSamePassIncomplete() throws Exception {
+        // The same grantee on every blob: which blob is on the first page depends on
+        // the store's key order.
+        for (int i = 0; i < 3; i++) {
+            seedLegacyGrant(upload(OWNER, "page " + i).storageRef(), STRANGER);
+        }
+        AttachmentGrantBackfill.GranteeCheck strangerUnreachable = id -> {
+            if (STRANGER.equals(id)) {
+                throw new IllegalStateException("database unreachable");
+            }
+            return true;
+        };
+
+        // The first start stops after one page; the failed lookup could be on it.
+        AttachmentGrantBackfill.Result first = backfill().run(strangerUnreachable, 1, 1);
+        assertFalse(first.complete());
+
+        // The next start finishes the pass with no failure of its own; the pass as a
+        // whole still missed a grant, so it is not complete.
+        AttachmentGrantBackfill.Result rest = backfill().run(id -> true, 1, 10);
+        assertEquals(0, rest.lookupsFailed());
+        assertEquals(2, rest.grantsCopied());
+        assertFalse(rest.complete(), "a lookup failed earlier in this pass");
+        assertFalse(marked());
+
+        // The pass after that starts over, copies the missed grant and completes.
+        AttachmentGrantBackfill.Result over = backfill().run(id -> true, 1, 10);
+        assertTrue(over.complete(), over.toString());
+        assertEquals(1, over.grantsCopied());
+        assertTrue(marked());
+        assertEquals(3, grantRowsHeldBy(STRANGER));
+    }
+
+    @Test
     default void aGranteeThatDisappearsDuringTheCopyIsTakenBack() throws Exception {
         String ref = upload(OWNER, "erased meanwhile").storageRef();
         seedLegacyGrant(ref, GRANTEE);
@@ -568,12 +602,17 @@ public interface AttachmentStoreContract {
         store().storeDerived(text("part"), "text/plain", "p.txt", Derivation.of(root, Derivation.Kind.MANIFEST_PART, "m.1").withParent(manifest),
                 GRANTEE);
         assertEquals(2, lineageRows(root));
+        String other = upload(OWNER, "other").storageRef();
+        String otherView = deriveText(other, "u1", "kept", OWNER).storageRef();
 
         assertTrue(store().delete(root, OWNER));
 
         assertEquals(0, lineageRows(root), "the whole lineage, including a view of a view");
         assertEquals(0, grantRowsOn(root));
         assertThrows(AttachmentNotFoundException.class, () -> store().load(manifest, OWNER));
+        assertEquals(1, lineageRows(other), "another root's lineage is not touched");
+        assertNotNull(store().getMetadata(other, OWNER));
+        assertArrayEquals(text("kept"), store().load(otherView, OWNER));
         assertEquals(List.of(new AttachmentRootDeleted(root, OwnerScope.CONVERSATION, OWNER, USER)), rootDeletions());
     }
 
@@ -597,12 +636,14 @@ public interface AttachmentStoreContract {
     default void deletingAViewDeletesThatViewOnlyAndAnnouncesNothing() throws Exception {
         String root = upload(OWNER, "kept").storageRef();
         String one = deriveText(root, "u1", "one", OWNER).storageRef();
-        deriveText(root, "u2", "two", OWNER);
+        String sibling = deriveText(root, "u2", "two", OWNER).storageRef();
 
         assertThrows(AttachmentAccessDeniedException.class, () -> store().delete(one, GRANTEE));
         assertTrue(store().delete(one, OWNER));
 
         assertEquals(1, lineageRows(root));
+        assertThrows(AttachmentNotFoundException.class, () -> store().load(one, OWNER), "the view asked for is the one deleted");
+        assertArrayEquals(text("two"), store().load(sibling, OWNER), "its sibling stays");
         assertArrayEquals(text("kept"), store().load(root, OWNER));
         assertTrue(rootDeletions().isEmpty());
     }

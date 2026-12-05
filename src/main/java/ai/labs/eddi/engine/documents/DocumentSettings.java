@@ -36,27 +36,35 @@ public class DocumentSettings {
     /** Prefix of every deployment default for a designer key. */
     public static final String DEFAULTS_PREFIX = "eddi.documents.defaults.";
 
-    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none());
+    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none(), true);
 
     private Function<String, Optional<String>> defaults;
     private DocumentBounds bounds;
+    /**
+     * Built by {@link #of} or {@link #none} rather than by CDI: such settings never
+     * read the deployment's configuration, whatever {@link #bounds} they hold.
+     */
+    private boolean explicit;
 
     /** CDI: the deployment's configuration. */
     public DocumentSettings() {
-        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null);
+        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null, false);
     }
 
-    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds) {
+    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds, boolean explicit) {
         this.defaults = defaults;
         this.bounds = bounds;
+        this.explicit = explicit;
     }
 
     /**
      * Explicit defaults (keyed by designer path, without the prefix) and bounds.
+     * {@code null} bounds read the deployment's current bounds; the derived-blob
+     * caps of explicit settings are always the built-in defaults.
      */
     public static DocumentSettings of(Map<String, String> defaults, DocumentBounds bounds) {
         Map<String, String> copy = Map.copyOf(defaults);
-        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds);
+        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds, true);
     }
 
     /** No operator default and no bound: the built-in defaults apply. */
@@ -93,7 +101,7 @@ public class DocumentSettings {
      * settings ({@link #of}, {@link #none}) return the built-in defaults.
      */
     public DerivedCaps.Limits derivedCaps() {
-        if (bounds != null) {
+        if (explicit) {
             return DerivedCaps.Limits.defaults();
         }
         Config config = ConfigProvider.getConfig();

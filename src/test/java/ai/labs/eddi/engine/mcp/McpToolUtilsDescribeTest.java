@@ -4,12 +4,18 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.jboss.logging.Logger;
 
 import java.io.IOException;
 
@@ -73,11 +79,67 @@ class McpToolUtilsDescribeTest {
     }
 
     @Test
-    @DisplayName("errorJson(prefix, cause) keeps the prefix and adds the description")
-    void errorJsonCombinesBoth() {
-        String json = McpToolUtils.errorJson("Failed to create resource", new IllegalStateException("boom"));
+    @DisplayName("toolFailure keeps what failed, hides a server-side cause and gives a reference that is in the log")
+    void toolFailureHidesInternalText() {
+        String json = McpToolUtils.toolFailure(Logger.getLogger(McpToolUtilsDescribeTest.class), "create_resource",
+                "Failed to create resource", new IllegalStateException("mongodb://db-7.internal:27017 refused"));
 
         assertTrue(json.contains("Failed to create resource"));
-        assertTrue(json.contains("boom"));
+        assertTrue(json.contains("\"errorCode\":\"INTERNAL\""), json);
+        assertTrue(json.contains("reference"), json);
+        assertFalse(json.contains("db-7.internal"), json);
+    }
+
+    @Test
+    @DisplayName("toolFailure keeps a REST 403, 404 or 409 as its errorCode and leaves any other 4xx uncoded")
+    void toolFailureKeepsTheStatusOfACallerFacingClientError() {
+        Logger log = Logger.getLogger(McpToolUtilsDescribeTest.class);
+        var notFound = new NotFoundException("Schedule not found: s1");
+        var conflict = new ClientErrorException("Version 3 is not the current version", 409);
+
+        String missing = McpToolUtils.toolFailure(log, "read_schedule", "Failed to read schedule", notFound);
+        assertTrue(missing.contains("\"errorCode\":\"NOT_FOUND\""), missing);
+        assertTrue(missing.contains("Schedule not found: s1"), missing);
+        assertTrue(McpToolUtils.toolFailure(log, "delete_schedule", conflict).contains("\"errorCode\":\"CONFLICT\""));
+        assertTrue(McpToolUtils.toolFailure(log, "x", "Failed", new ForbiddenException("no")).contains("\"errorCode\":\"FORBIDDEN\""));
+
+        String unprocessable = McpToolUtils.toolFailure(log, "x", "Failed", new ClientErrorException("bad shape", 422));
+        assertFalse(unprocessable.contains("errorCode"), unprocessable);
+        assertFalse(McpToolUtils.toolFailure(log, "x", new BadRequestException("bad")).contains("errorCode"));
+    }
+    @Test
+    @DisplayName("an agent mismatch is described without the agent id stored with the conversation")
+    void agentMismatchDoesNotNameTheStoredAgent() {
+        var mismatch = new IConversationService.AgentMismatchException(
+                "conversationId: 'c1' does not belong to Agent with conversationId: 'a1'. (provided agentId='a1', agentId in ConversationMemory='other-tenant-agent')");
+
+        String said = McpToolUtils.safeMessage(mismatch, "fallback");
+
+        assertFalse(said.contains("other-tenant-agent"), said);
+        assertEquals("The conversation does not belong to the given agent", said);
+    }
+
+    @Test
+    @DisplayName("a schedule fire's thrown-failure text is reduced to its exception type; the executor's own sentences are kept")
+    void fireErrorKeepsTheTypeNotTheText() {
+        assertEquals("MongoTimeoutException (details in the server log)",
+                McpToolUtils.fireErrorForCaller("MongoTimeoutException: Timed out connecting to db-7.internal:27017"));
+        // a bare java.lang.Exception / Error / Throwable, and an anonymous class (empty
+        // simple name), are thrown failures too
+        assertEquals("Exception (details in the server log)",
+                McpToolUtils.fireErrorForCaller("Exception: Timed out connecting to db-7.internal:27017"));
+        assertEquals("Error (details in the server log)", McpToolUtils.fireErrorForCaller("Error: /var/lib/eddi/x"));
+        assertEquals("Throwable (details in the server log)", McpToolUtils.fireErrorForCaller("Throwable: /var/lib/eddi/x"));
+        assertEquals("Exception (details in the server log)", McpToolUtils.fireErrorForCaller(": db-7.internal:27017 refused"));
+        assertEquals("Interrupted: the fire exceeded eddi.schedule.fire-timeout (PT5M) and was cancelled",
+                McpToolUtils.fireErrorForCaller("Interrupted: the fire exceeded eddi.schedule.fire-timeout (PT5M) and was cancelled"));
+        assertEquals("Conversation ended in state ERROR", McpToolUtils.fireErrorForCaller("Conversation ended in state ERROR"));
+        assertEquals("Turn skipped without consuming the input — conversation was in state ENDED",
+                McpToolUtils.fireErrorForCaller("Turn skipped without consuming the input — conversation was in state ENDED"));
+        assertEquals(null, McpToolUtils.fireErrorForCaller(null));
+
+        var log = new ScheduleFireLog("l", "s", "f", null, null, null, "FAILED", "i", "c", "IOException: /var/lib/eddi/x refused", 1, 0.0);
+        assertEquals("IOException (details in the server log)", McpToolUtils.fireLogForCaller(log).errorMessage());
+        assertEquals("FAILED", McpToolUtils.fireLogForCaller(log).status());
     }
 }
