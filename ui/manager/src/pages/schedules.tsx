@@ -1,4 +1,6 @@
+import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { formatUsd } from "@eddi/app-kit/lib/utils";
+import { RowActions } from "@eddi/app-kit/components/ui/row-actions";
 import { useState, useEffect, useCallback, useMemo, useId, Fragment } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useOnboarding } from "@/hooks/use-onboarding";
@@ -702,7 +704,7 @@ function FailedFiresPanel({
                         })()}
                       </div>
                     ) : (
-                    <div className="flex items-center justify-end gap-1.5">
+                    <RowActions className="flex-nowrap">
                       <button
                         onClick={() => handleRetry(log.scheduleId)}
                         disabled={retryMutation.isPending}
@@ -721,7 +723,7 @@ function FailedFiresPanel({
                         <Ban className="h-3 w-3" />
                         {t("schedules.dismiss", "Dismiss")}
                       </button>
-                    </div>
+                    </RowActions>
                     )}
                   </td>
                 </tr>
@@ -1032,28 +1034,22 @@ function ScheduleFormDialog({
   const labelCls = "mb-1 block text-sm font-medium text-muted-foreground";
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="schedule-form-title"
+    // Edits survive a stray click: once the form is touched the backdrop and
+    // Escape no longer close it (Cancel still does), as the hand-rolled overlay
+    // did — now with the shared dialog's focus trap and focus return.
+    <AccessibleDialog
+      open
+      onClose={touched ? () => {} : onClose}
+      title={
+        isEdit
+          ? t("schedules.editTitle", "Edit Schedule")
+          : t("schedules.createTitle", "Create Schedule")
+      }
+      testId="schedule-form-dialog"
+      maxWidth="max-w-lg"
+      showClose={!touched}
     >
-      <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-        onClick={touched ? undefined : onClose}
-      />
-      <div
-        onChangeCapture={() => setTouched(true)}
-        className="relative max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-2xl"
-      >
-        <h2
-          id="schedule-form-title"
-          className="mb-4 text-lg font-bold text-foreground"
-        >
-          {isEdit
-            ? t("schedules.editTitle", "Edit Schedule")
-            : t("schedules.createTitle", "Create Schedule")}
-        </h2>
+      <div onChangeCapture={() => setTouched(true)} className="p-5">
 
         <div className="space-y-4">
           {/* Name */}
@@ -1478,7 +1474,7 @@ function ScheduleFormDialog({
           </button>
         </div>
       </div>
-    </div>
+    </AccessibleDialog>
   );
 }
 
@@ -2006,8 +2002,8 @@ export function SchedulesPage() {
                               </span>
                             )}
                           </td>
-                          <td className="px-5 py-3">
-                            <div className="flex items-center justify-end gap-1">
+                          <td className="px-5 py-3 w-px whitespace-nowrap">
+                            <RowActions className="flex-nowrap">
                               {/* Edit — hidden for every system-managed
                                   schedule (HITL timeouts, RAG ingestion, dream,
                                   team cadence): the form can only express a chat
@@ -2121,7 +2117,7 @@ export function SchedulesPage() {
                                   <Trash2 className="h-4 w-4" />
                                 </button>
                               )}
-                            </div>
+                            </RowActions>
                           </td>
                         </tr>
 
