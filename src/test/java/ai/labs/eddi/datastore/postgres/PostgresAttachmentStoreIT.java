@@ -175,6 +175,13 @@ class PostgresAttachmentStoreIT extends PostgresTestBase implements AttachmentSt
         }
     }
 
+    private static long countAll(String sql) throws SQLException {
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
     private static long count(String sql, String param) {
         try (Connection conn = DATA_SOURCE.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, param);
