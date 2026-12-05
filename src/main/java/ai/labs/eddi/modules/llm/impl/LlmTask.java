@@ -1448,7 +1448,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         } else {
             templateDataObjects.put(responseObjectName, responseContent);
         }
-        finishFieldStream(liveAnswer, fallbackServed, templateDataObjects.get(responseObjectName));
 
         // Write audit:* memory keys for the audit ledger (only if auditing is enabled)
         if (memory.getAuditCollector() != null) {
@@ -1531,6 +1530,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
             throw e;
         }
+        // Only now, once postResponse accepted the turn: a client that cannot take
+        // text back gets the field here, as one chunk, and so never keeps a field
+        // whose turn postResponse then aborted.
+        finishFieldStream(liveAnswer, fallbackServed, templateDataObjects.get(responseObjectName));
 
         // A fallback is the author's text, not an answer the model could revise.
         // It is still the latest answer, so an earlier task's candidate must not
@@ -2874,7 +2877,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         } else {
             templateDataObjects.put(responseObjectName, responseContent);
         }
-        finishFieldStream(liveAnswer, fallbackServed, templateDataObjects.get(responseObjectName));
 
         // Audit keys (mirror executeTask)
         if (memory.getAuditCollector() != null) {
@@ -2933,6 +2935,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
             throw e;
         }
+        // Only now, once postResponse accepted the turn: a client that cannot take
+        // text back gets the field here, as one chunk, and so never keeps a field
+        // whose turn postResponse then aborted.
+        finishFieldStream(liveAnswer, fallbackServed, templateDataObjects.get(responseObjectName));
 
         // A rule pause later in this turn may have a human revise this answer too.
         if (fallbackServed == null && result != null) {

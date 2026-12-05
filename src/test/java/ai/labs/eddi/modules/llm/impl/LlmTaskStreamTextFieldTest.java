@@ -768,4 +768,46 @@ class LlmTaskStreamTextFieldTest {
             assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_FAILED).counter().count());
         }
     }
+
+    @Nested
+    @DisplayName("CodeRabbit review of 6e92751")
+    class ReviewRound6 {
+
+        @Test
+        @DisplayName("a client that cannot take text back gets the field only after postResponse accepted the turn")
+        void singleChunkWaitsForPostResponse() throws Exception {
+            when(sink.canRetractStreamedText()).thenReturn(false);
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
+            doThrow(new IOException("postResponse failed")).when(prePostUtils).runPostResponse(any(), any(), any(), anyInt(), anyBoolean());
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+
+            var failure = assertThrows(Exception.class, () -> run(task));
+
+            assertEquals("postResponse failed", rootCause(failure).getMessage());
+            verify(sink, never()).onToken(anyString());
+        }
+
+        @Test
+        @DisplayName("once postResponse ran, the field follows it as one chunk")
+        void singleChunkAfterPostResponse() throws Exception {
+            when(sink.canRetractStreamedText()).thenReturn(false);
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("{\"answer\": \"Hello\"}")));
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+
+            run(task);
+
+            InOrder order = inOrder(prePostUtils, sink);
+            order.verify(prePostUtils).runPostResponse(any(), any(), any(), anyInt(), anyBoolean());
+            order.verify(sink).onToken("Hello");
+        }
+
+        private static Throwable rootCause(Throwable t) {
+            while (t.getCause() != null && t.getCause() != t) {
+                t = t.getCause();
+            }
+            return t;
+        }
+    }
 }

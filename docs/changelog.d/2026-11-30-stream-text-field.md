@@ -328,3 +328,36 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   counts 2), as the REST reference already did. The REST reference, `metrics.md`
   and the Full Metrics dashboard (and its Kubernetes copy) list the `paused`
   cause.
+
+## 🐛 fix(llm): no field streams from a root array, and the one-chunk field waits for postResponse — CodeRabbit round on 6e92751 (2026-12-05)
+
+**Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+
+### What changed
+
+- **A root array streams nothing.** `StreamTextFieldExtractor` skipped a
+  leading `[` and read the first object inside the array as the root, so
+  `[{"answer":"nested"}]` streamed `nested` before the parse retracted it. A
+  `[` as the first character that is not whitespace or a fence line now ends
+  the scan, in both modes and at any chunk split. A bracket in prose, or inside
+  the root object, does not. Test: `StreamTextFieldExtractorTest.RootArray`.
+- **The one-chunk field waits for `postResponse`.** `finishFieldStream` now runs
+  after `postResponse`, on the live path and the resume path. A client that
+  cannot take text back gets the field as one chunk, and before this it got
+  that chunk before `postResponse` ran, so a `postResponse` that aborted the
+  turn left it holding a field it could not be told to drop. A live preview is
+  still withdrawn on that failure, as before. A turn that fails there records
+  no `eddi.llm.stream.text_field` outcome. Tests:
+  `LlmTaskStreamTextFieldTest.ReviewRound6`.
+- **Docs:** `langchain.md` separates the guardrail condition for streaming
+  from the other buffering rules (client opt-in, re-ask policy, rewriting
+  rescue, validation fallback, `addToOutput: "false"`, a cascade's earlier
+  steps). It also says when the one-chunk field is sent. `metrics.md`, the Full
+  Metrics dashboard and its Kubernetes copy describe
+  `eddi.llm.stream.text_field` as counted once per task execution, not per turn.
+
+### Design decisions
+
+- `addToOutput: "false"` still streams the field. That is documented
+  behaviour: naming `streamTextField` declares the field user-facing. What
+  changed is only when a buffered client receives it.

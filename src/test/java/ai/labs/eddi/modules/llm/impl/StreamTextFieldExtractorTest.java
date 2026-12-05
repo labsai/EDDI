@@ -299,4 +299,34 @@ class StreamTextFieldExtractorTest {
             assertTrue(streamed.emittedFieldText());
         }
     }
+
+    @Nested
+    @DisplayName("a root array")
+    class RootArray {
+
+        @Test
+        @DisplayName("a field inside a root array is never returned, whatever the split, in either mode")
+        void nestedFieldNotStreamed() {
+            for (String reply : List.of("[{\"answer\": \"nested\"}]", "  \n[{\"answer\": \"nested\"}]",
+                    "```json\n[{\"answer\": \"nested\"}]\n```", "```\n[ {\"answer\": \"nested\"} ]```")) {
+                for (boolean pass : new boolean[]{false, true}) {
+                    for (int i = 0; i <= reply.length(); i++) {
+                        var extractor = new StreamTextFieldExtractor("answer", pass);
+                        assertEquals("", feedAll(extractor, List.of(reply.substring(0, i), reply.substring(i))),
+                                reply + " pass=" + pass + " split at " + i);
+                        assertFalse(extractor.emittedFieldText());
+                    }
+                }
+            }
+        }
+
+        @Test
+        @DisplayName("a root object, also after prose or a fence, still streams; a bracket in prose does not stop it")
+        void objectsStillStream() {
+            assertEquals("hi", extract(List.of("```json\n{\"answer\": \"hi\"}\n```")));
+            assertEquals("hi", extract(List.of("Here [1] is it: {\"answer\": \"hi\"}")));
+            assertEquals("hi", extract(List.of("{\"list\": [1, 2], \"answer\": \"hi\"}")));
+            assertEquals("Note [x]: hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("Note [x]: {\"answer\": \"hi\"}")));
+        }
+    }
 }

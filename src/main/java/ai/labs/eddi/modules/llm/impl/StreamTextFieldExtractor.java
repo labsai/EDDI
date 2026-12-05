@@ -27,7 +27,10 @@ package ai.labs.eddi.modules.llm.impl;
  * commentary, which streams today) until a <code>{</code> or a fence starts the
  * JSON. Braces in such commentary that hold no quoted key are shown once they
  * close; an object with keys is never shown raw, and the whitespace after it
- * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}).
+ * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}). A reply
+ * whose JSON starts with an array — {@code [} as the first character that is
+ * not whitespace or a fence line — has no root object, so nothing in it is
+ * returned: the parser keeps the array and selects no field from it.
  * <p>
  * Pure and single-threaded: one instance per model call, guarded by its caller.
  * It never throws on malformed input; it simply finds nothing. The complete
@@ -86,6 +89,14 @@ final class StreamTextFieldExtractor {
     private int unicodeValue;
     /** A high surrogate held back until its partner (or the end) arrives. */
     private char pendingHigh;
+
+    /**
+     * Whether only whitespace and a fence line (<code>```json</code>) have arrived
+     * so far: a {@code [} then starts a root array.
+     */
+    private boolean leadingOnly = true;
+    /** Backticks of a fence opener seen while still leading (0–3). */
+    private int leadingTicks;
 
     private boolean found;
     private boolean emitted;
@@ -161,11 +172,7 @@ final class StreamTextFieldExtractor {
             switch (state) {
                 case START -> start(c, out);
                 case PROSE -> prose(c, out);
-                case BEFORE_ROOT -> {
-                    if (c == '{') {
-                        enterRoot();
-                    }
-                }
+                case BEFORE_ROOT -> beforeRoot(c);
                 case IN_ROOT -> {
                     if (rootRaw != null) {
                         rootRaw.append(c);
@@ -193,11 +200,40 @@ final class StreamTextFieldExtractor {
         }
         if (c == '{') {
             enterRoot();
+        } else if (c == '[') {
+            // a root array: it holds no root field
+            state = State.DONE;
         } else if (c == '`') {
+            leadingTicks = 1;
             state = State.BEFORE_ROOT;
         } else {
             state = State.PROSE;
             out.append(c);
+        }
+    }
+
+    private void beforeRoot(char c) {
+        if (c == '{') {
+            leadingOnly = false;
+            enterRoot();
+            return;
+        }
+        if (!leadingOnly) {
+            return;
+        }
+        if (c == '[') {
+            // a root array: it holds no root field
+            state = State.DONE;
+        } else if (c == '`' && leadingTicks < 3) {
+            leadingTicks++;
+        } else if (leadingTicks == 3 && !Character.isWhitespace(c)) {
+            // the fence's language tag (json) keeps the reply leading; a line break
+            // ends it
+            if (!Character.isLetterOrDigit(c)) {
+                leadingOnly = false;
+            }
+        } else if (!Character.isWhitespace(c) || (leadingTicks > 0 && leadingTicks < 3)) {
+            leadingOnly = false;
         }
     }
 
@@ -220,6 +256,7 @@ final class StreamTextFieldExtractor {
             heldTicks++;
             if (heldTicks == 3) {
                 heldTicks = 0;
+                leadingOnly = false;
                 state = State.BEFORE_ROOT;
             }
             return;
@@ -236,6 +273,7 @@ final class StreamTextFieldExtractor {
     }
 
     private void enterRoot() {
+        leadingOnly = false;
         state = State.IN_ROOT;
         depth = 1;
         slot = Slot.KEY_EXPECTED;
