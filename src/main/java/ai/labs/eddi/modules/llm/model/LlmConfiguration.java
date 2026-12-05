@@ -86,6 +86,12 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
      * </p>
      */
     public static class Task {
+        /**
+         * The {@code conversationHistoryLimit} a task gets when its config does not set
+         * one.
+         */
+        public static final int DEFAULT_CONVERSATION_HISTORY_LIMIT = 10;
+
         // === Core Configuration (Required) ===
 
         /** Actions that trigger this task */
@@ -216,9 +222,9 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         /**
          * Maximum conversation turns to include in context. -1 = unlimited, 0 = none,
-         * default = 10
+         * default = {@link #DEFAULT_CONVERSATION_HISTORY_LIMIT}
          */
-        private Integer conversationHistoryLimit = 10;
+        private Integer conversationHistoryLimit = DEFAULT_CONVERSATION_HISTORY_LIMIT;
 
         // === Conversation Window Management (Strategy 1: Token-Aware Window) ===
 
@@ -788,6 +794,15 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * the timeout the operator asked for.
          */
         private Integer streamingTimeoutSeconds;
+
+        /**
+         * How a streamed model call is judged complete, how long it may go silent, and
+         * what a failure after text reached the client does. Absent means the
+         * deployment defaults ({@code eddi.llm.streaming.*}) and the default contract:
+         * a stream succeeds only when the provider names a finish reason, and a stream
+         * that fails after forwarding text fails the turn. See {@link StreamingConfig}.
+         */
+        private StreamingConfig streaming;
 
         /**
          * Per-task multimodal capability overrides. Each of {@code vision},
@@ -1470,6 +1485,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
             this.streamingTimeoutSeconds = streamingTimeoutSeconds;
         }
 
+        public StreamingConfig getStreaming() {
+            return streaming;
+        }
+
+        public void setStreaming(StreamingConfig streaming) {
+            this.streaming = streaming;
+        }
+
         public MultimodalOverride getMultimodal() {
             return multimodal;
         }
@@ -1662,8 +1685,10 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * {@code "retry"} re-asks the same model with a corrective message.
          * {@code "wrap"} (needs {@link #wrapField}) wraps a plain-text reply into an
          * object instead, with no second model call; a reply that cannot be wrapped
-         * (broken JSON, over {@link #wrapMaxChars}) gets {@link #fallbackAction}.
-         * Default: "ignore" — the raw reply is stored as a string, as before.
+         * (broken JSON that {@link #recoverFields} did not rescue, over
+         * {@link #wrapMaxChars}) gets {@link #fallbackAction}, after one corrective
+         * re-ask when {@link #onUnwrappable} is {@code "retry"}. Default: "ignore" —
+         * the raw reply is stored as a string, as before.
          */
         private String onInvalidJson = "ignore";
 
@@ -1700,6 +1725,41 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * @since 6.7.0
          */
         private int wrapMaxChars = DEFAULT_WRAP_MAX_CHARS;
+
+        /**
+         * Top-level <em>string</em> fields to lift out of a reply that starts with
+         * <code>{</code> but is not valid JSON (an unescaped quote inside a value, a
+         * reply cut off mid-string), for example {@code ["htmlResponseText"]}. Runs
+         * after every other local repair and before {@code wrap}: each listed field is
+         * found as {@code "name": "} and its value read leniently (standard escapes
+         * decoded; it ends at the first unescaped quote followed by {@code ,} and the
+         * next key, a closing brace or the end of the reply; a reply cut off mid-string
+         * yields the rest of it, up to {@link #wrapMaxChars}). The recovered fields,
+         * merged over {@link #wrapDefaults}, are checked like any parsed reply and
+         * recorded as outcome {@code recovered}. Only string fields can be recovered:
+         * an array or object field (such as {@code quickReplies}) is not read, give it
+         * a default in {@link #wrapDefaults}. Never applied to text that does not start
+         * with <code>{</code> (that is {@code wrap}'s job) or to a reply that parsed.
+         * Null or empty (default) = off, today's behaviour. At most 10 plain names.
+         *
+         * @since 6.7.0
+         */
+        private List<String> recoverFields;
+
+        /**
+         * With {@code onInvalidJson: "wrap"}: what happens to a reply that can be
+         * neither wrapped nor recovered (broken JSON that {@link #recoverFields} did
+         * not rescue, or text over {@link #wrapMaxChars}). {@code "fallback"} (default)
+         * applies {@link #fallbackAction} at once, as before. {@code "retry"} first
+         * re-asks the same model with the corrective message (shares
+         * {@link #maxRetries}, the turn deadline, {@link #minAttemptMs} and
+         * {@link #maxRetryCostUsd} with every other re-ask), then applies
+         * {@link #fallbackAction}. Only valid together with {@code wrap}: with
+         * {@code onInvalidJson: "retry"} every invalid reply is already re-asked.
+         *
+         * @since 6.7.0
+         */
+        private String onUnwrappable = "fallback";
 
         /**
          * Action when a reply parses as JSON but breaks the response shape
@@ -1789,6 +1849,22 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setWrapDefaults(Map<String, Object> wrapDefaults) {
             this.wrapDefaults = wrapDefaults != null ? new LinkedHashMap<>(wrapDefaults) : null;
+        }
+
+        public List<String> getRecoverFields() {
+            return recoverFields;
+        }
+
+        public void setRecoverFields(List<String> recoverFields) {
+            this.recoverFields = recoverFields != null ? new ArrayList<>(recoverFields) : null;
+        }
+
+        public String getOnUnwrappable() {
+            return onUnwrappable;
+        }
+
+        public void setOnUnwrappable(String onUnwrappable) {
+            this.onUnwrappable = onUnwrappable;
         }
 
         public int getWrapMaxChars() {
@@ -2938,6 +3014,30 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setDefaultScore(Double defaultScore) {
             this.defaultScore = defaultScore;
+        }
+
+        /**
+         * What the cascade does when it gets <b>no usable confidence</b>. Despite the
+         * name, this covers every such case, not only a missing judge: a
+         * {@code judge_model} cascade with no judge (none configured, no {@code type},
+         * it failed to build), a judge call that fails, a judge reply without a usable
+         * confidence, and a {@code structured_output} wrapper whose {@code confidence}
+         * is present but unusable ({@code null}, {@code "high"}, {@code 7.5}). Default
+         * {@code false}: the answer scores 0.0, so the step escalates — the heuristic's
+         * default score accepts, and falling back to it would let every such answer
+         * through unjudged. {@code true} scores it with this heuristic instead. A
+         * structured-output reply with no wrapper at all (the model ignored the format)
+         * is scored by the heuristic either way. Each case is counted in
+         * {@code eddi.llm.confidence.unusable}.
+         */
+        private Boolean fallbackWhenJudgeUnavailable;
+
+        public Boolean getFallbackWhenJudgeUnavailable() {
+            return fallbackWhenJudgeUnavailable;
+        }
+
+        public void setFallbackWhenJudgeUnavailable(Boolean fallbackWhenJudgeUnavailable) {
+            this.fallbackWhenJudgeUnavailable = fallbackWhenJudgeUnavailable;
         }
     }
 
