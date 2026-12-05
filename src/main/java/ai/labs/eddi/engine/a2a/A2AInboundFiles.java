@@ -277,7 +277,9 @@ public class A2AInboundFiles {
      *
      * @return the context entries naming the copies
      * @throws InvalidA2ARequestException
-     *             when a copy cannot be stored; copies made so far are deleted
+     *             when a copy cannot be stored; copies made so far are deleted, and
+     *             so are the originals not yet moved, so a refused message leaves
+     *             no file behind in either conversation
      */
     Map<String, Context> rehome(Map<String, Context> attachments, String from, String to, String userId) {
         if (attachments == null || attachments.isEmpty()) {
@@ -288,6 +290,8 @@ public class A2AInboundFiles {
             throw new InvalidA2ARequestException(ERROR_CONTENT_TYPE_NOT_SUPPORTED, REFUSED_UNAVAILABLE);
         }
         List<String> copies = new ArrayList<>();
+        // Originals still in the ended conversation; a failure deletes them too.
+        List<String> notYetMoved = refsOf(attachments);
         Map<String, Context> moved = new LinkedHashMap<>();
         try {
             for (Map.Entry<String, Context> entry : attachments.entrySet()) {
@@ -305,13 +309,17 @@ public class A2AInboundFiles {
                     throw new InvalidA2ARequestException(REFUSED_NOT_STORED);
                 }
                 deleteQuietly(store, List.of(ref), from);
+                notYetMoved.remove(ref);
                 IAttachmentStore.Attachment copy = storeOne(store, bytes, original.mimeType(), fileName, to, userId);
                 copies.add(copy.storageRef());
                 moved.put(entry.getKey(), reference(copy.storageRef(), fileName));
             }
         } catch (RuntimeException e) {
             // The originals already moved are gone; the turn that would read them fails.
+            // Neither the copies nor the originals not reached yet may stay behind:
+            // they would count against the peer's quota with no turn to read them.
             deleteQuietly(store, copies, to);
+            deleteQuietly(store, notYetMoved, from);
             throw e;
         }
         return moved;

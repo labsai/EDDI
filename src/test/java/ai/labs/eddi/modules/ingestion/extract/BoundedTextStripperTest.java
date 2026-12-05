@@ -44,7 +44,8 @@ class BoundedTextStripperTest {
         try (PDDocument document = Loader.loadPDF(pdf)) {
             var stripper = new BoundedTextStripper(Instant.now().plusSeconds(60));
             stripper.allowGlyphs(Long.MAX_VALUE);
-            stripper.setLineListener((p, text, x, xEnd, top, size) -> seen.add(new Seen(p, text, x, xEnd, top, size)));
+            stripper.setLineListener(
+                    (p, text, x, xEnd, top, size, segments) -> seen.add(new Seen(p, text, x, xEnd, top, size)));
             stripper.setStartPage(page);
             stripper.setEndPage(page);
             stripper.getText(document);
@@ -96,14 +97,15 @@ class BoundedTextStripperTest {
         @DisplayName("only observes: the text is the same with and without a listener")
         void observesOnly() throws IOException {
             Map<String, Supplier<byte[]>> fixtures = Map.of("headings", PdfFixtures::headingsOnly, "columns",
-                    PdfFixtures::twoColumn, "plain", () -> PdfFixtures.plain(3), "outlined",
+                    PdfFixtures::twoColumn, "rows", PdfFixtures::twoColumnRowByRow, "contents",
+                    PdfFixtures::contentsPage, "plain", () -> PdfFixtures.plain(3), "outlined",
                     () -> PdfFixtures.outlined(2, 3));
             for (var fixture : fixtures.entrySet()) {
                 try (PDDocument document = Loader.loadPDF(fixture.getValue().get())) {
                     var plain = new BoundedTextStripper(Long.MAX_VALUE, Duration.ofMinutes(1));
                     var observed = new BoundedTextStripper(Long.MAX_VALUE, Duration.ofMinutes(1));
                     List<String> seen = new ArrayList<>();
-                    observed.setLineListener((p, text, x, xEnd, top, size) -> seen.add(text));
+                    observed.setLineListener((p, text, x, xEnd, top, size, segments) -> seen.add(text));
 
                     assertEquals(plain.getText(document), observed.getText(document), fixture.getKey());
                     assertFalse(seen.isEmpty(), fixture.getKey());

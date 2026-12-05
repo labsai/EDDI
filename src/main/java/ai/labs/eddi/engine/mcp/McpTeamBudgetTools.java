@@ -44,6 +44,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
 public class McpTeamBudgetTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpTeamBudgetTools.class);
@@ -74,7 +75,7 @@ public class McpTeamBudgetTools {
     public String readTeamBudget(@ToolArg(description = "The group's id (required)") String groupId,
                                  @ToolArg(description = "Also return this many past months, 1..13 (default: none)",
                                           required = false) Integer historyMonths) {
-        requireAnyRole(identity, authEnabled, McpRoles.BUDGET_READ);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_team_budget"));
         if (groupId == null || groupId.isBlank()) {
             return errorJson("groupId is required", "BAD_REQUEST", null);
         }
@@ -102,7 +103,7 @@ public class McpTeamBudgetTools {
     @Tool(name = "list_team_budgets", description = "List the budgets of several teams at once (comma-separated group ids, at most 50), "
             + "plus the tenant's remaining monthly budget. Groups you may not view are left out, not refused.")
     public String listTeamBudgets(@ToolArg(description = "Comma-separated group ids (required)") String groupIds) {
-        requireAnyRole(identity, authEnabled, McpRoles.BUDGET_READ);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_team_budgets"));
         if (groupIds == null || groupIds.isBlank()) {
             return errorJson("groupIds is required", "BAD_REQUEST", null);
         }
@@ -117,10 +118,11 @@ public class McpTeamBudgetTools {
             + "base is adjusted, and next month starts at the base again. The cap may not be below what the team already spent; the "
             + "reason is required (at most 1000 characters) and kept in the audit ledger and the month's history. Raising a cap "
             + "raises what the team may spend: do it only when the person you act for asked for this amount.")
+    @McpAudited(target = 0)
     public String adjustTeamBudget(@ToolArg(description = "The group's id (required)") String groupId,
                                    @ToolArg(description = "This month's cap in USD (required)") Double capUsd,
                                    @ToolArg(description = "Why (required)") String reason) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("adjust_team_budget"));
         if (groupId == null || groupId.isBlank() || capUsd == null || reason == null || reason.isBlank()) {
             return errorJson("groupId, capUsd and reason are required", "BAD_REQUEST", null);
         }
@@ -134,13 +136,14 @@ public class McpTeamBudgetTools {
     @Tool(name = "transfer_team_budget", description = "Administrators only. Move part of this month's cap from one team to another. The "
             + "source must keep a cap at or above what it already spent; both teams need a teamBudget; the reason is required. Give an "
             + "idempotencyKey to make a retry of the same transfer a no-op.")
+    @McpAudited(target = {0, 1})
     public String transferTeamBudget(@ToolArg(description = "Group id to take cap from (required)") String fromGroupId,
                                      @ToolArg(description = "Group id to give cap to (required)") String toGroupId,
                                      @ToolArg(description = "Amount in USD, more than 0 (required)") Double amountUsd,
                                      @ToolArg(description = "Why (required)") String reason,
                                      @ToolArg(description = "Idempotency key; a retry with the same key changes nothing",
                                               required = false) String idempotencyKey) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("transfer_team_budget"));
         if (fromGroupId == null || fromGroupId.isBlank() || toGroupId == null || toGroupId.isBlank() || amountUsd == null || reason == null
                 || reason.isBlank()) {
             return errorJson("fromGroupId, toGroupId, amountUsd and reason are required", "BAD_REQUEST", null);

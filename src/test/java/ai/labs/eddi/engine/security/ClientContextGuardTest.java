@@ -110,6 +110,9 @@ class ClientContextGuardTest {
         context.put("dynamicCreatedAgentIdsX", str("victim"));
         context.put("delegationDepthX", str("0"));
         context.put("groupConversationIdX", str("gc-other"));
+        // The hop limit the shared files travel under: a client that could set it
+        // could lift the limit an earlier hop set.
+        context.put("attachmentShareDepthMax", str("99"));
         context.put("language", str("en"));
 
         var stripped = ClientContextGuard.strict().strip(context);

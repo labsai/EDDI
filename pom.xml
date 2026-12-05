@@ -33,13 +33,27 @@
         <failsafe-plugin.version>3.6.1</failsafe-plugin.version>
         <failsafe.useModulePath>false</failsafe.useModulePath>
         <quarkus-mcp-server.version>2.0.4</quarkus-mcp-server.version>
+        <!-- One Bouncy Castle LTS line for every org.bouncycastle artifact: the
+             bcprov-lts8on CVE override below and the S/MIME modules the email
+             channel signs with (bcpkix-lts8on, bcutil-lts8on, bcjmail-lts8on).
+             Mixing lines puts two copies of the provider classes on the classpath,
+             so bump this property, never one artifact. -->
+        <bouncycastle.version>2.73.13</bouncycastle.version>
         <skipITs>true</skipITs>
-        <!-- skipUTs skips surefire alone, so CI's Integration Tests job can reuse the
-             unit-test coverage data Build & Test already produced (target/jacoco.exec)
-             instead of running ~20k unit tests a second time before the merged
-             coverage gate. It follows skipTests, so -DskipTests still skips both. -->
+        <!-- skipUTs skips surefire alone, so CI's Integration Tests job does not run
+             the ~37k unit tests a second time: Build & Test runs them beside it, and
+             CI's Coverage Gate job merges both jobs' JaCoCo data for the merged gate.
+             It follows skipTests, so -DskipTests still skips both. -->
         <skipTests>false</skipTests>
         <skipUTs>${skipTests}</skipUTs>
+        <!-- How many JVMs run the unit tests in parallel. 1 locally, where other
+             worktrees' builds share the machine; CI's Build & Test passes
+             -Dsurefire.forkCount=3 on its 4-vCPU runner. A dedicated property, not
+             surefire's own `forkCount`, because failsafe reads that one too and the
+             integration tests must stay in one JVM (fixed Quarkus test ports).
+             Tests that share <working dir>/tmp are serialised across forks by
+             @SharedWorkingDirTmp (src/test/java/ai/labs/eddi/backup/impl). -->
+        <surefire.forkCount>1</surefire.forkCount>
         <!-- The three UIs (ui/manager, ui/workforce, ui/chat) are built by Maven in
              prepare-package and copied into target/classes just before the jar is
              assembled. compile, test and quarkus:dev therefore never run npm, while
@@ -159,7 +173,7 @@
             <dependency>
                 <groupId>org.bouncycastle</groupId>
                 <artifactId>bcprov-lts8on</artifactId>
-                <version>2.73.13</version>
+                <version>${bouncycastle.version}</version>
             </dependency>
             <!-- swagger-annotations is a VERSION PIN, not a usage. No source imports
                  io.swagger.v3.oas.annotations, so the direct <dependency> was removed
@@ -431,6 +445,27 @@
             <groupId>org.eclipse.angus</groupId>
             <artifactId>angus-mail</artifactId>
             <version>2.0.5</version>
+        </dependency>
+        <!-- S/MIME signing of the mail an email integration sends (email channel
+             v3 plan §6.4): Bouncy Castle's CMS/PKIX module and its Jakarta Mail
+             S/MIME module, on the same LTS line as the bcprov-lts8on override
+             (bouncycastle.version). Bouncy Castle Licence (MIT-style). bcjmail
+             signs the Angus MimeMessage EDDI already builds, so there is no second
+             MIME stack. -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-lts8on</artifactId>
+            <version>${bouncycastle.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcutil-lts8on</artifactId>
+            <version>${bouncycastle.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcjmail-lts8on</artifactId>
+            <version>${bouncycastle.version}</version>
         </dependency>
         <!-- DKIM/DMARC TXT lookups (engine/mail MailDnsResolver). dnsjava,
              BSD-3-Clause; its only runtime dependency is slf4j-api, which the
@@ -769,6 +804,7 @@
                 <version>${surefire-plugin.version}</version>
                 <configuration>
                     <skipTests>${skipUTs}</skipTests>
+                    <forkCount>${surefire.forkCount}</forkCount>
                     <!-- @{argLine} preserves JaCoCo's injected agent arg.
                          The jdk.incubator.vector add-modules flag mirrors the container
                          image (src/main/docker/Dockerfile) and mise.toml, so the test JVM
@@ -777,8 +813,19 @@
                          fails the build rather than silently un-testing Jlama's SIMD
                          path. -->
                     <argLine>@{argLine} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
+                    <!-- **/*$* restores surefire's default exclude, which declaring
+                         <excludes> at all replaces. Without it every @Nested class whose
+                         name matches an include pattern (…$ReplayTests) is also scanned
+                         as a test class of its own. In one JVM the JUnit Platform folds
+                         that into its outer class, but with surefire.forkCount > 1 each
+                         class goes to a fork as its own request, so those nested tests
+                         ran twice, the console total counted them twice, and the outer
+                         and inner runs overwrote each other's TEST-*.xml (duplicated and
+                         lost testcases). @Nested classes still run, through their outer
+                         class. BuildQualityGatesTest pins this. -->
                     <excludes>
                         <exclude>**/*IT.java</exclude>
+                        <exclude>**/*$*</exclude>
                     </excludes>
                     <systemPropertyVariables>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
@@ -928,15 +975,28 @@
                 <artifactId>jacoco-maven-plugin</artifactId>
                 <version>0.8.16</version>
                 <!-- Plugin-level excludes: applied to report AND check goals.
-                     Excludes CDI bootstrap wiring, external integration adapters,
-                     REST client libraries, and import/export services that require
-                     a running Quarkus container (@QuarkusTest ITs cover these). -->
+                     Most are package patterns, so each also removes any logic-bearing class
+                     that later landed in that package from the coverage numbers (see the
+                     per-pattern notes). The patterns were added together in 6f48a5e4ea
+                     ("CDI-wiring exclusions"); the per-class reasons were not recorded beyond
+                     the one-line comments below. The builder exclusion has since been narrowed
+                     to two named classes. -->
                 <configuration>
                     <excludes>
-                        <!-- CDI bootstrap producers: @Produces methods that wire beans,
-                             zero business logic, verified by container startup in @QuarkusTest ITs -->
+                        <!-- Every package named "bootstrap": the modules/*/bootstrap/*Module
+                             classes that register lifecycle tasks and wire CDI beans, plus
+                             datastore/bootstrap/PersistenceModule, engine/lifecycle/bootstrap,
+                             modules/nlp/bootstrap and engine/httpclient/bootstrap/HttpClientModule.
+                             Mostly wiring; HttpClientModule is large (a few hundred lines) and is
+                             excluded with the rest. Container startup exercises these; the
+                             rationale for excluding rather than unit-testing is not recorded. -->
                         <exclude>**/bootstrap/**</exclude>
-                        <!-- Generated REST client wrappers (no logic, just JAX-RS proxy interfaces) -->
+                        <!-- Package engine/runtime/client: the hand-written resource and REST
+                             client libraries (ResourceClientLibrary, RestInterfaceFactory,
+                             LoopbackCallerAuthFilter, agent/workflow store client libraries).
+                             These are NOT generated and are not pure proxy interfaces; they
+                             have their own unit tests under src/test/java. Reason for the
+                             exclusion not recorded. -->
                         <exclude>**/runtime/client/**</exclude>
                         <!-- The two LLM provider builders whose clients cannot be built offline:
                              Vertex needs GCP credentials and OCI an ~/.oci/config. The rest of
@@ -945,8 +1005,11 @@
                              langchain4j's real request mapping and counts towards the gate. -->
                         <exclude>**/llm/impl/builder/VertexGeminiLanguageModelBuilder*</exclude>
                         <exclude>**/llm/impl/builder/OracleGenAiLanguageModelBuilder*</exclude>
-                        <!-- Slack integration adapter: requires live Slack webhook API,
-                             not testable without external service -->
+                        <!-- Package integrations/slack and its subpackages (event handler,
+                             interactivity, HITL, signature verification, REST webhook, ...).
+                             The Slack Web API calls need a live Slack workspace, but the package
+                             also contains pure logic (e.g. SlackSignatureVerifier, SlackMrkdwn)
+                             that has unit tests yet is excluded from the coverage numbers. -->
                         <exclude>**/integrations/slack/**</exclude>
                     </excludes>
                 </configuration>
@@ -1049,8 +1112,10 @@
                          left jacoco.exec as the sole input and graded unit-test-only
                          coverage against a threshold that assumes both suites — so a
                          clean tree with every test green failed the build at 89%. The
-                         gate now runs exactly where the data it grades is produced: the
-                         CI integration job, which passes -DskipITs=false. -->
+                         gate runs only where both suites' data is at hand: CI's
+                         Coverage Gate job, which invokes jacoco:check@merged-check with
+                         -DskipITs=false (Integration Tests runs verify with
+                         -Djacoco.haltOnFailure=false, having no unit-test data). -->
                     <execution>
                         <id>merged-check</id>
                         <phase>verify</phase>

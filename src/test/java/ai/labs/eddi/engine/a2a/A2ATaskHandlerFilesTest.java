@@ -60,6 +60,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -91,7 +92,7 @@ class A2ATaskHandlerFilesTest {
         conversationService = mock(IConversationService.class);
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         when(cacheFactory.<String, Object>getCache(anyString())).thenAnswer(invocation -> new MapCache<>());
-        taskStore = new CachedA2ATaskStore(cacheFactory);
+        taskStore = spy(new CachedA2ATaskStore(cacheFactory));
         agentCardService = mock(AgentCardService.class);
         when(agentCardService.getAgentCard(anyString())).thenReturn(mock(A2AModels.AgentCard.class));
         meterRegistry = new SimpleMeterRegistry();
@@ -297,6 +298,52 @@ class A2ATaskHandlerFilesTest {
         assertEquals("conv2", store.blobs.get(ref).conversationId(), "the fresh conversation owns the file it reads");
         assertEquals(1, store.blobs.size(), "the ended conversation keeps no copy");
         assertFalse(store.listByConversation("conv1").stream().findAny().isPresent());
+    }
+
+    @Test
+    @DisplayName("a fresh conversation that cannot be bound to the context gets no file to keep: the moved files are removed again")
+    void retargetPersistFailureRemovesMovedFiles() throws Exception {
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+        A2ATask first = handler.send(AGENT, withFiles("one", null, null, List.of()));
+        doThrow(new IConversationService.ConversationEndedException("ended")).when(conversationService).say(any(), anyString(), eq("conv1"),
+                any(), any(), any(), any(), anyBoolean(), any());
+        doThrow(new IllegalStateException("task store down")).when(taskStore).bindContext(eq(PEER), anyString(), eq("conv2"));
+
+        A2ATask second = handler.send(AGENT, withFiles("two", first.contextId(), null, List.of(pdf("report.pdf"))));
+
+        assertEquals(TaskState.failed, second.state());
+        assertEquals(2, conversations.get(), "the fresh conversation was started");
+        assertTrue(store.blobs.isEmpty(), "no file stays behind in either conversation");
+    }
+
+    @Test
+    @DisplayName("a message skipped because the conversation awaits approval keeps none of its files")
+    void awaitingApprovalDiscardsTheFiles() throws Exception {
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+        A2ATask first = handler.send(AGENT, withFiles("one", null, null, List.of()));
+        doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService).say(any(), anyString(),
+                eq("conv1"), any(), any(), any(), any(), anyBoolean(), any());
+
+        A2ATask second = handler.send(AGENT, withFiles("two", first.contextId(), null, List.of(pdf("report.pdf"))));
+
+        assertEquals(TaskState.input_required, second.state());
+        assertTrue(store.blobs.isEmpty(), "no file stays behind for a message that was not taken");
+    }
+
+    @Test
+    @DisplayName("a fresh conversation that cannot be started leaves no file in the ended one")
+    void freshConversationStartFailureRemovesTheFiles() throws Exception {
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+        A2ATask first = handler.send(AGENT, withFiles("one", null, null, List.of()));
+        doThrow(new IConversationService.ConversationEndedException("ended")).when(conversationService).say(any(), anyString(), eq("conv1"),
+                any(), any(), any(), any(), anyBoolean(), any());
+        when(conversationService.startConversation(eq(Environment.production), anyString(), anyString(), anyMap()))
+                .thenThrow(new IllegalStateException("agent gone"));
+
+        A2ATask second = handler.send(AGENT, withFiles("two", first.contextId(), null, List.of(pdf("report.pdf"))));
+
+        assertEquals(TaskState.failed, second.state());
+        assertTrue(store.blobs.isEmpty(), "the refused message's file is removed from the ended conversation");
     }
 
     @Test

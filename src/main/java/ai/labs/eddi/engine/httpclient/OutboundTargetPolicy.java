@@ -67,7 +67,8 @@ public class OutboundTargetPolicy {
 
     /**
      * Operator allow-list of internal hosts, shared with httpcalls
-     * ({@code ApiCallExecutor} parses it the same way): comma-separated
+     * ({@code ApiCallExecutor} parses it the same way) and with MCP servers and A2A
+     * peers (which match through {@link #isAllowListed(String)}): comma-separated
      * {@code host} or {@code host:port}, case-insensitive, no wildcards; a bare
      * host matches any port.
      */
@@ -214,10 +215,16 @@ public class OutboundTargetPolicy {
     /**
      * Whether the URL's host, or {@code host:port} (a URL without a port uses its
      * scheme's default, so {@code host:443} matches {@code https://host}), is on
-     * the allow-list.
+     * the allow-list. An unparseable URL, or one without a host, is not.
+     * <p>
+     * Public for the MCP and A2A clients ({@code McpToolProviderManager},
+     * {@code A2AToolProviderManager}). They apply the httpcalls rule rather than
+     * {@link #validateUrl(String)}: a listed target skips the private-address
+     * check, never the scheme or the cloud-metadata check, and there is no self
+     * exception. One match, so an entry means the same on every path.
      */
-    private boolean isAllowListed(String url) {
-        if (allowedHosts.isEmpty()) {
+    public boolean isAllowListed(String url) {
+        if (url == null || allowedHosts.isEmpty()) {
             return false;
         }
         URI uri;

@@ -6,10 +6,16 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
+import ai.labs.eddi.engine.cluster.lease.LeaseInfo;
+import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -21,8 +27,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -63,7 +77,7 @@ class RagIngestionServicePreparedTest {
             }
         };
         when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(model);
-        when(embeddingStoreFactory.getOrCreateForIngestion(anyString(), any())).thenReturn(store);
+        when(embeddingStoreFactory.getOrCreateKeepingDocuments(anyString(), any())).thenReturn(store);
         when(embeddingStoreFactory.getOrCreate(anyString(), any())).thenReturn(store);
         service = new RagIngestionService(embeddingModelFactory, embeddingStoreFactory, new CacheFactory());
     }
@@ -120,6 +134,40 @@ class RagIngestionServicePreparedTest {
     }
 
     @Test
+    @DisplayName("a write under another embedding configuration is refused; the index keeps its other documents")
+    void embeddingChangeDoesNotDiscardTheIndex() {
+        var variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveAll(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var realStores = new EmbeddingStoreFactory(variables, mock(SecretResolver.class), 1000);
+        var embeddingModelFactory = mock(EmbeddingModelFactory.class);
+        EmbeddingModel model = new EmbeddingModel() {
+            @Override
+            public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                return Response.from(segments.stream().map(s -> Embedding.from(new float[]{1f, 0f})).toList());
+            }
+        };
+        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(model);
+        var withRealStores = new RagIngestionService(embeddingModelFactory, realStores, new CacheFactory());
+        var small = index();
+        small.setEmbeddingProvider("openai");
+        small.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+        var large = index();
+        large.setEmbeddingProvider("openai");
+        large.setEmbeddingParameters(Map.of("model", "text-embedding-3-large"));
+        withRealStores.ingestPrepared(INDEX_ID, small, List.of(new PreparedSegment("document A", null)), OWNER_A, ROOT);
+        withRealStores.ingestPrepared(INDEX_ID, small, List.of(new PreparedSegment("document B", null)), OWNER_A, OTHER_ROOT);
+
+        assertThrows(IllegalStateException.class,
+                () -> withRealStores.ingestPrepared(INDEX_ID, large, List.of(new PreparedSegment("document A again", null)), OWNER_A, ROOT));
+
+        var kept = realStores.getOrCreate(INDEX_ID, small);
+        List<String> texts = kept.search(EmbeddingSearchRequest.builder().queryEmbedding(Embedding.from(new float[]{1f, 0f})).maxResults(100)
+                .minScore(0.0).build()).matches().stream().map(match -> match.embedded().text()).toList();
+        assertTrue(texts.contains("document A") && texts.contains("document B"), texts.toString());
+        assertTrue(!texts.contains("document A again"), texts.toString());
+    }
+
+    @Test
     @DisplayName("an ineligible configuration is refused before anything is embedded or stored")
     void ineligibleConfigurationIsRefused() {
         var ordinary = index();
@@ -132,7 +180,7 @@ class RagIngestionServicePreparedTest {
         assertThrows(IllegalStateException.class,
                 () -> service.ingestPrepared(INDEX_ID, nameLayout, List.of(new PreparedSegment("text", null)), OWNER_A, ROOT));
 
-        verify(embeddingStoreFactory, never()).getOrCreateForIngestion(anyString(), any());
+        verify(embeddingStoreFactory, never()).getOrCreateKeepingDocuments(anyString(), any());
         assertTrue(all().isEmpty());
     }
 
@@ -183,5 +231,142 @@ class RagIngestionServicePreparedTest {
         ordinary.setDocumentIndex(null);
         assertEquals(RagIngestionService.DeleteOutcome.DELETED, service.deleteByDocumentId(INDEX_ID, ordinary, ROOT));
         assertThrows(IllegalArgumentException.class, () -> service.deleteByDocumentId(INDEX_ID, index(), ""));
+    }
+
+    @Test
+    @DisplayName("both writes take the document's lock under the doclib tag: a held document is not indexed or deleted")
+    void heldDocumentIsNotWritten() throws Exception {
+        service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A", null)), OWNER_A, ROOT);
+        service.deleteLockTimeout = Duration.ofMillis(50);
+        service.replaceLeaseWait = Duration.ofMillis(50);
+        ReentrantLock lock = service.documentLock("doclib:" + INDEX_ID, ROOT);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            lock.lock();
+            try {
+                held.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lock.unlock();
+            }
+        });
+        try {
+            assertTrue(held.await(5, TimeUnit.SECONDS));
+            assertEquals(RagIngestionService.DeleteOutcome.BUSY, service.deleteByDocumentId(INDEX_ID, index(), ROOT));
+            assertThrows(LeaseUnavailableException.class,
+                    () -> service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A v2", null)), OWNER_A, ROOT));
+            assertEquals(List.of("doc A"), all().stream().map(TextSegment::text).toList());
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+        assertEquals(RagIngestionService.DeleteOutcome.DELETED, service.deleteByDocumentId(INDEX_ID, index(), ROOT));
+    }
+
+    @Test
+    @DisplayName("an ingestion refused the document's lease never looks up the store, so an in-memory index is not replaced")
+    void refusedIngestionDoesNotTouchTheStore() throws Exception {
+        service.replaceLeaseWait = Duration.ofMillis(50);
+        ReentrantLock lock = service.documentLock("doclib:" + INDEX_ID, ROOT);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            lock.lock();
+            try {
+                held.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lock.unlock();
+            }
+        });
+        try {
+            assertTrue(held.await(5, TimeUnit.SECONDS));
+            assertThrows(LeaseUnavailableException.class,
+                    () -> service.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A", null)), OWNER_A, ROOT));
+            // No store is looked up, or created, before the lease is held.
+            verify(embeddingStoreFactory, never()).getOrCreateKeepingDocuments(anyString(), any());
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+    }
+
+    @Test
+    @DisplayName("a lease lost while the chunks were embedded stops the write: a delete meanwhile is not undone")
+    void leaseLostDuringEmbeddingStoresNothing() {
+        var lost = new AtomicBoolean();
+        var embeddingModelFactory = mock(EmbeddingModelFactory.class);
+        when(embeddingModelFactory.getOrCreate(any(), any())).thenReturn(new EmbeddingModel() {
+            @Override
+            public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                // The lease expires during a slow embedding.
+                lost.set(true);
+                return Response.from(segments.stream().map(s -> Embedding.from(new float[]{1f, 0f})).toList());
+            }
+        });
+        var losing = new RagIngestionService(embeddingModelFactory, embeddingStoreFactory, new CacheFactory(), new LosingLeases(lost));
+
+        var refused = assertThrows(IllegalStateException.class,
+                () -> losing.ingestPrepared(INDEX_ID, index(), List.of(new PreparedSegment("doc A", null)), OWNER_A, ROOT));
+
+        assertTrue(refused.getMessage().contains("lost the lease"), refused.getMessage());
+        assertTrue(all().isEmpty(), "chunks were written after the lease was lost: " + all());
+    }
+
+    /** Grants every lease at once; each reports lost once {@code lost} is set. */
+    private record LosingLeases(AtomicBoolean lost) implements IConversationLeaseManager {
+
+        @Override
+        public CompletionStage<LeaseHandle> acquireKey(String key, Duration maxWait) {
+            return CompletableFuture.completedFuture(new LeaseHandle() {
+                @Override
+                public String key() {
+                    return key;
+                }
+
+                @Override
+                public String conversationId() {
+                    return key;
+                }
+
+                @Override
+                public Long fence() {
+                    return 1L;
+                }
+
+                @Override
+                public boolean isLost() {
+                    return lost.get();
+                }
+
+                @Override
+                public void onLost(Runnable callback) {
+                }
+            });
+        }
+
+        @Override
+        public Optional<LeaseHandle> tryAcquireKey(String key) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void release(LeaseHandle handle) {
+        }
+
+        @Override
+        public Optional<LeaseInfo> peekKey(String key) {
+            return Optional.empty();
+        }
+
+        @Override
+        public int heldCount() {
+            return 0;
+        }
     }
 }
