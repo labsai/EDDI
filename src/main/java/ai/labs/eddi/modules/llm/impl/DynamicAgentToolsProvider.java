@@ -165,8 +165,9 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      *            the operator defaults and bounds for the {@code documents} block;
      *            {@code null} means none
      * @param maxAttachmentsPerTurn
-     *            {@code eddi.attachments.max-per-turn}; a value below 1 means the
-     *            built-in default
+     *            {@code eddi.attachments.max-per-turn}; a value below 1 means no
+     *            cap, as it does for the turn itself (the share is then bounded by
+     *            {@code maxFilesPerShare} alone)
      */
     record FileSharing(AttachmentShareService service, IAttachmentStore store, DocumentSettings settings, int maxAttachmentsPerTurn) {
     }
@@ -897,6 +898,32 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
     }
 
     /**
+     * The hop limit the files of this conversation arrived with
+     * ({@code context:attachmentShareDepthMax}), or {@code null} when none did. The
+     * <em>strictest</em> value on any step, the current one included: no later turn
+     * can lift a ceiling an earlier hop set.
+     */
+    static Integer resolveAttachmentShareCeiling(IConversationMemory memory) {
+        String contextKey = "context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX;
+        Integer strictest = null;
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null) {
+            strictest = parseDelegationDepth(currentStep.getData(contextKey));
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> priorEntries = allSteps != null ? allSteps.getExactDataPerStep(contextKey) : null;
+        if (priorEntries != null) {
+            for (IData<Object> entry : priorEntries) {
+                Integer ceiling = parseDelegationDepth(entry);
+                if (ceiling != null) {
+                    strictest = strictest == null ? ceiling : Math.min(strictest, ceiling);
+                }
+            }
+        }
+        return strictest;
+    }
+
+    /**
      * The binding that lets {@code converseWithAgent} hand files on, or
      * {@code null} when the effective {@code documents.sharing.delegation} is off
      * or nothing to share with is wired. Reads configuration and memory only —
@@ -919,14 +946,21 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         if (!sharing.delegation()) {
             return null;
         }
-        int perTurn = fileSharing.maxAttachmentsPerTurn() > 0
-                ? fileSharing.maxAttachmentsPerTurn()
-                : AttachmentContextExtractor.DEFAULT_MAX_ATTACHMENTS_PER_TURN;
         // A delegate's turn takes at most eddi.attachments.max-per-turn files, so a
-        // share never promises more than that. A chapter named by its unit id
-        // (report.pdf#u3) is resolved under this task's split, the one its
-        // describeDocument shows.
-        var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), sharing.maxDepth(),
+        // share never promises more than that. A non-positive value means no cap on
+        // the turn (AttachmentContextExtractor.resolveAndGuard), so none here either.
+        int perTurn = fileSharing.maxAttachmentsPerTurn() > 0 ? fileSharing.maxAttachmentsPerTurn() : Integer.MAX_VALUE;
+        // The hop limit is the stricter of this agent's own and the one the files
+        // arrived with: a delegate with a looser maxDepth cannot carry a file further
+        // than the agent that first shared it allowed.
+        int maxDepth = sharing.maxDepth();
+        Integer inheritedCeiling = resolveAttachmentShareCeiling(memory);
+        if (inheritedCeiling != null) {
+            maxDepth = Math.min(maxDepth, inheritedCeiling);
+        }
+        // A chapter named by its unit id (report.pdf#u3) is resolved under this
+        // task's split, the one its describeDocument shows.
+        var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), maxDepth,
                 resolveAttachmentShareDepth(memory), Set.of(),
                 TurnCounter.onStep(memory, KEY_SHARES), DocumentStructureService.splitConfig(effective.split()));
         return new AttachmentShareBinding(memory, fileSharing.service(), fileSharing.store(), policy);

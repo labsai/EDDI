@@ -14,12 +14,14 @@ import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -36,6 +38,7 @@ import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IConversationSetup;
+import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -54,6 +57,7 @@ import org.mockito.MockitoAnnotations;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -200,6 +205,361 @@ class PausedTurnDeliveryOrderTest {
             verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), captor.capture());
             queuedTurn = captor.getValue();
             queuedTurn.call();
+        }
+    }
+
+    /**
+     * A scheduled occurrence's turn (a permanent key): its caller records the
+     * occurrence done on what it is told, and so does a retry that joined the turn
+     * through the idempotency service. Told before the write, a write that then
+     * failed left the occurrence COMPLETED with no stored turn and no retry.
+     */
+    /**
+     * The turn as {@code mayHaveLiveTurn} sees it, at each point where a reset
+     * could read it. A turn is registered in flight only after the runner's guards;
+     * until then the stored state reads READY and nothing else told the reset that
+     * a turn of the conversation was already committed to running.
+     */
+    @Nested
+    @DisplayName("mayHaveLiveTurn")
+    class LiveTurnProbe {
+
+        @Test
+        @DisplayName("sees a turn from its admission on: queued, past the guards before it is registered, and not after it ended")
+        void seesTheTurnFromAdmissionToEnd() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            AtomicBoolean running = new AtomicBoolean();
+            AtomicBoolean sawTheGuard = new AtomicBoolean();
+            AtomicBoolean liveAtTheGuard = new AtomicBoolean(true);
+            // The guard's state read: the turn has passed the caller-gone check and is
+            // not yet registered in flight.
+            doAnswer(inv -> {
+                if (running.get() && !inFlight().containsKey(CONVERSATION_ID)) {
+                    sawTheGuard.set(true);
+                    liveAtTheGuard.compareAndSet(true, conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+                }
+                return ConversationState.READY;
+            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), new InputData("go", Map.of()), false, handler);
+            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "queued: admitted, not run yet");
+            running.set(true);
+            turn.runQueued();
+            running.set(false);
+
+            assertTrue(sawTheGuard.get(), "the window this closes: the guard reads the store before the turn is registered in flight");
+            assertTrue(liveAtTheGuard.get(), "and the turn is already visible as live there");
+            assertTrue(!conversationService.mayHaveLiveTurn(CONVERSATION_ID), "the turn ended");
+        }
+
+        @Test
+        @DisplayName("an abandoned body that keeps running keeps the conversation live until it stops")
+        void abandonedBodyKeepsItLive() {
+            ConversationService.ProcessingTurn turn = conversationService.admitTurn(CONVERSATION_ID);
+            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+            turn.handPermitToBody();
+            turn.finish();
+            assertTrue(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "the body still runs");
+            turn.returnPermit();
+            assertTrue(!conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, IConversationMemory> inFlight() throws Exception {
+            var field = ConversationService.class.getDeclaredField("inFlightConversations");
+            field.setAccessible(true);
+            return (Map<String, IConversationMemory>) field.get(conversationService);
+        }
+    }
+
+    /**
+     * Ending a conversation (a schedule's reset or delete) is a task of the
+     * conversation's own turn queue, ordered against its turns, with no provisional
+     * end to take back. Each order of the three actors is driven by running the
+     * queued tasks by hand.
+     */
+    @Nested
+    @DisplayName("endInTurnOrder")
+    class EndInTurnOrder {
+
+        private final AtomicReference<ConversationState> stored = new AtomicReference<>(ConversationState.READY);
+
+        private List<Callable<Void>> queued(int count) {
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> captor = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator, times(count)).submitInOrder(eq(CONVERSATION_ID), captor.capture());
+            return captor.getAllValues();
+        }
+
+        private void storeFollowsCompareAndSet() throws Exception {
+            doAnswer(inv -> stored.get()).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doAnswer(inv -> stored.compareAndSet(inv.getArgument(1), inv.getArgument(2))).when(conversationMemoryStore)
+                    .compareAndSetState(eq(CONVERSATION_ID), any(), any());
+        }
+
+        @Test
+        @DisplayName("an explicit end that lands before the queued end runs is left alone: nothing writes READY back")
+        void explicitEndFirst_isNotReverted() throws Exception {
+            storeFollowsCompareAndSet();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            // The user ends the conversation while the schedule's end is still queued.
+            stored.set(ConversationState.ENDED);
+
+            queued(1).get(0).call();
+
+            assertEquals(false, ended.get());
+            assertEquals(ConversationState.ENDED, stored.get());
+            verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), eq(ConversationState.ENDED), any());
+        }
+
+        private LeaseHandle lease(long fence, boolean lost) {
+            LeaseHandle lease = mock(LeaseHandle.class);
+            doReturn(fence).when(lease).fence();
+            doReturn(lost).when(lease).isLost();
+            doReturn(true).when(lease).fenceEstablished();
+            return lease;
+        }
+
+        @Test
+        @DisplayName("cluster: the end is lease-aware; a lost lease writes nothing")
+        void lostLease_writesNothing() throws Exception {
+            storeFollowsCompareAndSet();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            assertTrue(task instanceof ILeaseAwareTask, "the coordinator binds a lease only to a lease-aware task");
+            ((ILeaseAwareTask) task).bindLease(lease(7L, true));
+
+            task.call();
+
+            assertEquals(false, ended.get());
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), anyLong());
+            assertEquals(ConversationState.READY, stored.get());
+        }
+
+        @Test
+        @DisplayName("cluster: a fence another holder raised above this lease's refuses the end before it reads")
+        void fenceRefused_writesNothing() throws Exception {
+            storeFollowsCompareAndSet();
+            doReturn(9L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            ((ILeaseAwareTask) task).bindLease(lease(7L, false));
+
+            task.call();
+
+            assertEquals(false, ended.get());
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), anyLong());
+            verify(conversationMemoryStore, never()).getConversationState(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("cluster: with the lease held, ENDED is written fenced to it, never unfenced")
+        void heldLease_writesFenced() throws Exception {
+            storeFollowsCompareAndSet();
+            doReturn(0L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY,
+                    ConversationState.ENDED, 7L);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            ((ILeaseAwareTask) task).bindLease(lease(7L, false));
+
+            task.call();
+
+            assertEquals(true, ended.get());
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY, ConversationState.ENDED, 7L);
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+        }
+
+        /**
+         * The lease arrives with fence 7 while the document carries 9 from another
+         * holder: confirmed, the raise lifts both to 10, and the end must write with 10
+         * — the original 7 would be refused, or fence out nothing.
+         */
+        @Test
+        @DisplayName("cluster: a lease below the document's fence is lifted, and the end writes with the lifted fence")
+        void leaseBelowTheDocumentsFence_writesWithTheLiftedFence() throws Exception {
+            storeFollowsCompareAndSet();
+            doReturn(9L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+            doReturn(true).when(conversationMemoryStore).liftFence(CONVERSATION_ID, 9L, 10L);
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY,
+                    ConversationState.ENDED, 10L);
+            AtomicReference<Long> fence = new AtomicReference<>(7L);
+            LeaseHandle lease = mock(LeaseHandle.class);
+            doAnswer(inv -> fence.get()).when(lease).fence();
+            doReturn(false).when(lease).isLost();
+            doReturn(true).when(lease).confirmHeld();
+            doAnswer(inv -> {
+                fence.set(inv.getArgument(0));
+                return null;
+            }).when(lease).liftFence(anyLong());
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            Callable<Void> task = queued(1).get(0);
+            ((ILeaseAwareTask) task).bindLease(lease);
+
+            task.call();
+
+            assertEquals(true, ended.get());
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.READY, ConversationState.ENDED, 10L);
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(any(), any(), any(), eq(7L));
+        }
+
+        @Test
+        @DisplayName("a turn queued after the end finds the conversation ended and does not run")
+        void turnQueuedAfterTheEnd_isSkipped() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            storeFollowsCompareAndSet();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), new InputData("go", Map.of()), false, handler);
+
+            List<Callable<Void>> tasks = queued(2);
+            tasks.get(0).call();
+            tasks.get(1).call();
+
+            assertEquals(true, ended.get());
+            verify(turn.conversation, never()).say(anyString(), any());
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+
+        @Test
+        @DisplayName("a turn queued before the end runs first; the end then finds it idle and ends it")
+        void turnQueuedBeforeTheEnd_runsFirst() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            storeFollowsCompareAndSet();
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), new InputData("go", Map.of()), false, handler);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+
+            List<Callable<Void>> tasks = queued(2);
+            tasks.get(0).call();
+            assertTrue(!ended.isDone(), "decided only when its turn comes");
+            tasks.get(1).call();
+
+            verify(turn.conversation).say(anyString(), any());
+            assertEquals(true, ended.get());
+            assertEquals(ConversationState.ENDED, stored.get());
+        }
+    }
+
+    /**
+     * A timed-out fire's stop against a turn ending in a pause, in both orders. The
+     * post-commit cancel check turns a committed pause into EXECUTION_INTERRUPTED;
+     * a stop that could land after the commit began would withdraw an approval
+     * stored with the occurrence's key.
+     */
+    @Nested
+    @DisplayName("scheduled stop vs pause commit")
+    class ScheduledStopVersusPause {
+
+        @Test
+        @DisplayName("a stop arriving while the pause is being stored is refused: the pause stays, nothing is converted")
+        void stopDuringTheCommit_isRefused() throws Exception {
+            var turn = new SayTurn(ConversationState.AWAITING_HUMAN);
+            AtomicBoolean stopAccepted = new AtomicBoolean(true);
+            doAnswer(inv -> {
+                // The fire gives up exactly here: the pause write is in progress.
+                stopAccepted.set(turn.memory.get().requestScheduledStop());
+                return true;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), eq(ConversationState.READY));
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            turn.sayAndRun(handler);
+
+            assertTrue(!stopAccepted.get(), "the stop must not be accepted once the pause commit began");
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), any());
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.AWAITING_HUMAN, delivered.getValue().getConversationState());
+        }
+
+        @Test
+        @DisplayName("a stop arriving before the pipeline finished stops the turn: no pause is stored")
+        void stopBeforeTheCommit_stopsTheTurn() throws Exception {
+            var turn = new SayTurn(ConversationState.AWAITING_HUMAN);
+            AtomicBoolean stopAccepted = new AtomicBoolean();
+            doAnswer(inv -> {
+                stopAccepted.set(turn.memory.get().requestScheduledStop());
+                turn.memory.get().setConversationState(ConversationState.AWAITING_HUMAN);
+                turn.renderer.get().renderOutput(turn.memory.get());
+                return null;
+            }).when(turn.conversation).say(anyString(), any());
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            turn.sayAndRun(handler);
+
+            assertTrue(stopAccepted.get());
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("scheduled occurrence turn")
+    class ScheduledOccurrenceTurn {
+
+        private void sayScheduled(SayTurn turn, ConversationResponseHandler handler) throws Exception {
+            var idempotency = new TurnIdempotencyService(600, 60, new SimpleMeterRegistry());
+            var field = ConversationService.class.getDeclaredField("turnIdempotency");
+            field.setAccessible(true);
+            field.set(conversationService, idempotency);
+            var input = new InputData("go", Map.of());
+            input.setIdempotencyKey("schedule:sched-1@1000");
+            input.setIdempotencyKeyPermanent(true);
+            conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, true, List.of(), input, false, handler);
+            turn.runQueued();
+        }
+
+        @Test
+        @DisplayName("is answered only after its write, with the stored state")
+        void deliveredAfterTheWrite() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            AtomicBoolean answeredBeforeTheWrite = new AtomicBoolean();
+            doAnswer(inv -> {
+                answeredBeforeTheWrite.set(!mockingDetails(handler).getInvocations().isEmpty());
+                return CONVERSATION_ID;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            sayScheduled(turn, handler);
+
+            assertTrue(!answeredBeforeTheWrite.get(), "the fire must not hear of the turn before it is stored");
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.READY, delivered.getValue().getConversationState());
+        }
+
+        @Test
+        @DisplayName("whose write failed is answered ERROR, once, so the fire is retried")
+        void writeFailed_isAnsweredError() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            doAnswer(inv -> {
+                throw new IResourceStore.ResourceStoreException("db down");
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            sayScheduled(turn, handler);
+
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.ERROR, delivered.getValue().getConversationState());
+        }
+
+        @Test
+        @DisplayName("whose write lost a revision race is answered ERROR, though the store still holds READY")
+        void writeConflicted_isAnsweredError() throws Exception {
+            var turn = new SayTurn(ConversationState.READY);
+            doAnswer(inv -> {
+                throw new ConcurrentConversationModificationException(CONVERSATION_ID, 1L);
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+
+            sayScheduled(turn, handler);
+
+            ArgumentCaptor<SimpleConversationMemorySnapshot> delivered = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, times(1)).onComplete(delivered.capture());
+            assertEquals(ConversationState.ERROR, delivered.getValue().getConversationState());
         }
     }
 

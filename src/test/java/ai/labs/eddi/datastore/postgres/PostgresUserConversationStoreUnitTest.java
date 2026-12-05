@@ -192,6 +192,27 @@ class PostgresUserConversationStoreUnitTest {
                 () -> store.deleteUserConversationIfMatches("greet", "user-1", "conv-ended"));
     }
 
+    // ─── confirmThreadParticipation ───
+
+    @Test
+    void confirmThreadParticipation_dropsTheMarkerInOneUpdate() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.confirmThreadParticipation("greet", "user-1"));
+
+        verify(connection).prepareStatement("UPDATE user_conversations SET data = data - 'silentObserver' "
+                + "WHERE intent = ? AND user_id = ? AND data->>'silentObserver' = 'true'");
+        verify(preparedStatement).setString(1, "greet");
+        verify(preparedStatement).setString(2, "user-1");
+    }
+
+    @Test
+    void confirmThreadParticipation_sqlException_throwsResourceStoreException() throws Exception {
+        when(preparedStatement.executeUpdate()).thenThrow(new SQLException("error"));
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> store.confirmThreadParticipation("greet", "user-1"));
+    }
+
     // ─── deleteUserConversation ───
 
     @Test

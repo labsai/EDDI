@@ -62,6 +62,28 @@ class DocumentSettingsDefaultsTest {
         assertTrue(bounds.boundFor("split.maxUnitTokens").isEmpty());
     }
 
+    // --- WP-2a.2 ---
+
+    @Test
+    @DisplayName("derived-blob caps: the design's defaults, from the deployment's configuration")
+    void derivedCaps() {
+        var expected = new DerivedCaps.Limits(200, 52_428_800L, 20, 52_428_800L, 209_715_200L);
+        assertEquals(expected, DocumentSettings.none().derivedCaps());
+        assertEquals(expected, new DocumentSettings().derivedCaps(), "no property set in the test configuration");
+    }
+
+    @Test
+    @DisplayName("derived-blob caps: explicit settings keep the built-in caps, even with null bounds and an operator cap set")
+    void derivedCaps_explicitSettingsIgnoreTheDeploymentsCaps() {
+        System.setProperty("eddi.attachments.derived.max-per-source", "1");
+        try {
+            assertEquals(1, new DocumentSettings().derivedCaps().maxPerSource(), "the deployment's cap is read");
+            assertEquals(DerivedCaps.Limits.defaults(), DocumentSettings.of(Map.of(), null).derivedCaps());
+        } finally {
+            System.clearProperty("eddi.attachments.derived.max-per-source");
+        }
+    }
+
     @Test
     @DisplayName("WP-1.2: every built-in bound belongs to a bounded path")
     void everyBuiltInBoundHasAProperty() {
@@ -97,37 +119,6 @@ class DocumentSettingsDefaultsTest {
         }
     }
 
-    // --- WP-2a.2 ---
-
-    @Test
-    @DisplayName("derived-blob caps: the design's defaults, from the deployment's configuration")
-    void derivedCaps() {
-        var expected = new DerivedCaps.Limits(200, 52_428_800L, 20, 52_428_800L, 209_715_200L);
-        assertEquals(expected, DocumentSettings.none().derivedCaps());
-        assertEquals(expected, new DocumentSettings().derivedCaps(), "no property set in the test configuration");
-    }
-
-    // --- WP-2b.2a ---
-
-    @Test
-    @DisplayName("WP-2b.2a: images.max-pixels is 40 MP unless the operator sets a positive number")
-    void imagesMaxPixels() {
-        assertEquals(40_000_000L, DocumentSettings.none().imagesMaxPixels());
-        assertEquals(ImageLimits.DEFAULT_MAX_PIXELS, DocumentSettings.DEFAULT_IMAGES_MAX_PIXELS);
-        var cdi = new DocumentSettings();
-        assertEquals(40_000_000L, cdi.imagesMaxPixels());
-        try {
-            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "1000000");
-            assertEquals(1_000_000L, cdi.imagesMaxPixels());
-            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "0");
-            assertEquals(40_000_000L, cdi.imagesMaxPixels());
-            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "lots");
-            assertEquals(40_000_000L, cdi.imagesMaxPixels());
-        } finally {
-            System.clearProperty(DocumentSettings.IMAGES_MAX_PIXELS);
-        }
-    }
-
     // --- WP-4b.1 ---
 
     @Test
@@ -149,5 +140,26 @@ class DocumentSettingsDefaultsTest {
         assertEquals(OptionalDouble.of(0.0), limits.maxPerTeamPerDayUsd());
         assertEquals(1, limits.retentionDays());
         assertTrue(new DocumentSpendLimits(OptionalDouble.of(Double.NaN), null, 35).maxPerUserPerDayUsd().isEmpty());
+    }
+
+    // --- WP-2b.2a ---
+
+    @Test
+    @DisplayName("WP-2b.2a: images.max-pixels is 40 MP unless the operator sets a positive number")
+    void imagesMaxPixels() {
+        assertEquals(40_000_000L, DocumentSettings.none().imagesMaxPixels());
+        assertEquals(ImageLimits.DEFAULT_MAX_PIXELS, DocumentSettings.DEFAULT_IMAGES_MAX_PIXELS);
+        var cdi = new DocumentSettings();
+        assertEquals(40_000_000L, cdi.imagesMaxPixels());
+        try {
+            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "1000000");
+            assertEquals(1_000_000L, cdi.imagesMaxPixels());
+            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "0");
+            assertEquals(40_000_000L, cdi.imagesMaxPixels());
+            System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "lots");
+            assertEquals(40_000_000L, cdi.imagesMaxPixels());
+        } finally {
+            System.clearProperty(DocumentSettings.IMAGES_MAX_PIXELS);
+        }
     }
 }

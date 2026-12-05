@@ -156,6 +156,32 @@ class DocumentIndexEligibilityTest {
         void malformedReferenceIsAReasonNotAThrow() {
             assertNotNull(DocumentIndexEligibility.referenceIneligibility("nope", ref -> eligible()));
         }
+
+        @Test
+        @DisplayName("a workflow step's URI is read the way the step resolves it, in every form")
+        void stepReferencesInEveryForm() {
+            String base = "eddi://ai.labs.rag/ragstore/rags/" + RAG_ID;
+            assertEquals(new DocumentIndexEligibility.Reference(RAG_ID, 3), DocumentIndexEligibility.ragStepReference(base + "?version=3"));
+            assertEquals(new DocumentIndexEligibility.Reference(RAG_ID, 1),
+                    DocumentIndexEligibility.ragStepReference(base + "?version=1&other=2"));
+            // RestUtilities.extractResourceId, which resolves the step, reads a version
+            // only when it is the first query parameter; otherwise the step resolves to
+            // the current version. Read the same way here: still this configuration.
+            assertEquals(new DocumentIndexEligibility.Reference(RAG_ID, null),
+                    DocumentIndexEligibility.ragStepReference(base + "?other=2&version=1"));
+            for (String current : new String[]{base, base + "?version=0", base + "?version=-1"}) {
+                assertEquals(new DocumentIndexEligibility.Reference(RAG_ID, null), DocumentIndexEligibility.ragStepReference(current), current);
+            }
+        }
+
+        @Test
+        @DisplayName("a step URI that names no RAG configuration is no reference, never an error")
+        void stepReferencesThatNameNoRagConfiguration() {
+            assertNull(DocumentIndexEligibility.ragStepReference(null));
+            assertNull(DocumentIndexEligibility.ragStepReference(RAG_ID)); // a bare id is not a step URI
+            assertNull(DocumentIndexEligibility.ragStepReference("eddi://ai.labs.parser/parserstore/parsers/" + RAG_ID + "?version=1"));
+            assertNull(DocumentIndexEligibility.ragStepReference("eddi://ai.labs.rag/ragstore/rags/ not a uri"));
+        }
     }
 
     @Nested
