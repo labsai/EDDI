@@ -65,7 +65,8 @@ thread, over the same REST calls as an agent answer — no Gateway:
   that a command starts a new discussion.
 - A pause for approval or for a human member's turn posts a notice (the member is not named: an
   escalation to a person carries an internal id there) and stops streaming. It is
-  resolved where group pauses are resolved today — the Manager, Workforce, REST or MCP — and the rest
+  resolved where group pauses are resolved today — the Manager, Workforce, REST, MCP, or a Slack card
+  when Slack pause cards are set up (`hitlConfig.notify.slack` or the deployment default) — and the rest
   of that run is not posted back into the thread yet. The [approval card](#approvals-hitl) is for
   agent conversations; a group discussion's pause gets none yet.
 - A failure posts a generic notice once (the error is logged, not shown); a cancellation says so. A

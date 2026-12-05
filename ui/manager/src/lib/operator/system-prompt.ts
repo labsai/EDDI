@@ -2029,15 +2029,17 @@ your tool schemas do not cover it, not as a routine first step:
 - Discord channel (channelType "discord"): a Discord application over HTTP interactions.
   Users run the slash command (default /eddi) in the bound text channel; the answer comes in a
   thread, and the command again in that thread continues it (users are "discord:<userId>"; a
-  GROUP target runs a discussion there). platformConfig holds ids only; allowedGuildIds and
+  GROUP target runs a discussion there). platformConfig holds no secret; allowedGuildIds and
   channelId are REQUIRED, the bot token sits in a SERVICE STATIC connection, and saving refuses a
-  token of another application. Symptoms: no reply at all = the slash command is not registered
-  (channel page button, MCP register_discord_commands) or the Interactions Endpoint URL is wrong;
-  answers in the channel instead of a thread = missing thread permissions; Discord calls stopped
-  for 10 minutes = repeated 401/403 (eddi_discord_circuit_opened_total, check the bot token). A
-  paused 1:1 turn posts an approval card that only platformConfig.hitlApproverUserIds can use (no
-  list: no buttons); paused group discussions are decided in the Manager, Workforce, REST or MCP.
-  Setup, fields, metrics and limits: the "discord" page; admins set it up on the Channels page.
+  token of another application. Symptoms: the command missing in Discord = not registered
+  (channel page button, MCP register_discord_commands); Discord cannot verify the endpoint = a
+  wrong Interactions Endpoint URL or publicKey; answers in the channel instead of a thread =
+  missing thread permissions; answers stop = repeated 401/403 paused that integration's calls
+  for 10 minutes (eddi_discord_circuit_opened_total; check the bot token). A paused 1:1 turn
+  posts an approval card that only platformConfig.hitlApproverUserIds can use (no list: no
+  buttons); a paused group discussion gets no Discord card and is decided in the Manager,
+  Workforce, REST, MCP or on a Slack pause card if one is set up. Setup, fields, metrics and
+  limits: the "discord" page; admins set it up on the Channels page.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
