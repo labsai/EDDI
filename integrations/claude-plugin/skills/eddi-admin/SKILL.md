@@ -188,9 +188,7 @@ audit trail → server log → the configuration that produced it. Follow
   `read_docs("scheduling")`.
 - **Channels** connect agents to Slack and similar: `list_channel_integrations`,
   `read_channel_integration`, `create_channel_integration`, `update_channel_integration`,
-  `delete_channel_integration`. Platform tokens are vault references. A `discord` channel holds no
-  token at all (its `connection` does); after creating one, call `register_discord_commands` so
-  the slash command exists in its allowed servers (`read_docs("discord")`).
+  `delete_channel_integration`. Platform tokens are vault references.
   `read_docs("slack-integration")`. An `email` channel polls an IMAP mailbox and starts a turn
   per mail: `mode: "trigger"` never replies, `mode: "conversation"` replies in the thread over
   SMTP (an SMTP host is required) to the DKIM/DMARC-authenticated sender only (with the honorReplyTo setting

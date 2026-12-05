@@ -74,7 +74,7 @@ page, a Discord setup section (both endpoint URLs, the install link with permiss
 **Register slash command** with per-server results), `lib/discord-channel.ts` (form checks, install
 URL), `discordChannel.*` in all 11 locales. Operator: a Discord paragraph and a docs-map line in
 `system-prompt.ts`, revision bumped. MCP: 120 → 121 tools (`McpToolFilter`, the contract, filter and
-role-parity tests, `docs/mcp-server.md`, README, AGENTS.md, the eddi-admin skill). Docs:
+role-parity tests, `docs/mcp-server.md`, README, AGENTS.md). Docs:
 `docs/discord.md`, `docs/SUMMARY.md`, `docs/metrics.md`.
 
 ### Design decisions

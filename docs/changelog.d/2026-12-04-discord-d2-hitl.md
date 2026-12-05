@@ -88,6 +88,9 @@ mutant caught, and a comment-only control survived.
 - Approval cards for paused group discussions (`DiscordGroupPauseNotices`), and posting the rest of
   a resumed group run back into the thread.
 - D3: the Gateway (ordinary messages, `@mention`s, DMs).
+- The eddi-admin Claude Code skill (`integrations/claude-plugin/skills/eddi-admin/SKILL.md`): teach
+  that a `discord` channel holds no token and needs `register_discord_commands` after creation. Left
+  out of this PR so it stays within the 100 files CodeRabbit reviews.
 
 ## ChatHitlNotices on the Discord branch (2026-12-03)
 
