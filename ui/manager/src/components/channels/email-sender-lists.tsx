@@ -8,37 +8,13 @@ import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { useEmailSenders, useIsApplyingEmailSenders, useUpdateEmailSenders } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
 import type { EmailSenderChange } from "@/lib/api/channels";
-
-type ListName = "allow" | "block";
+import { NO_SENDER_EDITS, hasSenderEdits, withoutSent, type ListName, type SenderEdits } from "@/lib/email-sender-edits";
 
 /** `user@domain`, `*@domain` or `*@*.domain` — the backend checks it again. */
 const SENDER_PATTERN = /^(\*@(\*\.)?[^\s@*]+\.[^\s@*]+|[^\s@*]+@[^\s@*]+\.[^\s@*]+)$/;
 
 function normalise(entry: string): string {
   return entry.trim().toLowerCase();
-}
-
-/** Entries marked to be added or removed, not yet applied. */
-export interface SenderEdits {
-  add: Record<ListName, string[]>;
-  remove: Record<ListName, string[]>;
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export const NO_SENDER_EDITS: SenderEdits = { add: { allow: [], block: [] }, remove: { allow: [], block: [] } };
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function hasSenderEdits(edits: SenderEdits): boolean {
-  return (["allow", "block"] as const).some((l) => edits.add[l].length > 0 || edits.remove[l].length > 0);
-}
-
-/** The pending edits that a stored change did not carry. */
-function withoutSent(pending: SenderEdits, sent: SenderEdits): SenderEdits {
-  const rest = (kind: "add" | "remove", list: ListName) => pending[kind][list].filter((e) => !sent[kind][list].includes(e));
-  return {
-    add: { allow: rest("add", "allow"), block: rest("add", "block") },
-    remove: { allow: rest("remove", "allow"), block: rest("remove", "block") },
-  };
 }
 
 /**
@@ -98,6 +74,12 @@ export function EmailSenderListsEditor({
   const remainingAllow = current.allow.filter((e) => !pending.remove.allow.includes(e)).length + pending.add.allow.length;
   const emptiesAllowlist = current.allow.length > 0 && remainingAllow === 0;
 
+  // What a list will hold once the pending edits are applied: the backend refuses
+  // an Apply that leaves a sender on both lists, so that is checked against this.
+  const effective = (list: ListName) => [...current[list].filter((e) => !pending.remove[list].includes(e)), ...pending.add[list]];
+  const otherList = (list: ListName): ListName => (list === "allow" ? "block" : "allow");
+  const refuseBothLists = () => toast.error(t("emailSenders.onBothLists", "That sender is on the other list. Remove it there first."));
+
   const addEntry = (list: ListName) => {
     const entry = normalise(drafts[list]);
     if (!entry) return;
@@ -105,9 +87,8 @@ export function EmailSenderListsEditor({
       toast.error(t("emailSenders.invalidEntry", "Use user@domain, *@domain or *@*.domain."));
       return;
     }
-    const other: ListName = list === "allow" ? "block" : "allow";
-    if (current[other].includes(entry) && !pending.remove[other].includes(entry)) {
-      toast.error(t("emailSenders.onBothLists", "That sender is on the other list. Remove it there first."));
+    if (effective(otherList(list)).includes(entry)) {
+      refuseBothLists();
       return;
     }
     onPendingChange((p) => {
@@ -121,6 +102,11 @@ export function EmailSenderListsEditor({
   };
 
   const toggleRemove = (list: ListName, entry: string) => {
+    // Keeping a stored entry marked for removal puts it back: not if it was added to the other list meanwhile.
+    if (pending.remove[list].includes(entry) && effective(otherList(list)).includes(entry)) {
+      refuseBothLists();
+      return;
+    }
     onPendingChange((p) => {
       if (p.add[list].includes(entry)) {
         return { ...p, add: { ...p.add, [list]: p.add[list].filter((e) => e !== entry) } };

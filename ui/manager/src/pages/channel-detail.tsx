@@ -26,7 +26,8 @@ import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks
 import { useChannel, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
 import { EmailPlatformFields, EmailSecurityNotes } from "@/components/channels/email-settings";
-import { EmailSenderListsEditor, NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/components/channels/email-sender-lists";
+import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
 import { emailConfigProblems, emailMode, withEmailFixedKeys } from "@/lib/email-channel";
 import { platformConfigForType, adoptStoredVersion } from "@/lib/channel-platform-config";
 import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
@@ -310,6 +311,12 @@ export function ChannelDetailPage() {
       return shown ? { id: id!, edits: update(NO_SENDER_EDITS) } : prev;
     });
   };
+  // Moving to another channel (past the unsaved-changes guard) abandons the
+  // previous channel's sender edits: coming back must not bring them back. A
+  // save or a version switch keeps the id, so it keeps them.
+  useEffect(() => {
+    setSenderDraft((prev) => (prev !== null && prev.id !== id ? null : prev));
+  }, [id]);
   const isDirty =
     draft !== null && baseline !== null && JSON.stringify(draft) !== baseline;
   useUnsavedChangesGuard(isDirty || hasSenderEdits(senderEdits));

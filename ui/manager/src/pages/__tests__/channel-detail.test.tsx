@@ -685,6 +685,32 @@ describe("ChannelDetailPage — email integration", () => {
     expect(screen.queryByTestId("email-senders-apply")).toBeNull();
   });
 
+  it("drops a channel's unapplied sender entries when the page moves to another channel", async () => {
+    // Leaving past the guard discards them: coming back must not offer them again.
+    useEmailChannel();
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <Link to="/manage/channels/mail1?version=1">first channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    expect(screen.getByTestId("email-senders-apply")).toBeEnabled();
+
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.click(screen.getByRole("link", { name: "first channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+
+    expect(screen.queryByText("alice@partner.com")).toBeNull();
+    expect(screen.queryByTestId("email-senders-apply")).toBeNull();
+  });
+
   it("ignores a late Apply after a trip to another version and back", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));

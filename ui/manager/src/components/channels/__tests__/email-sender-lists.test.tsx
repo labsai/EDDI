@@ -5,7 +5,8 @@ import { http, HttpResponse } from "msw";
 import { Toaster } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
-import { EmailSenderListsEditor, NO_SENDER_EDITS } from "@/components/channels/email-sender-lists";
+import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { NO_SENDER_EDITS } from "@/lib/email-sender-edits";
 
 /** Holds the pending edits, as the channel page does. */
 function Harness({ disabled, onChanged }: { disabled: boolean; onChanged: (version: number) => void }) {
@@ -142,6 +143,49 @@ describe("EmailSenderListsEditor", () => {
     await waitFor(() => expect(screen.getByText(/Use user@domain/)).toBeInTheDocument());
     expect(screen.queryByTestId("email-senders-apply")).toBeNull();
     expect(posts).toBe(0);
+  });
+
+  it("refuses a sender already added, not yet applied, to the other list", async () => {
+    render(vi.fn());
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.type(screen.getByTestId("email-senders-block-input"), "alice@partner.com{Enter}");
+
+    await waitFor(() => expect(screen.getByText(/on the other list/)).toBeInTheDocument());
+    expect(screen.queryAllByTestId("email-sender-chip-block")).toHaveLength(0);
+    expect(screen.getAllByTestId("email-sender-chip-allow")).toHaveLength(2);
+  });
+
+  it("moves a stored sender to the other list, but will not then keep it on the first", async () => {
+    let sent: Record<string, unknown> | undefined;
+    server.use(
+      http.post("*/channelstore/channels/:id/email-senders", async ({ request }) => {
+        sent = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          previousVersion: 1, version: 2, changed: true, allow: [], block: ["bob@partner.com"],
+          added: ["block:bob@partner.com"], removed: ["allow:bob@partner.com"], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    render(vi.fn());
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getAllByTestId("email-sender-chip-allow")).toHaveLength(1));
+
+    await user.click(screen.getByRole("button", { name: "Remove bob@partner.com" }));
+    await user.type(screen.getByTestId("email-senders-block-input"), "bob@partner.com{Enter}");
+    expect(screen.getAllByTestId("email-sender-chip-block")).toHaveLength(1);
+
+    // Undoing the removal now would leave bob on both lists.
+    await user.click(screen.getByRole("button", { name: "Keep bob@partner.com" }));
+    await waitFor(() => expect(screen.getByText(/on the other list/)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Keep bob@partner.com" })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("email-senders-confirm-open").querySelector("input")!);
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(sent).toBeDefined());
+    expect(sent).toMatchObject({ add: { allow: [], block: ["bob@partner.com"] }, remove: { allow: ["bob@partner.com"], block: [] } });
   });
 
   it("offers nothing while the page has unsaved changes", async () => {

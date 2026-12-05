@@ -117,3 +117,11 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 - The sender editor takes no edits while an Apply is running, and an Apply that finishes after the page moved on changes nothing on it.
 - Loading a version newer than the one a sender change wrote now unblocks Save.
 - A version conflict found only at the store write answers 409 with the current sender lists, like the early check.
+
+## Sender editor: no sender on both lists, and a channel change drops its edits (2026-12-05)
+
+**Repo:** EDDI (`feat/email-sender-lists`)
+
+- [`email-sender-lists.tsx`](../../ui/manager/src/components/channels/email-sender-lists.tsx): adding a sender checks the other list as it will be after Apply (stored entries minus pending removals, plus pending additions), so an address added to the allowlist and then to the blocklist before Apply is refused locally instead of by the backend's overlap check. Keeping a stored entry that was marked for removal is refused the same way when the entry was added to the other list meanwhile; moving an entry (remove here, add there) still works.
+- [`channel-detail.tsx`](../../ui/manager/src/pages/channel-detail.tsx): moving to another channel clears the previous channel's unapplied sender edits, so returning after a Discard at the unsaved-changes prompt no longer brings them back with Apply enabled. A save or a version switch keeps the id and keeps them.
+- [`lib/email-sender-edits.ts`](../../ui/manager/src/lib/email-sender-edits.ts): the edit model (`SenderEdits`, `NO_SENDER_EDITS`, `hasSenderEdits`, `withoutSent`) moved out of the component module, which drops its two `react-refresh/only-export-components` suppressions.
