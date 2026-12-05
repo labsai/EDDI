@@ -518,6 +518,41 @@ public final class PdfFixtures {
         });
     }
 
+    /**
+     * Two pages in Helvetica. Page 1 shows {@code glyphs} letters inside a
+     * {@code /Span} whose {@code /ActualText} is {@code replacement}; page 2 shows
+     * {@code secondPage}, untagged. A glyph allowance below {@code glyphs} cuts
+     * page 1 inside the span, before its {@code EMC}.
+     */
+    public static byte[] actualTextThenPlain(int glyphs, String replacement, String secondPage) {
+        byte[] tagged = ascii("/Span <</ActualText (" + replacement + ")>> BDC BT /F1 12 Tf 72 700 Td ("
+                + "A".repeat(glyphs) + ") Tj ET EMC");
+        byte[] plain = ascii("BT /F1 12 Tf 72 700 Td (" + secondPage + ") Tj ET");
+        String resources = "/Resources<</Font<</F1 5 0 R>>>>";
+        return rawPdf(List.of(
+                ascii("<</Type/Catalog/Pages 2 0 R>>"),
+                ascii("<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]" + resources + "/Contents 6 0 R>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]" + resources + "/Contents 7 0 R>>"),
+                ascii("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+                stream("", tagged),
+                stream("", plain)));
+    }
+
+    /**
+     * One page with two lines, {@code first} above {@code second}, in Helvetica.
+     */
+    public static byte[] twoLines(String first, String second) {
+        byte[] content = ascii("BT /F1 12 Tf 72 700 Td (" + first + ") Tj 0 -20 Td (" + second + ") Tj ET");
+        return rawPdf(List.of(
+                ascii("<</Type/Catalog/Pages 2 0 R>>"),
+                ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>"
+                        + "/Contents 5 0 R>>"),
+                ascii("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+                stream("", content)));
+    }
+
     /** The same document, loaded and saved again by PDFBox: different bytes. */
     public static byte[] resaved(byte[] pdf) {
         try (PDDocument document = Loader.loadPDF(pdf)) {
@@ -596,6 +631,76 @@ public final class PdfFixtures {
     }
 
     /**
+     * Page 1 like {@link #twoColumn()}, with lines wide enough for a column, but
+     * written row by row: each row's left entry, then its right entry on the same
+     * baseline, so PDFBox lays both out as one line with a word separator across
+     * the gutter. Page 2: one column.
+     */
+    public static byte[] twoColumnRowByRow() {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var page = new PDPage();
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(font, 16);
+                content.newLineAtOffset(50, 740);
+                content.showText("Two columns");
+                content.endText();
+                for (int line = 1; line <= 12; line++) {
+                    for (String side : List.of("Left", "Right")) {
+                        content.beginText();
+                        content.setFont(font, BODY_SIZE);
+                        content.newLineAtOffset("Left".equals(side) ? 50 : 320, 700 - (line - 1) * 14f);
+                        content.showText(side + " " + line + " a line of column text, long enough");
+                        content.endText();
+                    }
+                }
+            }
+            addTextPages(document, 1);
+        });
+    }
+
+    /**
+     * Two pages without an outline: body on page 1; on page 2 the heading
+     * "Overview" (18 pt) at the top, body, the same heading again, body.
+     */
+    public static byte[] repeatedHeading() {
+        return build(document -> {
+            layoutPage(document, List.of(), 10, 1);
+            layoutPage(document, List.of(styled(18, "Overview")), 4, 11, List.of(styled(18, "Overview")), 4, 15);
+        });
+    }
+
+    /**
+     * One page of contents: twelve rows, each an entry's title at the left margin
+     * and its page number at the right, written row by row. A narrow right-hand run
+     * is a page number, not a column.
+     */
+    public static byte[] contentsPage() {
+        return build(document -> {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var page = new PDPage();
+            document.addPage(page);
+            try (var content = new PDPageContentStream(document, page)) {
+                for (int line = 1; line <= 12; line++) {
+                    float y = 700 - (line - 1) * 14f;
+                    content.beginText();
+                    content.setFont(font, BODY_SIZE);
+                    content.newLineAtOffset(50, y);
+                    content.showText(line + " A chapter of the report with a longer title");
+                    content.endText();
+                    content.beginText();
+                    content.setFont(font, BODY_SIZE);
+                    content.newLineAtOffset(530, y);
+                    content.showText(String.valueOf(line * 7));
+                    content.endText();
+                }
+            }
+        });
+    }
+
+    /**
      * Three pages without an outline: "1 First" at 18 pt on page 1 and "2 Second"
      * at 17.5 pt on page 2, sizes a producer rounds differently but meant alike.
      */
@@ -644,6 +749,10 @@ public final class PdfFixtures {
      */
     @SuppressWarnings("unchecked")
     private static void layoutPage(PDDocument document, Object... layout) throws IOException {
+        if (layout.length % 3 != 0) {
+            throw new IllegalArgumentException("layout is (headings, bodyLines, firstBodyNumber) repeated; got "
+                    + layout.length + " elements");
+        }
         var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
         var bold = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
         var page = new PDPage();

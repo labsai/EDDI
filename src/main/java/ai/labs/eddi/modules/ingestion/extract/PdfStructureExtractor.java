@@ -289,7 +289,7 @@ public class PdfStructureExtractor {
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
         Structure structure = guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> {
             int pageCount = pageNumbers.size();
-            var scanner = new PageScanner(pageCount);
+            var scanner = new PageScanner(pageCount, findHeadings(config));
             scanner.scan(document, 1, scanner.measured(bounds), bounds, deadline);
             Set<String> warnings = new LinkedHashSet<>();
             PageScan scan = scanner.finish(bounds, warnings);
@@ -323,7 +323,7 @@ public class PdfStructureExtractor {
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
         var reader = new PdfWindowReader(reading);
         int pageCount = prepare(pdf, bounds, reader, windowPages, true);
-        var scanner = new PageScanner(pageCount);
+        var scanner = new PageScanner(pageCount, findHeadings(config));
         int measured = scanner.measured(bounds);
         for (long first = 1; first <= measured; first += windowPages) {
             int last = (int) Math.min(measured, first + windowPages - 1);
@@ -566,7 +566,11 @@ public class PdfStructureExtractor {
             if (pageNumbers.isEmpty()) {
                 throw new UnreadableDocumentException("This PDF has no pages.");
             }
-            return work.run(document, pageNumbers, deadline);
+            T result = work.run(document, pageNumbers, deadline);
+            // The periodic checks stop work early; this one stops a read the deadline
+            // (or an interrupt) overtook in its last step from returning a result.
+            requireBefore(deadline);
+            return result;
         } catch (InvalidPasswordException e) {
             throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.", e);
         } catch (UnreadableDocumentException e) {
@@ -574,6 +578,15 @@ public class PdfStructureExtractor {
         } catch (IOException | RuntimeException e) {
             throw new UnreadableDocumentException("This file could not be read as a PDF.", e);
         }
+    }
+
+    /**
+     * Whether the page scan looks for headings: PAGES and OUTLINE never cut at
+     * headings, so the scan does not look for them.
+     */
+    private static boolean findHeadings(SplitConfig split) {
+        SplitStrategy wanted = split.strategy();
+        return wanted == SplitStrategy.AUTO || wanted == SplitStrategy.HEADINGS;
     }
 
     /**
@@ -743,11 +756,11 @@ public class PdfStructureExtractor {
     }
 
     /**
-     * Characters laid out per page, divided by four, and — from the same layout, so
-     * no page is read twice — each page's headings and columns. Bounded as text
-     * extraction is: the page's content charged to the decode budget, its glyphs
-     * capped at {@link ExtractionLimits#maxCharacters()}, the deadline checked.
-     * Only one page's lines are held at a time.
+     * Characters laid out per page, divided by four, and — from the same layout
+     * pass — each page's columns and, when {@code findHeadings}, its headings.
+     * Bounded as text extraction is: the page's content charged to the decode
+     * budget, its glyphs capped at {@link ExtractionLimits#maxCharacters()}, the
+     * deadline checked. Only one page's lines are held at a time.
      *
      * <p>
      * Pages are scanned in order, all at once from one open document or a window at
@@ -756,14 +769,20 @@ public class PdfStructureExtractor {
      */
     private static final class PageScanner {
         private final int[] tokens;
+        private final boolean findHeadings;
         private final List<Heading> headings = new ArrayList<>();
         private final List<Integer> columnPages = new ArrayList<>();
         private boolean headingsTruncated;
         private long total;
         private int scannedTo;
 
-        PageScanner(int pageCount) {
+        /**
+         * @param findHeadings
+         *            whether to look for headings; PAGES and OUTLINE never cut at them
+         */
+        PageScanner(int pageCount, boolean findHeadings) {
             this.tokens = new int[pageCount];
+            this.findHeadings = findHeadings;
         }
 
         /**
@@ -779,39 +798,53 @@ public class PdfStructureExtractor {
             if (from != scannedTo + 1 || to > tokens.length) {
                 throw new IllegalStateException("Pages " + from + ".." + to + " do not follow page " + scannedTo);
             }
+            requireBefore(deadline);
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
-            stripper.setLineListener((page, text, x, xEnd, top, fontSize) -> lines.add(new Line(text, x, xEnd, top,
-                    fontSize)));
-            for (int page = from; page <= to; page++) {
-                requireBefore(deadline);
-                lines.clear();
-                stripper.setStartPage(page);
-                stripper.setEndPage(page);
-                stripper.allowGlyphs(limits.maxCharacters());
-                int characters = stripper.getText(document).strip().length();
-                tokens[page - 1] = (characters + 3) / 4;
-                total += tokens[page - 1];
+            stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
+                    .add(new Line(text, x, xEnd, top, fontSize, segments)));
+            // One pass over the page tree for these pages, each with its own glyph
+            // allowance (the stripper checks the deadline at every page and operator). A
+            // page's lines are read as it ends and then dropped.
+            stripper.readPages(document, from, to, new BoundedTextStripper.PageVisitor() {
+                @Override
+                public long allowance() {
+                    return limits.maxCharacters();
+                }
 
-                float bodySize = PageLayout.bodySize(lines);
-                if (PageLayout.multiColumn(lines, bodySize)) {
-                    columnPages.add(page);
+                @Override
+                public boolean ended(int page, String text, boolean cut) {
+                    endPage(page, text, lines);
+                    lines.clear();
+                    return true;
                 }
-                for (Line line : PageLayout.readingOrder(lines)) {
-                    if (headingsTruncated || !PageLayout.isHeading(line, bodySize)) {
-                        continue;
-                    }
-                    String title = cleanTitle(line.text());
-                    if (title == null) {
-                        continue;
-                    }
-                    if (headings.size() >= MAX_HEADINGS) {
-                        headingsTruncated = true;
-                        continue;
-                    }
-                    headings.add(new Heading(page, title, line.fontSize()));
+            });
+            // PDFBox skips a page without a content stream: it is not ended, and keeps
+            // its estimate of zero, but it was scanned.
+            scannedTo = to;
+        }
+
+        private void endPage(int page, String text, List<Line> lines) {
+            tokens[page - 1] = (text.strip().length() + 3) / 4;
+            total += tokens[page - 1];
+            float bodySize = PageLayout.bodySize(lines);
+            if (PageLayout.multiColumn(lines, bodySize)) {
+                columnPages.add(page);
+            }
+            List<Line> candidates = findHeadings ? PageLayout.readingOrder(lines) : List.of();
+            for (Line line : candidates) {
+                if (headingsTruncated || !PageLayout.isHeading(line, bodySize)) {
+                    continue;
                 }
-                scannedTo = page;
+                String title = cleanTitle(line.text());
+                if (title == null) {
+                    continue;
+                }
+                if (headings.size() >= MAX_HEADINGS) {
+                    headingsTruncated = true;
+                    continue;
+                }
+                headings.add(new Heading(page, title, line.fontSize()));
             }
         }
 
@@ -950,31 +983,49 @@ public class PdfStructureExtractor {
             }
             var stripper = new BoundedTextStripper(deadline);
             List<Line> lines = new ArrayList<>();
-            stripper.setLineListener((page, text, x, xEnd, top, fontSize) -> lines.add(new Line(text, x, xEnd, top,
-                    fontSize)));
-            for (int page = from; page <= to; page++) {
-                requireBefore(deadline);
-                lines.clear();
-                stripper.setStartPage(page);
-                stripper.setEndPage(page);
-                stripper.allowGlyphs(limits.maxCharacters() - characters + GLYPH_SLACK);
-                stripper.getText(document);
-                // Only a top-level unit gets the mid-page note: the first part of a
-                // chapter starts where its chapter starts, above its own heading, and this
-                // read cannot see the chapter's title to say so.
-                String noteTitle = page == unit.firstPage() && unit.parentId() == null ? unit.title() : null;
-                List<TextBlock> pageBlocks = pageBlocks(page, lines, noteTitle);
-                for (TextBlock block : pageBlocks) {
-                    characters += block.text().length();
+            stripper.setLineListener((page, text, x, xEnd, top, fontSize, segments) -> lines
+                    .add(new Line(text, x, xEnd, top, fontSize, segments)));
+            // One pass over the page tree for these pages, as for the manifest: each
+            // page's allowance is what the unit has left of the character cap, plus
+            // slack for the whitespace the blocks drop.
+            stripper.readPages(document, from, to, new BoundedTextStripper.PageVisitor() {
+                @Override
+                public long allowance() {
+                    return limits.maxCharacters() - characters + GLYPH_SLACK;
                 }
-                blocks.addAll(pageBlocks);
-                read = page;
-                if (stripper.pageWasCut() || characters >= limits.maxCharacters()) {
-                    cut = stripper.pageWasCut() || page < unit.lastPage();
-                    stopped = true;
-                    return;
+
+                @Override
+                public boolean ended(int page, String text, boolean pageCut) {
+                    boolean more = endPage(page, lines, pageCut);
+                    lines.clear();
+                    return more;
                 }
+            });
+            // PDFBox skips a page without a content stream, so it is never ended; read
+            // to the window's end unless the allowance stopped the read on a page.
+            if (!stopped) {
+                read = to;
             }
+        }
+
+        /** Takes one page's blocks; false once the character allowance is spent. */
+        private boolean endPage(int page, List<Line> lines, boolean pageCut) {
+            // Only a top-level unit gets the mid-page note: the first part of a chapter
+            // starts where its chapter starts, above its own heading, and this read
+            // cannot see the chapter's title to say so.
+            String noteTitle = page == unit.firstPage() && unit.parentId() == null ? unit.title() : null;
+            List<TextBlock> pageBlocks = pageBlocks(page, lines, noteTitle);
+            for (TextBlock block : pageBlocks) {
+                characters += block.text().length();
+            }
+            blocks.addAll(pageBlocks);
+            read = page;
+            if (pageCut || characters >= limits.maxCharacters()) {
+                cut = pageCut || page < unit.lastPage();
+                stopped = true;
+                return false;
+            }
+            return true;
         }
 
         /** The blocks read, with a note at the end when the read stopped early. */
@@ -1057,9 +1108,14 @@ public class PdfStructureExtractor {
      * the text above belongs to.
      */
     private static TextBlock midPageNote(int page, List<TextBlock> blocks, String unitTitle) {
-        for (int i = 1; i < blocks.size(); i++) {
+        // The first heading that names the unit is where it starts, block 0 included:
+        // a later one of the same name is not its start.
+        for (int i = 0; i < blocks.size(); i++) {
             TextBlock block = blocks.get(i);
             if (block.heading() && namesUnit(block.text(), unitTitle)) {
+                if (i == 0) {
+                    return null;
+                }
                 String before = null;
                 for (int j = i - 1; j >= 0 && before == null; j--) {
                     before = blocks.get(j).heading() ? blocks.get(j).text() : null;
@@ -1193,6 +1249,10 @@ public class PdfStructureExtractor {
         private final Instant deadline;
         private final Set<String> warnings;
         private Map<String, COSBase> namedDestinations;
+        /**
+         * Name-tree entries examined so far, against {@link #MAX_NAMED_DESTINATIONS}.
+         */
+        private int namesExamined;
         private int unresolved;
 
         OutlineReader(PDDocument document, Map<COSDictionary, Integer> pageNumbers, int pageCount,
@@ -1355,8 +1415,11 @@ public class PdfStructureExtractor {
 
         /**
          * Every named destination: the {@code /Dests} name tree, then the older catalog
-         * {@code /Dests} dictionary. Read once, iteratively, each node once, up to
-         * {@link #MAX_NAMED_DESTINATIONS}.
+         * {@code /Dests} dictionary. Read once, iteratively, each node once. Every
+         * entry examined — a tree node, a {@code /Kids} entry, a name pair, a legacy
+         * key — is charged as it is examined, up to {@link #MAX_NAMED_DESTINATIONS},
+         * with the deadline checked at the same cadence for all of them; a node's
+         * {@code /Kids} are walked by a cursor, so a wide node is never queued whole.
          */
         private Map<String, COSBase> namedDestinations() {
             if (namedDestinations != null) {
@@ -1364,58 +1427,90 @@ public class PdfStructureExtractor {
             }
             namedDestinations = new HashMap<>();
             COSDictionary catalog = document.getDocumentCatalog().getCOSObject();
-            int visited = 0;
             COSDictionary names = catalog.getCOSDictionary(COSName.NAMES);
             COSDictionary tree = names == null ? null : names.getCOSDictionary(COSName.DESTS);
-            Set<COSDictionary> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-            Deque<COSDictionary> pending = new ArrayDeque<>();
-            if (tree != null) {
-                pending.push(tree);
-            }
-            while (!pending.isEmpty()) {
-                COSDictionary node = pending.pop();
-                if (!seen.add(node)) {
-                    continue;
+            final class Cursor {
+                final COSArray kids;
+                int next;
+
+                Cursor(COSDictionary node) {
+                    this.kids = node.getCOSArray(COSName.KIDS);
                 }
-                if (++visited > MAX_NAMED_DESTINATIONS) {
-                    warnings.add(WARNING_NAMES_TRUNCATED);
+            }
+            Set<COSDictionary> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            Deque<Cursor> stack = new ArrayDeque<>();
+            if (tree != null) {
+                if (!charge()) {
                     return namedDestinations;
                 }
-                if (visited % OBJECTS_PER_DEADLINE_CHECK == 0) {
-                    requireBefore(deadline);
+                seen.add(tree);
+                if (!readPairs(tree)) {
+                    return namedDestinations;
                 }
-                COSArray pairs = node.getCOSArray(COSName.NAMES);
-                if (pairs != null) {
-                    for (int i = 0; i + 1 < pairs.size(); i += 2) {
-                        if (++visited > MAX_NAMED_DESTINATIONS) {
-                            warnings.add(WARNING_NAMES_TRUNCATED);
-                            return namedDestinations;
-                        }
-                        if (pairs.getObject(i) instanceof COSString key) {
-                            namedDestinations.putIfAbsent(key.getString(), pairs.getObject(i + 1));
-                        }
-                    }
+                stack.push(new Cursor(tree));
+            }
+            while (!stack.isEmpty()) {
+                Cursor cursor = stack.peek();
+                if (cursor.kids == null || cursor.next >= cursor.kids.size()) {
+                    stack.pop();
+                    continue;
                 }
-                COSArray kids = node.getCOSArray(COSName.KIDS);
-                if (kids != null) {
-                    for (int i = kids.size() - 1; i >= 0; i--) {
-                        if (kids.getObject(i) instanceof COSDictionary kid) {
-                            pending.push(kid);
-                        }
+                if (!charge()) {
+                    return namedDestinations;
+                }
+                // Depth first in kid order, as before: a kid's names come before its
+                // next sibling's.
+                if (cursor.kids.getObject(cursor.next++) instanceof COSDictionary kid && seen.add(kid)) {
+                    if (!readPairs(kid)) {
+                        return namedDestinations;
                     }
+                    stack.push(new Cursor(kid));
                 }
             }
             COSDictionary legacy = catalog.getCOSDictionary(COSName.DESTS);
             if (legacy != null) {
                 for (COSName key : legacy.keySet()) {
-                    if (++visited > MAX_NAMED_DESTINATIONS) {
-                        warnings.add(WARNING_NAMES_TRUNCATED);
+                    if (!charge()) {
                         return namedDestinations;
                     }
                     namedDestinations.putIfAbsent(key.getName(), legacy.getDictionaryObject(key));
                 }
             }
             return namedDestinations;
+        }
+
+        /**
+         * A node's {@code /Names} pairs, each charged; false once the budget is spent.
+         */
+        private boolean readPairs(COSDictionary node) {
+            COSArray pairs = node.getCOSArray(COSName.NAMES);
+            if (pairs != null) {
+                for (int i = 0; i + 1 < pairs.size(); i += 2) {
+                    if (!charge()) {
+                        return false;
+                    }
+                    if (pairs.getObject(i) instanceof COSString key) {
+                        namedDestinations.putIfAbsent(key.getString(), pairs.getObject(i + 1));
+                    }
+                }
+            }
+            return true;
+        }
+
+        /**
+         * One more entry examined. False, with the warning, once more than
+         * {@link #MAX_NAMED_DESTINATIONS} have been; the deadline is checked every
+         * {@code OBJECTS_PER_DEADLINE_CHECK} entries.
+         */
+        private boolean charge() {
+            if (++namesExamined > MAX_NAMED_DESTINATIONS) {
+                warnings.add(WARNING_NAMES_TRUNCATED);
+                return false;
+            }
+            if (namesExamined % OBJECTS_PER_DEADLINE_CHECK == 0) {
+                requireBefore(deadline);
+            }
+            return true;
         }
     }
 }

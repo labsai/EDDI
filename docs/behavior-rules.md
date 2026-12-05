@@ -297,7 +297,7 @@ Defines the occurrence/frequency of an action in a `Behavior Rule`.
 
 ### Dependency
 
-Check if another `Behavior Rule` has met it's condition or not in the same `conversationStep`. Sometimes you need to know if a rule has succeeded , `dependency` evaluates the rule with that name (once per evaluation, whichever group it is in) and succeeds if that rule does. Circular references are rejected.
+Check if another `Behavior Rule` has met it's condition or not in the same `conversationStep`. Sometimes you need to know if a rule has succeeded , `dependency` evaluates the rule with that name (once per evaluation, whichever group it is in) and succeeds if that rule does. When you save a ruleset (REST, MCP or the Manager) it is refused, with the rule named, if a `dependency` names no rule of the set, if the dependencies form a cycle (rules are told apart by name, so two rules with the same name count as one), or if two rules of one group share a name. Rules without a name cannot be referenced. A ruleset that was stored before these checks still loads and deploys; a cycle in it fails the turn that reaches it with a task error on a later turn, and a cycle reached by the start turn answers the start request with `422 agent_start_failed` (no conversation is created) instead of HTTP 500. Only the conditions the runtime keeps count: the children of a `connector` or a `negation`; a `dependency` nested under any other condition is ignored.
 
 ```javascript
 (...)
@@ -310,7 +310,7 @@ Check if another `Behavior Rule` has met it's condition or not in the same `conv
 (...)
 ```
 
-`reference` is **required** and validated when the ruleset is loaded — without it the condition could only fail. A reference that names no rule fails the condition. Several rules may share the referenced name; the condition succeeds if any of them does.
+`reference` is **required** when you save a ruleset — without it the condition can only fail. A ruleset stored without one before this check existed still deploys and imports, with a WARN naming the rule, and the condition keeps failing as it always did. A reference that names no rule fails the condition. Several rules may share the referenced name; the condition succeeds if any of them does.
 
 ### Action Matcher
 
@@ -407,10 +407,17 @@ anything.
 | ------ | ------ | ---------------------------------------------------------------------------------------------------- |
 | `when` | string | Matched against the current deployment environment, ignoring case. A rule without it (or with a blank value) matches in every environment, which is rarely what anyone means — set it |
 
-A `tagMatches` config is refused when the ruleset is saved or deployed, with an error naming the
-rule. It was meant to match the agent's tags, but agents carry no tags, so a rule with it never
-fired. To vary behavior per agent, match a value the client sends with a `contextmatcher`, or give
-the agents different rulesets.
+A `tagMatches` config is refused when you save a ruleset (REST, MCP or the Manager), with an error
+naming the rule. It was meant to match the agent's tags, but agents carry no tags, so a condition
+with it never matched. To vary behavior per agent, match a value the client sends with a
+`contextmatcher`, or give the agents different rulesets.
+
+A ruleset that was stored with `tagMatches` before it was retired still deploys, imports, syncs and
+duplicates. The server logs a WARN naming the ruleset and the rule, and the condition behaves as it
+always did: it never matches. Under a `negation` it therefore always matches, so a rule such as
+`negation { deploymentContext { tagMatches: "high-risk" } }` keeps firing on every turn. Remove the
+field when you next edit the ruleset, because that save is refused until you do. If you remove it,
+the condition starts matching on `when` alone, so check what the rule does without it.
 
 `when` is compared case-insensitively. The environment is the MicroProfile Config property
 `eddi.deployment.env` (a system property, the environment variable `EDDI_DEPLOYMENT_ENV`, or

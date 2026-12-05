@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -25,12 +26,15 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.secrets.VaultGrantService;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.RuntimeUtilities;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -80,8 +84,16 @@ public class RestAgentStore implements IRestAgentStore {
     private final AgentCascadeService agentCascadeService;
     private final IAgentFactory agentFactory;
     private final String defaultTenantId;
+    private final VaultGrantService vaultGrantService;
 
     private static final Logger log = Logger.getLogger(RestAgentStore.class);
+
+    /**
+     * Refuses an agent-originated write that changes {@code hitlConfig.oversight}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
+    @Inject
+    AgentCallOversightGuard oversightGuard;
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -91,7 +103,8 @@ public class RestAgentStore implements IRestAgentStore {
             AgentSigningService agentSigningService,
             IAgentFactory agentFactory,
             @ConfigProperty(name = "eddi.tenant.default-id", defaultValue = "default") String defaultTenantId,
-            AgentCascadeService agentCascadeService) {
+            AgentCascadeService agentCascadeService, VaultGrantService vaultGrantService) {
+        this.vaultGrantService = vaultGrantService;
         this.agentCascadeService = agentCascadeService;
         this.agentFactory = agentFactory;
         this.resourceAccessGuard = resourceAccessGuard;
@@ -163,19 +176,79 @@ public class RestAgentStore implements IRestAgentStore {
         }
     }
 
+    /**
+     * The agent as stored for an {@code eddi-admin}, and with every plaintext
+     * credential redacted for anyone else — the {@code dream.parameters} of the
+     * consolidation model ({@code apiKey}) and a legacy {@code channels[].config}
+     * ({@code botToken}, {@code signingSecret}). The same rule
+     * {@code RestLlmStore.readLlm} applies; without it an editor with VIEW read an
+     * administrator's literal key straight out of the agent.
+     */
     @Override
     public AgentConfiguration readAgent(String id, Integer version) {
+        AgentConfiguration stored = restVersionInfo.read(id, version);
+        return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
+                ? stored
+                : ConfigSecretRedactor.redact(stored, AgentConfiguration.class);
+    }
+
+    /**
+     * {@link #readAgent} without the read-redaction, for server-side work an
+     * editor's request starts that writes the agent back or compares against it —
+     * re-pointing a workflow, the cascade, setup-api sync, upgrade and sync.
+     * Working from the redacted copy would write the marker over the stored
+     * credential (or be refused for carrying it). The same access check applies.
+     */
+    public AgentConfiguration readUnredacted(String id, Integer version) {
         return restVersionInfo.read(id, version);
+    }
+
+    /**
+     * {@link #readUnredacted} when {@code store} is this bean — in production it
+     * always is, the injected interface being its client proxy — and
+     * {@link IRestAgentStore#readAgent} otherwise (a test double, which redacts
+     * nothing).
+     */
+    public static AgentConfiguration readUnredacted(IRestAgentStore store, String id, Integer version) {
+        return store instanceof RestAgentStore local ? local.readUnredacted(id, version) : store.readAgent(id, version);
+    }
+
+    /**
+     * Refuses the redaction marker ({@link RedactionMarkerGuard}) and warns about,
+     * but keeps accepting, a plaintext credential: {@code dream.parameters} and a
+     * legacy channel connector have always taken literals, and refusing them now
+     * would break every stored agent that has one on its next save. The log line
+     * names the paths, never the values.
+     */
+    private static void checkCredentials(AgentConfiguration agentConfiguration) {
+        RedactionMarkerGuard.requireNone(agentConfiguration);
+        List<String> plaintext = ConfigSecretRedactor.plaintextSecretPaths(agentConfiguration, Set.of());
+        if (!plaintext.isEmpty()) {
+            log.warnf("Agent configuration stores %s in plaintext — GET /agentstore/agents/{id} returns it to administrators "
+                    + "(redacted for everyone else) and it is scrubbed from exports. Store the key in the secrets vault and "
+                    + "reference it as ${vault:<key>} instead.", String.join(", ", plaintext));
+        }
     }
 
     @Override
     public Response updateAgent(String id, Integer version, AgentConfiguration agentConfiguration, Boolean compatible) {
+        checkCredentials(agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
         // The agent's own EDIT check first: the workflow lookup below answers "exists
         // / does not exist", which a caller with no rights to this agent must not be
         // able to use as an oracle for arbitrary workflow ids — and the signing-key
         // check asks the vault about this agent's key.
         restVersionInfo.requireEditAccess(id);
+        // An agent's own call (marked X-EDDI-Agent-Call) may not change any agent's
+        // oversight policy — sampled audit and earned autonomy are a human's to set.
+        // version 0 means "current". Resolved once, here, and used for the oversight
+        // check, the engine-owned fields and the write: resolving it again later let a
+        // version saved in between be checked against one version and overwritten as
+        // another.
+        Integer resolvedVersion = restVersionInfo.validateParameters(id, version);
+        if (oversightGuard != null) {
+            oversightGuard.requireNoOversightChange(id, agentConfiguration, () -> agentStore.read(id, resolvedVersion));
+        }
         // Engine-owned fields: keep what is stored, never what the body says, for
         // every caller — a person's PUT, an import merge, a sync, the cascade and
         // autonomy all arrive here.
@@ -188,12 +261,12 @@ public class RestAgentStore implements IRestAgentStore {
         // delete sizes its vault sweep from. It changes only through the admin-only
         // signing-key endpoints; an import or sync keeps this instance's identity
         // too, since its private keys are in this instance's vault.
-        AgentConfiguration stored = storedCurrentVersion(id);
+        AgentConfiguration stored = storedVersion(id, resolvedVersion);
         agentConfiguration.setDynamicOrigin(stored != null ? stored.getDynamicOrigin() : null);
         agentConfiguration.setIdentity(stored != null ? stored.getIdentity() : null);
         validateSecurityFlags(id, agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
-        Response response = updateWithCompatibility(id, version, agentConfiguration, Boolean.TRUE.equals(compatible));
+        Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
         return response;
     }
@@ -231,7 +304,9 @@ public class RestAgentStore implements IRestAgentStore {
         }
 
         boolean updated = false;
-        AgentConfiguration agentConfig = readAgent(id, version);
+        // Unredacted: the agent is written back, and the redacted copy would carry the
+        // marker in place of a stored credential.
+        AgentConfiguration agentConfig = readUnredacted(id, version);
         List<URI> packages = agentConfig.getWorkflows();
         for (int index = 0; index < packages.size(); index++) {
             URI workflowUri = packages.get(index);
@@ -323,8 +398,24 @@ public class RestAgentStore implements IRestAgentStore {
         }
     }
 
+    /**
+     * As {@link #storedCurrentVersion}, for a version already resolved — so an
+     * update takes its engine-owned fields from the same version it checks and
+     * replaces.
+     */
+    private AgentConfiguration storedVersion(String id, Integer version) {
+        try {
+            return agentStore.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw sneakyThrow(e);
+        }
+    }
+
     @Override
     public Response createAgent(AgentConfiguration agentConfiguration) {
+        checkCredentials(agentConfiguration);
         validateSecurityFlags(null, agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
@@ -359,6 +450,9 @@ public class RestAgentStore implements IRestAgentStore {
         version = restVersionInfo.validateParameters(id, version);
         try {
             AgentConfiguration agentConfig = agentStore.read(id, version);
+            // Read from the store, not through readAgent: the copy keeps the original's
+            // credentials. A marker can only be here if something stored one.
+            RedactionMarkerGuard.requireNone(agentConfig);
             RatingConfigValidator.validate(agentConfig);
             // The copy is an agent a person made, not one create_sub_agent
             // provisioned: it must not inherit the original's provenance.
@@ -556,6 +650,19 @@ public class RestAgentStore implements IRestAgentStore {
             // failed leaves a vault entry that no keys[] entry names. See
             // AgentSigningService.versionsToSweep.
             agentSigningService.deleteKeyPair(defaultTenantId, id, signingKeyVersions);
+        }
+
+        // Permanent deletes ONLY, by the rule above: a soft delete can be undone, and
+        // the restored Agent must still be granted what it was granted. A permanent one
+        // cannot, and its id left on a secret's allowedAgents is a grant to nobody that
+        // reads as a grant to someone — every replaced Platform Operator used to leave
+        // one behind. Never widens a grant; see VaultGrantService.revokeDeletedAgent.
+        if (Boolean.TRUE.equals(permanent) && vaultGrantService != null) {
+            try {
+                vaultGrantService.revokeDeletedAgent(id, resourceAccessGuard.currentPrincipal());
+            } catch (Exception e) {
+                log.warnf("Failed to remove permanently deleted Agent %s from vault grants: %s", sanitize(id), sanitize(e.getMessage()));
+            }
         }
 
         // A record left behind makes the runtime retry a

@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.rag.model;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -92,6 +93,15 @@ public final class KnowledgeBaseStorage {
             "elasticsearch", Map.of("serverUrl", "http://localhost:9200"),
             "qdrant", Map.of("host", "localhost", "port", "6334"),
             "chroma", Map.of("baseUrl", "http://localhost:8000", "tenantName", "default_tenant", "databaseName", "default_database"));
+
+    /**
+     * The storeParameters keys that say which server, database or tenant a store of
+     * this type lives on — empty for a store without one ({@code in-memory}) or an
+     * unknown type.
+     */
+    public static Set<String> serverParameterNames(String storeType) {
+        return storeType == null ? Set.of() : SERVER_PARAMETERS.getOrDefault(storeType, Map.of()).keySet();
+    }
 
     /**
      * Whether an update points the knowledge base at another backend or another

@@ -449,7 +449,9 @@ public interface IAttachmentStore {
      * first bytes, before anything is stored; the SHA-256 is computed while the
      * bytes stream. A stream longer or shorter than {@code declaredLength} fails.
      * Any failure leaves no object and no row behind (an object that cannot be
-     * deleted at once is left to the tombstone sweep).
+     * deleted at once is left to the tombstone sweep, and so is one whose row may
+     * have been written although its write failed: the sweep deletes it only when
+     * no row names it).
      *
      * @param in
      *            the bytes; read to its end, not closed

@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
@@ -32,6 +33,8 @@ import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -108,7 +111,11 @@ class ConverseWithAgentToolAttachmentsTest {
     }
 
     private SharePolicy policy(int maxFiles, int currentDepth) {
-        return new SharePolicy(maxFiles, 10, 3, currentDepth, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
+        return policy(maxFiles, currentDepth, 3);
+    }
+
+    private SharePolicy policy(int maxFiles, int currentDepth, int maxDepth) {
+        return new SharePolicy(maxFiles, 10, maxDepth, currentDepth, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
     }
 
     private ConverseWithAgentAndFilesTool tool(SharePolicy policy) {
@@ -225,6 +232,36 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(result.startsWith("📎 Shared with the agent: notes.txt."), result);
         assertTrue(store.isGranted(NOTES, OTHER_OF_SAME_USER));
         assertEquals(NOTES, attachmentValue(sentInput(), 0).get("storageRef"));
+    }
+
+    @Test
+    @DisplayName("the hop limit travels with the files: the delegate is told the caller's effective maxDepth")
+    void hopLimitTravelsWithTheFiles() throws Exception {
+        tool(policy(5, 1, 2)).converseWithAgent("agent-b", "please summarise", null, List.of("report.pdf"));
+
+        InputData input = sentInput();
+        assertEquals("2", String.valueOf(input.getContext().get(ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH).getValue()));
+        assertEquals("2", String.valueOf(input.getContext().get(ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX).getValue()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ConversationState.class, names = {"IN_PROGRESS", "AWAITING_HUMAN", "ENDED", "EXECUTION_INTERRUPTED"})
+    @DisplayName("a continued conversation that cannot take the turn now receives no file: no grant without the turn that carries it")
+    void conversationThatCannotTakeTheTurnGetsNoFile(ConversationState state) throws Exception {
+        var busy = new ConversationMemorySnapshot();
+        busy.setUserId("user-1");
+        busy.setAgentId("agent-b");
+        busy.setConversationState(state);
+        lenient().when(conversationService.getConversationMemorySnapshot(OTHER_OF_SAME_USER)).thenReturn(busy);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.DELEGATIONS_STARTED.key(), List.of(OTHER_OF_SAME_USER)));
+        memory.startNextStep();
+
+        String result = tool().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER, List.of("notes.txt"));
+
+        verify(store, never()).grantAccess(any(), any());
+        assertTrue(result.startsWith("⚠️ Not shared: notes.txt (the agent's conversation cannot take a message now (" + state + ")"),
+                result);
+        assertNull(memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_SHARED));
     }
 
     @Test
