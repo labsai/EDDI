@@ -39,9 +39,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@link ConversationContinuations#recover}, which writes the schedule only if
  * it is missing and then marks the record handled, which takes it out of the
  * index. A healthy job's record is marked by the first pass that finds its
- * schedule, so the index stays the size of the jobs in flight. Sweeps never
- * remove a record: only a cancel, an end or a newer turn does, which is how a
- * sweep tells a stopped job from a faster sweep.
+ * schedule, so the index stays the size of the jobs in flight. A sweep never
+ * removes the record of a job it may still arm: only a cancel, an end or a
+ * newer turn does, which is how a sweep tells a stopped job from a faster
+ * sweep. It removes only records nothing may arm any more — a conversation no
+ * longer READY, one without a descriptor, or a decision a cancel withdrew.
  * <p>
  * <b>Cluster.</b> Correctness does not depend on one node sweeping: the
  * schedule id is derived from the continuation, so two nodes write one row

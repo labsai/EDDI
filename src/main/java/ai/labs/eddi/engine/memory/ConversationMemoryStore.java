@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
@@ -1452,7 +1453,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                     PendingContinuation pending = pendingContinuationOf(document.get(KEY_PENDING_CONTINUATION));
                     if (pending != null) {
                         out.add(new PendingContinuationCandidate(document.get(OBJECT_ID).toString(), document.getString(KEY_AGENT_ID),
-                                document.getString(KEY_USER_ID), conversationStateOf(document.get(KEY_CONVERSATION_STATE)), pending));
+                                document.getString(KEY_USER_ID), conversationStateOrNull(document.get(KEY_CONVERSATION_STATE)), pending));
                     }
                 });
         return out;
@@ -1463,12 +1464,16 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        Document document = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+        // From the primary: the client reads from the nearest member, and a lagging
+        // secondary could still show a record that a cancel or a newer turn already
+        // removed or replaced — which a recovery would then take as still pending.
+        Document document = conversationCollectionDocument.withReadPreference(ReadPreference.primary())
+                .find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
                 .projection(Projections.include(KEY_AGENT_ID, KEY_USER_ID, KEY_CONVERSATION_STATE, KEY_PENDING_CONTINUATION)).first();
         PendingContinuation pending = document != null ? pendingContinuationOf(document.get(KEY_PENDING_CONTINUATION)) : null;
         return pending != null
                 ? new PendingContinuationCandidate(conversationId, document.getString(KEY_AGENT_ID), document.getString(KEY_USER_ID),
-                        conversationStateOf(document.get(KEY_CONVERSATION_STATE)), pending)
+                        conversationStateOrNull(document.get(KEY_CONVERSATION_STATE)), pending)
                 : null;
     }
 
@@ -1524,17 +1529,6 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 record.get("decidedAt") instanceof Number decidedAt ? decidedAt.longValue() : null,
                 record.get("decisionId") instanceof String decisionId ? decisionId : null,
                 record.get("booking") instanceof String booking ? booking : null);
-    }
-
-    private static ConversationState conversationStateOf(Object value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return ConversationState.valueOf(value.toString());
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
     }
 
     @Override

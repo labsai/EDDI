@@ -11,6 +11,8 @@ import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
@@ -1042,6 +1044,123 @@ class ConversationContinuationsTest {
             verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
             verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
         }
+
+        @Test
+        @DisplayName("a decided record the fence read counts as withdrawn even when a recovery removed it before the cancel's clear")
+        void disarmCountsTheFencedDecisionAfterARecoveryClearedIt() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
+            // The fence read the unhandled record and wrote the withdrawn row; a recovery,
+            // finding that row fenced, removed the record before this cancel's own clear.
+            doReturn(storedDecision()).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
+            doReturn(1).when(scheduleStore).deleteSchedulesByName(name);
+
+            assertEquals(1, withStore.disarm(CONVERSATION_ID), "a decided continuation was withdrawn");
+        }
+
+        @Test
+        @DisplayName("a record the fence read as handled, already cleared, with no pending row, withdraws nothing")
+        void disarmDoesNotCountAHandledRecord() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
+            doReturn(new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "user-1", ConversationState.READY,
+                    new PendingContinuation(2, 5, "go on", "production", null, "decision-2"))).when(memoryStore)
+                    .readPendingContinuation(CONVERSATION_ID);
+            doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
+
+            assertEquals(0, withStore.disarm(CONVERSATION_ID), "a finished job's cancel still finds nothing to cancel");
+        }
+
+        /**
+         * The arm of {@code memory}'s decision, with an outbox store, finding its row
+         * there already.
+         */
+        private String existingRowOf(IConversationMemory memory, IConversationMemoryStore memoryStore, boolean recordNamesIt)
+                throws Exception {
+            String decision = (String) stepValue(memory, ConversationContinuations.STEP_DECISION);
+            doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "user-1", ConversationState.READY,
+                    new PendingContinuation(1, 4, "", "production", NOW.toEpochMilli(), recordNamesIt ? decision : "newer-decision")))
+                    .when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            return ConversationContinuations.scheduleId(CONVERSATION_ID, 1, decision);
+        }
+
+        private ScheduleConfiguration rowWith(String id, boolean enabled, String disabledReason) {
+            var row = new ScheduleConfiguration();
+            row.setId(id);
+            row.setEnabled(enabled);
+            row.setDisabledReason(disabledReason);
+            return row;
+        }
+
+        @Test
+        @DisplayName("a recovery's disabled row the arm finds is enabled by the arm, from arming only, while the record names it")
+        void armEnablesARecoveryRow() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            withStore.decide(memory, Environment.production);
+            String id = existingRowOf(memory, memoryStore, true);
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null);
+
+            assertTrue(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+
+            var order = inOrder(memoryStore, scheduleStore);
+            order.verify(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            order.verify(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null);
+            verify(scheduleStore, never()).updateSchedule(anyString(), any());
+            assertEquals(1.0, meters.counter(ConversationContinuations.METRIC_SCHEDULED).count());
+        }
+
+        @Test
+        @DisplayName("a row a cancel fenced is never armed by the arm, and the arm reports nothing scheduled")
+        void armNeverEnablesAWithdrawnRow() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            withStore.decide(memory, Environment.production);
+            String id = existingRowOf(memory, memoryStore, true);
+            doReturn(false).when(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(rowWith(id, false, ConversationContinuations.DISABLED_WITHDRAWN)).when(scheduleStore).readSchedule(id);
+
+            assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+            assertEquals(0.0, meters.counter(ConversationContinuations.METRIC_SCHEDULED).count());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_INTERRUPTED));
+        }
+
+        @Test
+        @DisplayName("a recovery's row is not enabled by the arm once the record names another decision")
+        void armLeavesARecoveryRowWhoseRecordMovedOn() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            withStore.decide(memory, Environment.production);
+            String id = existingRowOf(memory, memoryStore, false);
+            doReturn(rowWith(id, false, ConversationContinuations.DISABLED_ARMING)).when(scheduleStore).readSchedule(id);
+
+            assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
+            assertEquals(0.0, meters.counter(ConversationContinuations.METRIC_SCHEDULED).count());
+        }
+
+        @Test
+        @DisplayName("a row already enabled (the sweep or an earlier attempt armed it) counts as armed")
+        void armCountsAnEnabledRow() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            withStore.decide(memory, Environment.production);
+            String id = existingRowOf(memory, memoryStore, true);
+            doReturn(false).when(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(rowWith(id, true, null)).when(scheduleStore).readSchedule(id);
+
+            assertTrue(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+        }
     }
 
     @Nested
@@ -1133,6 +1252,48 @@ class ConversationContinuationsTest {
             verify(scheduleStore, never()).deleteSchedule(anyString());
             verify(scheduleStore, never()).deleteSchedulesByName(anyString());
             assertEquals(0.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a conversation without a descriptor (start turn crashed before it) arms nothing, and its record is removed")
+        void noDescriptor() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptor(CONVERSATION_ID, 0);
+
+            assertEquals(ConversationContinuations.Recovery.NO_DESCRIPTOR, recovering.recover(candidate(ConversationState.READY)));
+
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
+            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
+            assertEquals(0.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a descriptor store that fails is no answer: nothing armed, the record stays for the next sweep")
+        void descriptorStoreFailure() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(descriptors).readDescriptor(CONVERSATION_ID, 0);
+
+            assertThrows(IResourceStore.ResourceStoreException.class, () -> recovering.recover(candidate(ConversationState.READY)));
+
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("a conversation with its descriptor is recovered as before")
+        void withDescriptor() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptor(CONVERSATION_ID, 0);
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
         }
 
         @Test
@@ -1432,6 +1593,8 @@ class ConversationContinuationsTest {
                         continue;
                     }
                     reset(scheduleStore);
+                    // A new row: the store answers that it wrote it.
+                    doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
                     var memory = memoryOf(owner, new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
                     ConversationContinuations.recordBookingCaller(memory,
                             admin == null ? null : new CallerIdentity(null, owner, null, Map.of(), admin), false);

@@ -373,9 +373,13 @@ class ConversationHitlService {
         if (inFlightMemory != null || remoteSignalled) {
             // Nothing persisted to flip, but a running pipeline was signalled —
             // it will stop at the next task boundary and persist its own state.
-            // A cancelled job must not start its next turn either.
-            if (!pausedOnly) {
-                conversationService.disarmContinuations(conversationId);
+            // A cancelled job must not start its next turn either. The turn may have
+            // settled READY already and still be registered — committed, its arm
+            // attempted — so the signal no longer reaches its decision: a withdrawal
+            // that failed leaves a decision the recovery sweep could arm, and the
+            // cancel is not confirmed, exactly as between two turns.
+            if (!pausedOnly && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED) {
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
             }
             return IConversationService.CancelOutcome.CANCELLED;
         }

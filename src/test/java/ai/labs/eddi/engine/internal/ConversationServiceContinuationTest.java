@@ -203,6 +203,11 @@ class ConversationServiceContinuationTest {
             assertEquals(1, pending.getNumber());
             assertEquals("go on", pending.getInput());
             assertEquals(ENV.toString(), pending.getEnvironment(), "recorded with the turn's environment");
+            // A null id on both sides would pass the comparisons below (legacy rows
+            // have none), so the record must carry the committed step's decision.
+            assertNotNull(pending.getDecisionId(), "the outbox record names its decision");
+            assertEquals(pending.getDecisionId(), stepValue(committed, ConversationContinuations.STEP_DECISION),
+                    "the record names the committed step's decision");
             assertEquals(pending.getDecisionId(), armed.getMetadata().get(ConversationContinuations.METADATA_DECISION_KEY));
             assertEquals(ConversationContinuations.scheduleId(CONVERSATION_ID, 1, pending.getDecisionId()), armed.getId());
         }

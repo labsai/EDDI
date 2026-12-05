@@ -457,7 +457,8 @@ the schedule was armed) and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
 any) and `access_revoked` (enforced workspaces: the owner may no longer use the
 agent). Every reason except
-`undeployed` and `schedule_failed` ends the chain; an `undeployed` fire is retried with the schedule
+`undeployed`, `schedule_failed` and `superseded` ends the chain; a `superseded` fire stops only the
+older decision's schedule, while the newer decision carries the job on; an `undeployed` fire is retried with the schedule
 backoff and dead-lettered like any failed fire. `schedule_failed` does not by itself
 mean the job stopped: while the recovery sweep is on and the decision was stored, the sweep may arm
 it later, and it is then counted in `recovered` — though nothing guarantees that it will. With the

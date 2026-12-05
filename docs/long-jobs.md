@@ -151,8 +151,18 @@ it fails, so the records behind it can wait one interval. For each one:
 |---|---|
 | is READY and its continuation has no schedule | Writes the schedule disabled, reads the record again, enables the schedule, and marks the record handled. Counted as `eddi_continuation_recovered_total` and logged at WARN. |
 | is READY and the schedule exists (the turn armed it) | Writes nothing; marks the record handled, which takes it out of the index. |
-| is not READY — ended, paused for a human, interrupted | Arms nothing — an ended conversation is never revived — and removes the record (the one case where a sweep removes one). |
-| was cancelled or ended, or ran a newer turn, while the sweep worked | Never enables the schedule it wrote, and deletes it. A newer decision stored while the sweep enables the schedule is the one moment it cannot fence; the fire check below covers it. |
+| is not READY — ended, paused for a human, interrupted | Arms nothing — an ended conversation is never revived — and removes the record. |
+| has no descriptor — its start turn stored the conversation and the node stopped before the descriptor was written, or it was soft-deleted | Arms nothing and removes the record: a conversation without a descriptor records no owner, and only administrators may reach it. A descriptor store that cannot be read leaves the record for the next pass. |
+| was cancelled or ended while the sweep worked | Never enables the schedule it wrote: a cancel fences the decision's row before it removes the record, so the sweep finds the row withdrawn, or the cancel deletes a row the sweep had already enabled. |
+| ran a newer turn while the sweep worked — one that decided again, or decided nothing | That turn removed or replaced the record, which retires a decision whose schedule was never confirmed. If the sweep reads the record after that turn, it never enables the schedule and deletes it. If the turn lands between the enable and the mark, the sweep deletes the schedule it just enabled, but a poller may claim it first: its fire then runs nothing if the newer turn decided again (`superseded`, below), and runs the continuation if it decided nothing. If the sweep had already marked the record, the continuation is armed and behaves like one the turn armed itself. |
+
+A newer turn that decides nothing therefore leaves an *armed* continuation to run, but retires a
+decision whose schedule was never written: if the job should go on after such a turn, the agent
+has to ask to continue again. The turn's own arm treats a disabled row a sweep left behind the same
+way the sweep does: it enables it only while the record still names its decision. Turning the sweep
+off (or rolling back to a version without it) while a recovery is half-way leaves that row disabled
+and the record unmarked; nothing fires it, so the job stops there, as it would have without the
+sweep, and a sweep switched on again finishes it.
 
 **Exactly once.** The schedule's id is derived from the conversation, the continuation number and
 the decision id, and both stores write it as an insert-if-absent (MongoDB's unique `_id`,

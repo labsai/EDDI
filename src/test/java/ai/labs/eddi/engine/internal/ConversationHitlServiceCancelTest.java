@@ -277,6 +277,25 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("a settled READY turn still registered: a withdrawal that failed is not confirmed, one that worked is")
+    void settledTurnStillRegistered() throws Exception {
+        // The turn committed READY and attempted its arm, but has not unregistered yet:
+        // both compare-and-sets miss, and only the withdrawal can stop its decision.
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        inFlight.put(ID, mock(IConversationMemory.class));
+        when(conversationService.disarmContinuations(ID)).thenReturn(ConversationContinuations.WITHDRAWAL_FAILED);
+
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"),
+                "the stored decision is still armable: the caller must retry");
+
+        when(conversationService.disarmContinuations(ID)).thenReturn(1);
+        assertEquals(IConversationService.CancelOutcome.CANCELLED,
+                service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+    }
+
+    @Test
     @DisplayName("the approver's paused-only cancel never touches a pending continuation")
     void approverNeverWithdrawsContinuations() throws Exception {
         when(store.getConversationState(ID)).thenReturn(ConversationState.READY);

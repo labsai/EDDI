@@ -164,6 +164,29 @@ admitted and hands its marker on; `PendingContinuationStoreParityTest.bookingRou
 booking back through the loader, the sweep's query, the fence's read and after a mark, on MongoDB
 and PostgreSQL. Docs: [`long-jobs.md`](../long-jobs.md), [`scheduling.md`](../scheduling.md).
 
+### Review follow-up (2026-12-05)
+
+- **No descriptor, no recovery.** A start turn stores the conversation, with its
+  decision, before the descriptor; a node that stopped in between left a record the
+  sweep armed in a conversation that records no owner. `recover` now requires the
+  live descriptor and otherwise drops the record (new outcome `NO_DESCRIPTOR`); a
+  descriptor store that fails throws, so the record waits for the next pass.
+- **The arm finishes a recovery's row.** When the turn's own arm finds its
+  decision's row already there, it enables a recovery's `continuation-arming` row
+  itself, under the recovery's rule (the record still names the decision, and only
+  from `continuation-arming`), and reports `true` only for a row that can fire. A
+  row a cancel fenced or deleted is never armed.
+- **Cancel counts.** A decided record the cancel's fence read as unhandled counts as
+  withdrawn, even when a recovery removed it before the cancel's own clear. A cancel
+  that finds a settled READY turn still registered no longer confirms a withdrawal
+  that failed (`ConversationHitlService`).
+- **Primary read.** MongoDB's `readPendingContinuation` reads from the primary: the
+  client reads `nearest`, and a lagging secondary could show a record already
+  removed. It also reuses `conversationStateOrNull`.
+- **Docs.** `long-jobs.md` splits the "newer turn" row of the recovery table and
+  states that a newer turn retires an unarmed decision (an armed one still runs);
+  `metrics.md` no longer lists `superseded` as ending the job.
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
@@ -189,12 +212,14 @@ and PostgreSQL. Docs: [`long-jobs.md`](../long-jobs.md), [`scheduling.md`](../sc
 **Files:** [`ConversationContinuations.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ConversationContinuations.java),
 [`ContinuationFireHandler.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ContinuationFireHandler.java),
 [`ContinuationRecoverySweep.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ContinuationRecoverySweep.java),
+[`ConversationHitlService.java`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationHitlService.java),
 [`PendingContinuation.java`](../../src/main/java/ai/labs/eddi/engine/memory/model/PendingContinuation.java),
 [`ConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryStore.java),
 [`PostgresConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresConversationMemoryStore.java),
 [`MongoScheduleStore.java`](../../src/main/java/ai/labs/eddi/engine/schedule/mongo/MongoScheduleStore.java),
 [`PostgresScheduleStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresScheduleStore.java),
-[`long-jobs.md`](../long-jobs.md)
+[`long-jobs.md`](../long-jobs.md),
+[`metrics.md`](../metrics.md)
 
 ```decision-log
 | 2026-11-07 | Continuation crash recovery is an outbox record on the conversation document plus a bounded, indexed sweep, with deterministic schedule ids for idempotency | #1180: a crash between commit and arm stopped the job | A single store transaction across conversation and schedule (no cross-collection transaction on MongoDB standalone; two stores); scanning steps for continuation:next (unbounded); clearing the record from the sweep (a concurrent sweep would withdraw the winner's row) |
