@@ -10,6 +10,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
@@ -544,11 +545,21 @@ public class MongoDeploymentStorage implements IDeploymentStorage {
 
     @Override
     public List<DeploymentInfo> readDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentsCollection, deploymentStatus);
+    }
+
+    @Override
+    public List<DeploymentInfo> readDeploymentInfosFromPrimary(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentsCollection.withReadPreference(ReadPreference.primary()), deploymentStatus);
+    }
+
+    private List<DeploymentInfo> readDeploymentInfos(MongoCollection<Document> collection, String deploymentStatus)
+            throws IResourceStore.ResourceStoreException {
         List<DeploymentInfo> deploymentInfos = new ArrayList<>();
         try {
             var iterable = deploymentStatus != null
-                    ? deploymentsCollection.find(eq(FIELD_DEPLOYMENT_STATUS, deploymentStatus))
-                    : deploymentsCollection.find();
+                    ? collection.find(eq(FIELD_DEPLOYMENT_STATUS, deploymentStatus))
+                    : collection.find();
             for (var document : iterable) {
                 deploymentInfos.add(documentBuilder.build(document, DeploymentInfo.class));
             }

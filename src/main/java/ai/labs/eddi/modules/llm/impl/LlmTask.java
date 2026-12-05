@@ -471,8 +471,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * {@code /v1} adapter reports, {@code TurnCostMeter} charges to the tenant and
      * every later spend check counts. Every exit of a model phase passes through
      * here: a returned phase ({@link #accumulateUsageAndCost}), a pause
-     * ({@link #recordPrePauseSpend}) and a failure
-     * ({@link #recordFailedPhaseSpend}).
+     * ({@link #recordPrePauseSpend}) and a failure ({@link #recordFailedPhase}).
      */
     private void recordSpend(IWritableConversationStep currentStep, Map<?, ?> tokenUsage, double costUsd) {
         recordSpend(currentStep, tokenUsage, costUsd, null);
@@ -494,12 +493,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
-     * Records what a failed model phase spent before it failed — the tool rounds,
-     * tool calls and cascade steps it completed, carried on the failure
-     * ({@link UnrecordedSpend}). A pause is not a failure: it carries its own spend
-     * and is recorded once, by {@link #execute}.
+     * Records what a failed model phase did before it failed, carried on the
+     * failure: what it spent — the tool rounds, tool calls and cascade steps it
+     * completed ({@link UnrecordedSpend}) — and the tool calls it made
+     * ({@link UnrecordedToolTrace}), stored uncommitted (see
+     * {@link #recordUncommittedTrace}). A pause is not a failure: it carries its
+     * own spend and trace and is recorded once, by {@link #execute}.
      */
-    private void recordFailedPhaseSpend(IWritableConversationStep currentStep, Throwable failure) {
+    private void recordFailedPhase(IWritableConversationStep currentStep, Task task, Throwable failure) {
         if (failure instanceof ToolApprovalRequiredException) {
             return;
         }
@@ -507,6 +508,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (!spend.isEmpty()) {
             recordSpend(currentStep, spend.tokenUsage(), spend.totalUsd());
         }
+        recordUncommittedTrace(currentStep, task, UnrecordedToolTrace.drain(failure));
+    }
+
+    /**
+     * Stores the tool trace of a model phase that failed, marked uncommitted —
+     * whether the failure is rethrown or answered with the fallback. The calls
+     * really ran, so the step keeps them; uncommitted, a later turn's
+     * {@code toolContext} shows the model only a pinned call that succeeded (a
+     * write it must not make again), never the failed turn's reads.
+     */
+    private void recordUncommittedTrace(IWritableConversationStep currentStep, Task task, List<Map<String, Object>> trace) {
+        if (trace == null || trace.isEmpty()) {
+            return;
+        }
+        var traceData = dataFactory.createData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId(), trace);
+        traceData.setCommitted(false);
+        currentStep.storeData(traceData);
     }
 
     /**
@@ -745,9 +763,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // maxContextTokens covers. Opt-in (-1 by default).
         systemMessage = capSystemPrompt(systemMessage, task.getMaxSystemPromptChars(), taskId);
 
+        // Cross-turn tool context (planning D6): what this task's tools did in earlier
+        // turns, built from the stored traces. Off (Block.NONE, nothing changes) unless
+        // the task configures toolContext; its tokens come out of the history budget.
+        ToolContextBuilder.Block toolContext = ToolContextBuilder.build(memory, task, () -> {
+            String type = globalVariableResolver.resolveValue(task.getType());
+            return tokenCounterFactory.getEstimator(type, resolveModelNameOf(processedParams, type));
+        });
+        ToolContextBuilder.record(toolContext, currentStep, task);
+
         // Build conversation messages — token-aware or step-count
         // If rolling summary is active, inject summary prefix and skip summarized steps
-        Integer maxContextTokens = task.getMaxContextTokens();
+        Integer maxContextTokens = toolContext.historyBudget(task.getMaxContextTokens());
         int anchorFirstSteps = task.getAnchorFirstSteps() != null ? task.getAnchorFirstSteps() : 2;
 
         String summaryPrefix = null;
@@ -760,14 +787,27 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // Marked like retrieved context: the summary is derived from user and tool
                 // text (a model's condensation of it), not the designer's instructions, and
                 // it sits in the system role on every later turn.
+                // The recall tool is named only to a task that is offered it: built-in
+                // tools off (or a whitelist without conversationRecall) never attach it.
                 summaryPrefix = "## CONVERSATION SUMMARY (turns 1-" + throughStep + " condensed)\n"
-                        + markRetrievedContext(task, "conversation-summary", existingSummary) + "\n\n"
-                        + "[You can use the recallConversationDetail tool to access full details from these summarized turns.]";
+                        + markRetrievedContext(task, "conversation-summary", existingSummary)
+                        + (ContextualToolsProvider.offersRecallTool(task)
+                                ? "\n\n[You can use the recallConversationDetail tool to access full details from these summarized turns.]"
+                                : "");
                 skipSteps = throughStep;
                 LOGGER.debugf("[SUMMARY] Using rolling summary for task '%s': covers turns 1-%d, recent window from step %d", taskId, throughStep,
                         throughStep + 1);
             }
         }
+
+        // The tool context follows the summary in the system message. Folded into the
+        // summary prefix so the three consumers (the history builders, the agent
+        // path's system message and the context shrinker) all carry the same text;
+        // without a block this is the same reference.
+        // The context shrinker (onContextTooLong) rebuilds without the block: a retry
+        // after the provider refused the prompt has to be smaller to help.
+        final String shrinkSummaryPrefix = summaryPrefix;
+        summaryPrefix = toolContext.appendTo(summaryPrefix);
 
         // Resolve global variable references in task type BEFORE any model
         // lookups — used by token estimator, sync model, and streaming model.
@@ -843,12 +883,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // gets the input guardrails' rewrites again — it is built from memory, which
         // holds the messages as the user sent them.
         final String shrinkSystemMessage = systemMessage;
-        final String shrinkSummaryPrefix = summaryPrefix;
         final int shrinkSkipSteps = skipSteps;
         final int shrinkLogSizeLimit = logSizeLimit;
+        final boolean shrinkDropsToolBlock = !toolContext.isEmpty();
         FormatRetryRunner.ContextShrinker contextShrinker = () -> reapplyInputScreening(memory, task, screenedInput,
                 rebuildWithHalvedWindow(memory, task, shrinkSystemMessage, processedParams.get(KEY_PROMPT), shrinkLogSizeLimit, maxContextTokens,
-                        anchorFirstSteps, includeFirstAgentMessage, resolvedType, processedParams, shrinkSummaryPrefix, shrinkSkipSteps));
+                        anchorFirstSteps, includeFirstAgentMessage, resolvedType, processedParams, shrinkSummaryPrefix, shrinkSkipSteps,
+                        shrinkDropsToolBlock));
         // A re-ask is checked against the conversation's ceiling and the tenant budget
         // before it starts, like the first call (reaskSpend).
         final FormatRetryRunner.ReaskSpend reaskSpend = FormatRetryRunner.ReaskSpend.of(spendGate, memory);
@@ -925,6 +966,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         String responseContent;
         Map<String, Object> responseMetadata = new HashMap<>();
         List<Map<String, Object>> toolTrace = new ArrayList<>();
+        // False once onError has absorbed a rejected answer: the trace is the failed
+        // attempt's.
+        boolean traceCommitted = true;
         boolean usedToolMode = false;
         // Real model name of the cascade-selected step, for the audit ledger (#5).
         String cascadeAuditModel = null;
@@ -1204,7 +1248,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // nor the circuit is involved: the fallback answer is served unconditionally,
             // where the model's answer would have gone. A cascade refused before a later
             // step still paid for its earlier ones.
-            recordFailedPhaseSpend(currentStep, refused);
+            recordFailedPhase(currentStep, task, refused);
             // A cascade refused after escalating: its failed steps end in this fallback.
             LlmFailureRecords.settle(currentStep, null, null, HealthFailure.FALLBACK, failureMark);
             fallbackServed = serveSpendRefusal(task, templateDataObjects, currentStep, refused.refusal(), convertObject, memory);
@@ -1229,13 +1273,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             LlmFailureRecords.settle(currentStep, e, cascadeActive ? null : resolveModelNameOf(processedParams, resolvedType),
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE, failureMark);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(e)) {
-                recordFailedPhaseSpend(currentStep, e);
+                recordFailedPhase(currentStep, task, e);
                 throw e;
             }
             markUncommitted(currentStep, dataBefore);
             // After markUncommitted: the spend is not part of the failed attempt's data,
             // it is what the attempt cost.
-            recordFailedPhaseSpend(currentStep, e);
+            recordFailedPhase(currentStep, task, e);
             fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", e, convertObject, memory.getConversationId(),
                     memory.getAgentId(), null);
             responseContent = fallbackServed.content();
@@ -1297,10 +1341,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     }
                     // The model answered (and was paid) before its answer was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
-                    recordFailedPhaseSpend(currentStep, validationFailure);
+                    recordFailedPhase(currentStep, task, validationFailure);
+                    // The tool loop returned before the answer was rejected: its trace is in
+                    // hand, not on the failure.
+                    recordUncommittedTrace(currentStep, task, toolTrace);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
+                // Stored below with the rest of the turn, but as part of the failed attempt.
+                traceCommitted = false;
                 fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", validationFailure,
                         convertObject, memory.getConversationId(), memory.getAgentId(), null);
                 responseContent = fallbackServed.content();
@@ -1387,6 +1436,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Store tool trace if available
         if (!toolTrace.isEmpty()) {
             var traceData = dataFactory.createData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId(), toolTrace);
+            traceData.setCommitted(traceCommitted);
             currentStep.storeData(traceData);
         }
 
@@ -1684,17 +1734,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * {@code maxContextTokens}, otherwise half the step window
      * ({@code conversationHistoryLimit}, or half of what the conversation holds
      * when that is unlimited). The anchored opening steps stay, as always. Null
-     * when there is nothing left to halve.
+     * when there is nothing left to halve and no tool block to drop; when only the
+     * block can go, the prompt is rebuilt without it and without history.
      */
     private List<ChatMessage> rebuildWithHalvedWindow(IConversationMemory memory, Task task, String systemMessage, String prompt, int logSizeLimit,
                                                       Integer maxContextTokens, int anchorFirstSteps, boolean includeFirstAgentMessage,
                                                       String resolvedType, Map<String, String> processedParams, String summaryPrefix,
-                                                      int skipSteps) {
+                                                      int skipSteps, boolean dropToolBlock) {
         List<ChatMessage> smaller;
         if (maxContextTokens != null && maxContextTokens > 0) {
             int half = maxContextTokens / 2;
             if (half < 1) {
-                return null;
+                // A budget too small to halve: the history cannot shrink, the tool block
+                // still can — and a zero-token history budget would only drop it too.
+                return dropToolBlock
+                        ? rebuildWithoutHistory(memory, task, systemMessage, prompt, includeFirstAgentMessage, resolvedType, processedParams,
+                                summaryPrefix, skipSteps)
+                        : null;
             }
             var estimator = tokenCounterFactory.getEstimator(resolvedType, resolveModelNameOf(processedParams, resolvedType));
             smaller = conversationHistoryBuilder.buildTokenAwareMessages(memory, systemMessage, prompt, half, anchorFirstSteps,
@@ -1702,16 +1758,39 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         } else {
             if (logSizeLimit == 0) {
-                return null; // the prompt carried no history: nothing to halve
+                // No history to halve, but the tool block can go: rebuild without it.
+                // Otherwise the prompt carried no history and no tool block: nothing to shrink.
+                return dropToolBlock
+                        ? rebuildWithoutHistory(memory, task, systemMessage, prompt, includeFirstAgentMessage, resolvedType, processedParams,
+                                summaryPrefix, skipSteps)
+                        : null;
             }
             int window = logSizeLimit > 0 ? logSizeLimit : Math.max(0, memory.getConversationOutputs().size() - skipSteps);
             int half = window / 2;
             if (half < 1) {
-                return null;
+                // A window of one cannot be halved; the tool block can still go.
+                return dropToolBlock
+                        ? rebuildWithoutHistory(memory, task, systemMessage, prompt, includeFirstAgentMessage, resolvedType, processedParams,
+                                summaryPrefix, skipSteps)
+                        : null;
             }
             smaller = conversationHistoryBuilder.buildMessages(memory, systemMessage, prompt, half, includeFirstAgentMessage, summaryPrefix,
                     skipSteps, processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         }
+        forwardAttachments(smaller, memory, task, resolvedType, processedParams, true);
+        return smaller;
+    }
+
+    /**
+     * The prompt with no history and without the tool block ({@code summaryPrefix}
+     * is the block-free one): what {@link #rebuildWithHalvedWindow} returns when
+     * the history cannot shrink but the block can.
+     */
+    private List<ChatMessage> rebuildWithoutHistory(IConversationMemory memory, Task task, String systemMessage, String prompt,
+                                                    boolean includeFirstAgentMessage, String resolvedType, Map<String, String> processedParams,
+                                                    String summaryPrefix, int skipSteps) {
+        List<ChatMessage> smaller = conversationHistoryBuilder.buildMessages(memory, systemMessage, prompt, 0, includeFirstAgentMessage,
+                summaryPrefix, skipSteps, processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         forwardAttachments(smaller, memory, task, resolvedType, processedParams, true);
         return smaller;
     }
@@ -2587,7 +2666,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         } catch (LlmSpendGate.SpendRefusedException refused) {
             // Not a failure of the model phase — it never started — so onError is not
             // involved: the fallback answer is served unconditionally (live-path parity).
-            recordFailedPhaseSpend(currentStep, refused);
+            recordFailedPhase(currentStep, task, refused);
             fallbackServed = serveSpendRefusal(task, templateDataObjects, currentStep, refused.refusal(), convertObject, memory);
             result = null;
         } catch (ToolApprovalRequiredException rePause) {
@@ -2611,11 +2690,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE,
                     Integer.MAX_VALUE);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(failure)) {
-                recordFailedPhaseSpend(currentStep, failure);
+                recordFailedPhase(currentStep, task, failure);
                 throw failure;
             }
             markUncommitted(currentStep, dataBefore);
-            recordFailedPhaseSpend(currentStep, failure);
+            recordFailedPhase(currentStep, task, failure);
             fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", failure, convertObject,
                     memory.getConversationId(), memory.getAgentId(), null);
             result = null;
@@ -2623,6 +2702,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         String responseContent = fallbackServed != null ? fallbackServed.content() : result != null ? result.response() : null;
         List<Map<String, Object>> toolTrace = result != null && result.trace() != null ? result.trace() : new ArrayList<>();
+        boolean traceCommitted = true;
         Map<String, Object> responseMetadata = result != null && result.responseMetadata() != null
                 ? new HashMap<>(result.responseMetadata())
                 : new HashMap<>();
@@ -2675,10 +2755,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     // The resumed answer was paid for before it was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
-                    recordFailedPhaseSpend(currentStep, validationFailure);
+                    recordFailedPhase(currentStep, task, validationFailure);
+                    // The tool loop returned before the answer was rejected: its trace is in
+                    // hand, not on the failure.
+                    recordUncommittedTrace(currentStep, task, toolTrace);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
+                // Stored below with the rest of the turn, but as part of the failed attempt.
+                traceCommitted = false;
                 fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", validationFailure, convertObject,
                         memory.getConversationId(), memory.getAgentId(), null);
                 responseContent = fallbackServed.content();
@@ -2753,6 +2838,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Tool trace (mirror executeTask)
         if (!toolTrace.isEmpty()) {
             var traceData = dataFactory.createData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId(), toolTrace);
+            traceData.setCommitted(traceCommitted);
             currentStep.storeData(traceData);
         }
 
@@ -4184,8 +4270,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             try {
                 LlmConfiguration llmConfiguration = resourceClientLibrary.getResource(uri, LlmConfiguration.class);
                 // Fail fast on cascade misconfiguration at deploy time (#validation).
-                CascadeConfigValidator.validate(llmConfiguration);
-                validateGuardrails(llmConfiguration);
+                try {
+                    CascadeConfigValidator.validate(llmConfiguration);
+                    validateGuardrails(llmConfiguration);
+                } catch (WorkflowConfigurationException e) {
+                    // The URI names the config's id and version.
+                    throw new WorkflowConfigurationException("LLM config " + uri + ": " + e.getMessage(), e);
+                }
                 // Self-hosted endpoints: required fields and capability flags.
                 OpenAiCompatibleConfigValidator.validate(llmConfiguration);
                 validateAnswerMode(llmConfiguration);
@@ -4288,6 +4379,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         List<String> problems = new ArrayList<>();
         for (var task : llmConfiguration.tasks()) {
             String taskId = task.getId() != null ? task.getId() : "<unnamed>";
+            for (String problem : guardrailService.unknownTypeProblems("inputGuardrails", task.getInputGuardrails())) {
+                problems.add("task '" + taskId + "' " + problem);
+            }
+            for (String problem : guardrailService.unknownTypeProblems("outputGuardrails", task.getOutputGuardrails())) {
+                problems.add("task '" + taskId + "' " + problem);
+            }
             for (String problem : guardrailService.validate("inputGuardrails", task.getInputGuardrails())) {
                 problems.add("task '" + taskId + "' " + problem);
             }

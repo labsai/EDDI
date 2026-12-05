@@ -453,6 +453,10 @@ class CascadingModelExecutor {
         List<Map<String, Object>> trace = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         CascadeResult bestSoFar = null;
+        // Whether bestSoFar passed its step's retry policy. Tracked apart from its
+        // confidence: a usable answer whose judge was unavailable ranks at 0.0, the
+        // same as an unusable reply, and must still win over one.
+        boolean bestSoFarUsable = false;
 
         Long maxTotalDurationMs = cascade.getMaxTotalDurationMs();
         Double maxCostPerRun = cascade.getMaxCostPerRun();
@@ -485,8 +489,7 @@ class CascadingModelExecutor {
             // A cancelled turn starts no further step: escalating would pay another model
             // for an answer nobody will read.
             if (memory != null && memory.isCancelled()) {
-                throw UnrecordedSpend.attach(new LifecycleException.LifecycleInterruptedException("Model cascade cancelled before step " + i),
-                        totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                throw failRun(new LifecycleException.LifecycleInterruptedException("Model cascade cancelled before step " + i), totals);
             }
 
             // Ceiling checks before starting a step (step 0 always runs).
@@ -521,8 +524,7 @@ class CascadingModelExecutor {
                             // Nothing to return (every earlier step failed): the same path as a
                             // refused primary call — LlmTask serves the task's fallback answer,
                             // whatever onError says — not "no steps produced a result".
-                            throw UnrecordedSpend.attach(new LlmSpendGate.SpendRefusedException(admission.refusal()), totals.tokenUsage,
-                                    totals.llmCostUsd, totals.toolCostUsd);
+                            throw failRun(new LlmSpendGate.SpendRefusedException(admission.refusal()), totals);
                         }
                         return finalizeBest(bestSoFar, totals, trace, errors);
                     }
@@ -566,10 +568,8 @@ class CascadingModelExecutor {
                     LOGGER.warn("All cascade steps exhausted (last circuit open), returning best response");
                     return withRun(bestSoFar, totals, trace);
                 }
-                throw UnrecordedSpend.attach(
-                        new LlmCircuitOpenException("Model cascade failed: " + denialMessage + ". Errors: " + String.join("; ", errors),
-                                denial.failure()),
-                        totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                throw failRun(new LlmCircuitOpenException("Model cascade failed: " + denialMessage + ". Errors: " + String.join("; ", errors),
+                        denial.failure()), totals);
             }
 
             if (eventSink != null) {
@@ -785,9 +785,11 @@ class CascadingModelExecutor {
                 }
                 settleTicket(ticket, stepTimedOut, unusable, stepResult.response, convertToObject, mergedParams, task);
 
-                if (!stepTimedOut && (bestSoFar == null || rankedConfidence > bestSoFar.confidence())) {
+                boolean stepUsable = unusable == null;
+                if (!stepTimedOut && (bestSoFar == null || rankedConfidence > bestSoFar.confidence() || (stepUsable && !bestSoFarUsable))) {
                     bestSoFar = new CascadeResult(stepResult.response, rankedConfidence, i, modelType, modelName, stepResult.tokenUsage, 0.0,
                             0.0, trace, stepResult.agentResult, stepResult.streamedLive, stepResult.responseMetadata);
+                    bestSoFarUsable = stepUsable;
                 }
 
                 if (unusable != null && !stepTimedOut) {
@@ -807,7 +809,7 @@ class CascadingModelExecutor {
                         continue;
                     }
                     // Last step unusable: an earlier step's usable answer beats it.
-                    if (bestSoFar != null && bestSoFar.stepUsed() != i && bestSoFar.confidence() > 0.0) {
+                    if (bestSoFar != null && bestSoFar.stepUsed() != i && bestSoFarUsable) {
                         stepTrace.put("status", "superseded_by_best");
                         trace.add(stepTrace);
                         for (Map<String, Object> entry : trace) {
@@ -931,17 +933,14 @@ class CascadingModelExecutor {
                     if (textReachedClient) {
                         LOGGER.warn("The live final cascade step timed out after streaming part of its answer; failing the turn rather "
                                 + "than substituting an earlier step's answer the client has not seen");
-                        throw UnrecordedSpend.attach(new LifecycleException("Model cascade failed: the final step timed out after part "
-                                + "of its answer was streamed. Errors: " + String.join("; ", errors)),
-                                totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                        throw failRun(new LifecycleException("Model cascade failed: the final step timed out after part "
+                                + "of its answer was streamed. Errors: " + String.join("; ", errors)), totals);
                     }
                     if (bestSoFar != null) {
                         LOGGER.warn("All cascade steps exhausted (last timed out), returning best response");
                         return withRun(bestSoFar, totals, trace);
                     }
-                    throw UnrecordedSpend.attach(
-                            new LifecycleException("Model cascade failed: all steps exhausted. Errors: " + String.join("; ", errors)),
-                            totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                    throw failRun(new LifecycleException("Model cascade failed: all steps exhausted. Errors: " + String.join("; ", errors)), totals);
                 }
 
             } catch (Exception e) {
@@ -982,6 +981,9 @@ class CascadingModelExecutor {
                 // checks and the run's cost count them; the tool part is ignored, it is
                 // already in toolCostUsd above.
                 UnrecordedSpend.Spend failedStep = UnrecordedSpend.drain(e);
+                // The tools the failed step ran really ran: their trace joins the run's, as
+                // an escalated step's does, so a write it made is not lost with the step.
+                totals.toolTrace.addAll(UnrecordedToolTrace.drain(e));
                 totals.llmCostUsd += failedStep.llmCostUsd();
                 mergeTokenUsage(totals.tokenUsage, failedStep.tokenUsage());
                 long durationMs = System.currentTimeMillis() - stepStart;
@@ -995,8 +997,7 @@ class CascadingModelExecutor {
                     stepTrace.put("durationMs", durationMs);
                     trace.add(stepTrace);
                     LOGGER.infof("Cascade step %d stopped: the turn was cancelled; no further step runs", i);
-                    throw UnrecordedSpend.attach(new LifecycleException.LifecycleInterruptedException("Model cascade cancelled at step " + i, e),
-                            totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                    throw failRun(new LifecycleException.LifecycleInterruptedException("Model cascade cancelled at step " + i, e), totals);
                 }
                 LlmFailure failure = LlmFailureClassifier.classify(e);
                 var circuitFailure = LlmCircuitBreakers.Failure.of(failure.cls());
@@ -1038,9 +1039,8 @@ class CascadingModelExecutor {
                     if (textReachedClient) {
                         LOGGER.warn("The live final cascade step failed after streaming part of its answer; failing the turn rather "
                                 + "than substituting an earlier step's answer the client has not seen");
-                        throw UnrecordedSpend.attach(new LifecycleException("Model cascade failed: the final step failed after part of "
-                                + "its answer was streamed. Errors: " + String.join("; ", errors), e),
-                                totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                        throw failRun(new LifecycleException("Model cascade failed: the final step failed after part of "
+                                + "its answer was streamed. Errors: " + String.join("; ", errors), e), totals);
                     }
                     if (bestSoFar != null) {
                         LOGGER.warn("All cascade steps exhausted (last failed), returning best response");
@@ -1049,9 +1049,8 @@ class CascadingModelExecutor {
                         // answer to the final snapshot as before.
                         return withRun(bestSoFar, totals, trace, bestSoFar.streamedLive() || stepStreamedLive);
                     }
-                    throw UnrecordedSpend.attach(
-                            new LifecycleException("Model cascade failed: all steps exhausted. Errors: " + String.join("; ", errors), e),
-                            totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+                    throw failRun(new LifecycleException("Model cascade failed: all steps exhausted. Errors: " + String.join("; ", errors), e),
+                            totals);
                 }
             }
         }
@@ -1170,7 +1169,10 @@ class CascadingModelExecutor {
         String rawType = step.getType() != null ? step.getType() : task.getType();
         String modelType = globalVariableResolver.resolveValue(rawType);
         // #8: template step param values (parity with task params), then merge.
-        Map<String, String> mergedParams = mergeParams(baseParams, templateParams(step.getParameters(), templateDataObjects, memory, what));
+        // Credentials and endpoints are inherited only from a task of the same
+        // provider.
+        Map<String, String> mergedParams = mergeParams(baseParams, templateParams(step.getParameters(), templateDataObjects, memory, what),
+                task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType);
         return new StepModel(modelType, mergedParams);
     }
 
@@ -1691,9 +1693,33 @@ class CascadingModelExecutor {
      * Merge step parameters with task-level base params. Step params win.
      */
     static Map<String, String> mergeParams(Map<String, String> baseParams, Map<String, String> stepParams) {
+        return mergeParams(baseParams, stepParams, null, null);
+    }
+
+    /**
+     * Merge step parameters over the task's. When the step runs on a different
+     * provider type than the task, only the task's vendor-neutral parameters are
+     * inherited — an allow-list, {@link CascadeCredentialPolicy#mayCrossProviders};
+     * credentials, endpoints, headers and every account-bound or vendor-specific
+     * key stay behind: a secret restricted to one vendor's host must not be
+     * released to another vendor's. The step then has to bring its own
+     * ({@link CascadeConfigValidator} refuses it otherwise).
+     *
+     * @param taskType
+     *            the task's provider type; null together with a null
+     *            {@code stepType} means "same provider"
+     * @param stepType
+     *            the step's provider type; null or blank means the task's
+     */
+    static Map<String, String> mergeParams(Map<String, String> baseParams, Map<String, String> stepParams, String taskType, String stepType) {
         Map<String, String> merged = new HashMap<>();
         if (baseParams != null) {
-            merged.putAll(baseParams);
+            boolean inherit = CascadeCredentialPolicy.sameProvider(taskType, stepType);
+            baseParams.forEach((key, value) -> {
+                if (inherit || CascadeCredentialPolicy.mayCrossProviders(key)) {
+                    merged.put(key, value);
+                }
+            });
         }
         if (stepParams != null) {
             merged.putAll(stepParams);
@@ -1848,9 +1874,17 @@ class CascadingModelExecutor {
         }
         // Every step tried so far failed, but they were paid for: a run ceiling
         // (duration, deadline, maxCostPerRun) reached after them must not lose that.
-        throw UnrecordedSpend.attach(
-                new LifecycleException("Model cascade failed: no steps produced a result. Errors: " + String.join("; ", errors)),
-                totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd);
+        throw failRun(new LifecycleException("Model cascade failed: no steps produced a result. Errors: " + String.join("; ", errors)), totals);
+    }
+
+    /**
+     * The failure a run ends with, carrying what the run spent
+     * ({@link UnrecordedSpend}) and the tool calls its steps made
+     * ({@link UnrecordedToolTrace}): nothing returns them otherwise.
+     */
+    private static <T extends Throwable> T failRun(T failure, RunTotals totals) {
+        return UnrecordedToolTrace.attach(UnrecordedSpend.attach(failure, totals.tokenUsage, totals.llmCostUsd, totals.toolCostUsd),
+                totals.toolTrace);
     }
 
     private void recordStepMetrics(String modelType, long durationMs, double confidence, Map<String, Object> tokenUsage, double stepCost) {

@@ -1707,6 +1707,81 @@
 }
 },
 {
+"id":479,
+"type":"timeseries",
+"title":"A2A files taken in",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"description":"`eddi_a2a_files_total` by `direction` — files stored from inbound A2A file parts (`eddi.a2a.files.inbound`); zero while it is `off`.",
+"gridPos":{
+"h":7,
+"w":12,
+"x":0,
+"y":95
+},
+"targets":[
+{
+"refId":"A",
+"expr":"sum by (direction) (rate(eddi_a2a_files_total{job=~\"$job\"}[$__rate_interval]))",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true
+}
+],
+"fieldConfig":{
+"defaults":{
+"unit":"reqps",
+"color":{
+"mode":"palette-classic"
+},
+"custom":{
+"drawStyle":"line",
+"lineInterpolation":"linear",
+"lineWidth":2,
+"fillOpacity":8,
+"showPoints":"never",
+"spanNulls":false,
+"axisSoftMin":0,
+"stacking":{
+"mode":"none",
+"group":"A"
+},
+"gradientMode":"none",
+"scaleDistribution":{
+"type":"linear"
+}
+},
+"thresholds":{
+"mode":"absolute",
+"steps":[
+{
+"color":"text",
+"value":null
+}
+]
+}
+},
+"overrides":[]
+},
+"options":{
+"legend":{
+"displayMode":"hidden",
+"placement":"bottom",
+"showLegend":false,
+"calcs":[]
+},
+"tooltip":{
+"mode":"single",
+"sort":"desc"
+}
+}
+},
+{
 "id":97,
 "type":"timeseries",
 "title":"Attachments",
@@ -1714,7 +1789,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_attachment_*_total` — multimodal attachment handling, and files shared between conversations (by path) or refused (by reason).",
+"description":"`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes.",
 "gridPos":{
 "h":7,
 "w":12,
@@ -1787,6 +1862,28 @@
 "editorMode":"code",
 "range":true,
 "legendFormat":"share refused: {{reason}}"
+},
+{
+"refId":"G",
+"expr":"sum by (kind) (rate(eddi_attachment_derived_stored_total{job=~\"$job\"}[$__rate_interval]))",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"derived stored: {{kind}}"
+},
+{
+"refId":"H",
+"expr":"sum(rate(eddi_attachment_derived_bytes_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"derived bytes"
 }
 ],
 "fieldConfig":{
@@ -1822,7 +1919,20 @@
 ]
 }
 },
-"overrides":[]
+"overrides":[
+{
+"matcher":{
+"id":"byFrameRefID",
+"options":"H"
+},
+"properties":[
+{
+"id":"unit",
+"value":"Bps"
+}
+]
+}
+]
 },
 "options":{
 "legend":{
@@ -8332,7 +8442,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_llm_calls_unpriced_total` — model calls that had no price ($0) by `provider`, `model`, `site`; `eddi_llm_pricing_refused_total` (query B) — calls the strict unpriced policy refused. Flat unpriced is the goal; add catalog prices for what shows up.",
+"description":"`eddi_llm_calls_unpriced_total` — model calls that had no price ($0) by `provider`, `model`, `site`; `eddi_llm_pricing_refused_total` (query B) — calls the strict unpriced policy refused; `eddi_llm_pricing_explicit_zero_calls_total` (query C) — calls priced at an explicit 0 on a hosted provider, whose spend no budget sees. Flat unpriced is the goal; add catalog prices for what shows up.",
 "gridPos":{
 "h":7,
 "w":12,
@@ -8361,6 +8471,17 @@
 "editorMode":"code",
 "range":true,
 "legendFormat":"refused @ {{site}} ({{reason}})"
+},
+{
+"refId":"C",
+"expr":"sum by (provider) (rate(eddi_llm_pricing_explicit_zero_calls_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"explicit 0 price {{provider}}"
 }
 ],
 "fieldConfig":{

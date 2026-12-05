@@ -183,9 +183,12 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         private ToolLoadingStrategy toolLoadingStrategy = ToolLoadingStrategy.EAGER;
 
         /**
-         * Maximum number of tool specifications returned per discovery call when using
-         * {@link ToolLoadingStrategy#LAZY}. Limits context window usage for agents with
-         * many tools. Default: 20.
+         * Under {@link ToolLoadingStrategy#LAZY}: the most tools one discovery call
+         * returns, and the most lazily-loaded tools active on a request at once. When a
+         * discovery would exceed it, the tools loaded longest ago are unloaded (never
+         * the ones that discovery returned, {@code discover_tools} or tools that are
+         * not lazily managed) and the discovery result names them. Default: 20; not
+         * positive means 20.
          *
          * @since 6.0.0
          */
@@ -253,6 +256,13 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * tool allows the LLM to drill back into summarized turns.
          */
         private ConversationSummaryConfig conversationSummary;
+
+        /**
+         * Cross-turn tool context: a bounded digest of this task's tool calls in
+         * earlier turns, added to the system message next to the rolling summary. Null
+         * is off (the prompt is unchanged); see {@link ToolContextConfig}.
+         */
+        private ToolContextConfig toolContext;
 
         // === RAG Configuration (Phase 8c) ===
 
@@ -684,6 +694,23 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * @since 6.7.0
          */
         private String answerToolChoice;
+
+        /**
+         * Gemini only: the largest tool surface, measured as the characters of its
+         * function names, property names (nested) and enum values, that a request sends
+         * with a forced tool call ({@code answerToolChoice: "required"}). Gemini
+         * compiles every declared function into one constrained-decoding grammar in
+         * that mode and refuses one that is too large ("too many states"); above the
+         * budget the request is sent with {@code auto} instead. Descriptions do not
+         * count. Ignored for other providers and in {@code "text"} mode.
+         * <p>
+         * The estimate is a heuristic. {@code 0} or a negative value disables only this
+         * proactive downgrade: a Gemini "too many states" refusal is still retried once
+         * with {@code auto}, which beats failing the turn.
+         *
+         * @since 6.7.0
+         */
+        private Integer toolChoiceGrammarBudget;
 
         /**
          * Renames applied to the top-level keys of a parsed {@code convertToObject}
@@ -1389,6 +1416,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
             this.answerToolChoice = answerToolChoice;
         }
 
+        public Integer getToolChoiceGrammarBudget() {
+            return toolChoiceGrammarBudget;
+        }
+
+        public void setToolChoiceGrammarBudget(Integer toolChoiceGrammarBudget) {
+            this.toolChoiceGrammarBudget = toolChoiceGrammarBudget;
+        }
+
         public Map<String, String> getFieldAliases() {
             return fieldAliases;
         }
@@ -1435,6 +1470,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setConversationSummary(ConversationSummaryConfig conversationSummary) {
             this.conversationSummary = conversationSummary;
+        }
+
+        public ToolContextConfig getToolContext() {
+            return toolContext;
+        }
+
+        public void setToolContext(ToolContextConfig toolContext) {
+            this.toolContext = toolContext;
         }
 
         public CounterweightConfig getCounterweight() {
@@ -3014,6 +3057,30 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setDefaultScore(Double defaultScore) {
             this.defaultScore = defaultScore;
+        }
+
+        /**
+         * What the cascade does when it gets <b>no usable confidence</b>. Despite the
+         * name, this covers every such case, not only a missing judge: a
+         * {@code judge_model} cascade with no judge (none configured, no {@code type},
+         * it failed to build), a judge call that fails, a judge reply without a usable
+         * confidence, and a {@code structured_output} wrapper whose {@code confidence}
+         * is present but unusable ({@code null}, {@code "high"}, {@code 7.5}). Default
+         * {@code false}: the answer scores 0.0, so the step escalates — the heuristic's
+         * default score accepts, and falling back to it would let every such answer
+         * through unjudged. {@code true} scores it with this heuristic instead. A
+         * structured-output reply with no wrapper at all (the model ignored the format)
+         * is scored by the heuristic either way. Each case is counted in
+         * {@code eddi.llm.confidence.unusable}.
+         */
+        private Boolean fallbackWhenJudgeUnavailable;
+
+        public Boolean getFallbackWhenJudgeUnavailable() {
+            return fallbackWhenJudgeUnavailable;
+        }
+
+        public void setFallbackWhenJudgeUnavailable(Boolean fallbackWhenJudgeUnavailable) {
+            this.fallbackWhenJudgeUnavailable = fallbackWhenJudgeUnavailable;
         }
     }
 
