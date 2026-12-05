@@ -425,3 +425,13 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
 - **Docs:** the `streamTextField` section of `langchain.md` describes how the
   scan treats invalid objects and escapes, and why the preview of a reply that
   does not parse stays.
+
+## 📝 docs(llm): only a block on an `addToOutput: "false"` task sends no replacement (2026-12-05)
+
+**Repo:** EDDI (`feat/stream-text-field`)
+
+- `langchain.md`, guardrail streaming paragraph: the "sends none" wording
+  from the previous round was too broad. It now covers only a **block** on a
+  task with `addToOutput: "false"`. A redaction still sends the redacted answer
+  (its field, with `streamTextField`). Test:
+  `LlmTaskStreamTextFieldTest.fieldRedactRetracts`.
