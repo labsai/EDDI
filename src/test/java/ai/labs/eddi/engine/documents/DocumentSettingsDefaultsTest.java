@@ -11,6 +11,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -140,6 +141,17 @@ class DocumentSettingsDefaultsTest {
         assertEquals(OptionalDouble.of(0.0), limits.maxPerTeamPerDayUsd());
         assertEquals(1, limits.retentionDays());
         assertTrue(new DocumentSpendLimits(OptionalDouble.of(Double.NaN), null, 35).maxPerUserPerDayUsd().isEmpty());
+    }
+
+    // --- WP-4.2 ---
+
+    @Test
+    @DisplayName("windowed reading: 50 pages per window, 90 seconds each, from the deployment's configuration")
+    void windows() {
+        assertEquals(50, DocumentSettings.none().windowPages());
+        assertEquals(Duration.ofSeconds(90), DocumentSettings.none().windowDeadline());
+        assertEquals(50, new DocumentSettings().windowPages(), "application.properties sets the default");
+        assertEquals(Duration.ofSeconds(90), new DocumentSettings().windowDeadline());
     }
 
     // --- WP-2b.2a ---
