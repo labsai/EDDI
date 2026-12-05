@@ -1,160 +1,246 @@
 # Configuration Change Tracking — Who Changed an Agent, and Why
 
-> **Status:** PLAN, nothing implemented. Written 2026-12-05 against `origin/main` @ `fec18d4`.
-> **Related:** [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) (the admin-action record this links to), `configs/agents/AgentCascadeService.java` (one action, many versions), [`agent-version-following-plan.md`](agent-version-following-plan.md).
+> **Status:** PLAN, nothing implemented. Written 2026-12-05 against `origin/main` @ `fec18d4`. **Revised the same day** after a critical review: the first draft stored the record on the descriptor version. That fails (§2), so this version keeps it in its own append-only change log.
+> **Related:** [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) (the admin-action record this links to), `configs/agents/AgentCascadeService.java` (one action, many versions), [`agent-version-following-plan.md`](agent-version-following-plan.md) (the `compatible` flag shown next to a change), `engine/security/CallerIdentityContext.java` (the thread-binding pattern §5 copies).
 > Paths are relative to `src/main/java/ai/labs/eddi/` unless they start with `src/`, `docs/`, `ui/` or `planning/`.
 
 ---
 
 ## 1. The gap
 
-Every write to a configuration creates its next version, but the versions do not say **who** made them or **why**.
+Every write to a configuration creates its next version, but nothing records **who** made a version or **why**.
 
 | Question | What exists today | Missing |
 | --- | --- | --- |
-| Who created the resource? | `DocumentDescriptor.ownerId`, stamped once by `DocumentDescriptorFilter` through `ResourceAccessGuard.stampNewDescriptor` | Only the creator, never the editor of a later version |
-| Who made version N? | `ResourceDescriptor.createdBy` / `lastModifiedBy` exist, but they are `URI`-typed and **nothing sets them**. The admin-action ledger records principal, method and path for each `…store` write | The ledger record leaves out the query string and the `Location` header, so it never names the version the write produced. It can be switched off, says `anonymous` when authentication is off, and is an audit sink rather than something the Manager shows next to a version |
+| Who created the resource? | `DocumentDescriptor.ownerId`, stamped once at creation (`ResourceAccessGuard.stampNewDescriptor`, called from `DocumentDescriptorFilter`) | Only the creator, and ownership can be transferred later |
+| Who made version N? | `ResourceDescriptor.createdBy` / `lastModifiedBy` exist, are `URI`-typed and are never set. The admin-action ledger records principal, method, path and status for each `…store` write | The ledger record leaves out the query string and the `Location` header, so it never names the version produced. It can be switched off and is an audit sink, not something the Manager shows next to a version |
+| When was version N made? | `lastModifiedOn` on the descriptor | A rename, a name sync or a sharing change rewrites that field in place (`ResourceAccessGuard.stampModification`), so it is not a reliable version timestamp |
 | Why was it changed? | Nothing | Everything |
-| Which versions belong to one edit? | Nothing. One Manager save or one `apply_agent_changes` writes an extension, one or more workflows and the agent | A way to group them |
-| How did the change arrive? | Nothing | Manager, MCP, Platform Operator, import, sync, a dynamic agent or the system itself |
+| Which versions belong to one edit? | Nothing. One Manager save or one `apply_agent_changes` writes extension, workflow and agent versions | A grouping |
+| How did the change arrive? | `X-EDDI-Client: manager` exists as a client-claimed hint (`engine/hitl/audit/HitlChannel.java`) but is not recorded for config writes | Manager, MCP, Operator, cascade, import, sync, a dynamic agent or the system |
+| What happened besides new versions? | A delete flags the descriptor in place. Renames, owner transfers and visibility changes rewrite it in place | Any record of them |
 
-**The fact the design rests on:** descriptors are versioned in step with their resource. `DescriptorStore.updateDescriptor` is a `HistorizedResourceStore.update`, and `DocumentDescriptorFilter` writes descriptor version N on the PUT/PATCH that produced resource version N (it reads N−1 and updates it). Older descriptor versions stay readable through `readDescriptorWithHistory`. So **a per-version change record fits on the descriptor version that already exists for each resource version**: no new collection, no new table, nothing to keep in step.
+## 2. Why the descriptor is the wrong place
 
-## 2. Target behaviour
+The first draft stamped a `change` object on each descriptor version, because `DescriptorStore.updateDescriptor` is historized. The code rules that out:
 
-1. Every new version of every configuration resource records **who** (principal), **when** (already there: `lastModifiedOn`), **how** (origin) and, when given, **why** (a short note). Creation and deletion are recorded the same way.
-2. All versions written by one user action share a **changeset id**, so "agent v7" can be expanded to "agent v7 + workflow v4 + llm v12, by alice via the Manager: *switch to the cheaper model for FAQ answers*".
-3. The note is **optional by default**. A deployment can make it required or switch it off.
-4. The Manager shows author and note in the version picker and offers an agent change history with diffs. MCP callers and the Platform Operator can pass a note.
-5. Admin-action ledger entries name the version they produced and the changeset, so the tamper-evident trail and the descriptor point at each other. The ledger stays the authority for **what was attempted** (refusals included). The descriptor is the convenient, queryable view of **what was written**.
+- **Copy-forward gives wrong attribution.** Every version-bumping writer reads descriptor N−1 and writes the same object as N:
+  - `DocumentDescriptorFilter` (PUT/PATCH branch)
+  - `RestAgentStore.advanceDescriptor`
+  - `UpgradeExecutor.advanceDescriptor`
+  - the merge path in `RestImportService`
 
-Out of scope for phases 1–3: who **deployed** which version (§6, phase 4), and backfilling history that was never recorded.
+  A writer that forgot to stamp would name version N−1's author as version N's, which is worse than a gap.
+- **In-place writes overwrite the record.** A delete, a rename, a sharing change and the group and channel-integration name syncs rewrite descriptor N in place (`setDescriptor`; `RestVersionInfo.markDescriptorDeleted`; `ResourceSharingService`; `RestDocumentDescriptorStore`). Each one would erase who made version N.
+- **Descriptor and resource versions drift.** The code documents this itself (`RestDocumentDescriptorStore` near line 318, `RestImportService` near line 1735, `RestVersionInfo.currentDescriptorVersion`). Sync catches up a lagging descriptor by writing several descriptor versions for one action.
+- **Indexes and history.** PostgreSQL builds no index for a dotted field (`PostgresResourceStorage.createFieldIndex`), field indexes cover current rows only, and `findResources` reads current rows only. Almost every version lives in history.
+- **Everyone reads descriptors.** Every listing and every VIEW-level caller would receive actors and notes. Today's redaction removes only `grants` and `accessIndex`.
+- **Some events have no descriptor at all.** Permanent deletes and `deleteAllDescriptor` (`RestOrphanAdmin`, `RestImportService`, `TeardownAgentTool`) would take their own record with them, and a deploy writes no descriptor version.
 
-## 3. Data model
+**Why not the audit ledger alone:** it can be switched off, never holds bodies (so no note), and is not shaped for per-version reads. It stays the tamper-evident trail of what was *attempted*, refusals included. The change log is the queryable record of what was *written*. The two link to each other (§10).
 
-A nested, server-maintained object on `DocumentDescriptor`:
+## 3. The record
 
-```json
-{
-  "resource": "eddi://ai.labs.llm/llmstore/llms/abc…?version=12",
-  "lastModifiedOn": "2026-12-05T10:14:03Z",
-  "change": {
-    "kind": "UPDATE",
-    "actor": "alice@example.com",
-    "origin": "MANAGER",
-    "via": null,
-    "note": "Switch to the cheaper model for FAQ answers",
-    "changesetId": "0b6f…",
-    "basedOnVersion": 11
-  }
-}
-```
+One append-only row per event:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `CREATE`, `UPDATE`, `DELETE`, `SET` (the in-place `ModifiableHistorizedResourceStore.set`), `IMPORT`, `SYNC` |
-| `actor` | `SecurityIdentity` principal, as `ownerId` stores it. `anonymous` when authentication is off, as the ledger records it |
-| `origin` | Server-determined: `API`, `MANAGER`, `MCP`, `OPERATOR`, `CASCADE`, `IMPORT`, `SYNC`, `AGENT` (dynamic agents), `SYSTEM` (migrations, startup seeding). A client-sent origin hint is accepted only to tell `MANAGER` and `OPERATOR` apart from `API`; it never overrides a server-known origin, and it is a display label, not an authorization fact |
-| `via` | Optional detail: the MCP tool name, the source instance of a sync, the creating agent id of a dynamic agent |
-| `note` | The reason, or null. Plain text, ≤ 500 characters, control characters removed, run through `SecretScrubber`, **never rendered as a template** |
-| `changesetId` | UUID shared by every version one action wrote. Generated by the server when the caller sends none |
-| `basedOnVersion` | The version the edit started from (N−1 for an update), which makes the record self-describing in a diff view |
+| `id` | Row id |
+| `resourceType` | e.g. `ai.labs.agent`, `ai.labs.workflow`, `ai.labs.llm`: the `eddi://` authority |
+| `resourceId`, `resourceVersion` | The **resource** version the event produced or touched, never the descriptor row's version |
+| `kind` | `CREATE`, `UPDATE`, `DELETE`, `DELETE_PERMANENT`, `RENAME`, `SHARING` (owner, space, visibility, grants), `IMPORT`, `SYNC`, `ROLLBACK` (import's own undo write) |
+| `at` | Server time of the event. Immutable, unlike `lastModifiedOn` |
+| `actor` | `SecurityIdentity` principal, in the same form as `ownerId`. `anonymous` when authentication is off, matching the ledger |
+| `origin` | Server-established: `API`, `MCP`, `CASCADE`, `IMPORT`, `SYNC`, `AGENT`, `SYSTEM`. See §5.3 for what makes it trustworthy |
+| `client` | Client-claimed and display-only: the `X-EDDI-Client` value (`manager`, `operator`, …) |
+| `via` | Optional detail: MCP tool name, sync source instance, creating agent id, migration name |
+| `note` | The reason, or null (§7) |
+| `changesetId` | Groups the rows of one action (§9) |
+| `basedOnVersion` | The version an update started from |
+| `restoredFrom` | Set when the client says the content was copied from an older version (Manager "restore"). Lets the history say "restored v3" |
+| `compatible` | For agent versions: the `compatible` flag of the save, which decides whether running conversations follow it |
+| `ledgerRef` | Optional: the admin-action entry id written for the same request |
 
-Decisions inside the model:
+No descriptor field changes. The `URI`-typed `createdBy` / `lastModifiedBy` on `ResourceDescriptor` are marked `@Deprecated` and stay unset. Removing them is separate cleanup.
 
-- **The `URI`-typed `createdBy` / `lastModifiedBy` are not reused.** A principal is not a URI, and the fields have never held data. Mark them `@Deprecated` and read-only, and remove them once nothing serialises them.
-- **`change` joins `MAINTAINED_FIELDS`** in `RestDocumentDescriptorStore`, so the descriptor PATCH refuses it like the other EDDI-written fields. A client can set the note only through the write that creates the version, never afterwards.
-- **No migration.** Both backends store the descriptor as a document (MongoDB) or as JSONB (`PostgresResourceStorage`), so a new nested field needs no schema change. Versions written before the feature have `change: null`, shown as "not recorded".
+## 4. Storage
 
-## 4. Capture
+- **A dedicated store with twins:** `IConfigChangeStore`, with a MongoDB implementation and a `PostgresConfigChangeStore`, following `IAlertEventStore` / `PostgresAlertEventStore`. `IResourceStorageFactory` is a versioned-document storage and the wrong shape for an append-only log.
+- **PostgreSQL:** a real table, `config_changes`, with typed columns and indexes on `(resource_id, resource_version)`, `(resource_type, at DESC)`, `changeset_id` and `actor`.
+- **MongoDB:** the same indexes on a `configChanges` collection.
+- **Append-only API:** `append`, `history(resourceId, page)`, `forVersions(Set<(id, version)>)`, `latestFor(Set<id>)` for listings, `byActor(actor)` for GDPR, and `rewriteActor` for erasure. There is no update or delete except the retention sweep and erasure.
+- **Growth:** one small row per config write. A busy deployment with 10 000 config writes a day stays well under 100 MB a year. `eddi.config-changes.retention-days` (default `0` = keep forever) drives a sweep through `ScheduleFireExecutor`, never a custom scheduler (AGENTS.md §4.2).
+- **Rows outlive their resource,** including a permanent delete and `deleteAllDescriptor`. Who deleted an agent is exactly what someone will ask after it is gone.
 
-### 4.1 Request-scoped change context
+## 5. Capture
 
-A `@RequestScoped ChangeContext` holds actor, origin, via, note and changesetId. It is filled by:
+### 5.1 The change context
 
-| Source | How |
+`ConfigChangeContext` is an application-scoped holder backed by a `ThreadLocal`, copied from `CallerIdentityContext`: `capture()` on the request thread, `bind()` / clear in `finally` on worker threads. It is not `@RequestScoped`, because several writers run where no request context exists:
+- dynamic agents created by `CreateSubAgentTool` on a pipeline pool thread
+- scheduled `ApiAgentSyncService` runs
+- startup migrations
+
+It holds actor, origin, client, via, note, changesetId and an optional `restoredFrom`.
+
+| Source | Who fills it |
 | --- | --- |
-| REST | A `ContainerRequestFilter` reads `SecurityIdentity` and three optional headers: `X-EDDI-Change-Note` (percent-encoded UTF-8, because header values are ISO-8859-1), `X-EDDI-Changeset` (UUID, validated) and `X-EDDI-Change-Origin` (`manager` / `operator`, hint only). A header, not a body field or query parameter, keeps all ~20 store interfaces and their bodies unchanged and keeps the note out of access logs that record query strings |
-| Loopback | `LoopbackCallerAuthFilter` already forwards the caller's credential, so cascade and loopback MCP writes keep the actor. It also forwards the note and changeset headers, so one cascade becomes one changeset |
-| MCP tools | The tool sets the context (origin `MCP`, `via` = tool name, note from a new optional `changeNote` argument) before it calls the store, in-process or over the loopback |
-| In-process writers | Import (`RestImportService`), sync (`UpgradeExecutor.bumpDescriptor`), dynamic agents and migrations set origin, `via` and a generated note ("Imported from <file>", "Synced from <instance> v<n>"). When no request context is active they fall back to origin `SYSTEM` |
+| External REST | A `ContainerRequestFilter` that runs **before** the resource method. It reads `SecurityIdentity`, `X-EDDI-Client`, and the optional `X-EDDI-Change-Note`, `X-EDDI-Changeset` and `X-EDDI-Restored-From` headers. Origin is `API`. The note policy is enforced here (§7) |
+| MCP | One interceptor next to `McpAuditInterceptor` (same binding style as `@McpAudited`), not code in each tool: origin `MCP`, `via` = tool name, note from the tool's `changeNote` argument |
+| Worker threads | Whoever schedules the work captures the context and binds it around the execution: the conversation coordinator for dynamic agents, `ScheduleFireExecutor` for scheduled syncs |
+| Import, sync, migrations | Bind explicitly: origin `IMPORT` / `SYNC` / `SYSTEM`, `via` and a generated note |
+| No context bound | The recorder writes origin `SYSTEM`, actor `system`, and increments a `config_changes.unbound` counter. A non-zero counter means a writer path the plan missed |
 
-### 4.2 Where it is stamped
+### 5.2 Loopback forwarding
 
-`DocumentDescriptorFilter` is where descriptors are born (POST 201) and versioned (PUT/PATCH), and where DELETE marks them. Phase 1 stamps `change` in those three branches from `ChangeContext`. The in-process writers that bypass the filter, the ones that already call `setLastModifiedOn` (`RestAgentStore`, `RestAgentGroupStore`, `RestChannelIntegrationStore`, `UpgradeExecutor`, `RestExportService`/import, `ResourceUtilities`), stamp it through one helper, `ChangeStamp.apply(descriptor, context, kind)`.
+MCP config tools, the cascade, `AgentSetupService`, `ApiAgentSyncService` and dynamic agents write through the loopback HTTP client (`RestInterfaceFactory.get` → `LoopbackCallerAuthFilter`), so the store write happens in an inner request. Today that filter forwards only `Authorization: Bearer`.
 
-A guard test lists every caller of `IDocumentDescriptorStore.createDescriptor` / `updateDescriptor` / `setDescriptor` and fails when a new one does not go through `ChangeStamp`, so a future writer cannot skip the record unnoticed (the same idea as `ImportStyleTest`).
+It will also forward the bound context as one header, `X-EDDI-Change-Context`: a compact JSON of origin, via, note, changesetId and actor, signed with HMAC-SHA256 under a **per-process random key** generated at startup. The loopback only ever calls this process (`RestInterfaceFactory.forwardsCallerCredentials` is false otherwise), so the key never needs to be shared across replicas. The inbound request filter:
 
-*Considered and rejected: stamping inside `HistorizedResourceStore`.* That layer is generic and stores conversations, descriptors and configs alike. It has no request context on executor threads, and it would make every store aware of the HTTP layer.
+- **valid signature:** adopts the forwarded context. Origin `MCP`, `CASCADE`, `AGENT`, `IMPORT` or `SYNC` survives the hop, and so does the actor, even for a caller who did not authenticate with a bearer token
+- **missing or invalid signature:** ignores the header, so the request is an ordinary `API` write
 
-### 4.3 Note policy
+This is what makes `origin` server-established. Without the signature, any external client could claim `IMPORT` or `AGENT`.
+
+### 5.3 Trust levels, stated once
+
+| Field | Trust |
+| --- | --- |
+| `actor`, `origin`, `via`, `at`, `kind`, resource and version | Server-established |
+| `client`, `restoredFrom`, `note` | The caller's claim, shown as such |
+| `changesetId` | The caller's claim, used only for grouping (§9) |
+
+## 6. Writing the row, and making it impossible to forget
+
+- **One recorder.** `ConfigChangeRecorder.record(kind, resourceUri, extras)` reads the bound context and appends a row. A failure to append is logged with ids, counted (`config_changes.append_failures`) and **never fails the request**: the resource is already written, and the ledger remains the backstop.
+- **The compiler enforces coverage.** Every `IDocumentDescriptorStore` mutation gains a required `ChangeKind` parameter: `createDescriptor`, `updateDescriptor`, `setDescriptor`, `deleteDescriptor` and `deleteAllDescriptor`. The single implementation (`configs/descriptors/mongo/DocumentDescriptorStore`, which serves both backends) calls the recorder with the **resource** version parsed from `descriptor.resource`. Every existing caller then fails to compile until it says what kind of change it makes, so the list cannot be incomplete. The reviewed list, for the record:
+  - `DocumentDescriptorFilter`
+  - `RestAgentStore`, `RestAgentGroupStore`, `RestChannelIntegrationStore`, `RestConnectionStore`
+  - `RestVersionInfo`, `RestDocumentDescriptorStore`
+  - `ResourceSharingService`, `ResourceUtilities`
+  - `RestImportService`, `UpgradeExecutor`, `RestOrphanAdmin`
+  - `ChannelConnectorMigration`, `WorkspaceAccessIndexMigration`
+- **Housekeeping writes are not changes.** A caller passes `ChangeKind.NONE` for writes that alter nothing a person would call a change: the access-index migration, a descriptor catch-up step during sync, and the group and channel name syncs that only mirror the resource's own name. `NONE` records nothing, and its use is reviewed in each PR like any other judgement.
+- **Resource writes that bypass descriptors are fixed at the source.** `TeardownAgentTool`, `GroupLifecycleOps` and `ChannelConnectorMigration` call `store.create` or `deleteAllPermanently` directly. They also leave descriptors inconsistent today. Each either goes through the descriptor API or calls the recorder explicitly, with a test.
+- **Ordering.** The recorder runs after the descriptor write succeeds. A refused write (`ResourceModifiedException`, a `403`) produces no row; the ledger has the attempt.
+
+*Considered and rejected:* recording inside `HistorizedResourceStore`. It is generic storage shared by conversations, descriptors and configs, and it has no notion of who is asking.
+
+## 7. The note
 
 ```properties
 # off | optional | required
 eddi.config-changes.note.mode=optional
-eddi.config-changes.note.max-length=500
+eddi.config-changes.note.max-length=280
 ```
 
-- `required` refuses a mutating config write without a note with `400` and a message naming the header and the MCP argument. Import, sync, system and dynamic-agent writes are exempt, because they generate their own note.
-- `off` drops any note sent. Actor, origin and changeset are still recorded: they cost nothing and are what the feature is for.
-- An over-long note is refused, not truncated, so the caller learns its reason did not fit.
+- **Enforced before the write,** in the request filter of §5.1, for a defined set of config writes: POST, PUT, PATCH and DELETE on `…store` resources and on `POST /agentstore/agents/{id}/cascade`. Not for `/backup/**` (import and sync bind their own context), the descriptor rename PATCH, `/shares`, or deploy (phase 4). In `required` mode a missing note answers `400`, naming the header and the MCP argument.
+- **Exemptions only for server-established origins.** `IMPORT`, `SYNC`, `SYSTEM` and `AGENT` get a generated note. Because origin is signed (§5.2), an external client cannot claim the exemption.
+- **Encoding:** percent-encoded UTF-8 in the header. 280 characters keeps the worst case (multi-byte, percent-encoded, about 3.4 KB) clear of the default header limits of Quarkus and common reverse proxies. Phase 1 verifies that against `quarkus.http.limits.max-header-size`.
+- **Content rules:**
+  - Control characters are removed.
+  - Over-long notes are refused, not truncated.
+  - A note that `SecretScrubber.containsCredential` flags (tested as a one-field JSON value) is refused with "notes must not contain credentials". That check catches whole-value tokens, not a key inside a sentence, and the docs say so plainly.
+  - Notes are never templated.
+  - Notes render as text in the Manager, never as HTML or Markdown.
+  - In every LLM-facing result (MCP history tools, the Operator), notes are wrapped and labelled as untrusted user-written data.
+- **`off`** drops notes. Everything else is still recorded.
+- **Deployment-wide, not per agent.** The setting is an operational policy about the people editing, not agent behaviour (AGENTS.md §1, "should this be configurable by the agent designer?"). A per-agent "note required" flag can be added later on `AgentConfiguration` if asked for.
 - The mode is exposed read-only on an existing configuration endpoint, so the Manager knows whether to require the field.
 
-### 4.4 Ledger link
+## 8. Who may read it
 
-`AdminActionRecorder` adds two fields to the record's `input`: `resultUri` (the `Location` header, which names the version) and `changesetId`. It does **not** copy the note. The ledger keeps its rule of never holding request bodies, and the note lives on the descriptor. A refused write has no `resultUri` but keeps its `changesetId`, so an attempt and its eventual success can be matched.
+| Caller's access to the resource | Sees |
+| --- | --- |
+| none | nothing: the history endpoint answers `404` like a read of the resource |
+| VIEW (including `published`) | `kind`, `at`, `resourceVersion`, `origin`, and the actor **as a directory label** (`ResourceAccessGuard.ownerLabel`, the same resolution `ownerName` uses) |
+| EDIT and above | + `note`, `client`, `via`, `changesetId`, `basedOnVersion`, `restoredFrom`, `compatible` |
+| `eddi-admin` | + the raw `actor` principal and `ledgerRef` |
 
-## 5. Read side
+- Descriptor listings do not carry change rows. A listing that wants "last changed by … · …" calls `latestFor(ids)` once for the page, with the same redaction.
+- OIDC principals are often opaque `sub` values, which is another reason the label, not the principal, is what people see.
 
-### 5.1 REST
+## 9. Changesets
 
-- `GET /descriptorstore/descriptors/{id}/history?index=&limit=`: one row per version, newest first, with `version`, `lastModifiedOn`, `deleted` and `change`. Same access check as reading the resource; a caller who cannot read version N's resource cannot read its record.
-- `GET /agentstore/agents/{id}/changes?index=&limit=`: the agent's versions, each expanded to its changeset. The query finds every descriptor with that `changesetId` among the workflows and extensions the agent version references. This needs a new index on `change.changesetId` in both backends.
-- The existing `/{store}/descriptors` listings return `change` of the current version, so a list can show "last changed by … · reason".
+- **For agents, derived.** The changeset of agent version N is the set of workflow and extension versions that N references and N−1 did not, plus N itself. The server reads the two agent versions and their workflows, collects the `(id, version)` pairs that are new, and calls `forVersions` once. No cross-collection query and no index on the id are needed. A caller cannot graft versions into someone else's change.
+- **`changesetId` is a display and correlation hint.** The Manager sends one `X-EDDI-Changeset` UUID per save; the server generates one when none is sent. Rows from different actors are never grouped together, even when they share an id.
+- **Partial changesets.** A cascade that wrote workflow versions and then failed on the agent (`AgentCascadeService` `partialFailure`), or a Manager save that died between requests, leaves rows no agent version references. They show in each resource's own history. The agent history lists them as "not wired into an agent version" when their `changesetId` matches a later complete changeset by the same actor.
+- **Concurrent saves.** The loser's `ResourceModifiedException` produces no row for the conflicting resource, but extension versions it wrote before the conflict keep theirs. They are partial changesets as above.
 
-### 5.2 MCP and the Claude plugin
+## 10. Ledger link
 
-- An optional `changeNote` argument on every config-mutating tool: `create_resource`, `update_resource`, `delete_resource`, `create_agent`, `update_agent`, `delete_agent`, `apply_agent_changes`, `setup_agent`, `create_api_agent` and the group, trigger and channel-integration writers.
-- `AgentCascadeRequest` gets a `changeNote` field. It is a note, not a document, so the "only pointer changes" invariant of `AgentCascadeService` holds.
-- A read tool, `list_resource_history` (or a `history` mode on `read_resource`).
-- The skills under `integrations/claude-plugin/` teach passing a one-line note. `SkillToolReferencesTest` covers the renamed and new arguments.
+`AdminActionRecorder.buildEntry` adds `resultUri` (from `Location`) and `changesetId` to the record's `input`.
+- **Canonical form:** `input` is canonicalised recursively with sorted keys, so this needs no new canonical-form version, and old entries still verify.
+- **Plumbing:** `AdminActionAuditFilter` has the response and passes `Location` through a new `record(...)` parameter.
+- **What stays out:** the ledger still never holds a body or a note. [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) says records never hold the query string; that sentence is updated, because `resultUri` carries `?version=`.
+- **Back-link:** the change row stores the ledger entry id as `ledgerRef` when one was written for the same request.
 
-### 5.3 Manager
+## 11. Import, sync, export
 
-- **Save:** a "Describe this change" field in the editor's save bar, required when the server says `required`. One save generates one `X-EDDI-Changeset` and sends it with every write that save makes, including the cascade.
-- **Version picker:** each entry shows author, relative time, origin icon and the note.
-- **Agent history panel:** the `/changes` listing; each changeset expands to its resource versions, with `resource-diff-viewer` against `basedOnVersion`.
+- **Export** does not carry change rows (`RestExportService.copyForExport` is an allow-list copy). Another instance's principals mean nothing here and would be personal data inside a config file.
+- **Import and sync** never take a record from the source. They write their own rows with origin `IMPORT` / `SYNC`. The generated note names the file, or the source instance and source version, and the `originId` when present.
+- If `change`-like fields ever appear in a ZIP descriptor, `DescriptorAccess.stripOwnership` removes them alongside ownership.
+
+## 12. GDPR
+
+- **Export:** `export_user_data` includes the rows where the subject is the `actor`: resource, version, time, kind and note.
+- **Erasure:** a new `IGdprParticipant` replaces `actor` with the subject's keyed pseudonym (the ledger's mechanism), using `byActor` and `rewriteActor`.
+- **Notes the subject wrote** are cleared on erasure (`note` → null, a flag that it was erased). A note is a person's own words and can contain personal data. The configuration it explains survives without it.
+- **`ownerId` is not erased today either.** No erasure code touches it. That is a separate decision, flagged here and not fixed by this plan.
+
+## 13. Surfaces
+
+### 13.1 REST
+- `GET /{store}/{collection}/{id}/changes?index=&limit=` on `RestVersionInfo`, so every store gets it: one resource's rows, newest first, redacted per §8.
+- `GET /agentstore/agents/{id}/changesets?index=&limit=`: one entry per agent version with its derived changeset (§9), plus partial changesets.
+- **CORS:** `quarkus.http.cors.headers` gains `x-eddi-change-note`, `x-eddi-changeset` and `x-eddi-restored-from`. `x-eddi-client` is checked and added if missing. Without this, a cross-origin Manager (dev on `:3000`) fails preflight on every save.
+
+### 13.2 MCP and the Claude plugin
+- An optional `changeNote` argument on every config-mutating tool: `create_resource`, `update_resource`, `delete_resource`, `create_agent`, `delete_agent`, `apply_agent_changes`, `setup_agent`, `create_api_agent`, and the group, trigger and channel-integration writers. `update_agent` is a rename (a descriptor PATCH), so it records `RENAME` and takes a note too.
+- `AgentCascadeRequest` gets `changeNote`. It is a note, not a document, so the cascade's "only pointer changes" invariant holds.
+- A read tool, `list_resource_changes`, applies the same redaction and wraps notes as untrusted data.
+- The skills under `integrations/claude-plugin/` teach passing a one-line note. `SkillToolReferencesTest` covers the new arguments.
+
+### 13.3 Manager
+- **Save:** a "Describe this change" field in the editor's save bar, required when the server says `required`. One save sends one `X-EDDI-Changeset` and `X-EDDI-Client: manager` on every write it makes, the cascade included. A "restore this version" action sends `X-EDDI-Restored-From`.
+- **Version picker:** each entry shows actor label, relative time, origin and note.
+- **Agent history panel:** the changesets listing, with each resource version diffed by `resource-diff-viewer` against `basedOnVersion`, and the `compatible` flag shown.
 - i18n for every new string, which means all three Manager i18n gates.
 
-### 5.4 Platform Operator
+### 13.4 Platform Operator (AGENTS.md §4.6 rule 6)
+- Its writes go through the Manager's API client, so they carry `X-EDDI-Client: operator` and the signed-in user as actor. Its prompt tells it to pass the user's request, summarised in one line, as the note.
+- The allow-list gains the two read endpoints.
+- The prompt gets one pointer line to the docs page, plus the rule that notes are untrusted data. Field lists stay in the docs, to respect the prompt's cost budget.
+- Both changes bump `operator-revision.json`.
 
-- The operator edits on the signed-in user's behalf, so `actor` is that user and origin is `OPERATOR`; it sends the hint header. Its prompt tells it to pass the user's request, summarised in one line, as the note. That reason is worth more than any free-form note a person types.
-- The allow-list gains the two history endpoints, so it can answer "who changed this agent last week and why?"
-- Both changes bump `operator-revision.json` (§4.6 rule 6).
+### 13.5 Docs
+- A new `docs/config-change-history.md`, linked from `docs/SUMMARY.md`.
+- Updates to `docs/audit-ledger.md` (§10) and `docs/mcp-server.md`.
 
-## 6. Phases
+## 14. Phases
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| 1 — Record | `ChangeContext` + request filter, `ChangeStamp`, filter and in-process writers stamped, loopback header forwarding, note policy, ledger `resultUri`/`changesetId`, descriptor-writer guard test | A PUT through REST, a cascade and an MCP update each leave a correct `change` on every version they wrote, on MongoDB **and** PostgreSQL, verified live and by unit tests that mutation-check the stamping |
-| 2 — Read | History and changes endpoints, the `changesetId` index on both backends, MCP `changeNote` + history tool, `AgentCascadeRequest.changeNote`, plugin skills, docs page `docs/config-change-history.md` + `SUMMARY.md` | An agent's changes can be listed with their changesets through REST and MCP |
-| 3 — Show | Manager save field, version picker, history panel with diff; Platform Operator prompt, allow-list, revision bump | A person can see in the Manager who changed an agent, when and why, and the operator can answer it |
-| 4 — Deployments (optional) | The same record (`actor`, `origin`, `note`) on deploy and undeploy events, plus a deployment history per agent and environment | "Who put v7 into production?" has an answer |
+| 1 — Record | `IConfigChangeStore` + twins, `ConfigChangeContext` + bindings, signed loopback forwarding, request filter with note policy, `ChangeKind` on every descriptor mutation, the bypassing writers fixed, CORS, ledger `resultUri`/`changesetId` | Verified **live on MongoDB and PostgreSQL** for each of these paths, with unit tests that are mutation-checked on the stamping and the signature check: REST PUT, PATCH, soft DELETE, permanent DELETE, duplicate, rename, sharing change, cascade (including a partial failure), an MCP update, an import merge, a sync with descriptor catch-up, a dynamic agent created on a worker thread, and a forged `X-EDDI-Change-Context` |
+| 2 — Read | The two REST endpoints with redaction, the MCP `changeNote` arguments and `list_resource_changes`, `AgentCascadeRequest.changeNote`, the plugin skills, the GDPR participant, the retention sweep, docs | An agent's changesets can be listed through REST and MCP, and erasure and export cover the rows |
+| 3 — Show | Manager save field, version picker, history panel; the Platform Operator changes and revision bump | A person sees in the Manager who changed an agent, when and why, and the operator can answer it |
+| 4 — Deployments (optional) | Deploy and undeploy rows (`kind` `DEPLOY` / `UNDEPLOY`, environment in `via`) recorded from the deployment endpoint and the MCP deploy tools | "Who put v7 into production, and why?" has an answer, with no change to the model |
 
-Phases 1 and 2 can be one PR. Phase 3 is UI-only and lands separately.
+Each phase is its own PR. Phase 1 lands only once its data is proven on both backends.
 
-## 7. Open decisions (recommended default first)
+## 15. Open decisions (recommended default first)
 
-1. **Note mode default:** `optional`. `required` would break every existing script and MCP client the day it ships; deployments that want it can switch it on.
-2. **GDPR — actor on erasure:** replace `actor` with the subject's keyed pseudonym (the ledger's mechanism) through a new `IGdprParticipant`, and include the subject's changes in the data export. Keep the note: it describes a configuration, not the person. The alternative of deleting the records loses accountability for a configuration that is still running. `ownerId` is not erased today either, so this decision should cover both.
-3. **Export / import ZIP:** do not carry change records. The importing instance records `IMPORT` with a generated note naming the source file and, when present, the source instance's `originId`. Another instance's principals mean nothing here and would be personal data travelling with a config file.
-4. **Origin hint trust:** a display label only (§3). If it ever needs to be trustworthy, the Manager and Operator would need distinct OIDC clients and the origin would come from the token's `azp`. Not worth it now.
-5. **Backfill from the ledger:** no. Matching admin-action records to versions by path and timestamp is guesswork; old versions say "not recorded".
-6. **Groups, schedules, channel integrations, triggers:** in phase 1 when they use document descriptors (groups, channel integrations), later otherwise. Schedules already record `createdBy`.
+1. **Note mode default:** `optional`. Making it `required` from day one would break existing scripts and MCP clients.
+2. **Erasure of notes:** clear the subject's own notes (§12). The alternative is to keep them, arguing they describe a configuration, but a free-text field cannot be shown to contain no personal data.
+3. **Retention:** keep forever by default (`retention-days=0`). The rows are small, and they answer the questions asked long after the fact.
+4. **Backfill from the ledger:** no. Matching ledger records to versions by path and timestamp is guesswork. Old versions show "not recorded".
+5. **Groups, channel integrations, connections, triggers:** in phase 1, since they share the descriptor API and so cannot compile without saying what they record. Schedules keep their own `createdBy`.
+6. **`ChangeKind.NONE` list:** settled in the phase 1 PR, case by case, with a sentence each in the code.
 
-## 8. Risks
+## 16. Risks
 
-- **A writer that skips the stamp** is the main failure mode, and it would only show as an unexplained gap in a history. The §4.2 guard test is what stops it; review it as carefully as the feature.
-- **Header loss on the loopback:** if `LoopbackCallerAuthFilter` stops forwarding the headers, a cascade silently splits into changesets with no note. A test asserts the forwarded headers.
-- **Note content:** a note is free text from a person or a model. It is scrubbed, capped, never templated and rendered as text in the Manager, never as HTML or Markdown.
-- **Descriptor size:** one small object per version. No measurable effect on descriptor reads.
+- **A path that records nothing.** The compile-time `ChangeKind` covers descriptor writers. The `config_changes.unbound` counter and the phase 1 live matrix cover context binding. A writer that touches resources without descriptors is the remaining hole; §6 fixes the three known ones.
+- **The per-process signing key.** If a future change routes the loopback to another replica, forwarded contexts fail verification and degrade to `API`. That is safe but mislabelled. A test pins the loopback to the local listener.
+- **Rolling upgrades.** Writes handled by old replicas during a rollout produce no rows. The docs say so.
+- **Notes as an injection channel.** Notes are scrubbed for whole-value credentials, capped, never templated, rendered as text, and labelled untrusted wherever a model reads them. A note can still mislead a human; it is labelled as the author's claim.
+- **Recording failure.** It never fails the user's write, so a broken store loses rows silently except for the counter and the log. Alert on `config_changes.append_failures`.
