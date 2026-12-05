@@ -1,0 +1,61 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.datastore.postgres;
+
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobStoreContract;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@link PostgresDocumentJobStore} against a real PostgreSQL (Testcontainers):
+ * the shared {@link DocumentJobStoreContract} (idempotent create, a claim won
+ * by exactly one of concurrent claimers, fenced heartbeats, stale recovery,
+ * erasure) plus the schema.
+ */
+@DisplayName("PostgresDocumentJobStore")
+class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJobStoreContract {
+
+    private static final DataSource DATA_SOURCE = createDataSource();
+
+    private IDocumentJobStore store;
+
+    @BeforeEach
+    void setUp() {
+        store = new PostgresDocumentJobStore(createDataSourceInstance());
+    }
+
+    @Override
+    public IDocumentJobStore store() {
+        return store;
+    }
+
+    @Test
+    void createsTheUniqueKeyAndTheLookupIndexes() throws Exception {
+        store.count(State.QUEUED); // creates the schema
+        List<String> indexes = new ArrayList<>();
+        try (Connection conn = DATA_SOURCE.getConnection();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery("SELECT indexname FROM pg_indexes WHERE tablename = 'document_jobs'")) {
+            while (rs.next()) {
+                indexes.add(rs.getString(1));
+            }
+        }
+        assertTrue(indexes.containsAll(List.of("document_jobs_pkey", "uq_document_jobs_key", "idx_document_jobs_state_created",
+                "idx_document_jobs_running", "idx_document_jobs_claimed", "idx_document_jobs_root", "idx_document_jobs_user",
+                "idx_document_jobs_requester")), indexes.toString());
+    }
+}

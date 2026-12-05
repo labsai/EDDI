@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomyMaintenanceService;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
@@ -81,6 +83,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * schedule's</li>
  * <li>{@code hitlAutonomyType=maintenance} — HITL oversight maintenance (sample
  * expiry, earned-autonomy evaluation, retention)</li>
+ * <li>{@code documentJobType=sweeper} — the document job sweeper: stale jobs
+ * re-queued, queued ones claimed ({@link DocumentJobSweeper})</li>
  * <li>{@code emailPoll=true} — a mailbox poll of an email channel
  * integration</li>
  * <li>{@code ragIngestion=true} — a crawl of a knowledge base's source</li>
@@ -132,6 +136,9 @@ public class ScheduleFireExecutor {
 
     @Inject
     HitlAutonomyMaintenanceService hitlAutonomyMaintenanceService;
+
+    @Inject
+    DocumentJobSweeper documentJobSweeper;
 
     @Inject
     ContinuationFireHandler continuationFireHandler;
@@ -280,6 +287,12 @@ public class ScheduleFireExecutor {
             // HITL oversight maintenance fast-path (sample expiry, earned-autonomy
             // evaluation, retention) — a system job like alert maintenance.
             return fireHitlAutonomyMaintenance(schedule, instanceId, attemptNumber);
+        }
+        if (DocumentJobSchedules.isSweeper(md)) {
+            // Document job sweeper fast-path — a system job like alert maintenance. The
+            // fire re-queues stale jobs, claims queued ones and hands them to the runner,
+            // then returns; the job records, not this fire, are what recovery rests on.
+            return fireDocumentJobSweep(schedule, instanceId, attemptNumber);
         }
         if (ConversationContinuations.isContinuationSchedule(md)) {
             // Self-continuation fast-path: the next turn of one conversation, armed by
@@ -1098,6 +1111,34 @@ public class ScheduleFireExecutor {
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
         return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "alert maintenance", false);
+    }
+
+    /**
+     * One pass of the document job sweeper. Like alert maintenance, a pass that did
+     * nothing writes no fire log.
+     */
+    private ScheduleFireLog fireDocumentJobSweep(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        Instant startedAt = Instant.now();
+        String status = ScheduleConfiguration.FireStatus.COMPLETED.name();
+        String errorMessage = null;
+        boolean worthLogging;
+        try {
+            DocumentJobSweeper.Result result = documentJobSweeper.sweep();
+            worthLogging = !result.isEmpty();
+            if (worthLogging) {
+                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d", result.failed(),
+                        result.requeued(), result.claimed(), result.finished(), result.cancelled());
+            }
+        } catch (Exception e) {
+            status = ScheduleConfiguration.FireStatus.FAILED.name();
+            errorMessage = failureMessage(e);
+            worthLogging = true;
+            LOGGER.warnf(e, "[SCHEDULE] Document job sweep failed (schedule %s)", schedule.getId());
+        }
+        if (!worthLogging) {
+            return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
+        }
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "document job sweep", false);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
