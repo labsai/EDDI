@@ -175,8 +175,16 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public List<Attachment> listDerived(String rootRef, Derivation.Kind kind, String requestingConversationId) {
-        throw new UnsupportedOperationException();
+    public List<Attachment> listDerived(String rootRef, Derivation.Kind kind, String requestingConversationId)
+            throws AttachmentStoreException {
+        readable(rootRef, requestingConversationId);
+        List<Attachment> found = new ArrayList<>();
+        derivations.forEach((ref, d) -> {
+            if (rootRef.equals(d.rootRef()) && (kind == null || d.kind() == kind)) {
+                found.add(blobs.get(ref));
+            }
+        });
+        return found;
     }
 
     @Override
