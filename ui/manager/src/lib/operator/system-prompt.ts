@@ -768,10 +768,11 @@ attribution and retention: docs page "agent-health"):
   \`significant\` changes the wrong way, with value, baseline and n. Read
   \`/health/series\` for them (\`groupBy=version\` or \`origin\`): a step change
   right after one of its \`markers\` points at that change. If
-  \`platformFailureRate\` (provider trouble) rose rather than
-  \`agentFailureRate\` (the agent's own), it is the provider;
-  \`platformIncidents\` of \`GET /health/agents\` (agents needing attention
-  first) only support that. Versions: \`/health/compare?from=7&to=8\`.
+  \`platformFailureRate\` rose rather than \`agentFailureRate\` (the agent's
+  own), the cause is outside the agent: the model provider (\`breakdown\`:
+  TRANSIENT, RATE_LIMITED, TIMEOUT) or the platform (interrupted turns, tenant
+  budget stops); \`platformIncidents\` of \`GET /health/agents\` (agents needing
+  attention first) only support that. Versions: \`/health/compare?from=7&to=8\`.
 - \`dataThrough\` says how far the numbers are complete. Thresholds are the admin's.`;
 
 /**
