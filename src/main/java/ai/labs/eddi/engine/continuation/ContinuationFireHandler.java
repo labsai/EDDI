@@ -63,8 +63,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * waits for a human, no longer exists, or is restricted (GDPR Art. 18); its
  * owner may no longer {@code USE} the agent (enforced workspaces); the
  * continuation already ran; the stored conversation's pending decision is no
- * longer the one the schedule was armed for (a newer turn decided again and
- * that decision carries the job on; this can happen while a recovery sweep was
+ * longer the one the schedule was armed for and the newer decision is confirmed
+ * armed (it carries the job on; this can happen while a recovery sweep was
  * enabling this one); the continuation turn was interrupted (a cancel or the
  * watchdog — the chain stops). The decision check reads the stored conversation
  * before the turn is queued, outside the conversation lease: a newer decision
@@ -73,6 +73,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * dead-lettered, like any lost turn — when it could not run for a reason that
  * may pass: the agent is not deployed, a quota or capacity refusal, a store
  * failure, a turn that failed, a conversation busy with another turn.
+ * <p>
+ * <b>Deferred.</b> Answered {@code SKIPPED} — the poller fires the schedule
+ * again {@link ConversationContinuations#DEFER_INTERVAL} later, with no failure
+ * counted — while the newer decision is not confirmed armed yet
+ * ({@link ConversationContinuations#supersession}): if a later turn retires it
+ * unarmed, this older one still carries the job on. Bounded by the decision's
+ * age; past it the fire is retired, or runs when the newer decision was never
+ * armed.
  * <p>
  * The turn runs with no caller identity, like every scheduled turn:
  * {@code ${caller:token}} fails closed in it.
@@ -105,6 +113,15 @@ public class ContinuationFireHandler {
 
         static Result failed(String error) {
             return new Result(FireStatus.FAILED.name(), error);
+        }
+
+        /**
+         * {@code SKIPPED}: nothing ran and nothing broke. The poller re-arms a
+         * continuation's one-shot {@link ConversationContinuations#DEFER_INTERVAL}
+         * later without counting a failure.
+         */
+        static Result deferred(String reason) {
+            return new Result(FireStatus.SKIPPED.name(), "Continuation deferred: " + reason);
         }
     }
 
@@ -198,25 +215,44 @@ public class ContinuationFireHandler {
         if (ConversationContinuations.ranIn(snapshot, number)) {
             return stop(ConversationContinuations.REASON_DUPLICATE, conversationId, "continuation " + number + " already ran");
         }
-        if (superseded(snapshot.getPendingContinuation(), number, decisionId)) {
-            return stop(ConversationContinuations.REASON_SUPERSEDED, conversationId,
-                    "continuation " + number + "'s decision was replaced by a newer turn's, which carries the job on");
+        boolean deferred = false;
+        PendingContinuation newer = snapshot.getPendingContinuation();
+        if (superseded(newer, number, decisionId)) {
+            switch (continuations.supersession(conversationId, newer)) {
+                case RETIRE -> {
+                    return stop(ConversationContinuations.REASON_SUPERSEDED, conversationId,
+                            "continuation " + number + "'s decision was replaced by a newer turn's, which carries the job on");
+                }
+                case DEFER -> deferred = true;
+                case RUN -> LOGGER.warnf("Continuation %d of conversation %s runs: the newer decision that replaced it (%s) was never armed",
+                        number, sanitize(conversationId), sanitize(newer.getDecisionId()));
+            }
         }
         Result revoked = refusalForAccess(conversationId, snapshot, bookedByAdmin);
         if (revoked != null) {
             return revoked;
         }
-        return refusalForState(conversationId, snapshot.getConversationState());
+        Result stateRefusal = refusalForState(conversationId, snapshot.getConversationState());
+        if (stateRefusal != null || !deferred) {
+            return stateRefusal;
+        }
+        // Not dropped and not run: the newer decision may still be lost, and then this
+        // one is what carries the job on (see ConversationContinuations#supersession).
+        continuations.defer(conversationId, number);
+        return Result.deferred("continuation " + number + "'s decision was replaced by a newer turn's that is not armed yet; looked at again in "
+                + ConversationContinuations.DEFER_INTERVAL);
     }
 
     /**
      * Whether the stored outbox record names a decision other than the one this
-     * schedule was armed for: a newer turn decided again, and that decision carries
-     * the job on. Only a record that is there and differs counts. A record that a
-     * newer turn removed without deciding again (an ordinary user turn between two
-     * continuations) leaves an armed continuation to run, as it always has; a
-     * cancel or an end stops it by other means. A schedule or a record without a
-     * decision id (armed before the id existed) is never fenced.
+     * schedule was armed for: a newer turn decided again. Whether this fire is then
+     * retired, deferred or still run is
+     * {@link ConversationContinuations#supersession}'s answer. Only a record that
+     * is there and differs counts. A record that a newer turn removed without
+     * deciding again (an ordinary user turn between two continuations) leaves an
+     * armed continuation to run, as it always has; a cancel or an end stops it by
+     * other means. A schedule or a record without a decision id (armed before the
+     * id existed) is never fenced.
      */
     static boolean superseded(PendingContinuation stored, int number, String decisionId) {
         if (decisionId == null || stored == null || stored.getDecisionId() == null) {

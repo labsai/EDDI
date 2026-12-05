@@ -41,6 +41,7 @@ import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -206,6 +207,14 @@ public class ConversationContinuations {
     static final String METRIC_RUN = "eddi.continuation.run";
     static final String METRIC_REFUSED = "eddi.continuation.refused";
     static final String METRIC_RECOVERED = "eddi.continuation.recovered";
+    static final String METRIC_DEFERRED = "eddi.continuation.deferred";
+
+    /**
+     * How long a fire deferred behind a newer, still unarmed decision
+     * ({@link Supersession#DEFER}) waits before its schedule fires again. The
+     * poller re-arms the one-shot this far ahead without counting a failure.
+     */
+    public static final Duration DEFER_INTERVAL = Duration.ofSeconds(30);
 
     /** The agent does not set {@code maxContinuations}. */
     public static final String REASON_DISABLED = "disabled";
@@ -278,6 +287,18 @@ public class ConversationContinuations {
      */
     @ConfigProperty(name = "eddi.continuation.recovery.enabled", defaultValue = "true")
     boolean recoveryEnabled;
+
+    /**
+     * The sweep's grace period and interval: together they bound how long a fire
+     * waits behind a newer decision that is not armed yet ({@link #supersession}).
+     * Field-injected like {@link #recoveryEnabled}; the defaults hold in tests that
+     * build this class by hand.
+     */
+    @ConfigProperty(name = "eddi.continuation.recovery.grace-period", defaultValue = "60s")
+    Duration recoveryGracePeriod = Duration.ofSeconds(60);
+
+    @ConfigProperty(name = "eddi.continuation.recovery.interval", defaultValue = "60s")
+    Duration recoveryInterval = Duration.ofSeconds(60);
 
     /**
      * Where {@link #recover} checks that the conversation has its descriptor before
@@ -1323,6 +1344,100 @@ public class ConversationContinuations {
         LOGGER.warnf("Continuation %d of conversation %s was decided but never armed (the node stopped after the commit); armed it now",
                 number, sanitize(conversationId));
         return Recovery.RECOVERED;
+    }
+
+    /**
+     * What a fire does whose decision a newer stored decision replaced
+     * ({@code ContinuationFireHandler#superseded}).
+     */
+    public enum Supersession {
+        /** The newer decision carries the job on: this schedule is retired. */
+        RETIRE,
+        /**
+         * The newer decision is not confirmed armed yet: this schedule fires again
+         * {@link #DEFER_INTERVAL} later, and nothing else changes.
+         */
+        DEFER,
+        /**
+         * The newer decision was never armed within the bound ({@link #deferBound}):
+         * this schedule runs, as it did before the fence.
+         */
+        RUN
+    }
+
+    /**
+     * Decides what an older decision's fire does while the stored record names the
+     * newer decision {@code newer}. Dropping the older one at once lost the job
+     * when the newer decision was never armed (its node stopped after the commit)
+     * and an ordinary turn then retired its record before the recovery sweep came:
+     * neither ran. So the older one waits until the newer one is settled:
+     * <ul>
+     * <li>{@link Supersession#RETIRE} once the newer decision is confirmed armed —
+     * its record is marked handled, which a recovery writes only after it enabled
+     * the row and the record still named the decision — or when a cancel has fenced
+     * its row ({@link #DISABLED_WITHDRAWN}): a cancel always wins.</li>
+     * <li>{@link Supersession#DEFER} otherwise, while the newer decision is younger
+     * than {@link #deferBound}. A row that is merely enabled does not retire it: a
+     * recovery that enabled the row deletes it again when a turn took the record
+     * before its mark. If a later turn removes the record without deciding again,
+     * the next fire finds no newer decision and runs, as it did before the fence;
+     * if the newer decision's own fire runs first, the older one is a
+     * {@code duplicate} of the same number.</li>
+     * <li>Past the bound, {@link Supersession#RETIRE} when the newer decision's row
+     * exists and is not a recovery's unfinished {@link #DISABLED_ARMING} row (it
+     * was armed, so it carries the job), else {@link Supersession#RUN}: the newer
+     * decision was never armed, and the older one runs as it would have before the
+     * fence.</li>
+     * </ul>
+     * Nothing is written. A record without a number, which cannot name a row, is
+     * retired as before.
+     *
+     * @throws IResourceStore.ResourceStoreException
+     *             when the row cannot be read; the fire fails and is retried rather
+     *             than guessing
+     */
+    public Supersession supersession(String conversationId, PendingContinuation newer) throws IResourceStore.ResourceStoreException {
+        if (newer == null || newer.getNumber() == null || newer.getDecidedAt() == null) {
+            return Supersession.RETIRE;
+        }
+        ScheduleConfiguration row = readRow(scheduleId(conversationId, newer.getNumber(), newer.getDecisionId()));
+        if (row != null && !row.isEnabled() && DISABLED_WITHDRAWN.equals(row.getDisabledReason())) {
+            return Supersession.RETIRE;
+        }
+        if (clock.millis() < newer.getDecidedAt() + deferBound().toMillis()) {
+            return Supersession.DEFER;
+        }
+        boolean armed = row != null && (row.isEnabled() || !DISABLED_ARMING.equals(row.getDisabledReason()));
+        return armed ? Supersession.RETIRE : Supersession.RUN;
+    }
+
+    /**
+     * How long after a decision an older fire keeps waiting for it to be armed: the
+     * sweep's grace period plus two of its passes while the sweep runs (it arms a
+     * lost decision by then, and marks an armed one handled); the grace period
+     * alone while it is off, when nothing but the deciding turn's own arm —
+     * milliseconds after its commit — ever arms it.
+     */
+    Duration deferBound() {
+        Duration grace = recoveryGracePeriod != null ? recoveryGracePeriod : Duration.ofSeconds(60);
+        Duration interval = recoveryInterval != null ? recoveryInterval : Duration.ofSeconds(60);
+        return recoveryEnabled ? grace.plus(interval.multipliedBy(2)) : grace;
+    }
+
+    /** The row with this id, or {@code null} when there is none. */
+    private ScheduleConfiguration readRow(String scheduleId) throws IResourceStore.ResourceStoreException {
+        try {
+            return scheduleStore.readSchedule(scheduleId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    /** Count and log a fire deferred behind a newer, unarmed decision. */
+    void defer(String conversationId, int number) {
+        meterRegistry.counter(METRIC_DEFERRED).increment();
+        LOGGER.infof("Continuation %d of conversation %s deferred by %s: a newer turn's decision is not armed yet", number,
+                sanitize(conversationId), DEFER_INTERVAL);
     }
 
     /**

@@ -154,11 +154,13 @@ it fails, so the records behind it can wait one interval. For each one:
 | is not READY — ended, paused for a human, interrupted | Arms nothing — an ended conversation is never revived — and removes the record. |
 | has no descriptor — its start turn stored the conversation and the node stopped before the descriptor was written, or it was soft-deleted | Arms nothing and removes the record: a conversation without a descriptor records no owner, and only administrators may reach it. A descriptor store that cannot be read leaves the record for the next pass. |
 | was cancelled or ended while the sweep worked | Never enables the schedule it wrote: a cancel fences the decision's row before it removes the record, so the sweep finds the row withdrawn, or the cancel deletes a row the sweep had already enabled. |
-| ran a newer turn while the sweep worked — one that decided again, or decided nothing | That turn removed or replaced the record, which retires a decision whose schedule was never confirmed. If the sweep reads the record after that turn, it never enables the schedule and deletes it. If the turn lands between the enable and the mark, the sweep deletes the schedule it just enabled, but a poller may claim it first: its fire then runs nothing if the newer turn decided again (`superseded`, below), and runs the continuation if it decided nothing. If the sweep had already marked the record, the continuation is armed and behaves like one the turn armed itself. |
+| ran a newer turn while the sweep worked — one that decided again, or decided nothing | That turn removed or replaced the record, which retires a decision whose schedule was never confirmed. If the sweep reads the record after that turn, it never enables the schedule and deletes it. If the turn lands between the enable and the mark, the sweep deletes the schedule it just enabled, but a poller may claim it first: its fire then waits if the newer turn decided again (deferred behind that decision, below), and runs the continuation if it decided nothing. If the sweep had already marked the record, the continuation is armed and behaves like one the turn armed itself. |
 
 A newer turn that decides nothing therefore leaves an *armed* continuation to run, but retires a
 decision whose schedule was never written: if the job should go on after such a turn, the agent
-has to ask to continue again. The turn's own arm treats a disabled row a sweep left behind the same
+has to ask to continue again. An older armed continuation that was waiting behind that unarmed
+decision is not lost with it: it runs (see `superseded` under
+[When a continuation does not run](#when-a-continuation-does-not-run)). The turn's own arm treats a disabled row a sweep left behind the same
 way the sweep does: it enables it only while the record still names its decision. Turning the sweep
 off (or rolling back to a version without it) while a recovery is half-way leaves that row disabled
 and the record unmarked; nothing fires it, so the job stops there, as it would have without the
@@ -171,7 +173,8 @@ any number of sweeping nodes write one schedule between them. A *later* decision
 — a turn that decided again before the continuation ran, say after its fire found the conversation
 paused — gets a schedule of its own instead of taking the earlier one's row for its own; the guards
 under [Once only](#once-only) still run the number once, and the earlier decision's schedule,
-should it fire after the later decision was stored, runs nothing (`superseded`). For a READY conversation, sweeps only ever
+should it fire after the later decision was stored, waits for the later one to be armed and then
+runs nothing (`superseded`). For a READY conversation, sweeps only ever
 *mark* a record handled, matching its decision id; only a cancel, an end or a newer turn removes or
 replaces it — so a sweep that finds its decision gone knows the job was stopped or moved on, not
 that another sweep was faster.
@@ -271,7 +274,7 @@ recorded leaves a claim that another node steals. Two guards make a re-delivery 
 | is paused for a human (`AWAITING_HUMAN`) | Not run (`awaiting_human`). A turn resumed from the pause may ask to continue again. |
 | was deleted or its user erased (GDPR) | Not run (`gone`). The schedule carries the owner's `userId`, so an erasure deletes it with the user's other schedules. |
 | is restricted (GDPR Art. 18) | Not run (`restricted`). |
-| decided again since the schedule was armed | Not run (`superseded`): the stored `pendingContinuation` names a different decision than the schedule, so the newer decision carries the job on. A newer turn that decided nothing (a user message between two continuations) leaves the armed continuation to run. The check reads the stored conversation before the turn is queued, so a newer decision committed in the moment between that read and the turn starting is not caught by it. |
+| decided again since the schedule was armed | The stored `pendingContinuation` names a different decision than the schedule. Once the newer decision is confirmed armed — the recovery sweep marked its record handled, or past the bound below its schedule exists — the older one is not run (`superseded`) and the newer one carries the job on. Until then the older one is *deferred*: the fire is recorded `SKIPPED`, counted in `eddi_continuation_deferred_total`, and the schedule fires again 30 seconds later with no failure counted. If a later turn removes the newer decision without arming it (a user message after a node died between that decision's commit and its arm), the older one finds no newer decision and runs. The wait is bounded by the newer decision's age: `eddi.continuation.recovery.grace-period` plus two `eddi.continuation.recovery.interval`s (4 minutes by default), the grace period alone with the sweep off. Past it the older one is `superseded` if the newer decision's schedule exists, and runs if it was never armed. A cancel wins throughout: it deletes the waiting schedule, and a fire that finds the newer decision's schedule withdrawn is `superseded` at once; an ended or paused conversation stops it as usual. A newer turn that decided nothing (a user message between two continuations) leaves the armed continuation to run. The check reads the stored conversation before the turn is queued, so a newer decision committed in the moment between that read and the turn starting is not caught by it. |
 | belongs to an undeployed agent | Never run on it. Undeploy disables the agent's schedules, this one included, and a redeploy re-enables it; a fire in between fails (`undeployed`) and is retried, then dead-lettered. |
 | is a group member's private conversation | A member's turn cannot continue itself (`group_member`): the group orchestrates its members' turns. |
 
@@ -296,7 +299,8 @@ MCP `fire_schedule_now` tool refuses it) and is never exported with its agent.
   arm, it raises `job.finished` with `schedule_failed`, after retiring the decision — and nothing
   at all if the decision cannot be retired.
 - **Metrics** — `eddi_continuation_scheduled_total`, `eddi_continuation_run_total`,
-  `eddi_continuation_refused_total{reason}` and `eddi_continuation_recovered_total`; see [Metrics](metrics.md#self-continuation-metrics).
+  `eddi_continuation_refused_total{reason}`, `eddi_continuation_recovered_total` and
+  `eddi_continuation_deferred_total`; see [Metrics](metrics.md#self-continuation-metrics).
 
 ## Waiting for an external operation
 

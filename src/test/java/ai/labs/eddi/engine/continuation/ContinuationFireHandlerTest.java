@@ -34,6 +34,8 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -673,6 +675,197 @@ class ContinuationFireHandlerTest {
             verifyNoInteractions(conversationService);
             assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+        }
+    }
+    /**
+     * A fire whose decision a newer, not yet armed decision replaced waits instead
+     * of being dropped: if an ordinary turn then retires the newer one unarmed, the
+     * older one still carries the job on.
+     */
+    @Nested
+    @DisplayName("defers a decision replaced by a newer one that is not armed yet")
+    class Deferred {
+
+        private static final Instant NOW = Instant.parse("2026-12-05T12:00:00Z");
+        private IScheduleStore scheduleStore;
+        private ConversationContinuations continuations;
+        private final String newerRow = ConversationContinuations.scheduleId(CONVERSATION_ID, 2, "decision-B");
+
+        @BeforeEach
+        void setUpDeferral() throws Exception {
+            scheduleStore = mock(IScheduleStore.class);
+            continuations = new ConversationContinuations(scheduleStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            continuations.recoveryEnabled = true;
+            handler = new ContinuationFireHandler(conversationService, memoryStore, continuations);
+            // By default the newer decision's row does not exist: it was never armed.
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(scheduleStore).readSchedule(newerRow);
+        }
+
+        private Map<String, Object> armedFor(int number, String decisionId) {
+            return ConversationContinuations.metadata(CONVERSATION_ID, number, 5, decisionId);
+        }
+
+        /**
+         * The stored record names decision B, decided {@code ageSeconds} ago and not
+         * marked handled.
+         */
+        private void newerDecisionPending(ConversationState state, long ageSeconds) throws Exception {
+            var snapshot = stored(state);
+            snapshot.setPendingContinuation(
+                    new PendingContinuation(2, 5, "", "production", NOW.minusSeconds(ageSeconds).toEpochMilli(), "decision-B"));
+            doReturn(snapshot).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+        }
+
+        private void newerRow(boolean enabled, String disabledReason) throws Exception {
+            var row = new ScheduleConfiguration();
+            row.setId(newerRow);
+            row.setEnabled(enabled);
+            row.setDisabledReason(disabledReason);
+            doReturn(row).when(scheduleStore).readSchedule(newerRow);
+        }
+
+        private double deferred() {
+            var counter = meters.find(ConversationContinuations.METRIC_DEFERRED).counter();
+            return counter == null ? 0 : counter.count();
+        }
+
+        private void assertDeferred(ContinuationFireHandler.Result result) {
+            assertEquals(FireStatus.SKIPPED.name(), result.status(), "deferred: the poller fires it again shortly");
+            assertNotNull(result.error());
+        }
+
+        @Test
+        @DisplayName("A armed, B decided and lost, A fires, an ordinary turn retires B: A still runs, once")
+        void olderDecisionRunsWhenTheNewerOneIsRetiredUnarmed() throws Exception {
+            // 1-3: A fires while B is decided but not armed (its node died).
+            newerDecisionPending(ConversationState.READY, 10);
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            verifyNoInteractions(conversationService);
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "nothing was dropped");
+
+            // 4: an ordinary turn committed and decided nothing: B's record is gone.
+            doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+            assertEquals(1.0, deferred());
+            verify(conversationService, times(1)).say(eq(CONVERSATION_ID), any(), any(), any(), any(InputData.class), anyBoolean(), any());
+
+            // A re-delivery afterwards finds its turn ran.
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
+        }
+
+        @Test
+        @DisplayName("an enabled row alone defers (a recovery can still take it back); B marked handled retires A")
+        void retiredOnceTheNewerDecisionIsArmed() throws Exception {
+            newerRow(true, null);
+            newerDecisionPending(ConversationState.READY, 10);
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+
+            // The sweep confirmed B's schedule: it marked the record handled.
+            var snapshot = stored(ConversationState.READY);
+            snapshot.setPendingContinuation(new PendingContinuation(2, 5, "", "production", null, "decision-B"));
+            doReturn(snapshot).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            var result = handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT);
+            assertEquals(FireStatus.COMPLETED.name(), result.status(), "retired: the schedule is done");
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("past the bound, a newer decision whose row exists retires A")
+        void pastTheBoundAnArmedNewerDecisionRetires() throws Exception {
+            newerRow(true, null);
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            assertEquals(0.0, deferred());
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("past the bound, a newer decision never armed lets A run, as before the fence")
+        void pastTheBoundAnUnarmedNewerDecisionRuns() throws Exception {
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+            assertEquals(0.0, deferred());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+        }
+
+        @Test
+        @DisplayName("past the bound, a recovery's unfinished disabled row is not an arm: A runs")
+        void pastTheBoundARecoveryRowIsNotAnArm() throws Exception {
+            newerRow(false, ConversationContinuations.DISABLED_ARMING);
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+        }
+
+        @Test
+        @DisplayName("just inside the bound it still defers")
+        void insideTheBoundDefers() throws Exception {
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() - 1);
+
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("the bound is the grace period plus two sweep passes, or the grace period alone with the sweep off")
+        void boundFollowsTheSweep() {
+            continuations.recoveryGracePeriod = Duration.ofSeconds(30);
+            continuations.recoveryInterval = Duration.ofSeconds(20);
+            assertEquals(Duration.ofSeconds(70), continuations.deferBound());
+            continuations.recoveryEnabled = false;
+            assertEquals(Duration.ofSeconds(30), continuations.deferBound());
+        }
+
+        @Test
+        @DisplayName("a cancel wins while A waits: a fenced newer row retires A at once, inside the bound")
+        void cancelledWhileDeferredNeverRuns() throws Exception {
+            newerDecisionPending(ConversationState.READY, 10);
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+
+            // The cancel's fence took B's row before it removed the record.
+            newerRow(false, ConversationContinuations.DISABLED_WITHDRAWN);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("an ended or paused conversation stops A instead of deferring it")
+        void endedOrPausedStopsInsteadOfDeferring() throws Exception {
+            newerDecisionPending(ConversationState.ENDED, 10);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_ENDED));
+
+            newerDecisionPending(ConversationState.AWAITING_HUMAN, 10);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_AWAITING_HUMAN));
+            assertEquals(0.0, deferred());
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("a schedule store that cannot answer fails the fire rather than guessing")
+        void unreadableRowFails() throws Exception {
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).readSchedule(newerRow);
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+
+            assertEquals(FireStatus.FAILED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            verifyNoInteractions(conversationService);
         }
     }
 }

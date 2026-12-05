@@ -187,6 +187,38 @@ and PostgreSQL. Docs: [`long-jobs.md`](../long-jobs.md), [`scheduling.md`](../sc
   states that a newer turn retires an unarmed decision (an armed one still runs);
   `metrics.md` no longer lists `superseded` as ending the job.
 
+### A superseded fire waits for the newer decision to be armed (review follow-up, 2026-12-05)
+
+The `superseded` refusal above introduced a regression against main: decision A armed; a user turn
+decides B and its node dies before B is armed; A fires and is refused `superseded`; an ordinary
+turn then retires B's record before the sweep's grace period ends. Neither ran; on main, A would
+have. A fire whose decision a newer one replaced is now retired only once the newer decision is
+confirmed armed, and otherwise **deferred**:
+
+- `ConversationContinuations.supersession` answers `RETIRE` when the newer record is marked handled
+  (a recovery marks it only after it enabled the row while the record still named the decision) or
+  when a cancel fenced its row (`continuation-withdrawn`); `DEFER` while the newer decision is
+  younger than `grace-period + 2 × interval` (the grace period alone with the sweep off); past that,
+  `RETIRE` if its row exists and is not a recovery's unfinished `continuation-arming` row, else `RUN`.
+  An enabled row alone does not retire: `recover` deletes a row it enabled when a turn took the
+  record before its mark, which is the race the second CodeRabbit thread describes.
+- `ContinuationFireHandler` returns `SKIPPED` for a deferral, after the ended/paused and owner `USE`
+  checks (those still stop it); a later fire that finds the newer record gone runs A as on main,
+  subject to every existing check, and the number's once-only marker still runs it once.
+- `SchedulePollerService.onFireSkipped` re-arms a skipped continuation one-shot
+  `DEFER_INTERVAL` (30 s) later with `markSkipped`, like a HITL timeout, without counting a failure;
+  before, a skipped one-shot fell into the retry ladder and dead-lettered. The write is fenced on the
+  claim, so a cancel that deleted the row meanwhile wins.
+- New counter `eddi_continuation_deferred_total` (docs and both dashboards). No new persisted
+  field: the bound uses the newer record's existing `decidedAt`.
+
+Tests: the `Deferred` group of `ContinuationFireHandlerTest` (the four-step scenario ends with A
+running once; A retired once B is handled, or past the bound when B's row exists; A runs past the
+bound when B never armed or only has a recovery's disabled row; a fenced B retires A at once; ended
+and paused conversations stop A; an unreadable row fails the fire; the bound follows the sweep
+config); `SchedulePollerServiceTest.poll_deferredContinuation_isReArmedShortly_neverRetried`.
+Docs: [`long-jobs.md`](../long-jobs.md), [`metrics.md`](../metrics.md).
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
