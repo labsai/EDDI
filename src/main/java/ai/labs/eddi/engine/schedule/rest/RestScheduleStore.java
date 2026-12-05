@@ -29,6 +29,7 @@ import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -963,6 +964,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         if (!schedule.hasMetadata()) {
             schedule.setMetadata(stored.getMetadata());
         }
+        FollowUpTools.carryCheckBackMarkers(stored, schedule);
         if (schedule.getTenantId() == null) {
             schedule.setTenantId(stored.getTenantId());
         }
@@ -1573,6 +1575,15 @@ public class RestScheduleStore implements IRestScheduleStore {
             ScheduleConfiguration stored = scheduleStore.readSchedule(scheduleId);
             if (stored.getPersistentConversationId() == null || stored.getPersistentConversationId().isBlank()) {
                 return Response.ok().build();
+            }
+            // A check-back booked into a conversation continues the user's own chat; it
+            // has no conversation of its own to reset, and detaching it would send the
+            // check-back into a fresh conversation the user never sees.
+            if (FollowUpTools.continuesBookersConversation(stored)) {
+                return Response.status(Response.Status.CONFLICT)
+                        .entity("This schedule is an agent check-back that continues the conversation it was booked in; that "
+                                + "conversation is not the schedule's to reset. Delete the check-back instead.")
+                        .build();
             }
             // Not while an occurrence may still land in the old conversation: a fire in
             // flight, or a pending retry whose turn is running there or already stored
