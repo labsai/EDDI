@@ -231,9 +231,12 @@ public class DocumentStructureService {
     }
 
     /**
-     * The split an agent gets when it configures none — today every agent's,
-     * because no {@code split.*} key is available to designers yet. The receiving
-     * split at turn intake, where no task is known.
+     * The split an agent gets when it configures none: the operator defaults
+     * ({@code eddi.documents.defaults.split.*}), else the built-in ones. The
+     * receiving split at turn intake, where no task is known — so a client that
+     * sends a unit without pages gets it resolved under this split, not under the
+     * task's own {@code split.*}. Everything server code hands on carries pages,
+     * which the receiver keeps.
      */
     public SplitConfig deploymentSplit() {
         return splitConfig(EffectiveDocumentsConfig.resolve(null, settings).split());

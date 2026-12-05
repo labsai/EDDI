@@ -11,6 +11,8 @@ import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -21,6 +23,7 @@ import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
+import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.impl.*;
@@ -249,6 +252,43 @@ class AgentOrchestratorBranchTest {
             task.setBuiltInToolsWhitelist(List.of("calculator"));
 
             assertTrue(hasReadAttachmentTool(orchestrator.collectEnabledTools(task, memory)));
+        }
+
+        @Test
+        @DisplayName("documents.structure ON_DEMAND: the document tools come just before readAttachment, built-ins on or off")
+        void documentToolsComeJustBeforeReadAttachment() {
+            orchestrator.setAttachmentServices(mock(IAttachmentStore.class), new AttachmentTextExtractor(10_000));
+            orchestrator.documentStructureService = mock(DocumentStructureService.class);
+            orchestrator.documentSettings = DocumentSettings.none();
+            withAttachments(true);
+            for (Boolean builtIns : new Boolean[]{null, true}) {
+                var task = new LlmConfiguration.Task();
+                task.setEnableBuiltInTools(builtIns);
+                var documents = new DocumentsConfig();
+                documents.setStructure("ON_DEMAND");
+                task.setDocuments(documents);
+
+                List<Object> tools = orchestrator.collectEnabledTools(task, memory);
+
+                assertInstanceOf(DocumentTools.class, tools.get(tools.size() - 2), tools.toString());
+                assertInstanceOf(ReadAttachmentTool.class, tools.get(tools.size() - 1), tools.toString());
+            }
+        }
+
+        @Test
+        @DisplayName("documents absent: no document tools, readAttachment as before")
+        void noDocumentToolsWithoutTheBlock() {
+            orchestrator.setAttachmentServices(mock(IAttachmentStore.class), new AttachmentTextExtractor(10_000));
+            orchestrator.documentStructureService = mock(DocumentStructureService.class);
+            orchestrator.documentSettings = DocumentSettings.none();
+            withAttachments(true);
+            var task = new LlmConfiguration.Task();
+            task.setEnableBuiltInTools(true);
+
+            List<Object> tools = orchestrator.collectEnabledTools(task, memory);
+
+            assertTrue(tools.stream().noneMatch(DocumentTools.class::isInstance), tools.toString());
+            assertTrue(hasReadAttachmentTool(tools));
         }
 
         @Test

@@ -587,7 +587,7 @@ Per-source caps on **derived files** — the views EDDI stores of an uploaded fi
 
 ### Documents
 
-Deployment defaults for an LLM task's `documents` block ([langchain.md](langchain.md#documents-documents)) follow one convention: the prefix `eddi.documents.defaults.` plus a path, `eddi.documents.defaults.<path>`, where `<path>` is the key's dotted path inside the block, for example `eddi.documents.defaults.split.maxUnitTokens=8000`. A default applies where the agent leaves the key unset, and only to a key that is available in this version; a default for a key of the block that is not available yet, or one that cannot be parsed, is ignored with a WARN for each LLM task when the agent is deployed, whether or not the task has a `documents` block. Only the block's own key paths are read: a misspelled path (`split.maxUnitToken` instead of `split.maxUnitTokens`) is never looked up, so it is ignored **without** a warning. Lists are comma-separated. The keys available in this version are the delegation-sharing keys `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn` and `sharing.maxDepth` ([langchain.md](langchain.md#handing-files-to-a-delegated-agent)); a default for any other key has no effect yet.
+Deployment defaults for an LLM task's `documents` block ([langchain.md](langchain.md#documents-documents)) follow one convention: the prefix `eddi.documents.defaults.` plus a path, `eddi.documents.defaults.<path>`, where `<path>` is the key's dotted path inside the block, for example `eddi.documents.defaults.split.maxUnitTokens=8000`. A default applies where the agent leaves the key unset, and only to a key that is available in this version; a default for a key of the block that is not available yet, or one that cannot be parsed, is ignored with a WARN for each LLM task when the agent is deployed, whether or not the task has a `documents` block. Only the block's own key paths are read: a misspelled path (`split.maxUnitToken` instead of `split.maxUnitTokens`) is never looked up, so it is ignored **without** a warning. Lists are comma-separated. The keys available in this version are the delegation-sharing keys `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn` and `sharing.maxDepth` ([langchain.md](langchain.md#handing-files-to-a-delegated-agent)), and `structure` (`OFF`, `ON_DEMAND`) with `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens` and `split.maxUnits` ([document-handover.md](document-handover.md)); a default for any other key has no effect yet. The `split.*` defaults are also the split a turn's intake resolves a client's unit-only attachment with.
 
 Bounds on designer values: a value above its bound is refused when the configuration is saved, naming the property; a stored value above it (a bound tightened later) is clamped with a WARN when the agent is deployed. Each has a built-in bound that applies when the property is unset.
 
@@ -596,6 +596,12 @@ Bounds on designer values: a value above its bound is refused when the configura
 | `eddi.documents.sharing.max-files-per-share` | `5` | Bound on `documents.sharing.maxFilesPerShare`: most files one `converseWithAgent` call may hand on. A call shares at most this or `eddi.attachments.max-per-turn`, whichever is lower (a non-positive `max-per-turn` means no cap, so then this alone) |
 | `eddi.documents.sharing.max-shares-per-turn` | `10` | Bound on `documents.sharing.maxSharesPerTurn`: most files a conversation may hand on in one turn, across every call |
 | `eddi.documents.sharing.max-depth` | `3` | Bound on `documents.sharing.maxDepth`: how many hops a file may travel from the conversation it was uploaded to (A→B→C→D is three) |
+
+The document tools ([document-handover.md](document-handover.md)):
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.tools.max-reads-per-turn` | `10` | Most `readDocumentUnit` calls one LLM task may make per turn. Not a positive number means the default |
 
 | Property | Default | Description |
 | --- | --- | --- |
