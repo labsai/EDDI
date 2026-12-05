@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.oversight.samples.SampledAuditRecorder;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.hitl.tools.AllowedToolCallObserver;
@@ -21,8 +22,11 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
@@ -61,6 +65,7 @@ import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import org.jboss.logging.Logger;
 
@@ -284,6 +289,27 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile AttachmentTextExtractor attachmentTextExtractor;
 
     /**
+     * File sharing through {@code converseWithAgent} (the agent's
+     * {@code documents.sharing.*}). Field-injected for the same reason as the
+     * stores above; null under direct construction, which means the three-argument
+     * tool and no sharing.
+     */
+    @Inject
+    volatile AttachmentShareService attachmentShareService;
+
+    @Inject
+    volatile DocumentSettings documentSettings;
+
+    /**
+     * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
+     * so a share is capped at it; non-positive means no cap, as for the turn. The
+     * initializer is the built-in default for direct construction, where nothing
+     * injects the property.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
+    int maxAttachmentsPerTurn = AttachmentContextExtractor.DEFAULT_MAX_ATTACHMENTS_PER_TURN;
+
+    /**
      * I5's two dependencies, field-injected rather than constructor-injected for
      * the same reason as the stores above: the orchestrator is constructed directly
      * by a large number of test classes, and widening the constructor would touch
@@ -360,6 +386,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile ReportConversationOutcomeTool reportConversationOutcomeTool;
+
+    /**
+     * Puts an agent's suspended earned-autonomy categories on the gate of a
+     * <em>resumed</em> tool loop, as {@code LlmTask} does on the live one.
+     * Field-injected for the same reason as the fields above; null under direct
+     * construction, where no suspension is overlaid.
+     */
+    @Inject
+    volatile AutonomyOverlayService autonomyOverlay;
 
     /**
      * Hands the {@code toolCallGuardrails} engine to the tool loop, which is not a
@@ -1229,7 +1264,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // honouring "all"); this method's job is only to stop skipping it.
         // Constructed per call since deploymentStore is field-injected (see that
         // class's Javadoc).
-        dynamicAgentToolsProvider().addDynamicAgentTools(tools, whitelist, memory);
+        dynamicAgentToolsProvider().addDynamicAgentTools(tools, whitelist, memory, null, null, task.getDocuments());
 
         // Outside the whitelist branch on purpose: readAttachment is part of
         // attachment support, not a capability the built-in tools config governs.
@@ -1343,7 +1378,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 guard != null
                         ? (agentId, principal) -> guard.principalMayUse(agentId, principal,
                                 caller != null && caller.isAdminActingAs(principal))
-                        : null);
+                        : null,
+                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn));
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by

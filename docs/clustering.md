@@ -294,7 +294,19 @@ SHA-256 of the body. A receiving node:
 - refuses an RPC older (or further in the future) than `eddi.cluster.signing.max-age` (60 s),
   and an event older than the event retention plus that window;
 - refuses a nonce it has already seen within that window, so a captured message cannot be
-  replayed;
+  replayed. Each nonce is remembered exactly until its message expires and never forgotten
+  earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
+  (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
+  than evict one whose message could still be replayed. A cluster event refused for that
+  reason was genuine, so the node also runs a full cache resync, as it does for a gap in the
+  event stream, instead of keeping whatever the event would have invalidated; at most one
+  such resync runs per 30 seconds, plus one at the end of that interval for the refusals
+  inside it, so a replayed copy of a refused event cannot flush the caches over and over. Freshness and nonce expiry are
+  judged on a clock that never goes back (the latest wall-clock reading the node has seen),
+  so a correction of the node's clock cannot make an expired message fresh again after its
+  nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more
+  than the window refuses its peers' messages as expired until its clock catches up, or
+  until it restarts. Run NTP;
 - drops a reply that is not signed over the nonce of the request it answers.
 
 A refused request gets no reply; the caller sees what an unreachable node looks like.
@@ -340,13 +352,17 @@ cannot be read by a node without it; that node answers an error, so the erasure 
 cluster step incomplete rather than a clean erasure — run it again after the rollout.
 
 While nodes of a release without the erasure drain barrier are still in the cluster, an
-erasure reports `clusterStop` failed (their `gdpr-stop` reply carries no `drained: true`) and
+erasure reports `clusterStop` failed (their `gdpr-stop` reply carries no `drained: true`, or
+its `stopSteps` lack a stop step of the erasing node, such as `logBuffer`) and
 a permanent conversation delete fails (they have no `erasure-drain` handler): neither can be
 guaranteed while such a node may still write a queued row. Re-run them once the rollout
 finished. The reverse — an erasure *run on* an older node, which writes no tombstones — is
 caught by the upgraded nodes: they still stop and drain, but answer its `gdpr-stop` with an
 error (and log a WARN), and the older coordinator records that as an incomplete cluster
-stop. Only an older node's erasure with no upgraded peer at all reports complete, and then
+stop. The same holds for an erasure run on a node that writes tombstones but lacks one of
+the upgraded nodes' stop steps (a release before `logBuffer`): its `gdpr-stop` request lists
+its own steps, the upgraded nodes answer an error naming the missing one, since its own log
+buffer is not rewritten, and it records an incomplete cluster stop. Only an older node's erasure with no upgraded peer at all reports complete, and then
 there is no guarded writer to protect. **Upgrade every node before relying on the erasure
 guarantee**, and re-run erasures made during the rollout. The retention sweep's permanent
 deletes need the same drain, so during the rollout it keeps the conversations it would have

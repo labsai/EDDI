@@ -1940,6 +1940,21 @@ your tool schemas do not cover it, not as a routine first step:
   Edit & approve on a rule pause also needs platformConfig.hitlShareRuleDrafts
   "true" on the integration. You still never approve, reject or edit. Fields,
   categories, reason codes and the decision audit: docs "hitl-review-and-audit".
+- Who may decide a tool call: hitlConfig.toolApprovals.deciders OWNER_OR_ROLE
+  (default: the conversation's owner, an eddi-admin or an eddi-approver) or
+  ROLE_ONLY (admins, approvers and the Slack approver list only; the owner
+  still sees the pending approval but gets 403 deciding it — recommend it for
+  tools with real-world side effects). allowArgumentAmendments false makes
+  amendedArguments a 400; requirePauseId true (or deployment-wide
+  eddi.hitl.require-pause-id, groups included) makes a person's decision
+  without the pauseId from approval-status a 400. A task-level toolApprovals
+  can narrow these three, never loosen them; system:* decisions (timeouts) are
+  not affected. A call marked argsTruncated (arguments over 32 KB) never runs
+  on approval; a Slack card showing only a call's first 300 characters still
+  runs the whole call on Approve, so review long calls in the manager or
+  approval-status first. Earned-autonomy apply, dismiss and lift need
+  eddi-admin or eddi-editor (an approver alone gets 403). Docs "hitl" (Who May
+  Decide).
 - Plan binding: every pause carries a planHash over exactly what it would let
   run; approval-status reports it next to pauseId. A decision that sends a
   different one is 409 "planHash does not match" (MCP PLAN_CHANGED): nothing
@@ -2038,6 +2053,15 @@ your tool schemas do not cover it, not as a routine first step:
   /channelstore/channels/<id>/email-suppressions (you have no tool for it).
   Every platformConfig field, Exchange Online setup and metrics: docs
   "email-integration".
+  A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
+  connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
+  eddi-admin links each mailbox on the connection's page ("Link mailbox", signing
+  in to Google AS the mailbox, never as themselves). Save warning
+  email.mailbox-not-linked or poll failures NOT_CONNECTED (owner notice
+  mailbox_not_linked) mean no usable grant: read GET
+  /connections/{name}/mailbox-grants and tell the admin to link it again. A
+  MAILBOX grant serves only the email channel's IMAP/SMTP login; httpcalls, MCP,
+  A2A and the system mailer are refused.
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: use the helpdesk's trigger
   to call a platform "webhook" channel, and answer through httpcalls against the
