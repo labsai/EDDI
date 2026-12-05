@@ -361,12 +361,18 @@ class TeamsActivityHandlerTest {
     @DisplayName("the configuration that runs the target must itself declare the app and accept the tenant")
     void stillAccepts() throws Exception {
         var config = integration("dm", APP, null, "agent-dm");
-        assertTrue(handler.stillAccepts(config, APP, TENANT));
-        assertFalse(handler.stillAccepts(config, OTHER_APP, TENANT), "another app");
-        assertFalse(handler.stillAccepts(config, APP, FOREIGN_TENANT), "a tenant it does not accept");
+        assertTrue(handler.stillAccepts(config, config, APP, TENANT));
+        assertFalse(handler.stillAccepts(config, config, OTHER_APP, TENANT), "another app");
+        assertFalse(handler.stillAccepts(config, config, APP, FOREIGN_TENANT), "a tenant it does not accept");
+        var newer = integration("dm", APP, null, "agent-dm");
+        assertTrue(handler.stillAccepts(newer, config, APP, TENANT), "a newer configuration holding the connection");
+        when(credentials.checkRequiredIdentity(any(), eq(newer))).thenReturn(ChannelConnectionCredentials.IdentityCheck.MISMATCH);
+        assertFalse(handler.stillAccepts(newer, config, APP, TENANT), "a newer configuration naming another connection");
+        assertTrue(handler.stillAccepts(config, config, APP, TENANT));
+        verify(credentials, never()).checkRequiredIdentity(any(), eq(config));
         Map<String, String> widened = new HashMap<>(config.getPlatformConfig());
         widened.put("allowedTenantIds", FOREIGN_TENANT);
         config.setPlatformConfig(widened);
-        assertTrue(handler.stillAccepts(config, APP, FOREIGN_TENANT));
+        assertTrue(handler.stillAccepts(config, config, APP, FOREIGN_TENANT));
     }
 }

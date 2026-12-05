@@ -73,6 +73,10 @@ public class TeamsConnectorClient {
     static final int MAX_RETRIES = 3;
     static final long MIN_BACKOFF_MS = 2_000;
     static final long MAX_BACKOFF_MS = 20_000;
+    /**
+     * The longest Retry-After honoured, so one reply cannot hold a thread for long.
+     */
+    static final long MAX_RETRY_AFTER_SECONDS = 60;
     static final Set<Integer> RETRYABLE = Set.of(429, 412, 502, 504);
     static final long MAX_RESPONSE_BYTES = 64L * 1024;
 
@@ -285,7 +289,7 @@ public class TeamsConnectorClient {
         boolean told = false;
         if (retryAfter != null) {
             try {
-                delay = Math.min(MAX_BACKOFF_MS, Math.max(0, Long.parseLong(retryAfter.trim()) * 1000));
+                delay = Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, Long.parseLong(retryAfter.trim()))) * 1000;
                 told = true;
             } catch (NumberFormatException ignored) {
                 // An HTTP date: keep the computed backoff.

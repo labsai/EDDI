@@ -110,6 +110,8 @@ class RestTeamsAppPackageTest {
         assertEquals("1.2.3", manifestOf(endpoint.appPackage("abc", 1, null, null, null, null, null, " 1.2.3 ")).get("version").asText());
         assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "1.2"));
         assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "1.2.3-beta"));
+        assertThrows(BadRequestException.class, () -> endpoint.appPackage("abc", 1, null, null, null, null, null, "01.0.0"));
+        assertEquals("10.0.100", manifestOf(endpoint.appPackage("abc", 1, null, null, null, null, null, "10.0.100")).get("version").asText());
     }
 
     private JsonNode manifestOf(Response response) throws Exception {

@@ -182,7 +182,7 @@ public class RestConnectionStore implements IRestConnectionStore {
         try {
             int deleted = grantStore.deleteByConnection(tenant, previous.getName());
             if (deleted > 0) {
-                LOGGER.infof("Connection '%s' changed its OAuth client, token endpoint, scopes or audience; deleted %d stored token(s) of the "
+                LOGGER.infof("Connection '%s' changed its OAuth client, token endpoint, scopes, audience or key; deleted %d stored token(s) of the "
                         + "old identity", sanitize(previous.getName()), deleted);
             }
         } catch (Exception e) {
@@ -196,7 +196,9 @@ public class RestConnectionStore implements IRestConnectionStore {
             return a == b;
         }
         return Objects.equals(a.getClientId(), b.getClientId()) && Objects.equals(a.getTokenUrl(), b.getTokenUrl())
-                && Objects.equals(a.getScopes(), b.getScopes()) && Objects.equals(a.getAudience(), b.getAudience());
+                && Objects.equals(a.getScopes(), b.getScopes()) && Objects.equals(a.getAudience(), b.getAudience())
+                // A JWT-bearer service account is named by its key, not by a client id.
+                && Objects.equals(a.getPrivateKey(), b.getPrivateKey()) && Objects.equals(a.getPrivateKeyId(), b.getPrivateKeyId());
     }
 
     /**

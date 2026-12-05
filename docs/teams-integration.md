@@ -110,7 +110,7 @@ center. The Manager offers the download once the channel is saved as a Teams int
 
 The app's version is `1.0.0`. Teams refuses an update of an installed app whose version did not increase, so download a
 changed package (a new name, say) with a higher `packageVersion`, e.g. `&packageVersion=1.0.1`: three numbers of at
-most three digits each.
+most three digits each, without leading zeros.
 
 ## How a message is handled
 

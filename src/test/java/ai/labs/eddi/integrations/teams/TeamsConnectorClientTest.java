@@ -169,6 +169,16 @@ class TeamsConnectorClientTest {
             client.sendText(integration, SERVICE_URL, "a:" + i, null, "hi");
             assertTrue(sleeps.get(0) >= 10_000 && sleeps.get(0) <= 12_000, "waited " + sleeps);
         }
+        for (String asked : List.of("45", "9223372036854776")) {
+            sleeps.clear();
+            reset(http);
+            respondWithRetryAfter(asked);
+            client.sendText(integration, SERVICE_URL, "a:x", null, "hi");
+            // past the general backoff cap, and a huge value is capped at a minute, not
+            // wrapped to zero
+            long expected = "45".equals(asked) ? 45_000 : TeamsConnectorClient.MAX_RETRY_AFTER_SECONDS * 1000;
+            assertTrue(sleeps.get(0) >= expected && sleeps.get(0) <= expected * 6 / 5, asked + " waited " + sleeps);
+        }
     }
 
     @Test

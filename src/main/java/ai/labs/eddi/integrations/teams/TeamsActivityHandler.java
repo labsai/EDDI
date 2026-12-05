@@ -260,9 +260,15 @@ public class TeamsActivityHandler {
         return router.getIntegrationForApplication(TeamsChannelType.ID, appId);
     }
 
-    /** Whether {@code integration} declares the app and accepts the tenant. */
-    boolean stillAccepts(ChannelIntegrationConfiguration integration, String appId, String tenantId) {
-        return declaresApp(integration, appId) && TeamsChannelType.acceptedTenants(integration.getPlatformConfig()).contains(tenantId);
+    /**
+     * Whether {@code integration} declares the app and accepts the tenant, and,
+     * when it is not the configuration whose connection was already proven, holds
+     * the app's connection itself.
+     */
+    boolean stillAccepts(ChannelIntegrationConfiguration integration, ChannelIntegrationConfiguration proven, String appId, String tenantId) {
+        return declaresApp(integration, appId) && TeamsChannelType.acceptedTenants(integration.getPlatformConfig()).contains(tenantId)
+                && (integration == proven
+                        || credentials.checkRequiredIdentity(channelType, integration) == ChannelConnectionCredentials.IdentityCheck.HELD);
     }
 
     private boolean declaresApp(ChannelIntegrationConfiguration integration, String appId) {
@@ -322,7 +328,7 @@ public class TeamsActivityHandler {
         // runs the target and posts the reply must itself declare the app and accept
         // the tenant; from here on only that one is used.
         ChannelIntegrationConfiguration running = resolved.integration();
-        if (!stillAccepts(running, appId, tenantId)) {
+        if (!stillAccepts(running, integration, appId, tenantId)) {
             LOGGER.warnf("[TEAMS] Integration '%s' changed while the activity was routed and no longer accepts it — ignoring",
                     sanitize(running.getName()));
             metrics.activity(TeamsMetrics.TENANT_REFUSED);

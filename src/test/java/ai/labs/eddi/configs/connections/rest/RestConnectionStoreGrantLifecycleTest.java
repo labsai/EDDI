@@ -341,7 +341,10 @@ class RestConnectionStoreGrantLifecycleTest {
 
         rest.deleteGrantsOfAChangedServiceIdentity(before, serviceClient("app-a", token + "x", scope));
         rest.deleteGrantsOfAChangedServiceIdentity(before, serviceClient("app-a", token, scope + "x"));
-        verify(grantStore, times(3)).deleteByConnection("default", "teams-bot");
+        var otherKey = serviceClient("app-a", token, scope);
+        otherKey.getOauth().setPrivateKey("${vault:other-service-account}");
+        rest.deleteGrantsOfAChangedServiceIdentity(before, otherKey);
+        verify(grantStore, times(4)).deleteByConnection("default", "teams-bot");
     }
 
     @Test

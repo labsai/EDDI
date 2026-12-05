@@ -135,9 +135,11 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   conversation that was never stored.
 - **A refused hand-off releases its dedup key.** If nothing takes an activity (the node is shutting down), the webhook
   answers 503 and removes the key, so the Bot Connector's retry is handled rather than skipped as a duplicate.
-- **Retries are paced** like first sends, and `Retry-After` is a floor (jitter only adds to it).
-- **App package version.** `packageVersion` (default `1.0.0`, validated), since Teams refuses an update whose version
+- **Retries are paced** like first sends, and `Retry-After` is a floor (jitter only adds to it), honoured up to a
+  minute; a newer configuration that routes the activity must also hold the app's connection itself.
+- **App package version.** `packageVersion` (default `1.0.0`, validated, no leading zeros), since Teams refuses an update whose version
   did not increase.
+- **A JWT-bearer service account's key is part of its identity**, so repointing `privateKey` drops the old tokens too.
 - **Manager.** The download is offered only once the saved channel is a Teams integration, and a failed download is
   reported in the user's language with its status (two strings, eleven locales).
 - **Docs.** `microsoft-365.md`: the client-secret alternative now switches `clientAuthMethod`, and conversation mode

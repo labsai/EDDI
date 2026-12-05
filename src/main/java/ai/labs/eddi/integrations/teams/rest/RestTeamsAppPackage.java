@@ -66,7 +66,7 @@ public class RestTeamsAppPackage {
      * higher {@code packageVersion}.
      */
     static final String DEFAULT_PACKAGE_VERSION = "1.0.0";
-    private static final Pattern PACKAGE_VERSION = Pattern.compile("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$");
+    private static final Pattern PACKAGE_VERSION = Pattern.compile("^(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})$");
 
     private final IRestChannelIntegrationStore channels;
     private final ObjectMapper objectMapper;
@@ -100,7 +100,8 @@ public class RestTeamsAppPackage {
         accentColor = accentColor == null || accentColor.isBlank() ? "#4F46E5" : accentColor.trim();
         packageVersion = packageVersion == null || packageVersion.isBlank() ? DEFAULT_PACKAGE_VERSION : packageVersion.trim();
         if (!PACKAGE_VERSION.matcher(packageVersion).matches()) {
-            throw new BadRequestException("packageVersion must be a version such as 1.0.1 (three numbers of at most three digits).");
+            throw new BadRequestException(
+                    "packageVersion must be a version such as 1.0.1 (three numbers of at most three digits, without leading zeros).");
         }
         ChannelIntegrationConfiguration integration = channels.readChannel(id, version);
         if (integration == null || !TeamsChannelType.ID.equals(integration.getChannelType())) {
