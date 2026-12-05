@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.setup.SetupResult;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
+import org.mockito.InOrder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -53,8 +54,10 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -511,6 +514,76 @@ class StandaloneDynamicAgentsTest {
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         verify(agentStore, never()).deleteAllPermanently(anyString());
+    }
+
+    @Test
+    @DisplayName("one origin index serves every conversation a sweep ends: each deployed agent is read once, and each tagged agent is torn down")
+    void originIndexReadsEachAgentOncePerSweep() throws Exception {
+        String other = "fedcba9876543210fedcba98";
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(memoryStore.loadConversationMemorySnapshot(other))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(other, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(List.of(deployed("first"), deployed("second"), deployed("groups")));
+        agent("first", new DynamicOrigin("parent", CONVERSATION, null, "user-1"));
+        agent("second", new DynamicOrigin("parent", other, null, "user-1"));
+        agent("groups", new DynamicOrigin("parent", CONVERSATION, "gc-1", "user-1"));
+        var service = service(20);
+        var index = service.newOriginIndex();
+
+        service.cleanupInSweep(CONVERSATION, index);
+        service.cleanupInSweep(other, index);
+
+        verify(agentStore).deleteAllPermanently("first");
+        verify(agentStore).deleteAllPermanently("second");
+        verify(agentFactory, never()).undeployAgent(any(), eq("groups"), any());
+        verify(agentStore, times(1)).read("groups", 1);
+    }
+
+    private static DeploymentInfo deployedInProduction(String agentId) {
+        var info = deployed(agentId);
+        info.setEnvironment(Environment.production);
+        return info;
+    }
+
+    @Test
+    @DisplayName("teardown marks the deployment record undeployed before it drops the agent from the registry")
+    void teardownFlipsTheRecordBeforeUndeploying() throws Exception {
+        agent("sub-1", released());
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployedInProduction("sub-1")));
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        InOrder order = inOrder(deploymentStore, agentFactory, agentStore);
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
+        order.verify(agentStore).deleteAllPermanently("sub-1");
+        order.verify(deploymentStore).deleteDeploymentInfos("sub-1");
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+    }
+
+    @Test
+    @DisplayName("an agent kept after it was undeployed gets its deployment record back as deployed")
+    void keptAgentGetsItsRecordBack() throws Exception {
+        agent("sub-1", released());
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployedInProduction("sub-1")));
+        doAnswer(invocation -> {
+            var configuration = new AgentConfiguration();
+            var origin = new DynamicOrigin("parent", CONVERSATION, null, "user-1");
+            origin.setRetained(true);
+            configuration.setDynamicOrigin(origin);
+            when(agentStore.read("sub-1", 1)).thenReturn(configuration);
+            return null;
+        }).when(agentFactory).undeployAgent(Environment.production, "sub-1", null);
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+        InOrder order = inOrder(deploymentStore, agentFactory);
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
     }
 
     @Test

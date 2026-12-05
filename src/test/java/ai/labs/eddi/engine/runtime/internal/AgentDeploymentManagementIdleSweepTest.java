@@ -53,6 +53,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -425,7 +426,7 @@ class AgentDeploymentManagementIdleSweepTest {
 
             management.manageAgentDeployments();
 
-            verify(standalone, never()).cleanup(anyString());
+            verify(standalone, never()).cleanupInSweep(anyString(), any());
 
             when(conversationMemoryStore.compareAndSetState(any(), any(), any())).thenReturn(true);
             // A fresh sweep: one instance runs at most once an hour.
@@ -433,7 +434,10 @@ class AgentDeploymentManagementIdleSweepTest {
             management.standaloneDynamicAgents = instance;
             management.manageAgentDeployments();
 
-            verify(standalone).cleanup("conv-1");
+            // Through the pass's one origin index, not a deployment scan per conversation.
+            verify(standalone).cleanupInSweep(eq("conv-1"), any());
+            verify(standalone, never()).cleanup("conv-1");
+            verify(standalone, times(2)).newOriginIndex();
         }
 
         @Test

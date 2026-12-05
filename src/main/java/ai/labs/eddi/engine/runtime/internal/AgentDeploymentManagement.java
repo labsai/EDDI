@@ -1686,7 +1686,15 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 // run all undeploy attempts of old agents after all current agents have been
                 // deployed and see
                 // if we can undeploy Agent version if we end old conversations
-                postUndeloymentAttempts.forEach(UndeploymentExecutor::attemptUndeploy);
+                // One origin index for the whole pass: ending a conversation tears down
+                // its origin-tagged sub-agents, and reading every deployed agent once per
+                // ended conversation grows with conversations times agents.
+                sweepOriginIndex = newSweepOriginIndex();
+                try {
+                    postUndeloymentAttempts.forEach(UndeploymentExecutor::attemptUndeploy);
+                } finally {
+                    sweepOriginIndex = null;
+                }
             }
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
@@ -1904,6 +1912,25 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
     }
 
     /**
+     * The origin index of the running {@link #manageAgentDeployments} pass, or
+     * {@code null} outside one (each cleanup then reads the deployments itself).
+     * The pass never runs concurrently with itself.
+     */
+    private StandaloneDynamicAgents.OriginIndex sweepOriginIndex;
+
+    private StandaloneDynamicAgents.OriginIndex newSweepOriginIndex() {
+        if (standaloneDynamicAgents == null || !standaloneDynamicAgents.isResolvable()) {
+            return null;
+        }
+        try {
+            return standaloneDynamicAgents.get().newOriginIndex();
+        } catch (RuntimeException e) {
+            LOGGER.warn(format("Could not prepare the sub-agent origin index for this sweep: %s", e.getMessage()));
+            return null;
+        }
+    }
+
+    /**
      * The standalone sub-agents an ended conversation created and did not retain go
      * with it. Never fatal to the sweep.
      */
@@ -1912,7 +1939,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             return;
         }
         try {
-            standaloneDynamicAgents.get().cleanup(conversationId);
+            standaloneDynamicAgents.get().cleanupInSweep(conversationId, sweepOriginIndex);
         } catch (RuntimeException e) {
             LOGGER.warn(format("Could not tear down the sub-agents of ended conversation (id: %s): %s", conversationId, e.getMessage()));
         }
