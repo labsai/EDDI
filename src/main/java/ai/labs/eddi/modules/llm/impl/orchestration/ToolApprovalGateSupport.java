@@ -252,14 +252,15 @@ public class ToolApprovalGateSupport {
     }
 
     /**
-     * As {@link #normalizeToolCallIds(AiMessage, ToolApprovalsConfig)}, also
-     * minting ids when {@code mandatoryRulesPresent}: a call a mandatory-approval
-     * rule gates is gated whatever the patterns say, so it must be addressable even
-     * when the pattern gate is inert.
+     * As {@link #normalizeToolCallIds(AiMessage, ToolApprovalsConfig)}, with
+     * {@code alwaysGated} for a call that can be gated without any
+     * {@code requireApproval} pattern: a mandatory-approval rule gates it whatever
+     * the patterns say, and the email approval gate gates calls of an agent that
+     * has no tool approvals of its own. Those calls need ids just the same (their
+     * reason, expiry and per-call decision are all keyed by them).
      */
-    public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals,
-                                                 boolean mandatoryRulesPresent) {
-        boolean gateActive = mandatoryRulesPresent || effectiveToolApprovals != null
+    public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals, boolean alwaysGated) {
+        boolean gateActive = alwaysGated || effectiveToolApprovals != null
                 && effectiveToolApprovals.getRequireApproval() != null
                 && !effectiveToolApprovals.getRequireApproval().isEmpty();
         if (!gateActive || !aiMessage.hasToolExecutionRequests()) {

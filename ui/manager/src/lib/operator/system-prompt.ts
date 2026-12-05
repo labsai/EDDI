@@ -1980,6 +1980,16 @@ your tool schemas do not cover it, not as a routine first step:
   /connections/{name}/mailbox-grants and tell the admin to link it again. A
   MAILBOX grant serves only the email channel's IMAP/SMTP login; httpcalls, MCP,
   A2A and the system mailer are refused.
+  Approval gate, per email AGENT target (not GROUP): approvalPolicy none (old
+  targets), actions (every tool call of a mail turn that readOnlyTools does not
+  name waits for approval, whatever the agent exempts), firstContact (as
+  actions, plus a sender's first mail waits before the agent runs) or everyTurn
+  (every mail waits before the agent runs). readOnlyTools takes toolApprovals
+  patterns and never un-gates what the agent gates; rule-driven httpcalls and
+  mcpcalls of a mail turn are refused unless it names them. These are ordinary
+  approvals; a rejected held start ends its conversation. Save warnings
+  email.approval-policy-none, email.rule-calls-refused and
+  email.read-only-everything (a pattern such as * leaves nothing to approve).
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: use the helpdesk's trigger
   to call a platform "webhook" channel, and answer through httpcalls against the
