@@ -30,6 +30,7 @@ import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
 import ai.labs.eddi.modules.llm.tools.ToolDisplayConfigValidator;
 import ai.labs.eddi.modules.llm.tools.guardrail.ToolCallGuardrailConfigValidator;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaConfigValidator;
+import ai.labs.eddi.modules.llm.model.ToolContextConfigValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -107,6 +108,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 HandoffConfigValidator.validateTask(task.getTeamHandoff(), "langchain.task[" + i + "].teamHandoff");
                 AgentOpsConfigValidator.validate(task.getAgentOps(), "langchain.task[" + i + "].agentOps");
                 DocumentsConfigValidator.validate(task.getDocuments(), "langchain.task[" + i + "].documents");
+                ToolContextConfigValidator.validate(task.getToolContext(), task.getMaxContextTokens(), "langchain.task[" + i + "].toolContext");
                 SecretScopeValidation.validate(task.getPreRequest(), "langchain.task[" + i + "].preRequest");
                 SecretScopeValidation.validate(task.getPostResponse(), "langchain.task[" + i + "].postResponse");
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");

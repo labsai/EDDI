@@ -216,6 +216,13 @@ export interface LlmTask {
   // Conversation Summary (Rolling Summary Strategy)
   conversationSummary?: ConversationSummaryConfig;
 
+  /**
+   * Cross-turn tool context: a digest of this task's tool calls in earlier
+   * turns, added to the system message. Absent is off (prompt unchanged); a
+   * present object is on unless `enabled: false`, every field a default.
+   */
+  toolContext?: ToolContextConfig;
+
   // Tool Response Truncation
   toolResponseLimits?: ToolResponseLimitsConfig;
 
@@ -514,6 +521,36 @@ export interface ConversationSummaryConfig {
   recentWindowSteps?: number;
   maxRecallTurns?: number;
   summarizationPrompt?: string;
+}
+
+/** `LlmConfiguration.Task.toolContext` (backend `ToolContextConfig`). */
+export interface ToolContextConfig {
+  enabled?: boolean;
+  /** Earlier turns shown (default 6, 1-50). */
+  maxTurns?: number;
+  /** Token budget of the block (default 1500, 100-20000). */
+  maxTokens?: number;
+  /** Tool patterns never shown; absent = ["discover_tools"]. */
+  exclude?: string[];
+  /** Tool patterns shown without their result. */
+  argumentsOnly?: string[];
+  /** Tool patterns kept beyond maxTurns; absent = the http mutations. */
+  pin?: string[];
+  /** Most pinned calls (default 20, 0-200). */
+  maxPinned?: number;
+  /** Show failed, refused and declined calls (default true). */
+  includeFailed?: boolean;
+  result?: ToolContextResultDigest;
+}
+
+/** How one tool result is reduced (`ToolContextConfig.ResultDigest`). */
+export interface ToolContextResultDigest {
+  maxChars?: number;
+  maxArrayItems?: number;
+  maxStringChars?: number;
+  maxDepth?: number;
+  itemFields?: string[];
+  dropFields?: string[];
 }
 
 export interface ToolResponseLimitsConfig {
