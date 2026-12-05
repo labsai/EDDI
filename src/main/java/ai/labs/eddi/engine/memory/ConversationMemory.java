@@ -29,6 +29,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -39,6 +40,9 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
 import java.util.Stack;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -76,7 +80,27 @@ public class ConversationMemory implements IConversationMemory {
     private final IConversationProperties conversationProperties = new ConversationProperties(this);
     private ConversationState conversationState;
     private ResolutionPrincipal.Provenance resolutionProvenance;
-    private volatile boolean cancelled;
+    /** Raised by compare-and-set, so the listeners run exactly once. */
+    private final transient AtomicBoolean cancelled = new AtomicBoolean();
+    /**
+     * Somebody asked for the stop (a cancel, not an abandon) — set before
+     * {@link #cancelled}, so whoever sees the turn stopped can tell the two apart.
+     */
+    private final transient AtomicBoolean cancelRequested = new AtomicBoolean();
+    /**
+     * Called once when {@link #cancelled} is raised; see {@link #onCancel}.
+     * Transient.
+     */
+    private final transient List<Runnable> cancelListeners = new CopyOnWriteArrayList<>();
+
+    private static final int GATE_OPEN = 0;
+    private static final int GATE_STOPPED = 1;
+    private static final int GATE_CLOSED = 2;
+    /**
+     * Orders a scheduled stop against the commit of a pause (see
+     * {@link #requestScheduledStop()}). Per turn, never persisted.
+     */
+    private final transient AtomicInteger scheduledStopGate = new AtomicInteger(GATE_OPEN);
     /**
      * Cluster mode: whether this turn's lease is lost; see
      * {@link #setLeaseLostCheck}.
@@ -276,6 +300,53 @@ public class ConversationMemory implements IConversationMemory {
         forgetPersistedStepCount();
         applyPropertyChanges(undone, true);
         carryPendingCost(undone);
+        carrySettledOccurrences(undone);
+    }
+
+    /**
+     * Keeps the scheduled occurrences an undone step settled on the step that
+     * becomes current ({@link MemoryKeys#SETTLED_OCCURRENCE_KEYS}).
+     * <p>
+     * An occurrence's retry looks for its key in the conversation's steps to tell
+     * whether an earlier attempt's turn already ran. Moved to the redo cache — and
+     * dropped from it by the next message — that turn was invisible to the retry,
+     * which then ran the scheduled input a second time, tool calls included. The
+     * step that becomes current stays in the history whatever happens next (an undo
+     * of it carries the keys on down), so the record survives; the undo and redo
+     * writes are full replaces, so it is persisted with them.
+     */
+    private void carrySettledOccurrences(IConversationStep from) {
+        Set<String> carried = new LinkedHashSet<>(settledOccurrenceKeys(currentStep, false));
+        if (!carried.addAll(settledOccurrenceKeys(from, true))) {
+            return;
+        }
+        currentStep.storeData(new Data<>(MemoryKeys.SETTLED_OCCURRENCE_KEYS, new ArrayList<>(carried)));
+    }
+
+    /**
+     * The occurrence keys {@code step} carries, and with {@code ownKey} the one it
+     * recorded itself.
+     */
+    private static List<String> settledOccurrenceKeys(IConversationStep step, boolean ownKey) {
+        List<String> keys = new ArrayList<>();
+        if (step == null) {
+            return keys;
+        }
+        if (ownKey) {
+            IData<Object> own = step.getData(MemoryKeys.IDEMPOTENCY_KEY);
+            if (own != null && own.getResult() instanceof String key && key.startsWith(MemoryKeys.OCCURRENCE_KEY_PREFIX)) {
+                keys.add(key);
+            }
+        }
+        IData<Object> carried = step.getData(MemoryKeys.SETTLED_OCCURRENCE_KEYS);
+        if (carried != null && carried.getResult() instanceof Collection<?> list) {
+            for (Object key : list) {
+                if (key instanceof String k) {
+                    keys.add(k);
+                }
+            }
+        }
+        return keys;
     }
 
     @Override
@@ -680,12 +751,98 @@ public class ConversationMemory implements IConversationMemory {
 
     @Override
     public void setCancelled(boolean cancelled) {
-        this.cancelled = cancelled;
+        raiseCancel(cancelled, true);
+    }
+
+    @Override
+    public void abandon() {
+        raiseCancel(true, false);
+    }
+
+    /**
+     * Sets the flag and, when it goes up, wakes the waiting calls; only a cancel
+     * someone asked for ({@code announce}) tells the event sink — a turn the
+     * watchdog or a lost lease abandons is not "cancelled" to its client.
+     */
+    private void raiseCancel(boolean cancel, boolean announce) {
+        if (!cancel) {
+            cancelled.set(false);
+            cancelRequested.set(false);
+            return;
+        }
+        // First, so a completion that sees the flag also sees why; announced once.
+        boolean firstRequest = announce && cancelRequested.compareAndSet(false, true);
+        if (!cancelled.compareAndSet(false, true)) {
+            // Already stopped (an abandon, say): this request still reaches the stream.
+            if (firstRequest) {
+                announce();
+            }
+            return;
+        }
+        // Event-driven, so a streamed model call waiting on the provider stops at
+        // once rather than at its next poll.
+        for (Runnable listener : cancelListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                // A listener must not keep the cancel from reaching the others.
+            }
+        }
+        if (firstRequest) {
+            announce();
+        }
+    }
+
+    private void announce() {
+        ConversationEventSink sink = eventSink;
+        if (sink != null) {
+            try {
+                sink.onCancelRequested();
+            } catch (RuntimeException e) {
+                // The flags above are what the pipeline and the completion act on.
+            }
+        }
+    }
+
+    @Override
+    public boolean isCancelRequested() {
+        return cancelRequested.get();
+    }
+
+    @Override
+    public AutoCloseable onCancel(Runnable listener) {
+        // One-shot per registration: a raise between the add and the check below would
+        // otherwise run the listener from the list AND here.
+        AtomicBoolean fired = new AtomicBoolean();
+        Runnable once = () -> {
+            if (fired.compareAndSet(false, true)) {
+                listener.run();
+            }
+        };
+        cancelListeners.add(once);
+        if (cancelled.get()) {
+            once.run();
+        }
+        return () -> cancelListeners.remove(once);
     }
 
     @Override
     public boolean isCancelled() {
-        return cancelled || isLeaseLost();
+        return cancelled.get() || isLeaseLost();
+    }
+
+    @Override
+    public boolean requestScheduledStop() {
+        if (scheduledStopGate.compareAndSet(GATE_OPEN, GATE_STOPPED)) {
+            setCancelled(true);
+            return true;
+        }
+        return scheduledStopGate.get() == GATE_STOPPED;
+    }
+
+    @Override
+    public boolean closeToScheduledStop() {
+        return scheduledStopGate.compareAndSet(GATE_OPEN, GATE_CLOSED) || scheduledStopGate.get() == GATE_CLOSED;
     }
 
     @Override

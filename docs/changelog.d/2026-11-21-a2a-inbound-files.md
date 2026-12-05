@@ -26,6 +26,11 @@ Files: `engine/a2a/A2AModels.java`, `A2AWireFormat.java`, `A2AInboundFiles.java`
 - Both wire shapes are read in every dialect, the same leniency text parts already get.
 - **Platform Operator:** no change in this PR. The plan folds the operator text for `eddi.a2a.files.*` into WP-7.3's revision bump.
 
+### Review follow-up (2026-12-04)
+
+- **A refused retargeted message leaves no file behind.** When a context's conversation had ended and the message's files were moved to a fresh one, three failure paths left files counting against the peer's attachment quota with no turn to read them (CodeRabbit): a copy refused part-way through `A2AInboundFiles.rehome` deleted the copies but not the originals it had not reached yet; a failure of `bindContext`/`saveTask` after a successful move kept the moved files in the fresh conversation; and a fresh conversation that could not be started kept the files in the ended one. `rehome` now also deletes the originals not yet moved, and `A2ATaskHandler.submit` discards the moved files when persisting the retarget fails and the originals when the fresh conversation cannot be started. The same holds for a message skipped because its conversation awaits a HITL approval: it settles `input_required` without a turn, so its stored files are discarded too (CodeRabbit review body). Tests: `A2AInboundFilesTest.Rehome.partialFailureLeavesNoFile`, `A2ATaskHandlerFilesTest.awaitingApprovalDiscardsTheFiles`, `A2ATaskHandlerFilesTest.retargetPersistFailureRemovesMovedFiles`, `A2ATaskHandlerFilesTest.freshConversationStartFailureRemovesTheFiles`.
+- **Dashboard panel id.** `main` gave id 471 to the "Streams ended by kind and reason" panel while this branch used it for "A2A files taken in", which `MetricsDashboardCoverageTest.panelIdsAreUnique` refuses. The A2A panel is now id 479 (#1388's Agent Health panels take 477 and 478), and the Kubernetes copies are regenerated with `python scripts/sync-monitoring-assets.py`, which also fixes the stale split part `DeploymentManifestsTest.splitDashboardPartsAddUpToTheSource` reported.
+
 ### What's next
 
 WP-7.3 (A2A outbound files with an egress approval) builds on this.

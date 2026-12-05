@@ -8,13 +8,13 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
-import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -24,8 +24,11 @@ import jakarta.ws.rs.BadRequestException;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Decides, when a knowledge base is written, which vector store it may address
@@ -94,6 +97,9 @@ public class KnowledgeBaseStorageGuard {
         }
         config.setStoreNamespace(KnowledgeBaseStorage.NAMESPACE_ID);
         requireEligibleIfDocumentIndex(config);
+        if (DocumentIndexEligibility.isDocumentIndex(config)) {
+            requireLiteralServerParameters(config);
+        }
         requireUsableExplicitLocation(null, config);
     }
 
@@ -103,8 +109,10 @@ public class KnowledgeBaseStorageGuard {
      * physical location.
      *
      * @param previous
-     *            the version being replaced, or {@code null} when it could not be
-     *            read (the update itself then fails on its own terms)
+     *            the version being replaced. Callers must have read it: a
+     *            {@code null} here is judged as an ordinary knowledge base, so
+     *            {@link RestRagStore#updateRag} fails an update whose previous
+     *            version cannot be read rather than pass it on
      */
     public void prepareUpdate(String id, RagConfiguration previous, RagConfiguration updated) {
         if (updated == null) {
@@ -186,6 +194,8 @@ public class KnowledgeBaseStorageGuard {
      * that agents' retrieval may read; moved, they would be stranded where nothing
      * deletes them. Delete the configuration instead (its chunks go with the
      * store);</li>
+     * <li>nor can its embedding configuration change: its chunks were embedded with
+     * the current one, and nothing re-embeds them;</li>
      * <li>it cannot be turned on while a workflow uses the configuration as a RAG
      * step — the workflow side refuses the reverse order.</li>
      * </ul>
@@ -202,9 +212,49 @@ public class KnowledgeBaseStorageGuard {
             throw new BadRequestException("The storage of a document index cannot be moved (store type, server, layout or location): "
                     + "the document chunks already written would be left where nothing deletes them.");
         }
+        // Compared as configured, as the storage above is: the chunks are prepared
+        // text that nothing re-embeds, so vectors of another model would make every
+        // search over them meaningless — and an in-memory index would be emptied.
+        if (wasIndex && isIndex && !EmbeddingStoreFactory.embeddingSignature(previous).equals(EmbeddingStoreFactory.embeddingSignature(updated))) {
+            throw new BadRequestException("The embedding configuration of a document index cannot be changed (provider, model, "
+                    + "deployment, endpoint or dimensions): its document chunks were embedded with the current one and are not "
+                    + "re-embedded. Create a new document index instead.");
+        }
         requireEligibleIfDocumentIndex(updated);
         if (isIndex && !wasIndex) {
+            requireLiteralServerParameters(updated);
             requireNoWorkflowUses(id);
+        }
+    }
+
+    /**
+     * A vault reference: resolved from secrets only an administrator writes, so it
+     * cannot be repointed by an editor after the save.
+     */
+    private static final Pattern VAULT_REFERENCE = Pattern.compile("\\$\\{\\s*(?:vault|eddivault)\\s*:[^}$]*}");
+
+    /**
+     * A document index's server parameters — host, port, database, URL, connection
+     * string — must be written out, or be vault references. A {@code ${vars:...}}
+     * value is resolved only when the store is built, and global variables are
+     * writable by any editor: changing one would point the index at another server
+     * with no change to the configuration, so the move refusal above would never
+     * see it, and the chunks already written would stay on the old server where
+     * neither re-indexing nor deletion reaches them. Checked when a configuration
+     * becomes an index; once it is one, these values cannot change.
+     */
+    private static void requireLiteralServerParameters(RagConfiguration config) {
+        Map<String, String> parameters = config.getStoreParameters();
+        if (parameters == null) {
+            return;
+        }
+        for (String name : KnowledgeBaseStorage.serverParameterNames(config.getStoreType())) {
+            String value = parameters.get(name);
+            if (value != null && VAULT_REFERENCE.matcher(value).replaceAll("").contains("${")) {
+                throw new BadRequestException("storeParameters." + name + " of a document index must be written out (or be a ${vault:...} "
+                        + "reference), not a ${...} variable: a variable changed later would move the index to another server, away "
+                        + "from the document chunks already written there.");
+            }
         }
     }
 
@@ -213,26 +263,54 @@ public class KnowledgeBaseStorageGuard {
             throw new BadRequestException("documentIndex cannot be turned on here: the workflows that may use this RAG configuration "
                     + "cannot be checked.");
         }
-        List<DocumentDescriptor> users;
+        Map<String, DocumentDescriptor> users = new LinkedHashMap<>();
         try {
-            Integer current = ragStore.getCurrentResourceId(id).getVersion();
-            // Every version of this configuration, as referenced by the current
-            // version of any workflow.
-            users = workflowStore.get().getWorkflowDescriptorsContainingResource(IRestRagStore.resourceURI + id + "?version=" + current, true);
-        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+            // Every current workflow with a step that names this configuration — any
+            // version or none, in any form the workflow save check accepts, since both
+            // decide with the same parser.
+            for (DocumentDescriptor descriptor : workflowStore.get().getWorkflowDescriptorsWithRagStep(id)) {
+                users.putIfAbsent(workflowIdOf(descriptor), descriptor);
+            }
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             // Fail closed, like the location scan.
             throw new IllegalStateException("Could not list the workflows that use knowledge base " + id
                     + " to check that it may become a document index", e);
         }
-        if (users != null && !users.isEmpty()) {
-            List<String> named = users.stream()
-                    .map(descriptor -> descriptor.getName() != null && !descriptor.getName().isBlank()
+        if (!users.isEmpty()) {
+            // Every workflow counts, but only those the caller may view are named: the
+            // refusal must not tell an editor what other people's workflows are called.
+            List<String> named = new ArrayList<>();
+            int hidden = 0;
+            for (DocumentDescriptor descriptor : users.values()) {
+                if (resourceAccessGuard != null && resourceAccessGuard.canAccess(descriptor, AccessLevel.VIEW)) {
+                    named.add(descriptor.getName() != null && !descriptor.getName().isBlank()
                             ? descriptor.getName()
-                            : String.valueOf(descriptor.getResource()))
-                    .toList();
+                            : String.valueOf(descriptor.getResource()));
+                } else {
+                    hidden++;
+                }
+            }
+            if (hidden > 0) {
+                named.add(hidden + (hidden == 1 ? " workflow" : " workflows") + " you cannot view");
+            }
             throw new BadRequestException("documentIndex cannot be turned on while a workflow uses this RAG configuration as a RAG step "
                     + "(" + String.join(", ", named) + "): a document index is never an agent's knowledge base. Remove the step first.");
         }
+    }
+
+    /** The workflow's id, so a workflow found by both lookups counts once. */
+    private static String workflowIdOf(DocumentDescriptor descriptor) {
+        try {
+            IResourceStore.IResourceId resourceId = descriptor.getResource() == null
+                    ? null
+                    : RestUtilities.extractResourceId(descriptor.getResource());
+            if (resourceId != null && resourceId.getId() != null) {
+                return resourceId.getId();
+            }
+        } catch (IllegalArgumentException e) {
+            // fall through: counted on its own
+        }
+        return String.valueOf(descriptor.getResource());
     }
 
     private void requireUsableExplicitLocation(String selfId, RagConfiguration config) {
@@ -343,7 +421,15 @@ public class KnowledgeBaseStorageGuard {
             return null;
         }
         try {
-            RagConfiguration other = ragStore.read(resourceId.getId(), resourceId.getVersion());
+            // The current version from the resource store, not the descriptor's: an
+            // update stores the new version before its descriptor follows, and a
+            // descriptor left behind would report an index as an ordinary knowledge
+            // base whose location may be shared.
+            IResourceStore.IResourceId current = ragStore.getCurrentResourceId(resourceId.getId());
+            if (current == null || current.getVersion() == null) {
+                throw new IllegalStateException("no current version");
+            }
+            RagConfiguration other = ragStore.read(resourceId.getId(), current.getVersion());
             String explicit = KnowledgeBaseStorage.explicitPhysicalName(other);
             return explicit != null && KnowledgeBaseStorage.collisionKey(other, explicit).equals(collisionKey)
                     ? new Occupant(resourceId.getId(), DocumentIndexEligibility.isDocumentIndex(other))
