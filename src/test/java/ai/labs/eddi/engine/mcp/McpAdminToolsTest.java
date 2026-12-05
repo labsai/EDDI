@@ -348,6 +348,31 @@ class McpAdminToolsTest {
         assertTrue(result.path("error").asText().contains("not deleted"), result.toString());
     }
 
+    /**
+     * When the refusal body cannot be serialised, the fallback keeps the guard's
+     * own message and code, and answers a stable message when the body's
+     * {@code error} is not a string — never the text of an arbitrary object.
+     */
+    @Test
+    void inUseRefusal_serialisationFailureFallsBackToTheGuardsMessageOrAStableOne() throws IOException {
+        when(jsonSerialization.serialize(any())).thenThrow(new IOException("boom"));
+        var mapper = new ObjectMapper();
+
+        var authored = new LinkedHashMap<String, Object>();
+        authored.put("error", "Still used by 2 workflow(s).");
+        authored.put("code", "RESOURCE_IN_USE");
+        var kept = mapper.readTree(tools.inUseRefusal(Response.status(409).entity(authored).build()));
+        assertEquals("Still used by 2 workflow(s).", kept.path("error").asText(), kept.toString());
+        assertEquals("RESOURCE_IN_USE", kept.path("errorCode").asText(), kept.toString());
+
+        var odd = new LinkedHashMap<String, Object>();
+        odd.put("error", new StringBuilder("internal detail"));
+        odd.put("code", "RESOURCE_IN_USE");
+        var stable = mapper.readTree(tools.inUseRefusal(Response.status(409).entity(odd).build()));
+        assertEquals("The resource is in use", stable.path("error").asText(), stable.toString());
+        assertEquals("RESOURCE_IN_USE", stable.path("errorCode").asText(), stable.toString());
+    }
+
     @Test
     void deleteAgent_aRefusalTheStoreReturnsIsNotReportedAsDeleted() throws IOException {
         when(AgentStore.deleteAgent(AGENT_ID, 1, false, false)).thenReturn(Response.status(409).entity("stale version").build());

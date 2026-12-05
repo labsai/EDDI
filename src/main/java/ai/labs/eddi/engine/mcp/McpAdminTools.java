@@ -727,7 +727,10 @@ public class McpAdminTools {
         try {
             return jsonSerialization.serialize(result);
         } catch (IOException e) {
-            return errorJson(String.valueOf(body.get("error")), code, null);
+            // the guard's own message is authored for the caller; anything else gets a
+            // stable one
+            String message = body.get("error") instanceof String guardMessage ? guardMessage : "The resource is in use";
+            return errorJson(message, code, null);
         }
     }
 

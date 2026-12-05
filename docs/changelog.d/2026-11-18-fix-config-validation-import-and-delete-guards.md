@@ -102,3 +102,17 @@ Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Merged `ori
   a merge (where the entry is kept), and a new test pins the create's `422` with nothing written.
 - `LlmStoreRescueValidationTest`'s fixture had no provider `type`, which the new `LlmConfigSaveValidator` requires. The
   fixture names `openai`; `convertToObject` `"TRUE"` and templated values are still accepted, as on `main`.
+
+## 🧪 fix(configs): two guards main added since the last merge (2026-12-05)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. `Build & Test` failed on two repo-wide guards that
+landed on `main` after this branch's panel and MCP error path were written.
+
+- **`MetricsDashboardCoverageTest.panelIdsAreUnique`.** `main` added the "Streaming transport (SSE)" row as panel id 469,
+  the id this branch had given "Deployment failure rate by reason". The branch's panel is now 478 in
+  `docs/monitoring/eddi-full-metrics-dashboard.json` (477 is taken by PR #1489's "Refused vector-space checks by reason",
+  so the two cannot collide when both land), and `scripts/sync-monitoring-assets.py` regenerated the Kubernetes copy.
+- **`McpToolErrorLeakScanTest.noExceptionTextInErrorResults`.** `McpAdminTools.inUseRefusal`'s fallback for a body that
+  cannot be serialised answered `String.valueOf(body.get("error"))`. It now keeps the guard's message only when it is a
+  string and otherwise answers a stable "The resource is in use", so no arbitrary object's text reaches the caller. A
+  test in `McpAdminToolsTest` pins both branches.

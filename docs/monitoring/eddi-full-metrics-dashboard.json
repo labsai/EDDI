@@ -2328,7 +2328,7 @@
           "description": "Quarkus' own view of its worker pools: blocking REST requests and work dispatched through Vert.x. Turns submitted by the coordinator are on 'Turn executor load'."
         },
         {
-          "id": 469,
+          "id": 478,
           "type": "timeseries",
           "title": "Deployment failure rate by reason",
           "datasource": {
