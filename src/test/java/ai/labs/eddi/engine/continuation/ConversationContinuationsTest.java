@@ -256,7 +256,7 @@ class ConversationContinuationsTest {
             continuations.decide(memory);
             assertTrue(continuations.armIfDecided(CONVERSATION_ID, memory, Environment.production));
             var captor = ArgumentCaptor.forClass(ScheduleConfiguration.class);
-            verify(scheduleStore).createSchedule(captor.capture());
+            verify(scheduleStore).createScheduleIfAbsent(captor.capture());
             return captor.getValue().getMetadata().getOrDefault(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY, "absent");
         }
 
