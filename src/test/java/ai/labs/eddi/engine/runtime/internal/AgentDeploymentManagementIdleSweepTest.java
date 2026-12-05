@@ -26,6 +26,8 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -45,11 +47,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -405,6 +409,35 @@ class AgentDeploymentManagementIdleSweepTest {
             management.manageAgentDeployments();
 
             verify(conversationMemoryStore).setConversationEndReason("conv-1", "idle");
+        }
+
+        @Test
+        @DisplayName("an ended conversation's standalone sub-agents are torn down; one left alone keeps them")
+        @SuppressWarnings("unchecked")
+        void endedConversationTearsDownItsSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            management.standaloneDynamicAgents = instance;
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            // The CAS loses first: nothing was ended, nothing is torn down.
+            when(conversationMemoryStore.compareAndSetState(any(), any(), any())).thenReturn(false);
+
+            management.manageAgentDeployments();
+
+            verify(standalone, never()).cleanupInSweep(anyString(), any());
+
+            when(conversationMemoryStore.compareAndSetState(any(), any(), any())).thenReturn(true);
+            // A fresh sweep: one instance runs at most once an hour.
+            management = managementWithIdleLimit(MAX_IDLE_DAYS);
+            management.standaloneDynamicAgents = instance;
+            management.manageAgentDeployments();
+
+            // Through the pass's one origin index, not a deployment scan per conversation.
+            verify(standalone).cleanupInSweep(eq("conv-1"), any());
+            verify(standalone, never()).cleanup("conv-1");
+            verify(standalone, times(2)).newOriginIndex();
         }
 
         @Test

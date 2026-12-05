@@ -44,7 +44,9 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -76,6 +78,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -311,6 +314,52 @@ class PausedTurnDeliveryOrderTest {
             assertEquals(false, ended.get());
             assertEquals(ConversationState.ENDED, stored.get());
             verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), eq(ConversationState.ENDED), any());
+        }
+
+        @SuppressWarnings("unchecked")
+        private StandaloneDynamicAgents standalone() {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            doReturn(true).when(instance).isResolvable();
+            doReturn(standalone).when(instance).get();
+            conversationService.standaloneDynamicAgents = instance;
+            return standalone;
+        }
+
+        @Test
+        @DisplayName("a scheduled end that writes ENDED tears down the conversation's standalone sub-agents, after answering")
+        void endedTearsDownStandaloneSubAgents() throws Exception {
+            storeFollowsCompareAndSet();
+            StandaloneDynamicAgents standalone = standalone();
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            doAnswer(inv -> {
+                assertTrue(ended.isDone(), "the end is answered before the teardown runs");
+                return null;
+            }).when(standalone).cleanup(CONVERSATION_ID);
+
+            queued(1).get(0).call();
+
+            assertEquals(true, ended.get());
+            assertEquals(ConversationState.ENDED, stored.get());
+            verify(standalone).cleanup(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("an end that does not write ENDED tears nothing down; a failing teardown does not undo the end")
+        void notEndedTearsNothingDown() throws Exception {
+            storeFollowsCompareAndSet();
+            StandaloneDynamicAgents standalone = standalone();
+            var notEnded = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.IN_PROGRESS));
+
+            queued(1).get(0).call();
+
+            assertEquals(false, notEnded.get());
+            verify(standalone, never()).cleanup(anyString());
+
+            doThrow(new IllegalStateException("agent store down")).when(standalone).cleanup(CONVERSATION_ID);
+            var ended = conversationService.endInTurnOrder(CONVERSATION_ID, EnumSet.of(ConversationState.READY));
+            queued(2).get(1).call();
+            assertEquals(true, ended.get());
         }
 
         private LeaseHandle lease(long fence, boolean lost) {
