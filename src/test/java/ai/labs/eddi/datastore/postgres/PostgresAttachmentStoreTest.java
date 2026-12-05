@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import javax.sql.DataSource;
 import java.lang.reflect.Field;
@@ -223,21 +224,20 @@ class PostgresAttachmentStoreTest {
 
     @Test
     void deleteByConversation_locksTheRootsBeforeTheBulkDeleteTouchesAView() throws Exception {
+        // Statements of their own, so the order checked is the order they ran in, not
+        // the order they were prepared in.
+        PreparedStatement lock = mock(PreparedStatement.class);
+        PreparedStatement bulkDelete = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("root_ref IS NULL ORDER BY storage_ref FOR UPDATE"))).thenReturn(lock);
+        when(connection.prepareStatement(contains("DELETE FROM attachments WHERE conversation_id = ?"))).thenReturn(bulkDelete);
+        when(bulkDelete.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(false);
 
         sut.deleteByConversation("conv-1");
 
-        // The SQL in the order it was prepared, read from the recorded invocations
-        // (a verify(connection).prepareStatement(...) reads to static analysis as an
-        // unclosed statement).
-        List<String> prepared = mockingDetails(connection).getInvocations().stream()
-                .filter(invocation -> invocation.getMethod().getName().equals("prepareStatement"))
-                .map(invocation -> (String) invocation.getArgument(0))
-                .toList();
-        int lock = indexOfFirst(prepared, "root_ref IS NULL ORDER BY storage_ref FOR UPDATE");
-        int bulkDelete = indexOfFirst(prepared, "DELETE FROM attachments WHERE conversation_id = ?");
-        assertTrue(lock >= 0, "the roots are locked: " + prepared);
-        assertTrue(bulkDelete > lock, "the bulk delete runs after the lock: " + prepared);
+        InOrder order = inOrder(lock, bulkDelete);
+        order.verify(lock).execute();
+        order.verify(bulkDelete).executeQuery();
     }
 
     @Test
@@ -383,13 +383,40 @@ class PostgresAttachmentStoreTest {
         // leave the root with a legacy grant and no grant row).
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getString(1)).thenReturn("root-ref");
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        PreparedStatement insertGrant = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("INSERT INTO attachment_grants"))).thenReturn(insertGrant);
+        when(insertGrant.executeUpdate()).thenReturn(1);
 
         sut.grantAccess("derived-ref", "conv-2");
 
-        verify(preparedStatement).setString(1, "root-ref");
-        verify(preparedStatement, times(2)).setString(2, "conv-2");
+        InOrder order = inOrder(insertGrant, connection);
+        order.verify(insertGrant).setString(1, "root-ref");
+        order.verify(insertGrant).setString(2, "conv-2");
+        order.verify(insertGrant).executeUpdate();
+        order.verify(connection).commit();
+    }
+
+    @Test
+    void delete_root_announcesItEvenWhenTheConnectionFailsToCloseAfterTheCommit() throws Exception {
+        // The root is gone once the transaction committed; a retry would find nothing
+        // to announce, so a failing close must not swallow the event.
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("conversation_id")).thenReturn("conv-1");
+        when(resultSet.getString("root_ref")).thenReturn(null);
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        // The schema is already there: only the delete's own connection fails to close.
+        Field schema = PostgresAttachmentStore.class.getDeclaredField("schemaInitialized");
+        schema.setAccessible(true);
+        schema.setBoolean(sut, true);
+        doThrow(new SQLException("close failed")).when(connection).close();
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        Field eventField = PostgresAttachmentStore.class.getDeclaredField("rootDeletedEvent");
+        eventField.setAccessible(true);
+        eventField.set(sut, events);
+
+        assertThrows(AttachmentStoreException.class, () -> sut.delete("root-1", "conv-1"));
         verify(connection).commit();
+        assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
     }
     @Test
     void delete_rowWithNoOwner_isAllowed() throws Exception {
@@ -422,12 +449,4 @@ class PostgresAttachmentStoreTest {
         verify(preparedStatement, never()).executeUpdate();
     }
 
-    private static int indexOfFirst(List<String> sql, String fragment) {
-        for (int i = 0; i < sql.size(); i++) {
-            if (sql.get(i).contains(fragment)) {
-                return i;
-            }
-        }
-        return -1;
-    }
 }

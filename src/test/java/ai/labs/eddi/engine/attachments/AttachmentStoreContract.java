@@ -636,12 +636,14 @@ public interface AttachmentStoreContract {
     default void deletingAViewDeletesThatViewOnlyAndAnnouncesNothing() throws Exception {
         String root = upload(OWNER, "kept").storageRef();
         String one = deriveText(root, "u1", "one", OWNER).storageRef();
-        deriveText(root, "u2", "two", OWNER);
+        String sibling = deriveText(root, "u2", "two", OWNER).storageRef();
 
         assertThrows(AttachmentAccessDeniedException.class, () -> store().delete(one, GRANTEE));
         assertTrue(store().delete(one, OWNER));
 
         assertEquals(1, lineageRows(root));
+        assertThrows(AttachmentNotFoundException.class, () -> store().load(one, OWNER), "the view asked for is the one deleted");
+        assertArrayEquals(text("two"), store().load(sibling, OWNER), "its sibling stays");
         assertArrayEquals(text("kept"), store().load(root, OWNER));
         assertTrue(rootDeletions().isEmpty());
     }

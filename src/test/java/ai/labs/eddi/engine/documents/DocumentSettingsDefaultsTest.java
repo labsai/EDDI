@@ -70,6 +70,18 @@ class DocumentSettingsDefaultsTest {
     }
 
     @Test
+    @DisplayName("derived-blob caps: explicit settings keep the built-in caps, even with null bounds and an operator cap set")
+    void derivedCaps_explicitSettingsIgnoreTheDeploymentsCaps() {
+        System.setProperty("eddi.attachments.derived.max-per-source", "1");
+        try {
+            assertEquals(1, new DocumentSettings().derivedCaps().maxPerSource(), "the deployment's cap is read");
+            assertEquals(DerivedCaps.Limits.defaults(), DocumentSettings.of(Map.of(), null).derivedCaps());
+        } finally {
+            System.clearProperty("eddi.attachments.derived.max-per-source");
+        }
+    }
+
+    @Test
     @DisplayName("WP-1.2: every built-in bound belongs to a bounded path")
     void everyBuiltInBoundHasAProperty() {
         assertTrue(DocumentBounds.BOUND_PROPERTIES.keySet().containsAll(DocumentBounds.BOUND_DEFAULTS.keySet()),

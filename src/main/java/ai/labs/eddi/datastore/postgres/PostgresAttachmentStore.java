@@ -148,8 +148,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             + "r.user_id AS root_user_id, r.owner_scope AS root_owner_scope, COALESCE(r.owner_key, r.conversation_id) AS root_owner_key, "
             + "r.page_count AS root_page_count, r.grants, "
             + "EXISTS (SELECT 1 FROM attachment_grants g WHERE g.storage_ref = r.storage_ref AND g.conversation_id = ?) AS granted";
-    private static final String LINEAGE_FROM = " FROM attachments a JOIN attachments r "
-            + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL WHERE a.storage_ref = ?";
+    private static final String LINEAGE_JOIN = " FROM attachments a JOIN attachments r "
+            + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL";
+    private static final String LINEAGE_FROM = LINEAGE_JOIN + " WHERE a.storage_ref = ?";
+    /**
+     * A root's views, read by the statement that checks access to the root
+     * ({@link #LINEAGE_COLUMNS} plus the view's columns), so a grant revoked
+     * between a check and a second read can never let a view through: one row per
+     * view, or one row with a null {@code view_ref} when the readable root has
+     * none. The view filter goes between the requester and the storage reference.
+     */
+    private static final String VIEW_COLUMNS = ", v.storage_ref AS view_ref, v.filename AS view_filename, v.mime_type AS view_mime_type, "
+            + "v.size_bytes AS view_size_bytes, v.conversation_id AS view_conversation_id";
+    private static final String VIEWS_JOIN = " LEFT JOIN attachments v ON v.root_ref = r.storage_ref";
     private static final String INSERT_GRANT_ON_ROOT = "INSERT INTO attachment_grants (storage_ref, conversation_id) "
             + "VALUES (?, ?) ON CONFLICT DO NOTHING";
     /** The kinds whose bytes count toward the owner's byte quota, as SQL. */
@@ -585,9 +596,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
         } catch (SQLException e) {
             throw new AttachmentStoreException("Failed to delete attachment", e);
-        }
-        if (announced != null) {
-            DerivedBlobs.fireRootDeleted(rootDeletedEvent, List.of(announced));
+        } finally {
+            // Set only once the deletion committed: a connection that then fails to
+            // close must not swallow the event, since a retry finds the root gone.
+            if (announced != null) {
+                DerivedBlobs.fireRootDeleted(rootDeletedEvent, List.of(announced));
+            }
         }
         return deleted;
     }
@@ -1010,26 +1024,46 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public List<Attachment> listDerived(String rootRef, Kind kind, String requestingConversationId) throws AttachmentStoreException {
-        String root = readLineage(rootRef, requestingConversationId).lineageRoot();
-        return kind == null
-                ? listWhere("root_ref = ?", root)
-                : listWhere("root_ref = ? AND kind = ?", root, kind.name());
+        return readViews(rootRef, requestingConversationId, kind == null ? "" : " AND v.kind = ?",
+                " ORDER BY v.created_at, v.storage_ref", kind == null ? new String[0] : new String[]{kind.name()});
     }
 
     @Override
     public Optional<Attachment> findDerived(String rootRef, Kind kind, String unitId, String requestingConversationId)
             throws AttachmentStoreException {
-        String root = readLineage(rootRef, requestingConversationId).lineageRoot();
+        return readViews(rootRef, requestingConversationId, " AND v.kind = ? AND v.unit_id IS NOT DISTINCT FROM ?",
+                " ORDER BY v.created_at DESC, v.storage_ref DESC LIMIT 1", kind.name(), unitId).stream().findFirst();
+    }
+
+    /**
+     * The views of {@code storageRef}'s root matching {@code viewFilter}, in one
+     * statement with the access check on the root; "not found" if the requester may
+     * not read it, as {@link #readLineage} answers.
+     */
+    private List<Attachment> readViews(String storageRef, String requester, String viewFilter, String order, String... filterParams)
+            throws AttachmentStoreException {
+        ensureSchema();
+        String sql = "SELECT " + LINEAGE_COLUMNS + VIEW_COLUMNS + LINEAGE_JOIN + VIEWS_JOIN + viewFilter + " WHERE a.storage_ref = ?" + order;
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, filename, mime_type, size_bytes, conversation_id FROM attachments "
-                        + "WHERE root_ref = ? AND kind = ? AND unit_id IS NOT DISTINCT FROM ? ORDER BY created_at DESC, storage_ref DESC LIMIT 1")) {
-            ps.setString(1, root);
-            ps.setString(2, kind.name());
-            ps.setString(3, unitId);
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            int i = 1;
+            ps.setString(i++, requester);
+            for (String param : filterParams) {
+                ps.setString(i++, param);
+            }
+            ps.setString(i, storageRef);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next()
-                        ? Optional.of(new Attachment(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4), rs.getString(5)))
-                        : Optional.empty();
+                if (!rs.next() || !mayRead(rs, requester)) {
+                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+                }
+                List<Attachment> views = new ArrayList<>();
+                do {
+                    if (rs.getString("view_ref") != null) {
+                        views.add(new Attachment(rs.getString("view_ref"), rs.getString("view_filename"), rs.getString("view_mime_type"),
+                                rs.getLong("view_size_bytes"), rs.getString("view_conversation_id")));
+                    }
+                } while (rs.next());
+                return views;
             }
         } catch (SQLException e) {
             throw new AttachmentStoreException("Failed to look up a derived attachment", e);
