@@ -574,6 +574,16 @@ Full guide: [attachments-guide.md](attachments-guide.md).
 | `eddi.attachments.extraction.max-chars` | `50000` | Cap on text extracted from a document |
 | `eddi.attachments.extraction.max-pages` | `500` | Cap on PDF pages extracted before truncation, bounding a many-page document — for a page range (`readAttachment`, `PdfReaderTool`) too, counted from its first page. Every PDF read for an attachment or a tool also runs under the ingestion path's decode budgets: one compressed stream may expand to at most 64 MB and the whole document to 128 MB |
 
+Per-source caps on **derived files** — the views EDDI stores of an uploaded file (structure, page text, images, slices). Only images, tables, audio and embedded files count toward the owner's byte quotas above; text views and slices never do. `0` or a negative value disables a cap. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.attachments.derived.max-per-source` | `200` | Images, tables, audio and embedded files of one uploaded file together; the next one is refused |
+| `eddi.attachments.derived.max-total-bytes-per-source` | `52428800` (50 MB) | The same four kinds, in bytes |
+| `eddi.attachments.derived.max-text-bytes-per-source` | `209715200` (200 MB) | Text views of one uploaded file (structure, page text, summaries, descriptions) |
+| `eddi.attachments.derived.max-slices-per-source` | `20` | Page-range PDF slices of one uploaded file. A rebuildable cache: at the cap the least recently used slice is deleted to make room |
+| `eddi.attachments.derived.max-slice-bytes-per-source` | `52428800` (50 MB) | The same slices in bytes, evicted the same way; a single slice larger than this is refused |
+
 > The upload cap and the forward cap are different numbers on purpose: a 20 MB
 > PDF may be stored and read on demand via the `readAttachment` tool without
 > being inlined into every prompt.
@@ -665,6 +675,8 @@ Full guide: [import-export-an-agent.md](import-export-an-agent.md).
 | `eddi.a2a.signing.nonce.max-age-ms` | `300000` (5 min) | Unused: nothing registers signed-envelope nonces any more. Group-transcript entries are checked for duplicate nonces within their own transcript, and A2A requests are not signed |
 | `eddi.a2a.signing.nonce.clock-skew-ms` | `30000` | Unused, as `eddi.a2a.signing.nonce.max-age-ms` |
 | `eddi.a2a.task-timeout-seconds` | `systemRuntime.agentTimeoutInSeconds` | How long a blocking A2A send (`SendMessage`, `message/send`, `tasks/send`) waits for the turn before answering with the task still `working` — the peer then polls `GetTask`. Inherits the REST surface's budget, because an operator who raised that has already decided how long a turn may take |
+| `eddi.a2a.files.inbound` | `off` | File parts of inbound A2A messages. `off`: a message made only of file parts is refused with `-32005` and the file parts of any other message are ignored. `inline`: inline bytes are stored into the task's conversation through the attachment store (size limit, MIME check, quotas, with the peer as the user) and reach the turn as `attachment_N`; a URI part is refused with `-32005`. `inline-and-uri`: a URI is also fetched, SSRF-checked on every hop, at most `eddi.attachments.max-size-bytes`. Not `off` also adds the file media types to the Agent Card's input modes. See [A2A — file parts](a2a-protocol.md#file-parts) |
+| `eddi.a2a.files.max-per-message` | `5` | Most file parts one inbound A2A message may carry; more is refused with `-32602`, never dropped. Capped at `eddi.attachments.max-per-turn` when that is positive |
 | `eddi.a2a.max-concurrent-requests` | `64` | How many A2A turns may run at once, across all peers and agents. The excess is refused with HTTP `503`, `Retry-After: 1` and a JSON-RPC error, before any conversation is started. A slot is held for the turn (a `returnImmediately` send and a stream keep it until the turn settles) and released at the latest task timeout + 30 s after it was taken. Also the most A2A `message/stream` responses a node holds open at once, since a stream whose peer stopped reading outlives its turn |
 
 ### Slack

@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.attachments.DerivedCaps;
 import jakarta.enterprise.context.ApplicationScoped;
+import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
 import java.util.Map;
@@ -34,27 +36,35 @@ public class DocumentSettings {
     /** Prefix of every deployment default for a designer key. */
     public static final String DEFAULTS_PREFIX = "eddi.documents.defaults.";
 
-    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none());
+    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none(), true);
 
     private Function<String, Optional<String>> defaults;
     private DocumentBounds bounds;
+    /**
+     * Built by {@link #of} or {@link #none} rather than by CDI: such settings never
+     * read the deployment's configuration, whatever {@link #bounds} they hold.
+     */
+    private boolean explicit;
 
     /** CDI: the deployment's configuration. */
     public DocumentSettings() {
-        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null);
+        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null, false);
     }
 
-    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds) {
+    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds, boolean explicit) {
         this.defaults = defaults;
         this.bounds = bounds;
+        this.explicit = explicit;
     }
 
     /**
      * Explicit defaults (keyed by designer path, without the prefix) and bounds.
+     * {@code null} bounds read the deployment's current bounds; the derived-blob
+     * caps of explicit settings are always the built-in defaults.
      */
     public static DocumentSettings of(Map<String, String> defaults, DocumentBounds bounds) {
         Map<String, String> copy = Map.copyOf(defaults);
-        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds);
+        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds, true);
     }
 
     /** No operator default and no bound: the built-in defaults apply. */
@@ -80,6 +90,32 @@ public class DocumentSettings {
     }
 
     // --- WP-0.1: the mechanism only; later packages append below ---
+
+    // --- WP-2a.2: per-source caps on derived blobs ---
+
+    /**
+     * The per-source caps on derived blobs ({@code eddi.attachments.derived.*}).
+     * The attachment stores enforce them, reading the same properties; this is for
+     * runtime code that wants to know a cap before it produces a view. A CDI
+     * instance reads the deployment's configuration on every call; explicit
+     * settings ({@link #of}, {@link #none}) return the built-in defaults.
+     */
+    public DerivedCaps.Limits derivedCaps() {
+        if (explicit) {
+            return DerivedCaps.Limits.defaults();
+        }
+        Config config = ConfigProvider.getConfig();
+        return new DerivedCaps.Limits(
+                derived(config, "eddi.attachments.derived.max-per-source", DerivedCaps.DEFAULT_MAX_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-total-bytes-per-source", DerivedCaps.DEFAULT_MAX_TOTAL_BYTES_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-slices-per-source", DerivedCaps.DEFAULT_MAX_SLICES_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-slice-bytes-per-source", DerivedCaps.DEFAULT_MAX_SLICE_BYTES_PER_SOURCE),
+                derived(config, "eddi.attachments.derived.max-text-bytes-per-source", DerivedCaps.DEFAULT_MAX_TEXT_BYTES_PER_SOURCE));
+    }
+
+    private static long derived(Config config, String property, long fallback) {
+        return config.getOptionalValue(property, Long.class).orElse(fallback);
+    }
 
     // --- WP-6.1: the deployment's default document index ---
 
