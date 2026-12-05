@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.RagIngestionService.DeleteOutcome;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -45,10 +46,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static ai.labs.eddi.modules.rag.RagIngestionService.METADATA_KB_ID;
 import static ai.labs.eddi.modules.rag.RagIngestionService.METADATA_SOURCE;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -100,9 +103,9 @@ class RagIngestionServiceClusterTest {
                 return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{1f, 0f})).toList());
             }
         };
-        when(models.getOrCreate(any(), any())).thenReturn(model);
-        when(stores.getOrCreateForIngestion(anyString(), any())).thenReturn(store);
-        when(stores.getOrCreate(anyString(), any())).thenReturn(store);
+        when(models.getOrCreate(any(), any(), any())).thenReturn(model);
+        when(stores.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(store);
+        when(stores.getOrCreate(anyString(), any(), any())).thenReturn(store);
         instanceA = new RagIngestionService(models, stores, sharedCaches, cluster);
         instanceB = new RagIngestionService(models, stores, sharedCaches, cluster);
         config = new RagConfiguration();
@@ -144,7 +147,7 @@ class RagIngestionServiceClusterTest {
             assertTrue(embedding.await(5, TimeUnit.SECONDS));
 
             assertEquals(DeleteOutcome.BUSY, instanceB.delete(RAG_ID, DOC, config));
-            verify(stores, never()).getOrCreate(anyString(), any());
+            verify(stores, never()).getOrCreate(anyString(), any(), any());
         } finally {
             embeddingGate.countDown();
         }
@@ -221,7 +224,7 @@ class RagIngestionServiceClusterTest {
     @DisplayName("a lease lost between store and cleanup skips the cleanup and says both versions may remain")
     void leaseLostBeforeTheCleanupSkipsIt() {
         var spied = spy(store);
-        when(stores.getOrCreateForIngestion(anyString(), any())).thenReturn(spied);
+        when(stores.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(spied);
         doAnswer(call -> {
             call.callRealMethod();
             cluster.loseEveryLease.set(true);
@@ -240,11 +243,60 @@ class RagIngestionServiceClusterTest {
     }
 
     @Test
+    @DisplayName("a grant narrowed while the replacement waited for its lease stops it before embedding or touching the store")
+    void grantNarrowedDuringTheLeaseWaitStopsTheReplacement() {
+        doThrow(new SecretResolver.SecretNotGrantedException("narrowed")).when(models).requireGranted(any(), any(), any());
+
+        String status = awaitFinished(instanceA, instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true));
+
+        assertTrue(status.startsWith("failed") && status.contains("narrowed"), status);
+        assertEquals(1, embedding.getCount(), "nothing was sent to the provider");
+        verify(stores, never()).getOrCreateForIngestion(anyString(), any(), any());
+        assertEquals(1, cluster.released.get());
+    }
+
+    @Test
+    @DisplayName("a store grant narrowed while the document was embedded stops the write and keeps the previous version")
+    void storeGrantNarrowedDuringEmbeddingStopsTheWrite() {
+        Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
+        when(stores.bindingOf(any())).thenReturn(builtWith);
+        doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(), eq(builtWith), any());
+        store.add(Embedding.from(new float[]{1f, 0f}), TextSegment.from("Refunds within 30 days.",
+                Metadata.from(METADATA_SOURCE, DOC).put(METADATA_KB_ID, kbId)));
+
+        String status = awaitFinished(instanceA, instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true));
+
+        assertTrue(status.startsWith("failed") && status.contains("store narrowed"), status);
+        assertEquals(0, embedding.getCount(), "the document was embedded before the check");
+        assertEquals(List.of("Refunds within 30 days."), storedTexts(), "nothing written, nothing removed");
+        assertEquals(1, cluster.released.get());
+    }
+
+    @Test
+    @DisplayName("a store grant narrowed while the new version was written stops the removal and says both versions remain")
+    void storeGrantNarrowedDuringTheWriteStopsTheRemoval() {
+        Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
+        when(stores.bindingOf(any())).thenReturn(builtWith);
+        doNothing().doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(), eq(builtWith),
+                any());
+        store.add(Embedding.from(new float[]{1f, 0f}), TextSegment.from("Refunds within 30 days.",
+                Metadata.from(METADATA_SOURCE, DOC).put(METADATA_KB_ID, kbId)));
+
+        String id = instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true);
+        String status = awaitFinished(instanceA, id);
+
+        assertTrue(status.startsWith("failed") && status.contains("store narrowed"), status);
+        assertNotNull(instanceA.getWarning(RAG_ID, id));
+        assertEquals(List.of("Refunds within 30 days.", "Refunds within 47 days."), storedTexts(), "written, then not removed");
+        assertEquals(1, cluster.released.get());
+    }
+
+    @Test
     @DisplayName("the lease is released when the replacement fails")
     void leaseIsReleasedWhenTheReplacementFails() {
         var failing = spy(store);
         doThrow(new RuntimeException("connection reset")).when(failing).removeAll(any(Filter.class));
-        when(stores.getOrCreateForIngestion(anyString(), any())).thenReturn(failing);
+        when(stores.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(failing);
 
         String status = awaitFinished(instanceA, instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true));
 
@@ -264,7 +316,7 @@ class RagIngestionServiceClusterTest {
 
         assertTrue(status.startsWith("failed") && status.contains("NATS"), status);
         assertEquals(List.of(), storedTexts());
-        verify(stores, never()).getOrCreateForIngestion(anyString(), any());
+        verify(stores, never()).getOrCreateForIngestion(anyString(), any(), any());
     }
 
     @Test
@@ -328,7 +380,7 @@ class RagIngestionServiceClusterTest {
     void statusIsReadableOnTheOtherInstance() {
         var unsupported = spy(store);
         doThrow(new UnsupportedOperationException("no")).when(unsupported).removeAll(any(Filter.class));
-        when(stores.getOrCreateForIngestion(anyString(), any())).thenReturn(unsupported);
+        when(stores.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(unsupported);
 
         String id = instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true);
 

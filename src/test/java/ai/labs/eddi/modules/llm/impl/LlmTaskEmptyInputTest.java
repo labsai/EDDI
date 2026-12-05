@@ -158,7 +158,7 @@ class LlmTaskEmptyInputTest {
 
     private FaultInjectingChatModel liveModel() throws Exception {
         var model = FaultInjectingChatModel.script(Step.text("Hello!")).repeatLast();
-        lenient().when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+        lenient().when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
         return model;
     }
 
@@ -246,7 +246,7 @@ class LlmTaskEmptyInputTest {
     void streamingGreetingHasContent() throws Exception {
         liveModel();
         List<ChatRequest> streamed = new ArrayList<>();
-        lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(new StreamingChatModel() {
+        lenient().when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(new StreamingChatModel() {
             @Override
             public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
                 streamed.add(request);

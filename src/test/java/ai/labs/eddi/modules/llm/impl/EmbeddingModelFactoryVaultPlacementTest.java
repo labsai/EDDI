@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
+
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -66,11 +68,12 @@ class EmbeddingModelFactoryVaultPlacementTest {
     @DisplayName("the exploit: a reference in model is refused before it is resolved, and the refusal names only the key")
     void referenceInModelIsRefused() {
         var refusal = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate(
-                config("openai", Map.of("apiKey", "own-key", "model", "${vault:any-secret}")), EmbeddingInputType.QUERY));
+                config("openai", Map.of("apiKey", "own-key", "model", "${vault:any-secret}")), EmbeddingInputType.QUERY,
+                SecretAccess.outsideAgentGrants("test")));
 
         assertTrue(refusal.getMessage().contains("'model'"), refusal.getMessage());
         assertFalse(refusal.getMessage().contains("any-secret"));
-        verify(secretResolver, never()).resolveSecrets(any());
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test
@@ -83,17 +86,20 @@ class EmbeddingModelFactoryVaultPlacementTest {
         });
 
         assertThrows(IllegalArgumentException.class,
-                () -> factory.getOrCreate(config("mistral", Map.of("apiKey", "k", "modelName", "${vars:m}")), EmbeddingInputType.DOCUMENT));
-        verify(secretResolver, never()).resolveSecrets(any());
+                () -> factory.getOrCreate(config("mistral", Map.of("apiKey", "k", "modelName", "${vars:m}")), EmbeddingInputType.DOCUMENT,
+                        SecretAccess.outsideAgentGrants("test")));
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test
     @DisplayName("a provider without a credential parameter accepts no reference at all")
     void credentialFreeProvidersAcceptNone() {
         assertThrows(IllegalArgumentException.class,
-                () -> factory.getOrCreate(config("ollama", Map.of("baseUrl", "${vault:internal-url}")), EmbeddingInputType.DOCUMENT));
+                () -> factory.getOrCreate(config("ollama", Map.of("baseUrl", "${vault:internal-url}")), EmbeddingInputType.DOCUMENT,
+                        SecretAccess.outsideAgentGrants("test")));
         assertThrows(IllegalArgumentException.class,
-                () -> factory.getOrCreate(config("vertex", Map.of("project", "${vault:p}")), EmbeddingInputType.DOCUMENT));
+                () -> factory.getOrCreate(config("vertex", Map.of("project", "${vault:p}")), EmbeddingInputType.DOCUMENT,
+                        SecretAccess.outsideAgentGrants("test")));
     }
 
     @Test
@@ -105,9 +111,10 @@ class EmbeddingModelFactoryVaultPlacementTest {
         factory.vaultHostAllowlist = new VaultHostAllowlist(provider);
 
         var refusal = assertThrows(VaultHostAllowlist.HostNotAllowedException.class,
-                () -> factory.getOrCreate(config("mistral", Map.of("apiKey", "${vault:openai-key}")), EmbeddingInputType.DOCUMENT));
+                () -> factory.getOrCreate(config("mistral", Map.of("apiKey", "${vault:openai-key}")), EmbeddingInputType.DOCUMENT,
+                        SecretAccess.outsideAgentGrants("test")));
         assertTrue(refusal.getMessage().contains("api.mistral.ai"), refusal.getMessage());
-        verify(secretResolver, never()).resolveSecrets(any());
+        verify(secretResolver, never()).resolveSecrets(any(), any());
     }
 
     @Test

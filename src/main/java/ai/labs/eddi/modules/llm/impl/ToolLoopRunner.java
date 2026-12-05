@@ -2086,7 +2086,8 @@ class ToolLoopRunner {
         }
         toolResult = toolResponseTruncator.truncateIfNeeded(conversationId,
                 toolRequest.name(), governed, reserveEnvelopeBudget(task.getToolResponseLimits(), task),
-                task.getType(), task.getParameters(), summarizerSpend(memory, task, conversationId, chargeTracker, runSpend));
+                task.getType(), task.getParameters(), summarizerSpend(memory, task, conversationId, chargeTracker, runSpend),
+                LlmTask.secretAccessOf(memory));
 
         // A summary is new text, written by a model from third-party content, and a
         // summarizer that normalises an obfuscated instruction the pattern missed can
