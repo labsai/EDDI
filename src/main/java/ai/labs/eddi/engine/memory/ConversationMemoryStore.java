@@ -39,6 +39,8 @@ import org.bson.BsonDocumentWriter;
 import org.bson.BsonNumber;
 import org.bson.BsonValue;
 import org.bson.Document;
+import org.bson.RawBsonDocument;
+import org.bson.codecs.BsonDocumentCodec;
 import org.bson.codecs.DecoderContext;
 import org.bson.codecs.EncoderContext;
 import org.bson.conversions.Bson;
@@ -454,6 +456,10 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             operations.add(Updates.max(KEY_FENCE, fenceToken));
         }
         Bson update = Updates.combine(operations);
+        // What the append adds to whatever document it lands on, for the size re-check
+        // of a merged append (only computed when there is a limit and a retry).
+        Long maxDocumentBytes = snapshot.getMaxDocumentBytes();
+        long tailBytes = -1;
 
         long attemptRevision = loadedRevision;
         for (int attempt = 1;; attempt++) {
@@ -469,9 +475,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 }
                 return;
             }
-            var stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
-                    .projection(new Document(KEY_REVISION, 1).append(KEY_HISTORY_REVISION, 1).append(KEY_CONVERSATION_STATE, 1)
-                            .append(KEY_FENCE, 1))
+            boolean sizeBound = maxDocumentBytes != null && maxDocumentBytes > 0;
+            var projection = new Document(KEY_REVISION, 1).append(KEY_HISTORY_REVISION, 1).append(KEY_CONVERSATION_STATE, 1)
+                    .append(KEY_FENCE, 1);
+            if (sizeBound) {
+                projection.append(KEY_STORED_SIZE, new Document("$bsonSize", "$$ROOT"));
+            }
+            var stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId))).projection(projection)
                     .first();
             if (stored == null) {
                 // Gone, not contended — there is nothing to append to.
@@ -497,6 +507,20 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 LOGGER.warnf("Gave up appending the turn of conversation %s after %d attempts (loaded revision %d, now %d)",
                         LogSanitizer.sanitize(conversationId), attempt, loadedRevision, storedRevision);
                 throw new ConcurrentConversationModificationException(conversationId, loadedRevision);
+            }
+            if (sizeBound && stored.get(KEY_STORED_SIZE) instanceof Number storedSize) {
+                // The size guard checked the history this turn loaded plus its tail; the
+                // retry lands the tail on the winner's longer document. Re-checked against
+                // the document as it stands at storedRevision, and the retry is bound to
+                // that revision: a further write in between misses and is checked again.
+                if (tailBytes < 0) {
+                    tailBytes = bsonSize(new BsonDocument(KEY_CONVERSATION_STEPS, encoded.getArray(KEY_CONVERSATION_STEPS))
+                            .append(KEY_CONVERSATION_OUTPUTS, encoded.getArray(KEY_CONVERSATION_OUTPUTS)));
+                }
+                long merged = storedSize.longValue() + tailBytes;
+                if (merged > maxDocumentBytes) {
+                    throw new ConversationTooLargeException(conversationId, merged, maxDocumentBytes);
+                }
             }
             // Every write since our load was itself an append, so our history is still a
             // prefix of the stored one: re-apply the SAME push after the winner's steps.
@@ -540,6 +564,17 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return filter;
         }
         return Filters.and(filter, Filters.or(Filters.exists(KEY_FENCE, false), Filters.lte(KEY_FENCE, fenceToken)));
+    }
+
+    /**
+     * Projected size of the stored document on an append retry; never a stored
+     * field.
+     */
+    private static final String KEY_STORED_SIZE = "_storedSize";
+
+    /** The encoded size of {@code document}, in bytes. */
+    private static long bsonSize(BsonDocument document) {
+        return new RawBsonDocument(document, new BsonDocumentCodec()).getByteBuffer().remaining();
     }
 
     private static boolean isNonAppendableState(Object storedState) {
@@ -1160,13 +1195,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return new StateAndRevision(null, null);
         }
         Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
-                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1)).first();
+                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1).append(KEY_FENCE, 1)).first();
         if (stored == null) {
             return new StateAndRevision(null, null);
         }
         Object state = stored.get(KEY_CONVERSATION_STATE);
         return new StateAndRevision(state != null ? ConversationState.valueOf(state.toString()) : null,
-                longOrUnversioned(stored.get(KEY_REVISION)));
+                longOrUnversioned(stored.get(KEY_REVISION)), stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null);
     }
 
     @Override

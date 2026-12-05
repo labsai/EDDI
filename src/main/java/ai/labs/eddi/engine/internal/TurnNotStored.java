@@ -255,14 +255,31 @@ public final class TurnNotStored {
      */
     public static final class TurnNotStoredException extends RuntimeException {
         private final transient TurnError error;
+        private final transient SimpleConversationMemorySnapshot snapshot;
 
         public TurnNotStoredException(TurnError error) {
+            this(error, null);
+        }
+
+        /**
+         * @param snapshot
+         *            the answer-less snapshot of the turn ({@link #withoutAnswer}), so
+         *            requests waiting on the same idempotency key can be given the same
+         *            outcome; {@code null} if there is none
+         */
+        public TurnNotStoredException(TurnError error, SimpleConversationMemorySnapshot snapshot) {
             super(error != null ? error.message() : "The turn ran but was not stored");
             this.error = error;
+            this.snapshot = snapshot;
         }
 
         public TurnError getError() {
             return error;
+        }
+
+        /** The turn's answer-less snapshot, or {@code null}. */
+        public SimpleConversationMemorySnapshot getSnapshot() {
+            return snapshot;
         }
     }
 }

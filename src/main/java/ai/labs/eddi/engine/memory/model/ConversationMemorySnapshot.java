@@ -125,6 +125,13 @@ public class ConversationMemorySnapshot {
      * filter and value.
      */
     private transient Long fenceToken;
+    /**
+     * The document size limit this write was checked against
+     * ({@code eddi.conversations.max-document-bytes}), or {@code null} when it was
+     * not. Never persisted: an append that is re-applied on top of another turn's
+     * append re-checks the merged document against it.
+     */
+    private transient Long maxDocumentBytes;
     private String conversationId;
     private String agentId;
     private Integer agentVersion;
@@ -798,6 +805,17 @@ public class ConversationMemorySnapshot {
     @JsonProperty("_fence")
     public void setFence(Long fence) {
         this.fence = fence;
+    }
+
+    /** See {@link #maxDocumentBytes}. */
+    @JsonIgnore
+    public Long getMaxDocumentBytes() {
+        return maxDocumentBytes;
+    }
+
+    @JsonIgnore
+    public void setMaxDocumentBytes(Long maxDocumentBytes) {
+        this.maxDocumentBytes = maxDocumentBytes;
     }
 
     /** The fencing token this write carries; see {@link #fenceToken}. */

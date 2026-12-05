@@ -489,6 +489,19 @@ class ConversationStepRunnerLeaseTest {
     }
 
     @Test
+    @DisplayName("F2: a queued turn writes with the fence the store holds, even when this node no longer remembers the raise")
+    void storedFenceIsUsedWithoutARememberedRaise() throws Exception {
+        // Loaded before the raise; the remembered entry was evicted or expired.
+        when(memory.getStoredFence()).thenReturn(3L);
+        when(store.getStateAndRevision(ID)).thenReturn(new IConversationMemoryStore.StateAndRevision(ConversationState.READY, null, 7L));
+        assertNull(runner.rememberedFence(ID));
+
+        runTurn(null);
+
+        verify(memory).setFenceToken(7L);
+    }
+
+    @Test
     @DisplayName("F2: raised fences are remembered for 25 watchdog periods, at least ten minutes")
     void raisedFenceRetentionFollowsTheWatchdog() {
         assertEquals(Duration.ofMinutes(25), ConversationStepRunner.raisedFenceRetention(60));

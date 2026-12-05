@@ -293,9 +293,13 @@ Properties have a well-defined lifecycle managed by `Conversation.java`:
        (handed over with IConversationMemory.deferUntilCommitted, run by ConversationStepRunner)
        └─→ longTerm properties that changed (or are owed) saved via IUserMemoryStore.upsert()
        └─→ Visibility applied at persistence boundary (explicit or config default)
-       └─→ a turn that is not stored writes no user memories; the stored document keeps the
-           owed keys (pendingLongTermWrites) until the upsert succeeded, so a failed or
-           interrupted upsert is made up by the next turn
+       └─→ a turn that is not stored writes none of these property writes; the stored document
+           keeps the owed keys (pendingLongTermWrites) until the upsert succeeded, and the next
+           turn attempts the make-up write (it can fail again, or be skipped when the store
+           already holds a newer or the same value)
+       └─→ not covered: writes a tool makes during the turn (UserMemoryTool.rememberFact goes
+           straight to IUserMemoryStore) are not deferred and are not undone if the
+           conversation write then fails
 ```
 
 Keys starting with `_gdpr_` (GDPR bookkeeping) or `conversation:` (the engine's own properties, such as the rolling summary) are never written as user memories, and `conversation:*` entries are never loaded into a conversation — `IUserMemoryStore.isRefusedWriteKey` / `isEngineKey`.
@@ -547,7 +551,7 @@ When designing any new feature, always consider these before finalizing the desi
 - **Cost at scale**: If a feature uses LLM calls in background jobs, what happens with 10,000 users? Use dollar-based cost ceilings (`maxCostPerRun`) instead of call counts — call counts are meaningless because different operations cost vastly different amounts. Add incremental processing (only process what changed since last run) and round-robin fairness.
 - **Implicit context**: If code runs inside a conversation, don't pass `userId`/`agentId` as explicit parameters — the conversation always knows who the user is. Only external interfaces (REST, MCP) need explicit identification.
 - **Unification over duplication**: Before creating a parallel system (e.g., new store alongside old store), ask: can the new system replace the old one? Prefer unified systems with legacy compat methods over dual storage. When two features need similar infrastructure (e.g., LLM-based summarization for both Dream consolidation and conversation context), build one shared service, not two parallel implementations.
-- **Full data is never deleted by optimization**: Context management strategies (summarization, windowing) are about what the LLM _sees_, not what is _stored_. No optimization removes a stored turn from the database. Summaries are derived views, not destructive transformations. If an agent needs to access the full original, it should be able to (via tools, REST API, or debugger). What the database holds is every turn that was *stored*: a turn whose write fails (size guard, data error, conflict, fence) is not in it, and its caller is told so (`TURN_NOT_STORED`) rather than answered as if it were — never deliver a turn's result before its write outcome is known (see `ConversationService#completeTurn`).
+- **Full data is never deleted by optimization**: Context management strategies (summarization, windowing) are about what the LLM _sees_, not what is _stored_. No optimization removes a stored turn from the database. Summaries are derived views, not destructive transformations. If an agent needs to access the full original, it should be able to (via tools, REST API, or debugger). What the database holds is every turn that was *stored*: a turn whose write fails (size guard, data error, conflict, fence) is not in it, and its caller is told so (`TURN_NOT_STORED`) rather than answered as if it were — never deliver a say turn's result before its write outcome is known (see `ConversationService#completeTurn`). The one exception is a HITL resume that does not re-pause: it is still answered before its own write, so a failed write there does not reach its caller as `TURN_NOT_STORED` (see [`docs/hitl.md`](docs/hitl.md)).
 
 ### Key Files
 

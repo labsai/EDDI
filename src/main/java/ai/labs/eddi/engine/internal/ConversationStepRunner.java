@@ -661,7 +661,13 @@ class ConversationStepRunner {
                 // before the raise is not reloaded and still needs the entry. It expires
                 // by retention; the fence only increases, so keeping it is harmless.
                 Long raised = raisedFences.get(conversationId);
-                conversationMemory.setFenceToken(Math.max(stored != null ? stored : 0L, raised != null ? raised : 0L));
+                // The fence the store holds now, from the state read this turn already made:
+                // the remembered raise is an optimisation, and an entry evicted at the
+                // cache cap or expired behind a long queue must not make the turn write
+                // with a token the store refuses after the model and tool work is spent.
+                Long current = persisted != null ? persisted.fence() : null;
+                conversationMemory.setFenceToken(Math.max(Math.max(stored != null ? stored : 0L, raised != null ? raised : 0L),
+                        current != null ? current : 0L));
             }
             // Carry the agent-level tool-approval config onto memory BEFORE the
             // pipeline (LlmTask) runs, so the tool-approval gate can resolve its
@@ -1008,6 +1014,10 @@ class ConversationStepRunner {
                                        BooleanSupplier dispatcherGaveUp) {
         // Whether onComplete stored this turn's snapshot — what Agent Health reports.
         AtomicBoolean committed = new AtomicBoolean();
+        // Orders this turn's store call against the watchdog and the backstop:
+        // whichever
+        // gives up on the turn before its store call started keeps it from starting.
+        DeferredDelivery writeGate = processingTurn != null ? processingTurn.deferredDelivery : new DeferredDelivery();
         return waitForExecutionFinishOrTimeout(loggingContext, conversationId, conversationMemory,
                 runtime.submitCallable(executeConversation, new IRuntime.IFinishedExecution<>() {
                     @Override
@@ -1110,6 +1120,10 @@ class ConversationStepRunner {
                                 // not the watchdog's own abandonment during the deferred writes,
                                 // which leaves a committed pause alone (awaitTurn).
                                 AtomicBoolean cancelRacedTheCommit = new AtomicBoolean();
+                                if (!writeGate.beginWrite()) {
+                                    skipRefusedWrite(loggingContext, conversationMemory);
+                                    return;
+                                }
                                 boolean persisted = storeConversationMemoryIfState(
                                         conversationMemory, environment, preTurnPersistedState, true, () -> {
                                             committed.set(true);
@@ -1205,6 +1219,10 @@ class ConversationStepRunner {
                                 // the store succeeded: a turn that is not committed — fenced,
                                 // conflicted, failed to store — never queues its successor.
                                 conversationService.decideContinuation(conversationMemory);
+                                if (!writeGate.beginWrite()) {
+                                    skipRefusedWrite(loggingContext, conversationMemory);
+                                    return;
+                                }
                                 // Written, then the turn's long-term memory writes (A5) — the
                                 // marker clean-up waits until the caller has its answer (F3).
                                 storeOnly(conversationMemory, environment, true);
@@ -1387,7 +1405,21 @@ class ConversationStepRunner {
                             logConversationError(loggingContext, conversationId, t);
                         }
                     }
-                }, null), committed::get);
+                }, null), committed::get, writeGate);
+    }
+
+    /**
+     * The watchdog or the backstop gave up on this turn before its store call
+     * started ({@link DeferredDelivery#beginWrite}): its caller was told it is not
+     * stored, or the conversation was marked interrupted, so it is not written now.
+     */
+    private void skipRefusedWrite(Map<String, String> loggingContext, IConversationMemory conversationMemory) {
+        String conversationId = conversationMemory.getConversationId();
+        conversationService.contextLogger.setLoggingContext(loggingContext);
+        LOGGER.warnf("Turn of conversation %s not written: it was given up on before its write started", sanitize(conversationId));
+        notStoredTurns.put(conversationMemory, Boolean.TRUE);
+        conversationService.forgetUnpersistedTurn(conversationId);
+        refreshCachedState(conversationId);
     }
 
     /**
@@ -1562,17 +1594,26 @@ class ConversationStepRunner {
      * committed ({@link DeferredDelivery#markStored}) — the deadline ran out during
      * its long-term memory writes, and the lease may have been lost since. That
      * turn is in the conversation, so it is delivered with its stored state:
-     * answered {@code fenced} (409), a client that retries would send it twice.
+     * answered {@code fenced} (409), a client that retries would send it twice. For
+     * the same reason a turn whose store call started but has not returned is
+     * answered {@code outcome_unknown}, never {@code fenced}
+     * ({@link DeferredDelivery#beginWrite}).
      */
     private void flushDeferredDelivery(ConversationService.ProcessingTurn processingTurn, IConversationMemory memory) {
         if (processingTurn == null || !processingTurn.deferredDelivery.isPending()) {
             return;
         }
         String conversationId = memory.getConversationId();
-        TurnNotStored.Reason reason = leaseLostTurns.containsKey(conversationId) || memory.isLeaseLost()
+        TurnNotStored.Reason ifNoWrite = leaseLostTurns.containsKey(conversationId) || memory.isLeaseLost()
                 ? TurnNotStored.Reason.FENCED
                 : TurnNotStored.Reason.OUTCOME_UNKNOWN;
-        if (processingTurn.deferredDelivery.deliverUnlessStored(reason.error())) {
+        // fenced says "not stored, send it again": only true while no store call of the
+        // turn has started, which the delivery decides under its claim (and refuses any
+        // store call from then on). A store call in flight may still apply the write.
+        TurnError delivered = processingTurn.deferredDelivery.deliverUnlessStored(ifNoWrite.error(),
+                TurnNotStored.Reason.OUTCOME_UNKNOWN.error());
+        if (delivered != null) {
+            TurnNotStored.Reason reason = TurnNotStored.reasonOf(delivered);
             conversationService.countTurnNotStored(reason);
             reportTurnNotStored(null, memory, reason, "no confirmed write");
         }
@@ -1742,8 +1783,23 @@ class ConversationStepRunner {
      */
     boolean waitForExecutionFinishOrTimeout(Map<String, String> loggingContext, String conversationId,
                                             IConversationMemory memory, Future<Void> future, BooleanSupplier committed) {
+        return waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory, future, committed, null);
+    }
+
+    /**
+     * As above.
+     *
+     * @param writeGate
+     *            the turn's store-call gate: the watchdog marks the turn
+     *            interrupted only when it kept the store call from starting
+     *            ({@link DeferredDelivery#refuseWriteUnlessStarted}); {@code null}
+     *            when the caller has none
+     */
+    boolean waitForExecutionFinishOrTimeout(Map<String, String> loggingContext, String conversationId,
+                                            IConversationMemory memory, Future<Void> future, BooleanSupplier committed,
+                                            DeferredDelivery writeGate) {
         long waitStarted = System.nanoTime();
-        TurnWait wait = awaitTurn(loggingContext, conversationId, memory, future, committed);
+        TurnWait wait = awaitTurn(loggingContext, conversationId, memory, future, committed, writeGate);
         reportTurnOutcome(memory, wait);
         // Agent Health records every turn, clean or not, on its own worker.
         conversationService.reportHealthTurn(memory, wait, (System.nanoTime() - waitStarted) / 1_000_000L,
@@ -1847,7 +1903,7 @@ class ConversationStepRunner {
     }
 
     private TurnWait awaitTurn(Map<String, String> loggingContext, String conversationId, IConversationMemory memory, Future<Void> future,
-                               BooleanSupplier committed) {
+                               BooleanSupplier committed, DeferredDelivery writeGate) {
         try {
             future.get(agentTimeout, TimeUnit.SECONDS);
             return TurnWait.COMPLETED;
@@ -1901,6 +1957,15 @@ class ConversationStepRunner {
                     // by the next turn.
                     LOGGER.warnf("Turn of conversation %s ran past the agent timeout after it was stored; leaving its state as stored",
                             sanitize(conversationId));
+                    return e instanceof TimeoutException ? TurnWait.TIMED_OUT : TurnWait.INTERRUPTED;
+                }
+                if (writeGate != null && !writeGate.refuseWriteUnlessStarted()) {
+                    // The turn's store call is in flight: it may commit a READY snapshot after
+                    // the read above, which a compare-and-set from READY would then overwrite
+                    // with EXECUTION_INTERRUPTED. Its own outcome decides the state. Had it not
+                    // started, it could not start any more from here on.
+                    LOGGER.warnf("Turn of conversation %s ran past the agent timeout while its write was in flight; leaving the "
+                            + "state to that write", sanitize(conversationId));
                     return e instanceof TimeoutException ? TurnWait.TIMED_OUT : TurnWait.INTERRUPTED;
                 }
                 // Compare-and-set, never a blind write: the conversation may have been
@@ -2166,6 +2231,9 @@ class ConversationStepRunner {
         if (estimated > limit) {
             throw new ConversationTooLargeException(snapshot.getConversationId(), estimated, limit);
         }
+        // The estimate covers the history this turn loaded. An append the store
+        // re-applies on top of another turn's append re-checks the merged document.
+        snapshot.setMaxDocumentBytes(limit);
     }
 
     /**

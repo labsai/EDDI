@@ -1153,7 +1153,8 @@ public class Conversation implements IConversation {
      * this value" means the same value with the same visibility (and, for a
      * {@code group} write, the same groups): a row with the right value that the
      * owed write would move from {@code self} to {@code group} is not yet written,
-     * since its intended readers still cannot see it.
+     * since its intended readers still cannot see it, and neither is a matching row
+     * that is not {@code ACCEPTED}, since the write would accept it.
      */
     static boolean isNewerElsewhere(List<UserMemoryEntry> stored, String key, Property property, Visibility visibility,
                                     List<String> groupIds, String agentId, Long changedAt) {
@@ -1180,7 +1181,10 @@ public class Conversation implements IConversation {
             boolean sameValue = container
                     ? Objects.equals(entry.value(), owedValue)
                     : String.valueOf(entry.value()).equals(String.valueOf(owedValue));
-            if (sameValue && sameDestination(entry, visibility, groupIds)) {
+            // The write would also leave the row ACCEPTED: a matching row that is still
+            // CONTESTED (or SUPERSEDED) is not yet what the write would store, so it is
+            // only skipped for being newer, like any other row.
+            if (sameValue && sameDestination(entry, visibility, groupIds) && entry.assessment() == UserMemoryEntry.Assessment.ACCEPTED) {
                 return true;
             }
             return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;

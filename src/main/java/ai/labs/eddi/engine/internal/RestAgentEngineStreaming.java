@@ -572,6 +572,13 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
             @Override
             public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                // A turn that ran but was not stored never ends a stream with done, even
+                // when it reaches this callback as a snapshot (a request waiting on the
+                // idempotency key of a turn another request owned).
+                if (snapshot != null && TurnNotStored.isNotStored(snapshot.getError())) {
+                    onError(new TurnNotStored.TurnNotStoredException(snapshot.getError(), snapshot));
+                    return;
+                }
                 // One terminal event per stream: the backstop or a shutdown may have
                 // claimed it first; that path writes its frame and closes the stream, and
                 // this one must not cut it off. The claimant's close sits in a finally

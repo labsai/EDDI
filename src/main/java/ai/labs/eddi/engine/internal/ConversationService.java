@@ -1488,7 +1488,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                     public void notStored(SimpleConversationMemorySnapshot snapshot) {
                         // The tokens cannot be taken back: the stream ends with an error that
                         // says the turn was not stored, not with a done event for it.
-                        streamingHandler.onError(new TurnNotStored.TurnNotStoredException(snapshot.getError()));
+                        streamingHandler.onError(new TurnNotStored.TurnNotStoredException(snapshot.getError(), snapshot));
                     }
 
                     @Override
@@ -2687,11 +2687,17 @@ public class ConversationService implements IConversationService, UserErasurePar
             var sink = new TurnIdempotencyService.SnapshotSink() {
                 @Override
                 public void done(SimpleConversationMemorySnapshot answer) {
+                    if (endedAsNotStored(answer)) {
+                        return;
+                    }
                     streamingHandler.onComplete(answer);
                 }
 
                 @Override
                 public void done(SimpleConversationMemorySnapshot answer, boolean cancelRequested) {
+                    if (endedAsNotStored(answer)) {
+                        return;
+                    }
                     // The turn this request duplicates was cancelled: told before the
                     // snapshot, as the owner's stream is, so an interrupted turn reads as
                     // "cancelled", not as a retryable timeout.
@@ -2699,6 +2705,19 @@ public class ConversationService implements IConversationService, UserErasurePar
                         streamingHandler.onCancelRequested();
                     }
                     streamingHandler.onComplete(answer);
+                }
+
+                /**
+                 * The turn this request duplicates ran but was not stored: this stream ends as
+                 * the owner's did, with the not-stored error event and no {@code done},
+                 * whichever surface owned the key.
+                 */
+                private boolean endedAsNotStored(SimpleConversationMemorySnapshot answer) {
+                    if (answer == null || !TurnNotStored.isNotStored(answer.getError())) {
+                        return false;
+                    }
+                    streamingHandler.onError(new TurnNotStored.TurnNotStoredException(answer.getError(), answer));
+                    return true;
                 }
 
                 @Override
@@ -2815,9 +2834,19 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         @Override
         public void onError(Throwable error) {
-            // A no-op when onComplete already settled the key (the pipeline reports the
-            // failed turn's snapshot first, then the error).
-            idempotency.abandon(conversationId, key, error);
+            if (error instanceof TurnNotStored.TurnNotStoredException notStored && notStored.getSnapshot() != null) {
+                // The turn ran and its write failed — possibly after it was applied
+                // (store_failure, outcome_unknown). Abandoning the key would make every
+                // waiter run the input again as if this turn had been refused before it
+                // ran; they get the same not-stored answer instead, and read the
+                // conversation before retrying as this caller does. An ERROR snapshot is
+                // never kept for replay, so a later request with the key runs afresh.
+                idempotency.complete(conversationId, key, new TurnIdempotencyService.Outcome(notStored.getSnapshot(), false, cancelRequested));
+            } else {
+                // A no-op when onComplete already settled the key (the pipeline reports the
+                // failed turn's snapshot first, then the error).
+                idempotency.abandon(conversationId, key, error);
+            }
             delegate.onError(error);
         }
 

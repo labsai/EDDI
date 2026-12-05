@@ -102,6 +102,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -618,6 +619,47 @@ class ConversationServiceTurnNotStoredTest {
 
     @Test
     @Timeout(30)
+    @DisplayName("a timeout while the write is in flight leaves the state to the write: never EXECUTION_INTERRUPTED over a commit, "
+            + "answered outcome_unknown")
+    void timeoutDuringTheWriteDoesNotInterruptTheCommit() throws Exception {
+        conversationService = service(1);
+        CountDownLatch release = new CountDownLatch(1);
+        // The write outlasts the 1 s agent timeout (swallowing the interrupt, as a
+        // blocking driver can) and then commits: the watchdog's state read saw READY
+        // and no commit, so a compare-and-set from READY would overwrite the stored
+        // turn.
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(inv -> {
+            long until = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < until) {
+                try {
+                    if (release.await(50, TimeUnit.MILLISECONDS)) {
+                        break;
+                    }
+                } catch (InterruptedException swallowed) {
+                    // the write goes on
+                }
+            }
+            events.add("stored");
+            return CONVERSATION_ID;
+        });
+
+        AtomicReference<SimpleConversationMemorySnapshot> delivered = new AtomicReference<>();
+        conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(), new InputData("hello", Map.of()), false,
+                handler(delivered));
+        try {
+            runQueuedTurn();
+        } finally {
+            release.countDown();
+        }
+
+        verify(conversationMemoryStore, after(1000).never()).compareAndSetState(CONVERSATION_ID, ConversationState.READY,
+                ConversationState.EXECUTION_INTERRUPTED);
+        assertNotNull(delivered.get());
+        assertEquals("outcome_unknown", delivered.get().getError().errorType(), "a write in flight may land: never fenced or done");
+    }
+
+    @Test
+    @Timeout(30)
     @DisplayName("a pause stored before its deadline ran out in the long-term write is delivered as AWAITING_HUMAN and left alone by the watchdog")
     void timeoutAfterThePauseWriteDeliversTheStoredPause() throws Exception {
         conversationService = service(1);
@@ -813,6 +855,35 @@ class ConversationServiceTurnNotStoredTest {
         var notStored = assertInstanceOf(TurnNotStored.TurnNotStoredException.class, error.getValue());
         assertEquals("store_failure", notStored.getError().errorType());
         verify(handler, never()).onComplete(any());
+    }
+
+    @Test
+    @Timeout(30)
+    @DisplayName("keyed streams: a request waiting on the key of a turn that was not stored gets the same error and does not run the input again")
+    void keyedStreamWaiterOfANotStoredTurnIsNotRetried() throws Exception {
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenThrow(new IllegalStateException("driver"));
+        StreamingResponseHandler owner = mock(StreamingResponseHandler.class);
+        StreamingResponseHandler waiter = mock(StreamingResponseHandler.class);
+
+        conversationService.sayStreaming(CONVERSATION_ID, false, false, List.of(), keyed("key-1"), owner);
+        conversationService.sayStreaming(CONVERSATION_ID, false, false, List.of(), keyed("key-1"), waiter);
+        runQueuedTurn();
+
+        verify(owner).onError(any(TurnNotStored.TurnNotStoredException.class));
+        ArgumentCaptor<Throwable> error = ArgumentCaptor.forClass(Throwable.class);
+        verify(waiter, timeout(5000)).onError(error.capture());
+        var notStored = assertInstanceOf(TurnNotStored.TurnNotStoredException.class, error.getValue());
+        assertEquals("store_failure", notStored.getError().errorType());
+        verify(waiter, never()).onComplete(any());
+        // The write may have been applied: the waiter must not have submitted the input
+        // a second time (it used to, as if the owner's turn had been refused unrun).
+        verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+    }
+
+    private static InputData keyed(String key) {
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey(key);
+        return input;
     }
 
     @Test
