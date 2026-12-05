@@ -156,8 +156,8 @@ delete reported such a member as "could not be deleted" with no way on.
   `memberNames` from the group). The body's `code` is read from the parsed body (`openConversationsRefusal` in
   `lib/api/agents.ts`); `ApiClientError.code` is set only for an `{error, message}` envelope and would miss it.
   `offerEndMemberConversations` (`hooks/use-end-member-conversations.ts`) puts the question in a small store, and
-  `EndMemberConversationsPromptHost` (`components/groups/end-member-conversations-prompt.tsx`, mounted once in
-  `AppProviders`, so in both apps) shows a dialog naming those members with their counts and saying their conversations
+  `EndMemberConversationsPromptHost` (`components/groups/end-member-conversations-prompt.tsx`, shown by
+  `EndMemberConversationsPromptSlot`, mounted once in `AppProviders`, so in both apps) shows a dialog naming those members with their counts and saying their conversations
   will be ended. It is not owned by the page that asked: on the soft path the group is already deleted, and the group page
   and Workforce settings swap to an error state when their refetch of it fails, which would have taken a page-owned
   dialog with them unanswered. **Confirm** runs
@@ -182,3 +182,10 @@ delete reported such a member as "could not be deleted" with no way on.
   question survives the page that asked it being unmounted);
   `agent-detail-version-conflict.test.tsx` (agent page asks, confirm sends the flag, cancel sends nothing). Each
   mutation-checked (flag for everyone; prompt not offered; refusal ignored on the agent page).
+- **Loaded only while asking** (CI follow-up): mounting the dialog in `AppProviders` put it and the groups API into both
+  apps' first load (Workforce 287 KB gz against its 280 KB budget) and made every Manager test that mocks
+  `@eddi/app-kit/hooks/use-groups` fail on the missing `useResumeGroupDeleteEndingConversations`. The
+  `EndMemberConversationsPromptSlot` (`components/groups/end-member-conversations-slot.tsx`) renders nothing until the
+  store holds a question and then lazy-loads the dialog; the store module imports the groups API as types only and
+  checks the error by shape. Workforce's first load is back to 273.5 KB gz; the behaviour is unchanged (ask first, end
+  conversations only after confirm).

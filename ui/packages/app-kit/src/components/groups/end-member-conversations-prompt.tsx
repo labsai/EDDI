@@ -16,8 +16,9 @@ import { describeGroupDeleteError, memberLabel } from "../../lib/group-delete-er
  * path, deletes the group once they are gone); cancel deletes nothing more and
  * reports them as kept.
  *
- * Mounted once per app (beside the navigation guard), so it outlives the page
- * that asked — see `useEndMemberConversationsStore`.
+ * Loaded by `EndMemberConversationsPromptSlot` (mounted once per app in
+ * `AppProviders`) while a question is pending, so it outlives the page that
+ * asked — see `useEndMemberConversationsStore`.
  */
 export function EndMemberConversationsPromptHost() {
   const { t } = useTranslation();

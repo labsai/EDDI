@@ -4,7 +4,7 @@ import { ThemeProvider } from "@eddi/ui";
 import { AppToaster } from "./app-toaster";
 import { AuthProvider, type AuthApp } from "../auth/auth-provider";
 import { GrantRequiredDialogHost } from "../secrets/grant-required-dialog";
-import { EndMemberConversationsPromptHost } from "../groups/end-member-conversations-prompt";
+import { EndMemberConversationsPromptSlot } from "../groups/end-member-conversations-slot";
 
 /**
  * The provider stack both signed-in apps render their routes inside: the
@@ -35,7 +35,7 @@ export function AppProviders({
           {children}
           <AppToaster />
           <GrantRequiredDialogHost />
-          <EndMemberConversationsPromptHost />
+          <EndMemberConversationsPromptSlot />
         </ThemeProvider>
       </QueryClientProvider>
     </AuthProvider>
