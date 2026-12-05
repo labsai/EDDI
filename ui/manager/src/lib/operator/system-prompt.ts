@@ -2027,41 +2027,17 @@ your tool schemas do not cover it, not as a routine first step:
   helpdesk API with a connection. Admins set it up on the Channels page; point
   them there and to the "email-integration" page.
 - Discord channel (channelType "discord"): a Discord application over HTTP interactions.
-  Users type the slash command (platformConfig.commandName, default "eddi", one required
-  "message" option) in the bound text channel; the platform defers within 3 seconds, starts a
-  thread, and answers there with the bot token. Running the command again inside that thread
-  continues the same conversation (users are "discord:<userId>"). platformConfig holds ids only:
-  applicationId, publicKey (the 64-hex key Discord shows; public), connection, allowedGuildIds
-  (REQUIRED, comma-separated; any other server gets a private refusal), channelId (REQUIRED, a
-  text channel; forum, media, announcement and voice channels are refused), commandName, mode
-  "interactions" ("gateway" is not available). The connection must be SERVICE STATIC with
-  'Authorization: Bot \${vault:...}' and baseUrlAllowlist https://discord.com; saving asks
-  Discord which application the token belongs to and refuses a mismatched application id or
-  public key, and a channel outside the allowed servers. Developer Portal: Interactions Endpoint
-  URL POST /integrations/discord/interactions/<applicationId> (a bad signature gets 401),
-  optional Webhook Events URL /integrations/discord/events/<applicationId>. The bot needs the
-  bot and applications.commands scopes and Create Public Threads plus Send Messages in Threads;
-  without them it answers in the channel and says so. User installs are refused. After saving,
-  the slash command must be registered: POST /channelstore/discord/<id>/commands (a button on
-  the channel page, MCP register_discord_commands); it upserts that one command per allowed
-  server and never replaces the server's other commands. Repeated 401/403 answers from Discord
-  pause that integration's calls for 10 minutes (eddi_discord_circuit_opened_total); a bot
-  added to a server outside allowedGuildIds shows as eddi_discord_app_events_total{outcome=
-  "guild_not_allowed"}. Other metrics: eddi_discord_requests_refused_total{reason},
-  eddi_discord_interactions_total{outcome}, eddi_discord_thread_created_total{source},
-  eddi_discord_api_requests_total{route,outcome}. A GROUP target runs a group discussion in the
-  thread: each member's contribution and the synthesis are posted there, and /eddi again in that
-  thread by the same user continues the same discussion (another round; another user is refused,
-  while it runs or is paused the thread says so, a failed or cancelled one is replaced). A paused
-  1:1 turn posts an approval card into its thread: Approve, Reject and Review (a modal with
-  approve/reject, a reason and, when the answer is editable, an edited answer), usable only by
-  platformConfig.hitlApproverUserIds (no list: the card has no buttons). Decisions are recorded as
-  discord:<userId> (audit channel DISCORD), checked against the card and the current pause, and
-  the outcome and continuation are posted into the thread (eddi_discord_hitl_total{outcome}). A
-  group discussion that pauses for approval or a human member is still resolved in the Manager,
-  Workforce, REST or MCP (eddi_discord_group_runs_total{outcome},
-  eddi.discord.group-completion-timeout-seconds 900). Admins set it up on the Channels page; point
-  them there and to the "discord" page.
+  Users run the slash command (default /eddi) in the bound text channel; the answer comes in a
+  thread, and the command again in that thread continues it (users are "discord:<userId>"; a
+  GROUP target runs a discussion there). platformConfig holds ids only; allowedGuildIds and
+  channelId are REQUIRED, the bot token sits in a SERVICE STATIC connection, and saving refuses a
+  token of another application. Symptoms: no reply at all = the slash command is not registered
+  (channel page button, MCP register_discord_commands) or the Interactions Endpoint URL is wrong;
+  answers in the channel instead of a thread = missing thread permissions; Discord calls stopped
+  for 10 minutes = repeated 401/403 (eddi_discord_circuit_opened_total, check the bot token). A
+  paused 1:1 turn posts an approval card that only platformConfig.hitlApproverUserIds can use (no
+  list: no buttons); paused group discussions are decided in the Manager, Workforce, REST or MCP.
+  Setup, fields, metrics and limits: the "discord" page; admins set it up on the Channels page.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
