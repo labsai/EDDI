@@ -50,22 +50,33 @@ jobs:
         if: matrix.language == 'java-kotlin'
         run: chmod +x mvnw
 
-      # The Maven distribution mvnw runs (~/.m2/wrapper/dists), apart from the
-      # ~/.m2/repository cache: mvnw downloads it with one wget and no retry, and a
-      # single failed request failed whole jobs, merge-queue runs included. The
-      # cache is keyed on the wrapper properties, whose checksum mvnw verifies on
-      # install; the install step retries a miss. See
+      # The Maven distribution zip that mvnw would otherwise download with one wget
+      # and no retry (a single failed request failed whole jobs, merge-queue runs
+      # included). Only the zip is cached, never the extracted Maven: on every run
+      # the install script checks the zip against distributionSha256Sum from the
+      # checked-out wrapper properties, replaces a zip that does not match, and
+      # unpacks it over whatever is in mvnw's Maven home, which mvnw would
+      # otherwise run unchecked. The zip is saved only on a miss, right after that
+      # check and before any build step runs. See
       # .mvn/wrapper/ci-install-distribution.sh.
-      - name: Cache the Maven wrapper distribution
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
         if: matrix.language == 'java-kotlin'
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
         with:
-          path: ~/.m2/wrapper/dists
-          key: maven-wrapper-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
       - name: Install the Maven wrapper distribution
         if: matrix.language == 'java-kotlin'
         run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: matrix.language == 'java-kotlin' && steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Build
         if: matrix.language == 'java-kotlin'
