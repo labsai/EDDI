@@ -67,7 +67,7 @@ final class StreamTextFieldExtractor {
 
     /** Where the root object's parser is, at depth 1. */
     private enum Slot {
-        KEY_EXPECTED, IN_KEY, COLON_EXPECTED, VALUE_EXPECTED, IN_VALUE, AFTER_VALUE
+        KEY_EXPECTED, IN_KEY, COLON_EXPECTED, VALUE_EXPECTED, IN_VALUE, AFTER_VALUE, SKIP
     }
 
     private final String field;
@@ -399,6 +399,10 @@ final class StreamTextFieldExtractor {
     }
 
     private void inRoot(char c, StringBuilder out) {
+        if (slot == Slot.SKIP) {
+            skip(c, out);
+            return;
+        }
         if (depth > 1 || slot == Slot.IN_VALUE) {
             nested(c, out);
             return;
@@ -414,14 +418,16 @@ final class StreamTextFieldExtractor {
                     keyTooLong = false;
                 } else if (c == '}') {
                     rootClosed(out);
-                } else if (c == ']') {
-                    mismatch();
+                } else if (!Character.isWhitespace(c)) {
+                    invalid(c, out);
                 }
             }
             case IN_KEY -> readKey(c);
             case COLON_EXPECTED -> {
                 if (c == ':') {
                     slot = Slot.VALUE_EXPECTED;
+                } else if (!Character.isWhitespace(c)) {
+                    invalid(c, out);
                 }
             }
             case VALUE_EXPECTED -> value(c, out);
@@ -430,8 +436,8 @@ final class StreamTextFieldExtractor {
                     slot = Slot.KEY_EXPECTED;
                 } else if (c == '}') {
                     rootClosed(out);
-                } else if (c == ']') {
-                    mismatch();
+                } else if (!Character.isWhitespace(c)) {
+                    invalid(c, out);
                 }
             }
             default -> {
@@ -517,12 +523,10 @@ final class StreamTextFieldExtractor {
             slot = Slot.IN_VALUE;
             depth++;
             rootOpeners.append(c);
-        } else if (c == ',') {
-            slot = Slot.KEY_EXPECTED;
         } else if (c == '}') {
             rootClosed(out);
-        } else if (c == ']') {
-            mismatch();
+        } else if (c == ',' || c == ':' || c == ']') {
+            invalid(c, out);
         } else {
             // a scalar (number, true, false, null): skipped until , or }
             slot = Slot.IN_VALUE;
@@ -535,6 +539,56 @@ final class StreamTextFieldExtractor {
      */
     private void mismatch() {
         state = State.DONE;
+    }
+
+    /**
+     * A character JSON does not allow where the root object expects a key, a colon,
+     * a value, or a comma or brace ({@code {"answer" x : ...}}). A closer that does
+     * not match is a {@link #mismatch}. Anything else leaves an object that does
+     * not parse: the parser skips it as one balanced candidate and tries the next,
+     * so the extractor takes no field from it and skips to its end. In pass mode
+     * braces that held no key ({the order}) are still shown then.
+     */
+    private void invalid(char c, StringBuilder out) {
+        // nothing of this object's field was shown yet: its value ends the scan
+        found = false;
+        currentKeyMatches = false;
+        slot = Slot.SKIP;
+        skip(c, out);
+    }
+
+    /**
+     * The rest of a root object that cannot parse, skipped to its balanced end:
+     * strings (with escapes) and brackets are tracked as in the parser's scan.
+     */
+    private void skip(char c, StringBuilder out) {
+        if (inString) {
+            if (escape) {
+                escape = false;
+            } else if (c == '\\') {
+                escape = true;
+            } else if (c == '"') {
+                inString = false;
+            }
+            return;
+        }
+        switch (c) {
+            case '"' -> {
+                // a quoted string: JSON, not commentary, so never shown raw in pass mode
+                inString = true;
+                rootHasKey = true;
+            }
+            case '{', '[' -> rootOpeners.append(c);
+            case '}', ']' -> {
+                if (!closes(rootOpeners, c)) {
+                    mismatch();
+                } else if (rootOpeners.isEmpty()) {
+                    rootClosed(out);
+                }
+            }
+            default -> {
+            }
+        }
     }
 
     /**
@@ -588,9 +642,9 @@ final class StreamTextFieldExtractor {
         if (unicodeDigits >= 0) {
             int digit = Character.digit(c, 16);
             if (digit < 0) {
-                // not a unicode escape after all: keep what was there, leniently
+                // not a unicode escape: the parser rejects the reply, and keeps it raw
                 unicodeDigits = -1;
-                target(c, out);
+                invalidEscape();
                 return;
             }
             unicodeValue = unicodeValue * 16 + digit;
@@ -612,7 +666,9 @@ final class StreamTextFieldExtractor {
                     unicodeDigits = 0;
                     unicodeValue = 0;
                 }
-                default -> emitChar(c, out); // \" \\ \/ and, leniently, anything else
+                // \" \\ \/, and \' which the parser repairs before it parses
+                case '"', '\\', '/', '\'' -> emitChar(c, out);
+                default -> invalidEscape();
             }
             return;
         }
@@ -625,6 +681,17 @@ final class StreamTextFieldExtractor {
         } else {
             emitChar(c, out);
         }
+    }
+
+    /**
+     * An escape JSON does not have ({@code \\e}, {@code \\u} without four hex
+     * digits): the parser cannot take this object, so nothing more is shown from
+     * it. What was shown stays only if the reply is kept raw, where it is part of
+     * the text; a field the parser takes from elsewhere replaces it.
+     */
+    private void invalidEscape() {
+        pendingHigh = 0;
+        state = State.DONE;
     }
 
     /**

@@ -395,3 +395,33 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   - New bullet, "The field is user-facing": the field streams before
     `postResponse`, so never name one that carries a credential, for example a
     field `postResponse` vaults as a `secret` property.
+
+## 🐛 fix(llm): the field scan follows the parser on invalid objects and escapes — CodeRabbit round on 883e1e4 (2026-12-05)
+
+**Repo:** EDDI (`feat/stream-text-field`)
+
+- **What:** `{"answer" ] : "nested"}` streamed `nested`. The extractor ignored
+  any character where the root object expected a colon, a key, or a comma or
+  brace, but the parser rejects that reply. Fixing each such shape as
+  CodeRabbit found it had not converged, so the extractor now follows the
+  parser's own rules:
+  - A closer that does not match its opener ends the scan (unchanged).
+  - Any other character JSON does not allow at those positions makes the
+    object invalid. The extractor skips the rest of it to its balanced end and
+    takes no field from it. The parser does the same: it skips a balanced
+    candidate that fails to parse and tries the next one.
+  - An escape JSON does not have (`\e`, `\u` without four hex digits) ends
+    what is shown. `\'` stays, because the parser repairs it.
+- **Why the rest is not retracted:** a reply that does not parse is stored as
+  its raw text, which holds whatever streamed. `LiveAnswerStream.emitFieldOf`
+  keeps that preview on purpose. A validating JSON parser in the extractor is
+  the only way to show nothing in that case, and it is not worth it.
+- **Test:** `StreamTextFieldExtractorTest.RootArray.strayCharacters` inserts a
+  stray character, alone or followed by a bracket, at every position of seven
+  replies, in both modes. Whenever field text is shown, it is either the field
+  the parser takes, or a part of the raw reply the parser keeps. The test also
+  checks that a two-way split gives the same output. Regressions were added to
+  `nestedFieldNotStreamed` and `objectsStillStream`.
+- **Docs:** the `streamTextField` section of `langchain.md` describes how the
+  scan treats invalid objects and escapes, and why the preview of a reply that
+  does not parse stays.

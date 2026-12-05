@@ -314,7 +314,9 @@ class StreamTextFieldExtractorTest {
                     "{\"x\": 1} [{\"answer\": \"nested\"}]", "Here: [1, {\"answer\": \"nested\"}]", "[\"a]\", {\"answer\": \"nested\"}]",
                     "[[1], {\"answer\": \"nested\"}]", "[unclosed {\"answer\": \"nested\"}", "Here: [1, } {\"answer\": \"nested\"}]",
                     "[1} {\"answer\": \"nested\"}",
-                    "{\"a\": [1}, \"answer\": \"nested\"}", "{\"a\": 1] , \"answer\": \"nested\"}", "{\"a\": {\"b\": 1]}, \"answer\": \"nested\"}")) {
+                    "{\"a\": [1}, \"answer\": \"nested\"}", "{\"a\": 1] , \"answer\": \"nested\"}", "{\"a\": {\"b\": 1]}, \"answer\": \"nested\"}",
+                    "{\"answer\" ] : \"nested\"}", "{\"answer\" x : \"nested\"}", "{\"a\": \"x\" y, \"answer\": \"nested\"}",
+                    "{\"a\": , \"answer\": \"nested\"}", "{x \"answer\": \"nested\"}")) {
                 // the parser selects no "answer" from it either
                 Object parsed = new ModelOutputParser(new JsonSerialization(MAPPER)).parse(reply, true).value();
                 assertFalse(parsed instanceof Map<?, ?> map && map.containsKey("answer"), reply + " parsed to " + parsed);
@@ -344,10 +346,58 @@ class StreamTextFieldExtractorTest {
             assertEquals("hi", extract(List.of("[1] {\"answer\": \"hi\"}")));
             assertEquals("[note] hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("[note", "] {\"answer\": \"hi\"}")));
             // inside a fence an array is JSON, never commentary: in pass mode too
+            // an object that cannot parse is skipped as a whole, as the parser does
+            assertEquals("hi", extract(List.of("{\"answer\" x : \"nested\"} {\"answer\": \"hi\"}")));
+            assertEquals("I'll check {the order} now. hi",
+                    feedAll(new StreamTextFieldExtractor("answer", true), List.of("I'll check {the order} now. {\"answer\": \"hi\"}")));
+            // an escape JSON does not have ends what is shown
+            assertEquals("a", extract(List.of("{\"answer\": \"a\\eb\"}")));
+            assertEquals("a", extract(List.of("{\"answer\": \"a\\u00zzb\"}")));
+            assertEquals("it's", extract(List.of("{\"answer\": \"it\\'s\"}")));
             String fenced = "```json\n[1]\n{\"answer\": \"hi\"}\n```";
             for (int i = 0; i <= fenced.length(); i++) {
                 assertEquals("hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of(fenced.substring(0, i), fenced.substring(i))),
                         "split at " + i);
+            }
+        }
+
+        @Test
+        @DisplayName("any stray character anywhere: what is shown is the field the parser takes, or a part of the raw reply it keeps")
+        void strayCharacters() {
+            var parser = new ModelOutputParser(new JsonSerialization(MAPPER));
+            List<String> bases = List.of("{\"a\": \"x\", \"answer\": \"nested\"}", "{\"a\": [1, {\"b\": 2}], \"answer\": \"nested\"}",
+                    "{\"a\": 1, \"answer\": \"nested\"}", "Here: {\"answer\": \"nested\"}", "[1] {\"answer\": \"nested\"}",
+                    "```json\n{\"answer\": \"nested\"}\n```", "{\"answer\": \"nested\", \"b\": 2}");
+            for (String base : bases) {
+                for (int at = 0; at <= base.length(); at++) {
+                    for (char stray : "]}[{:,x\"\\`".toCharArray()) {
+                        for (String after : List.of("", "]", "}", "{", "[")) {
+                            String reply = base.substring(0, at) + stray + after + base.substring(at);
+                            Object parsed = parser.parse(reply, true).value();
+                            for (boolean pass : new boolean[]{false, true}) {
+                                var extractor = new StreamTextFieldExtractor("answer", pass);
+                                String shown = extractor.feed(reply);
+                                String field = extractor.fieldText();
+                                if (parsed instanceof String raw) {
+                                    // kept raw, and so is the preview (LiveAnswerStream.emitFieldOf): it is
+                                    // part of the reply, decoded
+                                    // escapes aside: an unterminated value is shown decoded
+                                    assertTrue(raw.replace("\\", "").contains(field.replace("\\", "")), reply + " pass=" + pass + " showed " + field);
+                                } else if (parsed instanceof Map<?, ?> map && map.get("answer") instanceof String answer) {
+                                    // the parser took a field: a different preview would be retracted, but none
+                                    // is shown
+                                    assertTrue(field.isEmpty() || field.equals(answer),
+                                            reply + " pass=" + pass + " showed " + field + ", parsed " + answer);
+                                }
+                                int split = reply.length() / 2;
+                                assertEquals(shown,
+                                        feedAll(new StreamTextFieldExtractor("answer", pass),
+                                                List.of(reply.substring(0, split), reply.substring(split))),
+                                        reply + " pass=" + pass);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
