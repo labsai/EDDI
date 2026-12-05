@@ -386,6 +386,29 @@ class LlmTaskToolContextTest {
         }
 
         @Test
+        @DisplayName("onContextTooLong with a history window of one: nothing to halve, but the retry still drops the block")
+        void shrinkDropsTheBlockWithAWindowOfOne() throws Exception {
+            var model = FaultInjectingChatModel.script(Step.fail(new InvalidRequestException("This model's maximum context length is 8192 tokens")),
+                    Step.text("an answer"));
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            var task = withToolContext(task(false));
+            task.setConversationHistoryLimit(1);
+            var retry = new RetryConfiguration();
+            retry.setMaxAttempts(1);
+            task.setRetry(retry);
+            var validation = new LlmConfiguration.ResponseValidation();
+            validation.setEnabled(true);
+            validation.setOnContextTooLong("retry");
+            task.setResponseValidation(validation);
+
+            llmTask.execute(memory, new LlmConfiguration(List.of(task)));
+
+            assertEquals(2, model.callCount(), "the retry is built, not refused as un-shrinkable");
+            assertEquals(1, occurrences(model.requests().get(0).messages(), ToolContextBuilder.HEADING));
+            assertEquals(0, occurrences(model.requests().get(1).messages(), ToolContextBuilder.HEADING));
+        }
+
+        @Test
         @DisplayName("onContextTooLong with history off: the retry is still built, without the block")
         void shrinkDropsTheBlockWithoutHistory() throws Exception {
             var model = FaultInjectingChatModel.script(Step.fail(new InvalidRequestException("This model's maximum context length is 8192 tokens")),

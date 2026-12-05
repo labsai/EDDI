@@ -21,6 +21,8 @@ export interface EditorSectionProps {
    * on the header, so a collapsed section still says so).
    */
   modified?: boolean;
+  /** `data-testid` of the header button that opens and closes the section. */
+  testId?: string;
   children: React.ReactNode;
 }
 
@@ -31,6 +33,7 @@ export function EditorSection({
   accent,
   variant = "inline",
   modified = false,
+  testId,
   children,
 }: EditorSectionProps) {
   const { t } = useTranslation();
@@ -57,6 +60,7 @@ export function EditorSection({
             onClick={() => setOpen(!open)}
             aria-expanded={open}
             aria-controls={panelId}
+            data-testid={testId}
             className="flex w-full items-center gap-2 border-b border-border p-5 text-start"
           >
             {open ? (
@@ -85,6 +89,7 @@ export function EditorSection({
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-controls={panelId}
+        data-testid={testId}
         className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors"
       >
         {open ? (

@@ -43,8 +43,7 @@ describe("TaskToolContextSection", () => {
   });
 
   // A task without toolContext starts collapsed.
-  const expand = (user: ReturnType<typeof userEvent.setup>) =>
-    user.click(screen.getByRole("button", { name: /Tool Context/ }));
+  const expand = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByTestId("tool-context-toggle"));
 
   it("is off for a task without toolContext and shows no fields", async () => {
     const user = userEvent.setup();
@@ -108,13 +107,52 @@ describe("TaskToolContextSection", () => {
 
   it.each([false, true])("every number field has an accessible name (readOnly: %s)", (readOnly) => {
     renderWithProviders(<TaskToolContextSection task={taskWithToolContext} onChange={onChange} readOnly={readOnly} />);
-    expect(screen.getByLabelText("Earlier turns shown")).toBe(screen.getByTestId("tool-context-max-turns"));
-    expect(screen.getByLabelText("Token budget")).toBe(screen.getByTestId("tool-context-max-tokens"));
-    expect(screen.getByLabelText("Most pinned calls")).toBe(screen.getByTestId("tool-context-max-pinned"));
-    expect(screen.getByLabelText("Characters per result")).toBe(screen.getByTestId("tool-context-max-chars"));
-    expect(screen.getByLabelText("Items per array")).toBeInTheDocument();
-    expect(screen.getByLabelText("Characters per value")).toBe(screen.getByTestId("tool-context-max-string-chars"));
-    expect(screen.getByLabelText("Nesting depth")).toBeInTheDocument();
+    for (const id of [
+      "tool-context-max-turns",
+      "tool-context-max-tokens",
+      "tool-context-max-pinned",
+      "tool-context-max-chars",
+      "tool-context-max-array-items",
+      "tool-context-max-string-chars",
+      "tool-context-max-depth",
+    ]) {
+      expect(screen.getByTestId(id)).toHaveAccessibleName();
+    }
+  });
+
+  it("the save shortcut takes a half-typed pattern along, then reaches the editor's save", async () => {
+    const user = userEvent.setup();
+    const shortcuts: KeyboardEvent[] = [];
+    const onWindowKeyDown = (e: KeyboardEvent) => shortcuts.push(e);
+    window.addEventListener("keydown", onWindowKeyDown);
+    try {
+      renderWithProviders(<Harness initial={taskWithToolContext} onChange={onChange} />);
+      await user.type(screen.getByTestId("tool-context-exclude-input"), "get_private");
+      await user.keyboard("{Control>}s{/Control}");
+
+      expect(onChange.mock.lastCall?.[0].toolContext.exclude).toEqual(["discover_tools", "get_private"]);
+      expect(screen.getByTestId("tool-context-exclude-input")).toHaveValue("");
+      // Held back while the pattern was committed, then sent again for the editor.
+      await vi.waitFor(() => expect(shortcuts.filter((e) => e.ctrlKey && e.key.toLowerCase() === "s")).toHaveLength(1));
+    } finally {
+      window.removeEventListener("keydown", onWindowKeyDown);
+    }
+  });
+
+  it("the save shortcut with nothing half-typed passes straight through", async () => {
+    const user = userEvent.setup();
+    const shortcuts: KeyboardEvent[] = [];
+    const onWindowKeyDown = (e: KeyboardEvent) => shortcuts.push(e);
+    window.addEventListener("keydown", onWindowKeyDown);
+    try {
+      renderWithProviders(<Harness initial={taskWithToolContext} onChange={onChange} />);
+      await user.click(screen.getByTestId("tool-context-exclude-input"));
+      await user.keyboard("{Control>}s{/Control}");
+      expect(onChange).not.toHaveBeenCalled();
+      expect(shortcuts.filter((e) => e.ctrlKey && e.key.toLowerCase() === "s")).toHaveLength(1);
+    } finally {
+      window.removeEventListener("keydown", onWindowKeyDown);
+    }
   });
 
   it("is read-only when asked", () => {

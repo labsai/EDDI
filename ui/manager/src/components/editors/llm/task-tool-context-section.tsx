@@ -4,6 +4,7 @@ import { History } from "lucide-react";
 import { NumberInput } from "@eddi/app-kit/components/editors/number-input";
 import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
 import { ChipInput } from "@eddi/app-kit/components/shared/chip-input";
+import { commitPending } from "@eddi/app-kit/lib/chip-values";
 import type { ToolContextConfig, ToolContextResultDigest } from "@eddi/app-kit/components/editors/llm/types";
 import type { TaskSectionProps } from "./task-section-props";
 
@@ -11,7 +12,17 @@ const numberClass =
   "h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
 const labelClass = "mb-0.5 block text-[10px] text-muted-foreground";
 
-/** One list of patterns, with its own half-typed entry. */
+/** Ctrl/Cmd+S, the editor's save shortcut (ConfigEditorLayout). */
+const isSaveShortcut = (e: React.KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s";
+
+/**
+ * One list of patterns, with its own half-typed entry.
+ *
+ * The half-typed text is not in the task until Enter, Add or blur commits it,
+ * and the save shortcut neither blurs the input nor waits: the editor would save
+ * the draft without it. So the shortcut commits it first and is then sent again,
+ * once the editor has rendered the draft that holds it.
+ */
 function PatternList({
   label,
   values,
@@ -28,8 +39,19 @@ function PatternList({
   testId: string;
 }) {
   const [pending, setPending] = useState("");
+  const commitBeforeSave = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (readOnly || !isSaveShortcut(e) || pending.trim() === "") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const committed = commitPending(values, pending);
+    if (committed !== values) onChange(committed);
+    setPending("");
+    const target = e.target;
+    const { key, ctrlKey, metaKey, shiftKey } = e;
+    setTimeout(() => target.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, metaKey, shiftKey, bubbles: true, cancelable: true })));
+  };
   return (
-    <div>
+    <div onKeyDownCapture={commitBeforeSave}>
       <span className={labelClass}>{label}</span>
       <ChipInput
         values={values}
@@ -69,6 +91,7 @@ export function TaskToolContextSection({ task, onChange, readOnly }: TaskSection
       icon={History}
       accent="text-sky-500"
       defaultOpen={on}
+      testId="tool-context-toggle"
     >
       <div className="space-y-3" data-testid="tool-context-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
