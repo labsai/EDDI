@@ -187,6 +187,7 @@ and PostgreSQL. Docs: [`long-jobs.md`](../long-jobs.md), [`scheduling.md`](../sc
   preconditions.
 
 **Files:** [`ConversationContinuations.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ConversationContinuations.java),
+[`ContinuationFireHandler.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ContinuationFireHandler.java),
 [`ContinuationRecoverySweep.java`](../../src/main/java/ai/labs/eddi/engine/continuation/ContinuationRecoverySweep.java),
 [`PendingContinuation.java`](../../src/main/java/ai/labs/eddi/engine/memory/model/PendingContinuation.java),
 [`ConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryStore.java),
