@@ -91,7 +91,7 @@ export function TaskToolContextSection({ task, onChange, readOnly }: TaskSection
       icon={History}
       accent="text-sky-500"
       defaultOpen={on}
-      testId="tool-context-toggle"
+      toggleTestId="tool-context-toggle"
     >
       <div className="space-y-3" data-testid="tool-context-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
