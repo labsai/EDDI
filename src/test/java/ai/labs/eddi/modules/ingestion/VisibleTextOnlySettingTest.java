@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -179,9 +180,87 @@ class VisibleTextOnlySettingTest {
         var settings = new IngestionSource.IngestionSettings();
         settings.setVisibleTextOnly(true);
         source.setSettings(settings);
-        hiddenPipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+        var withdrawn = hiddenPipeline.run(KB_ID, knowledgeBase(), source, Mode.INGEST);
 
         assertFalse(storedText().contains("HIDDEN-ONLY-TEXT"), storedText());
+        assertEquals(1, withdrawn.documentsTombstoned(), "the run reports the document it tombstoned");
+    }
+
+    private static IngestionSource visibleOnlyWebSource() {
+        var source = webSource();
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setVisibleTextOnly(true);
+        source.setSettings(settings);
+        return source;
+    }
+
+    private IIngestionStateStore.DocumentState pageState(IngestionSource source) {
+        return stateStore.lookup(IngestionPipeline.stateKey(KB_ID, source), SITE).orElseThrow();
+    }
+
+    private static final String VISIBLE = "<html><body><main><p>Visible words about returns.</p></main></body></html>";
+    private static final String ALL_HIDDEN = "<html><body><main><p style=\"display:none\">Visible words about returns.</p>"
+            + "</main></body></html>";
+
+    @Test
+    @DisplayName("a withdrawal whose tombstone write fails does not leave the old hash trusted: the text coming back is embedded again")
+    void aFailedTombstoneWriteDoesNotHideReturningText() {
+        AtomicBoolean failTombstone = new AtomicBoolean();
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+                if (failTombstone.getAndSet(false)) {
+                    throw new IllegalStateException("state store is unwell");
+                }
+                super.markTombstoned(sourceId, documentIds);
+            }
+        };
+        var source = visibleOnlyWebSource();
+        pipelineServing(VISIBLE).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+        assertTrue(storedText().contains("Visible words about returns."), storedText());
+
+        failTombstone.set(true);
+        pipelineServing(ALL_HIDDEN).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+        assertFalse(storedText().contains("Visible words about returns."), "the chunks were removed");
+        assertFalse(pageState(source).tombstoned(),
+                "the tombstone write failed");
+
+        var back = pipelineServing(VISIBLE).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertEquals(1, back.documentsIngested(), "the same text is not 'unchanged': its chunks are gone");
+        assertTrue(storedText().contains("Visible words about returns."), storedText());
+    }
+
+    @Test
+    @DisplayName("a withdrawal whose removal fails is tried again on the next run")
+    void aFailedRemovalIsRetried() {
+        var source = visibleOnlyWebSource();
+        pipelineServing(VISIBLE).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        embeddingStore.withFailingRemoval();
+        pipelineServing(ALL_HIDDEN).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+        assertTrue(storedText().contains("Visible words about returns."), "the removal failed, so the chunks stay");
+
+        embeddingStore.withWorkingRemoval();
+        var retried = pipelineServing(ALL_HIDDEN).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertFalse(storedText().contains("Visible words about returns."), storedText());
+        assertEquals(1, retried.documentsTombstoned());
+    }
+
+    @Test
+    @DisplayName("on a store that cannot delete, a withdrawal leaves the row describing the chunks that stay")
+    void anUnsupportedRemovalKeepsTheHash() {
+        embeddingStore.withoutRemovalSupport();
+        var source = visibleOnlyWebSource();
+        pipelineServing(VISIBLE).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+        String hash = pageState(source).contentHash();
+
+        var blanked = pipelineServing(ALL_HIDDEN).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertTrue(blanked.replaceUnsupported());
+        assertEquals(hash, pageState(source).contentHash(),
+                "cleared, the same text coming back would be embedded beside the chunks still there");
     }
 
     @Test

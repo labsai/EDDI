@@ -77,11 +77,20 @@ public record VectorSpace(String provider, String model, String deployment, Stri
      * holds a global-variable reference ({@code ${...}}) after resolution: a space
      * judged or recorded on text that is not the configuration's real value would
      * be wrong either way.
+     * <p>
+     * Only the parameters {@link #of} reads count: the model key it takes
+     * ({@code model}, else {@code modelName}), {@code deploymentName},
+     * {@code taskType} and the provider's own size parameter. A size parameter the
+     * provider ignores — a leftover {@code dimensions} on a Gemini configuration —
+     * does not decide the space, so a reference in it left unresolved refuses
+     * nothing.
      */
     public static VectorSpace ofResolved(RagConfiguration config, Map<String, String> resolved) {
         if (resolved != null) {
-            for (String key : SPACE_PARAMETERS) {
-                String value = resolved.get(key);
+            String modelKey = isBlank(resolved.get("model")) ? "modelName" : "model";
+            String sizeKey = sizeParameter(config.getEmbeddingProvider());
+            for (String key : new String[]{modelKey, "deploymentName", "taskType", sizeKey}) {
+                String value = key == null ? null : resolved.get(key);
                 if (value != null && value.contains("${")) {
                     return null;
                 }
@@ -90,9 +99,9 @@ public record VectorSpace(String provider, String model, String deployment, Stri
         return of(config, resolved);
     }
 
-    /** The embedding parameters that decide the space. */
-    private static final String[] SPACE_PARAMETERS = {"model", "modelName", "deploymentName", "taskType", "dimensions",
-            "outputDimensionality"};
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
 
     /**
      * The parameter the provider's model builder reads the vector size from, or

@@ -1125,8 +1125,9 @@ for the next run. And only what the filters above recognise leaves — a PDF's i
 styles listed above as not recognised, and anything else the table does not name stay. Changing
 `visibleTextOnly` on any source later does the same on its next run. A document whose text is now hidden
 entirely converts to nothing: with `visibleTextOnly` on, that run removes its earlier chunks and tombstones
-it, rather than waiting `tombstoneAfterMissedRuns` runs. With the setting off, a document that converts to
-nothing (an error page, say) keeps its chunks until reconciliation removes it.
+it, rather than waiting `tombstoneAfterMissedRuns` runs. An uploaded file that converts to nothing is removed
+the same way with the setting off, because the file is the whole of its evidence. With the setting off, a
+crawled page that converts to nothing (an error page, say) keeps its chunks until reconciliation removes it.
 
 #### Limits, and why each one is there
 

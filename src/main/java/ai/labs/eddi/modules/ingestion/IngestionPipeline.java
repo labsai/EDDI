@@ -1630,8 +1630,15 @@ public class IngestionPipeline {
          * hidden text and all, would stay retrievable until reconciliation tombstoned
          * it after {@code tombstoneAfterMissedRuns} complete runs. They are removed now
          * and the document tombstoned, vectors first, as for a deleted document. A
-         * removal that fails leaves the row as it is and the run inconclusive, so the
-         * next run tries again.
+         * removal that fails leaves the row live and the run inconclusive, so the next
+         * run tries again.
+         * <p>
+         * The row's hash and validators are cleared <em>before</em> the removal. A
+         * removal that succeeds followed by a tombstone write that fails would
+         * otherwise leave a live row whose hash vouches for vectors that are gone, and
+         * the page's old text coming back would be reported unchanged (or earn a 304)
+         * and never be embedded again. Cleared, the row makes the next run either
+         * withdraw the document again or embed its text afresh.
          * <p>
          * Only under {@code visibleTextOnly}, the setting that withholds text on
          * purpose. Otherwise an empty conversion — an error page, a page whose content
@@ -1649,12 +1656,25 @@ public class IngestionPipeline {
                 ownershipUnverified(documentId, true);
                 return;
             }
+            var known = existing.get();
+            try {
+                stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+            } catch (RuntimeException e) {
+                // Nothing removed: the row still describes the chunks that are there.
+                inconclusive++;
+                LOGGER.warnf(e, "Could not withdraw a document of source '%s' that now has no text; the next run tries again",
+                        LogSanitizer.sanitize(source.getName()));
+                return;
+            }
             try {
                 store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
                         .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
-                // Reported, as for a replacement: on such a store the chunks stay.
+                // Reported, as for a replacement: on such a store the chunks stay, so the
+                // row goes back to describing them. Left cleared, the same text coming
+                // back would be embedded next to the chunks that are still there.
                 replaceUnsupported = true;
+                restoreContentVersion(documentId, known);
                 return;
             } catch (RuntimeException e) {
                 inconclusive++;
@@ -1663,6 +1683,19 @@ public class IngestionPipeline {
                 return;
             }
             stateStore.markTombstoned(sourceKey, List.of(documentId));
+            tombstoned++;
+        }
+
+        private void restoreContentVersion(String documentId, DocumentState known) {
+            try {
+                stateStore.recordContentVersion(sourceKey, documentId, runId, known.contentHash(), known.etag(),
+                        known.lastModified());
+            } catch (RuntimeException e) {
+                // The document is embedded again when its text returns: duplicates on a
+                // store that cannot delete, which replaceUnsupported already reports.
+                LOGGER.debugf(e, "Could not restore the content version of document %s",
+                        LogSanitizer.sanitize(documentId));
+            }
         }
 
         /**

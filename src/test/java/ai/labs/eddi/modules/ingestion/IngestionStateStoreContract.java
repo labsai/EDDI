@@ -925,6 +925,35 @@ public interface IngestionStateStoreContract {
                 "embedding it again settles it");
     }
 
+    @Test
+    @DisplayName("a document's content version is replaced alone, fenced on the run, and can be put back")
+    default void contentVersionIsReplacedAndFenced() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT", run);
+        DocumentState before = store().lookup(SOURCE, DOC).orElseThrow();
+
+        store().recordContentVersion(SOURCE, DOC, run, null, null, null);
+
+        DocumentState cleared = store().lookup(SOURCE, DOC).orElseThrow();
+        assertTrue(cleared.hasChanged("hash-1"), "the next run must embed the document again");
+        assertNull(cleared.etag(), "a conditional request would earn a 304 and skip it");
+        assertNull(cleared.lastModified());
+        assertFalse(cleared.tombstoned());
+        assertEquals(before.missedRuns(), cleared.missedRuns());
+        assertEquals(before.lastRunId(), cleared.lastRunId());
+
+        store().recordContentVersion(SOURCE, DOC, run, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT");
+        DocumentState restored = store().lookup(SOURCE, DOC).orElseThrow();
+        assertFalse(restored.hasChanged("hash-1"));
+        assertEquals("\"v1\"", restored.etag());
+
+        store().recordContentVersion(SOURCE, DOC, "a-run-that-does-not-own-it", null, null, null);
+        assertEquals("hash-1", store().lookup(SOURCE, DOC).orElseThrow().contentHash(), "fenced: a stale run writes nothing");
+
+        store().recordContentVersion(SOURCE, "https://example.com/never-seen", run, null, null, null);
+        assertTrue(store().lookup(SOURCE, "https://example.com/never-seen").isEmpty(), "no row is created");
+    }
+
     // === store fingerprint ===
 
     @Test

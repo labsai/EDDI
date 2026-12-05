@@ -399,6 +399,21 @@ this branch.
   run** (all of it hidden), instead of after `tombstoneAfterMissedRuns` complete runs, and is tombstoned.
   Without the setting an empty conversion (an error page) keeps the grace period. Tests:
   `VisibleTextOnlySettingTest.aPageThatBecomesBlankLosesItsChunks`, `withoutTheSettingAnEmptyPageKeepsItsChunks`.
+- **A blanked document's row stops vouching for its vectors before they are removed.** The withdrawal
+  under `visibleTextOnly` now clears the row's hash and validators (`IIngestionStateStore.recordContentVersion`,
+  new, fenced on the run, on MongoDB, PostgreSQL and the test store) before it removes the chunks. A removal
+  that succeeded followed by a tombstone write that failed used to leave a live row with the old hash, so the
+  same text coming back was reported unchanged (or earned a 304) and never embedded again. On a store that
+  cannot delete, the row is put back, so returning text is not embedded beside the chunks that stayed. The
+  withdrawal also counts in the run's `documentsTombstoned`, which reported zero. Tests:
+  `VisibleTextOnlySettingTest.aFailedTombstoneWriteDoesNotHideReturningText`, `aFailedRemovalIsRetried`,
+  `anUnsupportedRemovalKeepsTheHash`, `IngestionStateStoreContract.contentVersionIsReplacedAndFenced`.
+- **`VectorSpace.ofResolved` checks only the parameters the space is read from**: the model key in use, the
+  deployment, the task type and the provider's own size parameter. A Gemini configuration with a leftover
+  `dimensions=${vars:...}` that does not resolve no longer refuses status, search and ingestion. Test:
+  `VectorSpaceTest.unresolvedReferenceOnlyInAParameterThatDecides`.
+- Docs: `rag.md` says an uploaded file that converts to nothing is removed at once whatever `visibleTextOnly`
+  is set to; only a crawled page keeps the grace period.
 - Docs: the `REEMBED_INCOMPLETE` row says when the knowledge base may be unmarked; the known limits name the
   one that can leave old-model vectors; the H5 entry above limits "no DDL on a read" to an absent table.
 

@@ -138,4 +138,28 @@ class VectorSpaceTest {
         assertTrue(VectorSpace.of(config("ollama", null), Map.of())
                 .sameModelAs(VectorSpace.of(config("ollama", null), Map.of("modelName", "nomic-embed-text"))));
     }
+
+    @Test
+    @DisplayName("an unresolved reference refuses the space only in a parameter the provider reads")
+    void unresolvedReferenceOnlyInAParameterThatDecides() {
+        // Gemini reads outputDimensionality; a leftover dimensions is not its size.
+        Map<String, String> gemini = Map.of("model", "text-embedding-004", "outputDimensionality", "768",
+                "dimensions", "${vars:unused-size}");
+        VectorSpace space = VectorSpace.ofResolved(config("gemini", gemini), gemini);
+        assertEquals(768, space.dimension());
+
+        assertNull(VectorSpace.ofResolved(config("gemini", null),
+                Map.of("model", "text-embedding-004", "outputDimensionality", "${vars:size}")));
+        assertNull(VectorSpace.ofResolved(config("openai", null), Map.of("model", "m", "dimensions", "${vars:size}")));
+        // A provider that reads no size from its parameters.
+        assertEquals("m", VectorSpace.ofResolved(config("ollama", null),
+                Map.of("model", "m", "dimensions", "${vars:a}", "outputDimensionality", "${vars:b}")).model());
+
+        // modelName is read only when model is not given.
+        assertEquals("m", VectorSpace.ofResolved(config("openai", null),
+                Map.of("model", "m", "modelName", "${vars:unused}")).model());
+        assertNull(VectorSpace.ofResolved(config("openai", null), Map.of("modelName", "${vars:model}")));
+        assertNull(VectorSpace.ofResolved(config("openai", null), Map.of("model", "${vars:model}")));
+        assertNull(VectorSpace.ofResolved(config("openai", null), Map.of("model", "m", "taskType", "${vars:t}")));
+    }
 }

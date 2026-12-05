@@ -204,6 +204,18 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized void recordContentVersion(String sourceId, String documentId, String runId,
+                                                  String contentHash, String etag, String lastModified) {
+        DocumentState existing = documents.get(key(sourceId, documentId));
+        if (existing == null || !owns(key(sourceId, documentId), runId)) {
+            return;
+        }
+        documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, contentHash, etag,
+                lastModified, existing.firstIngestedAt(), existing.lastIngestedAt(), existing.lastRunId(),
+                existing.missedRuns(), existing.tombstoned()));
+    }
+
+    @Override
     public synchronized void invalidateContent(String sourceId) {
         for (Map.Entry<String, DocumentState> entry : documents.entrySet()) {
             DocumentState state = entry.getValue();
