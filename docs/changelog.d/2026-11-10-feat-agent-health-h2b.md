@@ -281,3 +281,13 @@ see the 2026-11-11 entry above) is gone.
 - Operator prompt (`system-prompt.ts`) matches the docs: the rollup interval is the cadence, not a lag bound, and
   failures are attributed by the agent's own failure classes, an incident day being supporting context only. The
   revision stays 84 (this PR's bump); only its fingerprint changes.
+
+## 🐛 fix(operator): `platformFailureRate` is the provider or the platform, not only the provider (2026-12-05)
+
+Repo EDDI, branch `feat/agent-health-h2b` (#1388). Review follow-up.
+
+- `ui/manager/src/lib/operator/system-prompt.ts`: the "why is agent X worse" guidance called a rise in
+  `platformFailureRate` "provider trouble". The measure also counts turns the platform itself ended — interrupted
+  (lost lease, cancel, stop) or stopped by the tenant budget — as [agent-health.md](../agent-health.md) defines it.
+  The operator now names both causes and points at `breakdown` (TRANSIENT, RATE_LIMITED, TIMEOUT) for the provider
+  side. The revision stays 89 (this PR's bump over main's 88); only the fingerprint and lineage change.

@@ -124,3 +124,15 @@ H2b (#1388) moved Agent Health from the best-effort `HealthErasureFence` to `Hea
   best effort with its turn rows.
 - MCP: `list_agent_health_sessions` and `suggest_outcome_mappings` join `McpToolTiers` (`HEALTH_READ`); 125 tools.
   Operator revision 84.
+
+## 🔀 merge(health): H3 on the reworked H2b — compact operator prompt, revision 90 (2026-12-05)
+
+Repo EDDI, branch `feat/agent-health-h3` (#1389). Merge of `feat/agent-health-h2b` after it moved Agent Health detail
+to [agent-health.md](../agent-health.md) to fit the prompt cost budget and corrected the `platformFailureRate`
+guidance (provider or platform).
+
+- `ui/manager/src/lib/operator/system-prompt.ts`: H3's session outcomes, evidence ranks, `resolutionRate.breakdown`,
+  outcome suggestions and the sessions drill-down are kept, condensed to H2b's compact style; the definitions
+  (inactivity windows, outcome list, coverage minimum, origins judged) are left to the docs page. Operator revision
+  90 (H2b ships 89), fingerprint and prompt lineage regenerated (union with both sides' committed lines).
+- `RestAgentStore`: both sides' imports kept (`HealthConfigValidator` from H3, `SlackNotifyAccess` from main via H2b).
