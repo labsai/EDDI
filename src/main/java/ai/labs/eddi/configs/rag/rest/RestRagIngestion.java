@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
 import ai.labs.eddi.modules.ingestion.PreviewBusyException;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
 import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
@@ -63,6 +64,25 @@ public class RestRagIngestion implements IRestRagIngestion {
      */
     @Inject
     KnowledgeBaseFailureRedactor failureRedactor;
+
+    /**
+     * Whether the caller may use the connection a source names. Field-injected;
+     * null in tests built with {@code new}, where the check is skipped.
+     */
+    @Inject
+    SourceConnectionAccess sourceConnectionAccess;
+
+    /**
+     * A run or preview of a source that names a connection reads with that
+     * connection's account, on behalf of whoever asked: they need USE on it, for
+     * the version they asked to run — which need not be the one last saved. See
+     * {@link SourceConnectionAccess}.
+     */
+    private void requireMayUseConnection(IngestionSource source) {
+        if (sourceConnectionAccess != null) {
+            sourceConnectionAccess.requireMayUse(source);
+        }
+    }
 
     @Inject
     public RestRagIngestion(IRestRagStore restRagStore, RagIngestionService ragIngestionService,
@@ -291,6 +311,8 @@ public class RestRagIngestion implements IRestRagIngestion {
             return resolved.error();
         }
 
+        requireMayUseConnection(resolved.source());
+
         if (!resolved.source().isEnabled()) {
             // Answering 202 and then writing a FAILED row into the history for a
             // source the operator deliberately turned off reads as a bug in the run
@@ -320,6 +342,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         if (resolved.error() != null) {
             return resolved.error();
         }
+        requireMayUseConnection(resolved.source());
         try {
             return Response
                     .ok(sourceIngestionService.preview(ragConfigId, resolved.knowledgeBase(), resolved.source()))

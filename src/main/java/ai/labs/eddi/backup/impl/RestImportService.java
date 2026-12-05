@@ -36,6 +36,7 @@ import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
@@ -267,6 +268,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useKnowledgeBaseStorageGuard(KnowledgeBaseStorageGuard guard) {
         this.knowledgeBaseStorageGuard = guard;
+    }
+
+    /**
+     * Whether the importer may use the connections an imported knowledge base's
+     * sources name. Null when built outside the container, where the check is
+     * skipped. Updates go through RestRagStore, which applies it; the direct
+     * creates apply it here.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
     }
 
     /**
@@ -1599,17 +1613,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         DocumentDescriptor previousDescriptor = null;
         if (tracked == null) {
             previous = readForRollback(storeClass, localId, localVersion);
-            if (callerTokenAuthorPolicy != null) {
-                // The compensation below writes `previous` back through the same store,
-                // which refuses ${caller:token} from a non-author: refuse now instead
-                // of leaving a rollback that cannot run.
-                callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
-            }
-            if (vaultReferencePlacementGuard != null) {
-                // Likewise a stored document that breaks the vault-reference placement
-                // rule: the store would refuse it on the way back.
-                vaultReferencePlacementGuard.requireNone(previous);
-            }
+            requireRestorable(previous, localId);
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
                 LOGGER.warnf("Merge updates %s '%s' without a readable descriptor; a failed import restores its content but not its name",
@@ -1632,6 +1636,30 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     update.latestImportedVersion, original, originalDescriptor, restUpdate));
         }
         return URI.create(resourceUri + localId + IRestVersionInfo.versionQueryParam + newVersion);
+    }
+
+    /**
+     * Refuses a merge update whose compensation could not run: it writes
+     * {@code previous} back through the same REST store, which applies these checks
+     * on the way in. Refused now, before anything is written, rather than leaving a
+     * rollback that fails.
+     */
+    // Visible for testing
+    void requireRestorable(Object previous, String localId) {
+        if (callerTokenAuthorPolicy != null) {
+            // The store refuses ${caller:token} from a non-author.
+            callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+        }
+        if (vaultReferencePlacementGuard != null) {
+            // A stored document that breaks the vault-reference placement rule.
+            vaultReferencePlacementGuard.requireNone(previous);
+        }
+        if (sourceConnectionAccess != null && previous instanceof RagConfiguration previousRag) {
+            // A knowledge base whose sources name a connection the importer may not
+            // use: RestRagStore.updateRag would refuse writing it back, and the failed
+            // import would leave the merged version and its schedules in place.
+            sourceConnectionAccess.requireMayUseAll(previousRag);
+        }
     }
 
     private static WebApplicationException refusedUpdate(Class<?> storeClass, String localId, Response response) {
@@ -2192,6 +2220,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // it either cannot be armed at all or is armed and never matches, while
         // every screen shows the source as scheduled.
         RagIngestionSchedules.requireValidCrons(config);
+        if (sourceConnectionAccess != null) {
+            // What RestRagStore checks on a save: a source naming a connection the
+            // importer may not use would copy that account's files on its schedule. A
+            // 403 fails, and rolls back, the import.
+            sourceConnectionAccess.requireMayUseAll(config);
+        }
     }
 
     /**
