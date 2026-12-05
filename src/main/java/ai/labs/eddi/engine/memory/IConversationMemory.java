@@ -273,12 +273,76 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * Stops this turn the way {@link #setCancelled setCancelled(true)} does, for a
+     * turn nobody asked to cancel — the agent-timeout watchdog, a lost lease. The
+     * pipeline sees the same flag; a streamed turn's client is told the turn timed
+     * out rather than that it was cancelled.
+     *
+     * @since 6.7.0
+     */
+    default void abandon() {
+        setCancelled(true);
+    }
+
+    /**
+     * Whether somebody asked for this turn to stop ({@link #setCancelled
+     * setCancelled(true)}), as opposed to an {@link #abandon()} by the watchdog or
+     * a lost lease. Recorded before the cancel flag goes up, so a completion that
+     * sees the turn stopped always knows which it was.
+     *
+     * @since 6.7.0
+     */
+    default boolean isCancelRequested() {
+        return false;
+    }
+
+    /**
      * Check whether this conversation has been cancelled.
      *
      * @since 6.0.0
      */
     default boolean isCancelled() {
         return false;
+    }
+
+    /**
+     * Runs {@code listener} once when this turn is cancelled (at once when it
+     * already is) — so a waiting streamed model call stops immediately instead of
+     * at its next poll. Close the returned handle when the wait is over. A lost
+     * lease is not signalled here; it is read through {@link #isCancelled()}.
+     *
+     * @since 6.7.0
+     */
+    default AutoCloseable onCancel(Runnable listener) {
+        return () -> {
+        };
+    }
+
+    /**
+     * A stop that may only take effect while the turn has not started to commit a
+     * pause — a timed-out scheduled fire's ({@code cancelInFlightTurn}). Ordered
+     * against {@link #closeToScheduledStop()} by one compare-and-set on this turn:
+     * whichever comes first wins. Won here, the turn is cancelled exactly like
+     * {@link #setCancelled}; lost, nothing is signalled and the pause the turn is
+     * committing stays for its approver. An explicit cancel ({@link #setCancelled})
+     * is not gated: withdrawing a pause is what it is for.
+     *
+     * @return whether the stop was signalled
+     */
+    default boolean requestScheduledStop() {
+        setCancelled(true);
+        return true;
+    }
+
+    /**
+     * Called by the runner before it commits a pause: from now on
+     * {@link #requestScheduledStop()} is refused.
+     *
+     * @return {@code false} when a scheduled stop came first — the runner then
+     *         treats the turn as cancelled and commits no pause
+     */
+    default boolean closeToScheduledStop() {
+        return true;
     }
 
     /**

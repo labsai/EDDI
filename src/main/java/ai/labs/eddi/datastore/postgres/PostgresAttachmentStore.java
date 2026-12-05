@@ -276,10 +276,21 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             + "r.user_id AS root_user_id, r.owner_scope AS root_owner_scope, COALESCE(r.owner_key, r.conversation_id) AS root_owner_key, "
             + "r.page_count AS root_page_count, r.grants, "
             + "EXISTS (SELECT 1 FROM attachment_grants g WHERE g.storage_ref = r.storage_ref AND g.conversation_id = ?) AS granted";
-    private static final String LINEAGE_FROM = " FROM attachments a JOIN attachments r "
-            + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL WHERE a.storage_ref = ?";
+    private static final String LINEAGE_JOIN = " FROM attachments a JOIN attachments r "
+            + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL";
+    private static final String LINEAGE_FROM = LINEAGE_JOIN + " WHERE a.storage_ref = ?";
+    /**
+     * A root's views, read by the statement that checks access to the root
+     * ({@link #LINEAGE_COLUMNS} plus the view's columns), so a grant revoked
+     * between a check and a second read can never let a view through: one row per
+     * view, or one row with a null {@code view_ref} when the readable root has
+     * none. The view filter goes between the requester and the storage reference.
+     */
+    private static final String VIEW_COLUMNS = ", v.storage_ref AS view_ref, v.filename AS view_filename, v.mime_type AS view_mime_type, "
+            + "v.size_bytes AS view_size_bytes, v.conversation_id AS view_conversation_id";
+    private static final String VIEWS_JOIN = " LEFT JOIN attachments v ON v.root_ref = r.storage_ref";
     private static final String INSERT_GRANT_ON_ROOT = "INSERT INTO attachment_grants (storage_ref, conversation_id) "
-            + "SELECT COALESCE(root_ref, storage_ref), ? FROM attachments WHERE storage_ref = ? ON CONFLICT DO NOTHING";
+            + "VALUES (?, ?) ON CONFLICT DO NOTHING";
     /** The kinds whose bytes count toward the owner's byte quota, as SQL. */
     private static final String MEDIA_KINDS_SQL = Arrays.stream(Kind.values()).filter(DerivedCaps::countsTowardOwnerQuota)
             .map(kind -> "'" + kind.name() + "'").collect(Collectors.joining(", ", "(", ")"));
@@ -1028,7 +1039,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // One transaction, both shapes, always on the root (a derived ref grants its
         // root). The legacy UPDATE goes first: it locks the root's row, so a
         // concurrent delete either finished before (no row: not found) or waits for
-        // this commit and then deletes the grant row with it.
+        // this commit and then deletes the grant row with it. The UPDATE returns the
+        // root it locked, and the grant row goes on that ref: resolving a derived ref
+        // a second time could miss a view deleted in between and insert nothing.
         String legacy = "UPDATE attachments SET grants = "
                 + "CASE WHEN ? = ANY(COALESCE(grants, '{}')) THEN grants "
                 + "ELSE array_append(COALESCE(grants, '{}'), ?) END "
@@ -1036,27 +1049,29 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 + "RETURNING storage_ref, owner_scope";
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             inTransaction(conn, () -> {
-                String rootRef;
-                OwnerScope scope;
+                String rootRef = null;
+                OwnerScope scope = null;
                 try (PreparedStatement ps = conn.prepareStatement(legacy)) {
                     ps.setString(1, conversationId);
                     ps.setString(2, conversationId);
                     ps.setString(3, storageRef);
                     ps.setString(4, storageRef);
                     try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) {
-                            // The same subtype the MongoDB store throws, so a caller telling "gone"
-                            // from "the store failed" gets the same answer on both backends.
-                            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+                        if (rs.next()) {
+                            rootRef = rs.getString(1);
+                            scope = OwnerScope.fromStored(rs.getString(2));
                         }
-                        rootRef = rs.getString(1);
-                        scope = OwnerScope.fromStored(rs.getString(2));
                     }
+                }
+                if (rootRef == null) {
+                    // The same subtype the MongoDB store throws, so a caller telling "gone"
+                    // from "the store failed" gets the same answer on both backends.
+                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
                 }
                 boolean added;
                 try (PreparedStatement ps = conn.prepareStatement(INSERT_GRANT_ON_ROOT)) {
-                    ps.setString(1, conversationId);
-                    ps.setString(2, storageRef);
+                    ps.setString(1, rootRef);
+                    ps.setString(2, conversationId);
                     added = ps.executeUpdate() > 0;
                 }
                 if (scope != OwnerScope.CONVERSATION) {
@@ -1280,7 +1295,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     @Override
     public boolean delete(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         ensureSchema();
-        boolean deleted;
+        boolean deleted = false;
         AttachmentRootDeleted announced = null;
         List<Removed> located = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
@@ -1310,9 +1325,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // A row that records no owner stays deletable, though the read path refuses
             // it: deleting discloses nothing, and refusing would strand personal data.
             if (owner != null && !owner.equals(requestingConversationId)) {
-                throw new AttachmentAccessDeniedException(
-                        "Delete denied: attachment belongs to '%s', requested from '%s'"
-                                .formatted(owner, requestingConversationId));
+                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requestingConversationId));
             }
             // The blob, its lineage (a root's; a derived blob has none of its own) and
             // the grants on it in one transaction: neither outlives the root.
@@ -1362,10 +1375,17 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
         } catch (SQLException e) {
             throw new AttachmentStoreException("Failed to delete attachment", e);
-        }
-        discardAll(located);
-        if (announced != null) {
-            DerivedBlobs.fireRootDeleted(rootDeletedEvent, List.of(announced));
+        } finally {
+            // Set only once the deletion committed: a connection that then fails to
+            // close must not swallow the event, since a retry finds the root gone.
+            if (announced != null) {
+                DerivedBlobs.fireRootDeleted(rootDeletedEvent, List.of(announced));
+            }
+            // The bytes elsewhere of the rows removed, once their deletion committed
+            // (deleted is set only then); a discard that fails leaves its tombstone.
+            if (deleted) {
+                discardAll(located);
+            }
         }
         return deleted;
     }
@@ -1386,6 +1406,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * <em>other</em> conversations' blob rows, and holding this conversation's
      * deleted rows at the same time let two such deletes wait on each other in
      * opposite order (A's blob granted to B, B's blob granted to A).
+     * <p>
+     * The conversation's roots are locked first, in a fixed order, before the bulk
+     * DELETE touches any view: that statement locks rows in no defined order, and a
+     * {@code storeDerived} holding a root FOR SHARE while it evicts that root's
+     * slices would otherwise wait on a slice this delete holds while this delete
+     * waits on the root. The roots' events are fired once the deletion committed,
+     * even when the legacy prune after it fails: a retry finds the roots gone and
+     * would have nothing left to announce.
      *
      * @return the number of roots deleted
      */
@@ -1393,6 +1421,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     public long deleteByConversation(String conversationId) {
         ensureSchema();
         List<AttachmentRootDeleted> roots = new ArrayList<>();
+        boolean committed = false;
         List<Removed> located = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             List<String> refs = new ArrayList<>();
@@ -1408,15 +1437,18 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     ps.setString(1, conversationId);
                     ps.executeUpdate();
                 }
-                // The conversation's roots first, one at a time in one order: a promote
-                // holds its root FOR UPDATE and then updates the root's views, so a
-                // DELETE that reached a view first and then waited on its root would
-                // deadlock with it. Locked here, a promote that committed meanwhile has
-                // made its root the library's, which the DELETE below then skips.
-                try (PreparedStatement ps = conn.prepareStatement("SELECT storage_ref FROM attachments WHERE conversation_id = ? "
-                        + "AND owner_scope = 'CONVERSATION' AND root_ref IS NULL ORDER BY storage_ref FOR UPDATE")) {
+                // The conversation's roots first, in one order: a promote holds its root
+                // FOR UPDATE and then updates the root's views, so a DELETE that reached a
+                // view first and then waited on its root would deadlock with it. Locked
+                // here, a promote that committed meanwhile has made its root the
+                // library's, which the DELETE below then skips. An aggregate over the
+                // locking subquery, so every root is locked on the server before this
+                // statement returns, whatever the fetch size.
+                try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM (SELECT 1 FROM attachments "
+                        + "WHERE conversation_id = ? AND owner_scope = 'CONVERSATION' AND root_ref IS NULL "
+                        + "ORDER BY storage_ref FOR UPDATE) locked_roots")) {
                     ps.setString(1, conversationId);
-                    ps.executeQuery().close();
+                    ps.execute();
                 }
                 // A library document that came from this conversation keeps its
                 // conversation id as origin; it is the library's, and stays.
@@ -1457,6 +1489,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     return ps.executeUpdate();
                 }
             });
+            committed = true;
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE attachments SET grants = array_remove(grants, ?) WHERE grants @> ARRAY[?]::text[]")) {
                 ps.setString(1, conversationId);
@@ -1469,9 +1502,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
         } catch (SQLException | AttachmentStoreException e) {
             throw new RuntimeException("Failed to delete attachments", e);
+        } finally {
+            if (committed) {
+                DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
+                // The bytes elsewhere of the rows removed; a discard that fails leaves
+                // its tombstone for the sweep.
+                discardAll(located);
+            }
         }
-        discardAll(located);
-        DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
         return roots.size();
     }
 
@@ -1805,9 +1843,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private static void insertDerived(Connection conn, String storageRef, Lineage root, String ownerKey, String filename, String mime,
                                       byte[] bytes, Derivation derivation)
             throws SQLException {
+        // clock_timestamp(), not the column default NOW(): NOW() is the transaction's
+        // start, so a writer that began first but took the source lock second would
+        // record the older time and its newer view would lose to the one it replaced
+        // (findDerived) or be evicted first. The source lock serialises these inserts,
+        // so the wall-clock time at the insert orders them.
         String sql = "INSERT INTO attachments (storage_ref, conversation_id, tenant_id, user_id, filename, mime_type, size_bytes, data, "
-                + "owner_scope, owner_key, root_ref, parent_ref, kind, unit_id, page, sha256, last_accessed_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+                + "owner_scope, owner_key, root_ref, parent_ref, kind, unit_id, page, sha256, created_at, last_accessed_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, clock_timestamp(), clock_timestamp())";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, storageRef);
             ps.setString(2, root.conversationId());
@@ -1836,26 +1879,46 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Override
     public List<Attachment> listDerived(String rootRef, Kind kind, String requestingConversationId) throws AttachmentStoreException {
-        String root = readLineage(rootRef, requestingConversationId).lineageRoot();
-        return kind == null
-                ? listWhere("root_ref = ?", root)
-                : listWhere("root_ref = ? AND kind = ?", root, kind.name());
+        return readViews(rootRef, requestingConversationId, kind == null ? "" : " AND v.kind = ?",
+                " ORDER BY v.created_at, v.storage_ref", kind == null ? new String[0] : new String[]{kind.name()});
     }
 
     @Override
     public Optional<Attachment> findDerived(String rootRef, Kind kind, String unitId, String requestingConversationId)
             throws AttachmentStoreException {
-        String root = readLineage(rootRef, requestingConversationId).lineageRoot();
+        return readViews(rootRef, requestingConversationId, " AND v.kind = ? AND v.unit_id IS NOT DISTINCT FROM ?",
+                " ORDER BY v.created_at DESC, v.storage_ref DESC LIMIT 1", kind.name(), unitId).stream().findFirst();
+    }
+
+    /**
+     * The views of {@code storageRef}'s root matching {@code viewFilter}, in one
+     * statement with the access check on the root; "not found" if the requester may
+     * not read it, as {@link #readLineage} answers.
+     */
+    private List<Attachment> readViews(String storageRef, String requester, String viewFilter, String order, String... filterParams)
+            throws AttachmentStoreException {
+        ensureSchema();
+        String sql = "SELECT " + LINEAGE_COLUMNS + VIEW_COLUMNS + LINEAGE_JOIN + VIEWS_JOIN + viewFilter + " WHERE a.storage_ref = ?" + order;
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, filename, mime_type, size_bytes, conversation_id FROM attachments "
-                        + "WHERE root_ref = ? AND kind = ? AND unit_id IS NOT DISTINCT FROM ? ORDER BY created_at DESC, storage_ref DESC LIMIT 1")) {
-            ps.setString(1, root);
-            ps.setString(2, kind.name());
-            ps.setString(3, unitId);
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            int i = 1;
+            ps.setString(i++, requester);
+            for (String param : filterParams) {
+                ps.setString(i++, param);
+            }
+            ps.setString(i, storageRef);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next()
-                        ? Optional.of(new Attachment(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4), rs.getString(5)))
-                        : Optional.empty();
+                if (!rs.next() || !mayRead(rs, requester)) {
+                    throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+                }
+                List<Attachment> views = new ArrayList<>();
+                do {
+                    if (rs.getString("view_ref") != null) {
+                        views.add(new Attachment(rs.getString("view_ref"), rs.getString("view_filename"), rs.getString("view_mime_type"),
+                                rs.getLong("view_size_bytes"), rs.getString("view_conversation_id")));
+                    }
+                } while (rs.next());
+                return views;
             }
         } catch (SQLException e) {
             throw new AttachmentStoreException("Failed to look up a derived attachment", e);
@@ -2596,9 +2659,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (OwnerScope.fromStored(rs.getString("root_owner_scope")) != OwnerScope.CONVERSATION) {
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
-        throw new AttachmentAccessDeniedException(
-                "Cross-conversation access denied: attachment belongs to '%s', requested from '%s'"
-                        .formatted(rs.getString("conversation_id"), requester));
+        // The owner is not named: see GridFsAttachmentStore#authorize.
+        throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
     private static boolean mayRead(ResultSet rs, String requester) throws SQLException {

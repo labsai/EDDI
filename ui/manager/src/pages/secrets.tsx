@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useEffect } from "react";
+import { RowActions } from "@eddi/app-kit/components/ui/row-actions";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTranslation } from "react-i18next";
@@ -49,6 +50,7 @@ import {
   type SecretMetadata,
 } from "@eddi/app-kit/lib/api/secrets";
 import { AllowedHostsField } from "@eddi/app-kit/components/secrets/allowed-hosts-field";
+import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { EditGrantDialog } from "@/components/secrets/edit-grant-dialog";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
@@ -265,6 +267,23 @@ export function SecretsPage() {
     },
     [rotateMut],
   );
+
+  /** Close the rotate dialog and forget what was typed into it. */
+  const closeRotate = useCallback(() => {
+    setRotateTarget(null);
+    setRotateValue("");
+    setRotateVisible(false);
+  }, []);
+
+  /** Close the create dialog and forget what was typed into it. */
+  const closeCreate = useCallback(() => {
+    setShowCreate(false);
+    setNewKeyName("");
+    setNewValue("");
+    setNewDescription("");
+    setValueVisible(false);
+    setNewAllowedAgents([]);
+  }, []);
 
   const handleRotate = useCallback(() => {
     const target = rotateTarget;
@@ -564,7 +583,7 @@ export function SecretsPage() {
                       {t("secrets.allowedAgents", "Allowed Agents")}
                     </span>
                   </th>
-                  <th className="px-4 py-3 text-end font-semibold text-foreground">
+                  <th className="sticky end-0 bg-card px-4 py-3 text-end font-semibold text-foreground">
                     {t("secrets.actions", "Actions")}
                   </th>
                 </tr>
@@ -667,13 +686,14 @@ export function SecretsPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-end">
-                      <div className="flex items-center justify-end gap-1">
+                    <td className="sticky end-0 bg-card px-4 py-3 text-end w-px whitespace-nowrap">
+                      <RowActions className="flex-nowrap">
                         <button
                           type="button"
                           onClick={() => setGrantTarget(s)}
                           className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
                           data-testid={`edit-grant-action-${s.keyName}`}
+                          title={t("secrets.access", "Access")}
                           aria-label={t("secrets.editGrantKey", { key: s.keyName, defaultValue: `Edit access for ${s.keyName}` })}
                         >
                           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
@@ -683,6 +703,7 @@ export function SecretsPage() {
                           onClick={() => openRotate(s)}
                           className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-warn-600 dark:text-warn-400 transition-colors hover:bg-warn-500/10"
                           data-testid={`rotate-${s.keyName}`}
+                          title={t("secrets.rotate", "Rotate")}
                           aria-label={t("secrets.rotateKey", { key: s.keyName, defaultValue: `Rotate ${s.keyName}` })}
                         >
                           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -692,6 +713,7 @@ export function SecretsPage() {
                           onClick={() => setDeleteTarget(s)}
                           className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
                           data-testid={`delete-${s.keyName}`}
+                          title={t("common.delete", "Delete")}
                           aria-label={t("secrets.deleteKey", {
                             key: s.keyName,
                             defaultValue: `Delete ${s.keyName}`,
@@ -703,7 +725,7 @@ export function SecretsPage() {
                           />
                           {t("common.delete", "Delete")}
                         </button>
-                      </div>
+                      </RowActions>
                     </td>
                   </tr>
                 ))}
@@ -1068,59 +1090,14 @@ export function SecretsPage() {
       </AlertDialog>
 
       {/* ─── Create dialog ─── */}
-      {showCreate && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => {
-            setShowCreate(false);
-            setNewKeyName("");
-            setNewValue("");
-            setNewDescription("");
-            setValueVisible(false);
-            setNewAllowedAgents([]);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setShowCreate(false);
-              setNewKeyName("");
-              setNewValue("");
-              setNewDescription("");
-              setValueVisible(false);
-              setNewAllowedAgents([]);
-            }
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="create-secret-title"
-          >
-            <div className="flex items-center justify-between">
-              <h2
-                id="create-secret-title"
-                className="text-lg font-semibold text-foreground"
-              >
-                {t("secrets.createTitle", "Add Secret")}
-              </h2>
-              <button
-                aria-label={t("common.close", "Close")}
-                onClick={() => {
-                  setShowCreate(false);
-                  setNewKeyName("");
-                  setNewValue("");
-                  setNewDescription("");
-                  setValueVisible(false);
-                  setNewAllowedAgents([]);
-                }}
-                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted"
-                data-testid="close-create-dialog"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
+      <AccessibleDialog
+        open={showCreate}
+        onClose={closeCreate}
+        title={t("secrets.createTitle", "Add Secret")}
+        testId="create-secret-dialog"
+        closeTestId="close-create-dialog"
+      >
+        <div className="p-5">
             {/* Tenant context badge */}
             <div className="mt-3 flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
               <KeyRound className="h-3.5 w-3.5 shrink-0" />
@@ -1186,12 +1163,7 @@ export function SecretsPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            setShowCreate(false);
-                            setNewKeyName("");
-                            setNewValue("");
-                            setNewDescription("");
-                            setValueVisible(false);
-                            setNewAllowedAgents([]);
+                            closeCreate();
                             openRotate(existing);
                           }}
                           className="text-xs font-medium text-primary hover:underline"
@@ -1336,14 +1308,7 @@ export function SecretsPage() {
 
             <div className="mt-6 flex justify-end gap-2">
               <button
-                onClick={() => {
-                  setShowCreate(false);
-                  setNewKeyName("");
-                  setNewValue("");
-                  setNewDescription("");
-                  setValueVisible(false);
-                  setNewAllowedAgents([]);
-                }}
+                onClick={closeCreate}
                 className="rounded-lg px-4 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted"
               >
                 {t("common.cancel", "Cancel")}
@@ -1365,9 +1330,8 @@ export function SecretsPage() {
                 {t("secrets.store", "Store Secret")}
               </button>
             </div>
-          </div>
         </div>
-      )}
+      </AccessibleDialog>
 
       {/* ─── Agent grant editor — changes allowedAgents, never the value ─── */}
       <EditGrantDialog
@@ -1396,30 +1360,17 @@ export function SecretsPage() {
       />
 
       {/* ─── Rotate secret dialog ─── */}
-      {rotateTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => {
-            if (!rotateMut.isPending) setRotateTarget(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !rotateMut.isPending) setRotateTarget(null);
-          }}
-        >
-          <div
-            className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rotate-secret-title"
-          >
-            <h2
-              id="rotate-secret-title"
-              className="flex items-center gap-2 text-lg font-semibold text-foreground"
-            >
-              <RefreshCw className="h-5 w-5 text-warn-500" />
-              {t("secrets.rotateTitle", { key: rotateTarget.keyName, defaultValue: `Rotate "${rotateTarget.keyName}"` })}
-            </h2>
+      <AccessibleDialog
+        open={rotateTarget !== null}
+        onClose={() => {
+          if (!rotateMut.isPending) closeRotate();
+        }}
+        title={t("secrets.rotateTitle", { key: rotateTarget?.keyName ?? "", defaultValue: `Rotate "${rotateTarget?.keyName ?? ""}"` })}
+        testId="rotate-secret-dialog"
+        maxWidth="max-w-sm"
+      >
+        {rotateTarget && (
+          <div className="p-5">
             <p className="mt-2 text-sm text-muted-foreground">
               {t("secrets.rotateDesc", "Enter the new value. The existing references will continue to resolve to the updated value.")}
             </p>
@@ -1453,7 +1404,7 @@ export function SecretsPage() {
             </p>
             <div className="mt-6 flex justify-end gap-2">
               <button
-                onClick={() => setRotateTarget(null)}
+                onClick={closeRotate}
                 disabled={rotateMut.isPending}
                 className="rounded-lg px-4 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted disabled:opacity-50"
               >
@@ -1470,8 +1421,8 @@ export function SecretsPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AccessibleDialog>
     </div>
   );
 }

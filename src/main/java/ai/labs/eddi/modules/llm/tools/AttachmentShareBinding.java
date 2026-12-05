@@ -76,6 +76,14 @@ public final class AttachmentShareBinding {
         return policy.currentDepth();
     }
 
+    /**
+     * The hop limit the shares apply: the agent's own {@code maxDepth}, no looser
+     * than the one this conversation's files arrived with.
+     */
+    public int maxDepth() {
+        return policy.maxDepth();
+    }
+
     /** The most files one call may share. */
     public int maxFilesPerShare() {
         return policy.maxFilesPerShare();
@@ -168,9 +176,18 @@ public final class AttachmentShareBinding {
      * target that may not receive files.
      */
     public ShareResult refuseAll(List<String> names, Refusal reason) {
+        return refuseAll(names, reason.text());
+    }
+
+    /**
+     * {@link #refuseAll(List, Refusal)} with a reason of the caller's: for a
+     * refusal decided outside the share rule, such as a target that cannot take the
+     * message now.
+     */
+    public ShareResult refuseAll(List<String> names, String reason) {
         List<ShareResult.Refused> refused = names == null
                 ? List.of()
-                : names.stream().filter(n -> n != null && !n.isBlank()).map(n -> new ShareResult.Refused(echo(n), reason.text())).toList();
+                : names.stream().filter(n -> n != null && !n.isBlank()).map(n -> new ShareResult.Refused(echo(n), reason)).toList();
         return new ShareResult(List.of(), refused);
     }
 

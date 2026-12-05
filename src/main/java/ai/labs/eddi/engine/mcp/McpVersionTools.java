@@ -11,11 +11,12 @@ import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.io.IOException;
 
-import static ai.labs.eddi.engine.mcp.McpToolUtils.errorJson;
-import static ai.labs.eddi.engine.mcp.McpToolUtils.requireRole;
+import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
+import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
 
 /**
  * MCP tool answering which build of EDDI is running. Same source as
@@ -26,6 +27,8 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireRole;
 @McpErrorResults
 @ApplicationScoped
 public class McpVersionTools {
+
+    private static final Logger LOGGER = Logger.getLogger(McpVersionTools.class);
 
     private final BuildInfo buildInfo;
     private final IJsonSerialization jsonSerialization;
@@ -44,11 +47,11 @@ public class McpVersionTools {
     @Tool(name = "get_eddi_version", description = "Get the version and git commit of the running EDDI. "
             + "Read live from the process, so it is correct right after an upgrade. commit is 'unknown' if the build recorded none.")
     public String getEddiVersion() {
-        requireRole(identity, authEnabled, "eddi-admin");
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_eddi_version"));
         try {
             return jsonSerialization.serialize(buildInfo.get());
         } catch (IOException e) {
-            return errorJson("Failed to serialize build info", e);
+            return toolFailure(LOGGER, "get_eddi_version", "Failed to serialize build info", e);
         }
     }
 }
