@@ -293,6 +293,13 @@ spec:
             {{- end }}
             - name: QUARKUS_CONFIG_LOCATIONS
               value: "/etc/eddi/secrets/application-secrets.properties{{ if .Values.postgres.enabled }},/etc/eddi/secrets/postgres-secrets.properties{{ end }}"
+            {{- with (dig "jvm" "extraJdkJavaOptions" "" .Values.eddi) }}
+            # Replaces the image's JDK_JAVA_OPTIONS, so the image's flags are restated
+            # first (src/main/docker/Dockerfile; DeploymentManifestsTest keeps the two
+            # equal) and the operator's options follow.
+            - name: JDK_JAVA_OPTIONS
+              value: {{ printf "--add-modules=jdk.incubator.vector -XX:+ExitOnOutOfMemoryError -XX:-UseBASE64Intrinsics %s" . | quote }}
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "eddi.fullname" . }}-config
