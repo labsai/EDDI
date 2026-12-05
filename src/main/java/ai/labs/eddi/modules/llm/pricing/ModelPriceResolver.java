@@ -80,8 +80,22 @@ public final class ModelPriceResolver {
             BucketPrices own = new BucketPrices(override.inputPer1M(), override.outputPer1M(),
                     pricing != null ? pricing.cacheReadPricePer1M() : null, pricing != null ? pricing.cacheWritePricePer1M() : null);
             BucketPrices fromCatalog = BucketPrices.of(entry);
+            ExplicitPrices.countIfZeroPriced(override, usage.get(MeteredTokenUsage.PRICING_MODEL));
+            // eddi.llm.pricing.catalog-floor: a configuration may not price a catalogued
+            // model below the catalog (an explicit 0 included) — except a local or
+            // self-hosted provider, which is free by nature.
+            boolean floor = entry != null && ExplicitPrices.catalogFloor()
+                    && !ExplicitPrices.isLocal(ExplicitPrices.providerOf(usage.get(MeteredTokenUsage.PRICING_MODEL)));
+            // The floor is what the catalog would charge: a catalog cache price it does
+            // not set is billed at its input price, so that is the floor for it too.
+            if (floor) {
+                own = own.atLeast(fromCatalog.withEffectiveCachePrices());
+            }
             BucketPrices base = own.orElse(fromCatalog);
             BucketPrices tier = tierPrices(pricing != null ? pricing.longContext() : null, entry, base);
+            if (floor) {
+                tier = tier.atLeast(fromCatalog.tier(entry.longContext()).withEffectiveCachePrices());
+            }
             double usd = base.cost(in - lcIn, cr - lcCr, cw - lcCw, out - lcOut) + tier.cost(lcIn, lcCr, lcCw, lcOut);
             if (!base.priced()) {
                 return new PricedSpend(0.0, calls, PricedSpend.Source.UNPRICED, cr, cw);

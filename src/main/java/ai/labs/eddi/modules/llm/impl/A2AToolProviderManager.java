@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
@@ -78,6 +79,15 @@ public class A2AToolProviderManager {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Supplies {@code eddi.security.ssrf-protection.allowed-hosts}, matched as
+     * httpcalls match it ({@link OutboundTargetPolicy#isAllowListed(String)}).
+     * Field-injected so the constructors keep their shape; null only in tests that
+     * construct the manager directly, which then have an empty allow-list.
+     */
+    @Inject
+    OutboundTargetPolicy outboundTargetPolicy;
 
     /**
      * The outbound facade. Injected in the container; the back-compat constructors
@@ -221,13 +231,14 @@ public class A2AToolProviderManager {
 
     /**
      * An A2A request. The target was validated by the caller, before any credential
-     * was resolved, and the facade validates it again under the same rule. No
-     * redirect is followed: a peer's 3xx is a failed call, never a replayed
-     * credential.
+     * was resolved ({@link #validatePeerUrl}), and the facade validates it again
+     * under the same rule — the URL before sending, the address the connection
+     * reached, and the URL again once the response is in. No redirect is followed:
+     * a peer's 3xx is a failed call, never a replayed credential.
      */
-    private OutboundRequest.Builder a2aRequest(String url, A2AAgentConfig config) {
+    OutboundRequest.Builder a2aRequest(String url, A2AAgentConfig config) {
         return OutboundRequest.builder(Profile.DEFAULT, URI.create(url))
-                .ssrf(ssrfProtectionEnabled ? SsrfPolicy.STRICT : SsrfPolicy.METADATA_ONLY)
+                .ssrf(ssrfProtectionEnabled && !isAllowListed(url) ? SsrfPolicy.STRICT : SsrfPolicy.METADATA_ONLY)
                 .redirects(RedirectPolicy.NEVER)
                 .timeout(Duration.ofMillis(config.getTimeoutMs() != null ? config.getTimeoutMs() : 30000));
     }
@@ -672,13 +683,36 @@ public class A2AToolProviderManager {
         return List.of(agentUrl + "/agent.json", agentUrl + WELL_KNOWN_AGENT_CARD, agentUrl + "/.well-known/agent.json");
     }
 
+    /**
+     * The check an A2A URL gets before any credential is resolved for it. The cloud
+     * metadata service is refused always. With
+     * {@code eddi.security.ssrf-protection.enabled} on, the URL must be http(s) and
+     * on a public address, unless its host or {@code host:port} is on
+     * {@code eddi.security.ssrf-protection.allowed-hosts} — the rule httpcalls
+     * apply ({@code ApiCallExecutor.checkOutboundTarget}); an entry never lifts the
+     * metadata refusal. A listed URL goes out under
+     * {@link SsrfPolicy#METADATA_ONLY} ({@link #a2aRequest}), so the facade does
+     * not refuse the private address the entry admits, and still refuses a metadata
+     * or link-local one.
+     */
+    void validatePeerUrl(String url) {
+        if (ssrfProtectionEnabled && !isAllowListed(url)) {
+            UrlValidationUtils.validateUrl(url);
+            return;
+        }
+        if (ssrfProtectionEnabled) {
+            UrlValidationUtils.validateUrlSyntax(url);
+        }
+        UrlValidationUtils.rejectCloudMetadataTarget(url);
+    }
+
+    private boolean isAllowListed(String url) {
+        return outboundTargetPolicy != null && outboundTargetPolicy.isAllowListed(url);
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> fetchAgentCardFrom(String cardUrl, String agentUrl, A2AAgentConfig config) throws Exception {
-        if (ssrfProtectionEnabled) {
-            UrlValidationUtils.validateUrl(cardUrl);
-        } else {
-            UrlValidationUtils.rejectCloudMetadataTarget(cardUrl);
-        }
+        validatePeerUrl(cardUrl);
 
         OutboundRequest.Builder requestBuilder = a2aRequest(cardUrl, config).method("GET");
 
@@ -857,11 +891,7 @@ public class A2AToolProviderManager {
 
         String body = MAPPER.writeValueAsString(buildSendRequest(endpoint.dialect(), message));
 
-        if (ssrfProtectionEnabled) {
-            UrlValidationUtils.validateUrl(agentUrl);
-        } else {
-            UrlValidationUtils.rejectCloudMetadataTarget(agentUrl);
-        }
+        validatePeerUrl(agentUrl);
 
         OutboundRequest.Builder requestBuilder = a2aRequest(agentUrl, config)
                 .header("Content-Type", "application/json")

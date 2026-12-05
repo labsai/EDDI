@@ -33,11 +33,23 @@
     "license": "EDDI est un logiciel libre, distribué sous licence Apache 2.0.",
     "licenseLink": "Lire la licence"
   },
-  "auth": {
-    "logout": "Déconnexion",
-    "userMenu": "Menu utilisateur",
-    "signedIn": "Session ouverte"
+  "access": {
+    "title": "Indisponible pour votre rôle",
+    "body": "Vous êtes connecté en tant que {{held}}. Cette page nécessite le rôle {{needed}}.",
+    "role": {
+      "admin": "administrateur",
+      "editor": "éditeur",
+      "user": "utilisateur",
+      "viewer": "lecteur",
+      "approver": "approbateur",
+      "none": "aucun rôle"
+    },
+    "guidedSetup": "La configuration guidée stocke des clés d'API dans le coffre ; elle nécessite donc un administrateur. En tant qu'éditeur, vous pouvez créer un agent avec la création rapide sur la page Agents, puis le configurer.",
+    "quickCreate": "Ouvrir Agents (création rapide)",
+    "goTo": "Aller à {{page}}",
+    "openWorkforce": "Ouvrir Workforce"
   },
+  "auth": {},
   "nav": {
     "health": "Santé des agents",
     "dashboard": "Tableau de bord",
@@ -220,7 +232,8 @@
       "forbidden": "Vous n'avez pas l'autorisation de consulter ceci.",
       "notFound": "Introuvable — il a peut-être été supprimé."
     },
-    "rename": "Renommer"
+    "rename": "Renommer",
+    "versionLookupFailed": "Impossible de trouver la version actuelle."
   },
   "agents": {
     "confirmDeleteDescription": "Cette action est irréversible. L'agent et toutes ses données seront définitivement supprimés.",
@@ -269,7 +282,10 @@
     "deployFailedIn": "Le déploiement a échoué en {{environment}}",
     "undeployCompatibleHint": "Les conversations qu’une version compatible déployée peut poursuivre ne sont pas terminées : elles y passent lors de leur prochain tour.",
     "sortLoadingAll": "Chargement de tous les agents pour un tri complet…",
-    "createNamingFailed": "Agent créé, mais son nom n'a pas pu être enregistré. Renommez-le depuis sa page."
+    "createNamingFailed": "Agent créé, mais son nom n'a pas pu être enregistré. Renommez-le depuis sa page.",
+    "deleted": "{{name}} supprimé",
+    "confirmDeleteNamed": "Supprimer {{name}} ?",
+    "deleteReload": "Recharger la version actuelle"
   },
   "agentDetail": {
     "a2aDescHint": "Affiché dans l'Agent Card — aide les autres agents à comprendre ce que fait cet agent",
@@ -513,6 +529,7 @@
     "removeWorkflow": "Retirer le workflow de l'agent",
     "a2aAddSkill": "Ajouter une compétence",
     "saveConflict": "Cet agent a été modifié ailleurs depuis son ouverture. Vos modifications sont conservées : vérifiez-les et enregistrez à nouveau.",
+    "saveWaitForVersion": "La dernière version est encore en cours de chargement — enregistrez à nouveau dans un instant.",
     "saveBeforeDeploy": "Enregistrez ou abandonnez vos modifications avant de déployer",
     "reviewChanges": "Vérifier les modifications",
     "unsavedSections": "Sections avec des modifications non enregistrées : {{count}}",
@@ -694,7 +711,11 @@
     "step_llm": "Modèle",
     "step_apispec": "Spécification d'API",
     "step_features": "Fonctionnalités",
-    "step_review": "Récapitulatif"
+    "step_review": "Récapitulatif",
+    "providerResetNote": "Le changement de fournisseur a réinitialisé : {{fields}}. Ils appartiennent au fournisseur précédent ; revenez en arrière pour les retrouver.",
+    "resetModel": "nom du modèle",
+    "resetApiKey": "clé API",
+    "resetBaseUrl": "URL de base"
   },
   "packages": {
     "confirmDeleteDescription": "Cette action est irréversible. Le workflow et toutes ses données seront définitivement supprimés.",
@@ -790,6 +811,8 @@
     "monitorActive": "Surveiller les actives",
     "filterByAgent": "Filtrer par agent",
     "filterByVersion": "Filtrer par version d'agent",
+    "agentFilterActive": "Filtre d'agent : {{agent}}",
+    "clearAgentFilter": "Retirer le filtre d'agent",
     "allVersions": "Toutes les versions",
     "version": "v{{version}}",
     "showingRange": "Affichage de {{from}} à {{to}}",
@@ -856,7 +879,10 @@
     "endReasonRetired": "Terminée : la version de l’agent a été retirée",
     "waitingForPause": "En attente de l'enregistrement de la pause…",
     "searchTranscriptLabel": "Rechercher dans la transcription",
-    "matchCount": "Étapes correspondantes : {{matches}}"
+    "matchCount": "Étapes correspondantes : {{matches}}",
+    "errorTitle": "Cette conversation est en état d’erreur",
+    "errorNoDetail": "Le moteur n’a enregistré aucune raison. Le journal du serveur pour le tour en échec contient les détails.",
+    "errorStep": "Étape {{step}}"
   },
   "resources": {
     "backToWorkflow": "Retour au workflow",
@@ -978,7 +1004,12 @@
     "updateAgentAndSave": "Mettre à jour l'agent et enregistrer",
     "keepEditing": "Continuer à modifier",
     "discardChanges": "Abandonner les modifications",
-    "deployDone": "Déployé — la modification est active"
+    "deployDone": "Déployé — la modification est active",
+    "loadingEditor": "Chargement de l’éditeur…",
+    "saveErrorReason": "Non enregistré : {{reason}}",
+    "savedWithWarnings": "Enregistré, avec des avertissements",
+    "documentCheckFailed": "Ce document a une forme que l’éditeur ne peut pas vérifier — corrigez-le dans l’onglet JSON avant d’enregistrer.",
+    "dismissWarnings": "Fermer"
   },
   "rulesEditor": {
     "condCapabilityMatch": "capabilityMatch",
@@ -1672,7 +1703,11 @@
     "agentOpsFollowUpDesc": "Programmer, lister et annuler des rappels ponctuels pour la conversation de l'agent ou une nouvelle. Chaque déclenchement a un plafond de coût.",
     "agentOpsMaxPending": "En attente simultanément",
     "agentOpsHorizon": "Horizon (jours, max. 90)",
-    "agentOpsCostPerFire": "Plafond de coût par déclenchement ($)"
+    "agentOpsCostPerFire": "Plafond de coût par déclenchement ($)",
+    "temperatureBlocksSave": "La température doit être un nombre supérieur ou égal à 0 — corrigez-la avant d’enregistrer.",
+    "grPatternBlocksSave": "Un garde-fou regex-filter contient un motif invalide (ligne {{line}}) — corrigez-le avant d’enregistrer.",
+    "grPatternInvalid": "La ligne {{line}} n’est pas une expression régulière valide : {{detail}}",
+    "grPatternUnchecked": "La ligne {{lines}} utilise une syntaxe que cette page ne peut pas vérifier. Le serveur ne vérifie pas les motifs à l’enregistrement ni au déploiement : une ligne qu’il ne peut pas compiler est ignorée à l’exécution."
   },
   "outputEditor": {
     "labelPlaceholder": "Libellé du lien...",
@@ -1996,7 +2031,9 @@
     "copied": "Entrée de journal copiée",
     "noMatches": "Aucune entrée chargée ne correspond à votre recherche.",
     "noMatchesHint": "La recherche ne porte que sur les entrées déjà chargées ici. Chargez des entrées plus anciennes ou ajustez les filtres pour remonter plus loin.",
-    "searchLogsLabel": "Rechercher dans les entrées de journal chargées"
+    "searchLogsLabel": "Rechercher dans les entrées de journal chargées",
+    "filteredCountLoaded": "{{shown}} sur {{total}} entrées chargées",
+    "filterLoadedOnly": "Le filtre de niveau et les compteurs ne portent que sur les entrées déjà chargées ; des entrées plus anciennes peuvent aussi correspondre. Chargez des entrées plus anciennes pour chercher plus loin."
   },
   "secrets": {
     "loadError": "Impossible de charger les secrets",
@@ -2686,7 +2723,15 @@
       "title": "Tester la récupération",
       "saveFirst": "Enregistrez d'abord cette base de connaissances pour la rechercher."
     },
-    "legacyIngestionNote": "Pour du texte ponctuel. Les documents ajoutés ici ne peuvent plus être listés, mis à jour ni supprimés — pour les documents que vous maintiendrez, ajoutez plutôt une source Fichiers sous Sources d'ingestion."
+    "legacyIngestionNote": "Pour du texte ponctuel. Les documents ajoutés ici ne peuvent plus être listés, mis à jour ni supprimés — pour les documents que vous maintiendrez, ajoutez plutôt une source Fichiers sous Sources d'ingestion.",
+    "statusTooLarge": "Échec : {{name}} dépasse {{max}} Mo et n’a pas été lu ici. Une source Fichiers sous Sources d’ingestion accepte des fichiers plus volumineux.",
+    "statusUploadRejected": "Échec : le serveur a refusé l’envoi ({{detail}})",
+    "reembedWarning": "Cette base de connaissances contient déjà des documents ingérés, et vous avez modifié {{what}}. L’enregistrement ne les ré-intègre pas : les vecteurs stockés restent inchangés, les recherches peuvent donc donner de mauvais résultats ou aucun tant que les documents ne sont pas ingérés à nouveau (ou qu’une nouvelle base n’est pas créée).",
+    "reembedWarningUnknown": "Vous avez modifié {{what}}. Si cette base de connaissances contient déjà des documents — cette page ne peut pas le savoir, par exemple pour du texte ingéré à la main auparavant —, l’enregistrement ne les ré-encode pas, et les recherches peuvent renvoyer des résultats médiocres ou aucun tant qu’ils ne sont pas ingérés à nouveau.",
+    "reembedProvider": "le fournisseur d’embeddings",
+    "reembedModel": "le modèle d’embeddings",
+    "reembedDimension": "la dimension des vecteurs",
+    "reembedChunking": "les paramètres de découpage"
   },
   "onboarding": {
     "welcome": {
@@ -2894,7 +2939,8 @@
     "quickCreateDesc": "Définissez un nom, puis configurez plus tard.",
     "guidedSetup": "Assistant de configuration",
     "guidedSetupDesc": "Configuration pas à pas : fournisseur LLM, prompts et déploiement.",
-    "guidedSetupDescGroup": "Assistant pas à pas pour l'équipe, le style de discussion et les approbations facultatives — il peut aussi créer les agents membres."
+    "guidedSetupDescGroup": "Assistant pas à pas pour l'équipe, le style de discussion et les approbations facultatives — il peut aussi créer les agents membres.",
+    "guidedSetupAdminOnly": "La configuration guidée nécessite un administrateur car elle stocke des clés d'API dans le coffre. Utilisez la création rapide, puis configurez l'agent."
   },
   "groups": {
     "actionConflict": "Une autre opération est encore en cours, ou cette discussion n'accepte plus cette action. Veuillez réessayer.",
@@ -3046,7 +3092,8 @@
     "discardEditsDescription": "Une section de la configuration est encore en cours de modification. Fermer le panneau abandonne vos changements dans cette section.",
     "discardEditsConfirm": "Abandonner",
     "keepEditing": "Continuer la modification",
-    "streamInterrupted": "La connexion en direct a été perdue. Affichage de la discussion enregistrée, qui continue de se mettre à jour tant qu'elle est en cours."
+    "streamInterrupted": "La connexion en direct a été perdue. Affichage de la discussion enregistrée, qui continue de se mettre à jour tant qu'elle est en cours.",
+    "inputDisabledNoMembers": "Ajoutez au moins un membre à ce groupe pour démarrer une discussion"
   },
   "memories": {
     "title": "Mémoire utilisateur",
@@ -3471,7 +3518,9 @@
     "presetsNote": "Ce sont des préréglages qui remplissent cet assistant. Pour utiliser une discussion prête à l'emploi et affecter vos agents existants à ses rôles, consultez",
     "presetsLink": "Modèles de groupe",
     "agentNotDeployed": "Agent créé mais non déployé",
-    "deployingAgents": "Déploiement des agents..."
+    "deployingAgents": "Déploiement des agents...",
+    "blockerCreateNeedsAdmin": "{{member}} : la création d'un nouvel agent nécessite un administrateur. Choisissez plutôt un agent existant.",
+    "createNewAdminOnly": "La création d'un nouvel agent nécessite un administrateur. Utilisez un agent existant."
   },
   "groupTemplates": {
     "assignRoles": "Attribuer les rôles",
@@ -3526,7 +3575,8 @@
     "targetsCol": "Cibles",
     "type": "Type",
     "unnamed": "Canal sans nom",
-    "version": "Version"
+    "version": "Version",
+    "duplicated": "Canal dupliqué"
   },
   "channelDetail": {
     "saveSuccess": "Canal enregistré",
@@ -3578,7 +3628,11 @@
     "selectGroup": "Choisir un groupe…",
     "unknownGroup": "{{id}} (introuvable)",
     "plaintextSecret": "Stockez {{fields}} dans le coffre à secrets et référencez-le avec ${vault:…} — les identifiants en clair ne sont pas enregistrés.",
-    "plaintextStored": "Ce canal stocke {{fields}} en clair. Déplacez-le dans le coffre à secrets et enregistrez pour le remplacer par une référence."
+    "plaintextStored": "Ce canal stocke {{fields}} en clair. Déplacez-le dans le coffre à secrets et enregistrez pour le remplacer par une référence.",
+    "triggerReserved": "« help » est réservé : le bot y répond par la liste des cibles, il ne peut donc pas servir de déclencheur.",
+    "triggerDuplicate": "Ce déclencheur est déjà sur cette cible.",
+    "channelIdEmpty": "Sans identifiant de canal, le routeur ignore cette intégration : aucun message Slack ne l’atteint.",
+    "routerRefreshNote": "Le routeur de messages prend en compte les changements en une minute environ."
   },
   "health": {
     "title": "Santé",
@@ -4868,7 +4922,10 @@
       "missingCode": "Le fournisseur n'a pas renvoyé de code d'autorisation. Rien n'a été lié — veuillez recommencer.",
       "connectionRemoved": "Cette connexion n'existe plus — un administrateur l'a supprimée pendant la liaison.",
       "exchangeFailed": "Le fournisseur n'a pas finalisé la liaison. Réessayez ; si l'échec persiste, un administrateur doit vérifier les réglages de cette connexion.",
-      "unknown": "La liaison n'a pas abouti. Rien n'a été modifié — veuillez recommencer."
+      "unknown": "La liaison n'a pas abouti. Rien n'a été modifié — veuillez recommencer.",
+      "mailboxAccountMismatch": "Vous vous êtes connecté avec un compte qui n’est pas la boîte, rien n’a donc été associé. Recommencez en vous connectant en tant que la boîte elle-même.",
+      "mailboxAccountUnverified": "Le compte de la boîte n’a pas pu être lu via l’API Gmail (elle a renvoyé une erreur ou n’a pas répondu), rien n’a donc été associé. Vérifiez que l’API Gmail est activée pour le projet du client OAuth et que le scope https://mail.google.com/ a été accordé, puis associez à nouveau.",
+      "mailboxIsOwn": "C’est votre propre boîte aux lettres, et votre propre adresse ne peut pas être associée. Associez plutôt une boîte dédiée."
     },
     "validation": {
       "nameRequired": "Un nom est obligatoire — c'est ce que désigne ${connection:name}.",
@@ -4899,7 +4956,9 @@
       "paramValueTooLong": "Une valeur de paramètre fait au plus 512 caractères.",
       "paramValueCredentialShaped": "L'une de ces valeurs ressemble à une clé ou à un jeton. Cette table est stockée en clair et envoyée dans une URL — seuls des paramètres de protocole non secrets ont leur place ici.",
       "thumbprintFormat": "Ce n'est pas une empreinte de la bonne longueur : x5t#S256 exige l'empreinte SHA-256, x5t l'empreinte SHA-1 — en hexadécimal ou en base64url.",
-      "thumbprintRequiredEntra": "Microsoft Entra n'identifie la clé que par l'empreinte de son certificat. Collez l'empreinte du certificat que vous avez chargé dans l'inscription de l'application."
+      "thumbprintRequiredEntra": "Microsoft Entra n'identifie la clé que par l'empreinte de son certificat. Collez l'empreinte du certificat que vous avez chargé dans l'inscription de l'application.",
+      "accountCheckRequired": "Une connexion de boîte dédiée doit indiquer comment le compte associé est vérifié comme étant la boîte.",
+      "accountCheckOriginRequired": "Ajoutez https://gmail.googleapis.com aux origines autorisées : le compte de la boîte est lu via l’API Gmail."
     },
     "backToList": "Retour aux connexions",
     "headerSecret": "Secret enregistré",
@@ -4911,7 +4970,9 @@
     "bindingChooser": "D'où vient la clé",
     "bindingChoice": {
       "serviceBody": "Une seule clé dans le coffre, envoyée pour tout le monde. Simple — mais l'agent peut atteindre tout ce que cette clé permet.",
-      "callerSuppliedBody": "{{productName}} ne stocke rien. Le système qui appelle {{productName}} envoie l'identifiant de chaque utilisateur à chaque requête, donc l'agent ne peut faire que ce que cet utilisateur peut faire — les permissions de la cible sont la limite."
+      "callerSuppliedBody": "{{productName}} ne stocke rien. Le système qui appelle {{productName}} envoie l'identifiant de chaque utilisateur à chaque requête, donc l'agent ne peut faire que ce que cet utilisateur peut faire — les permissions de la cible sont la limite.",
+      "perUserBody": "Chaque personne associe son propre compte et l’agent agit en son nom.",
+      "mailboxBody": "Un administrateur associe des boîtes aux lettres dédiées (Google Workspace) aux intégrations e-mail. Utilisable uniquement pour lire et répondre au courrier de cette boîte — jamais par des outils."
     },
     "callerSuppliedHeaderTitle": "Ce que le système appelant envoie",
     "callerSuppliedHeaderBody": "Un en-tête par requête : le nom de la connexion, un espace, puis la valeur complète à envoyer comme {{header}} — schéma inclus, donc « Bearer abc » n'a pas besoin d'échappement. L'identifiant ne vit que le temps de cette requête et n'est jamais stocké.",
@@ -4945,6 +5006,31 @@
         "label": "Compte de service Google (clé JSON)",
         "description": "Les API Google en tant que compte de service, signées avec sa clé privée (jeton porteur JWT, RFC 7523). Stockez le fichier de clé JSON téléchargé comme UNE seule entrée du coffre et référencez-la comme clé privée ; l'émetteur et l'ID de clé y sont lus. Ajoutez https://oauth2.googleapis.com à la liste d'autorisation des points de terminaison d'identifiants. Sans délégation à l'échelle du domaine, le compte ne voit que ce qui est partagé avec lui."
       }
+    },
+    "readOnlyForRole": "Lecture seule : modifier une connexion nécessite le rôle d'administrateur.",
+    "bindingChooserOAuth": "Quel compte est associé",
+    "bindingMailboxTitle": "Résolu comme une boîte aux lettres dédiée",
+    "bindingMailboxBody": "Un administrateur associe chaque boîte dédiée en se connectant en tant qu’elle. Seule la connexion IMAP et SMTP du canal e-mail peut utiliser ces autorisations — httpcalls, MCP, A2A et les outils sont refusés.",
+    "accountCheck": "Vérification du compte",
+    "accountCheckNone": "Choisissez comment la boîte est vérifiée",
+    "accountCheckGoogle": "google-gmail-profile — le profil Gmail doit être la boîte aux lettres",
+    "accountCheckHint": "Lors de l’association d’une boîte, puis après chaque renouvellement de jeton, {{productName}} lit le compte via l’API Gmail et refuse une autorisation dont le compte n’est pas la boîte. Ajoutez https://gmail.googleapis.com aux origines autorisées.",
+    "mailbox": {
+      "title": "Autorisations de boîtes aux lettres",
+      "description": "Chaque boîte dédiée qu’une intégration e-mail lit via cette connexion doit être associée une fois : connectez-vous à Google en tant que la boîte elle-même, pas en votre nom. L’autorisation est refusée si le compte n’est pas l’adresse.",
+      "loadFailed": "Impossible de charger les boîtes associées.",
+      "empty": "Aucune boîte n’est encore associée.",
+      "relink": "Le fournisseur a rejeté cette autorisation. Associez à nouveau la boîte.",
+      "unlink": "Dissocier",
+      "address": "Adresse de la boîte",
+      "link": "Associer la boîte",
+      "saveFirst": "Enregistrez ou abandonnez d’abord vos modifications : l’association quitte cette page.",
+      "linkStartFailed": "Impossible de démarrer l’association de la boîte.",
+      "unlinkFailed": "Impossible de dissocier la boîte.",
+      "unlinked": "{{address}} n’est plus associée. Son intégration e-mail cesse de lire le courrier jusqu’à une nouvelle association.",
+      "unlinkTitle": "Dissocier cette boîte ?",
+      "unlinkBody": "{{address}} ne sera plus lisible via cette connexion, et son intégration e-mail échouera comme non connectée jusqu’à une nouvelle association.",
+      "linked": "Boîte associée à « {{name}} ». Son intégration e-mail lit le courrier dès la prochaine interrogation."
     }
   },
   "workspaces": {
@@ -5866,7 +5952,7 @@
     "modeNote": "Mode déclencheur : les e-mails lancent des tours de l'agent ; aucune réponse n'est jamais envoyée.",
     "openTriggerWarning": "N'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés, et les e-mails qui échouent à l'alignement DKIM/DMARC sont traités. Ajoutez des expéditeurs autorisés ou exigez l'authentification.",
     "connection": "Connexion",
-    "connectionHint": "Obligatoire. Le nom d'une connexion OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) ou BASIC (mot de passe d'application) dont la liste autorisée contient imaps://<host> ou imap://<host>:143.",
+    "connectionHint": "Obligatoire. Le nom d’une connexion OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) ou BASIC (mot de passe d’application), ou d’une connexion OAUTH2_AUTHORIZATION_CODE liée MAILBOX à laquelle cette adresse est associée (Google Workspace). Sa liste d’autorisation doit contenir imaps://<host> ou imap://<host>:143.",
     "address": "Adresse de la boîte",
     "addressHint": "Obligatoire. Chaque boîte ne peut appartenir qu'à une seule intégration.",
     "host": "Hôte IMAP",
@@ -5938,13 +6024,24 @@
       "fromNameInvalid": "Le nom de l'expéditeur peut contenir au plus {{max}} caractères, sans saut de ligne.",
       "replyTemplateTooLong": "Le modèle de réponse peut contenir au plus {{max}} caractères.",
       "aiDisclosureTooLong": "La mention d'IA peut contenir au plus {{max}} caractères.",
-      "maxRepliesPerThreadPerHour": "La limite de réponses doit être un nombre entier de 1 à 1000."
+      "maxRepliesPerThreadPerHour": "La limite de réponses doit être un nombre entier de 1 à 1000.",
+      "aliasesTooMany": "Indiquez au plus {{max}} alias.",
+      "aliasesInvalid": "Chaque alias doit être une adresse e-mail valide.",
+      "aliasIsAddress": "L'adresse de la boîte n'est pas un alias ; indiquez seulement des adresses supplémentaires.",
+      "mentionInvalid": "Une mention compte 1 à 40 lettres, chiffres, _ ou -, commence par une lettre ou un chiffre et s'écrit sans le @.",
+      "mentionsTooMany": "Une cible peut avoir au plus {{max}} mentions.",
+      "mentionDuplicate": "Chaque mention ne peut adresser qu'une seule cible.",
+      "targetAddressInvalid": "Chaque adresse de cible doit être une adresse e-mail valide.",
+      "targetAddressNotReceived": "Une adresse de cible doit être l'un des alias ou une adresse plus de la boîte, pour que la boîte la reçoive.",
+      "targetAddressDuplicate": "Chaque adresse de cible ne peut adresser qu'une seule cible.",
+      "targetAllowedSendersInvalid": "Chaque expéditeur autorisé d'une cible doit être user@domain, *@domain ou *@*.domain."
     },
     "warning": {
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
       "toolsWithoutApprovals": "Enregistré, mais un agent ciblé par cette intégration a des outils sans approbation d'outils. Le contenu des e-mails est une entrée non fiable : ajoutez hitlConfig.toolApprovals pour les outils qui modifient des choses.",
       "aiDisclosureDisabled": "Enregistré, mais les réponses n'indiquent plus qu'une IA les a rédigées. Les règles de transparence comme l'AI Act européen attendent que les gens sachent qu'ils parlent à une IA.",
-      "honorReplyTo": "Enregistré, mais les réponses vont à l'adresse Reply-To, que DMARC n'authentifie pas : quiconque peut envoyer un e-mail authentifié depuis un domaine autorisé décide où va la réponse."
+      "honorReplyTo": "Enregistré, mais les réponses vont à l'adresse Reply-To, que DMARC n'authentifie pas : quiconque peut envoyer un e-mail authentifié depuis un domaine autorisé décide où va la réponse.",
+      "mailboxNotLinked": "Enregistré, mais la boîte n’est pas encore associée à sa connexion de boîte dédiée et ne peut donc pas être lue. Un administrateur l’associe sous Connexions → Autorisations de boîtes aux lettres."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
     "triggerLabel": "Plus-tags ou mots de l'objet",
@@ -5977,7 +6074,22 @@
     "replyTemplate": "Modèle de réponse",
     "replyTemplateHint": "Encadre la réponse de l'agent, insérée comme texte et jamais exécutée comme modèle. Variables :",
     "noteDkim": "Les réponses nécessitent un serveur de messagerie qui signe le courrier sortant avec DKIM pour le domaine de la boîte, et un enregistrement DMARC pour ce domaine — {{productName}} ne signe pas. Sans eux, les réponses finissent en spam ou sont rejetées. Exchange Online et la plupart des hébergeurs signent le courrier soumis dès que DKIM est activé pour le domaine.",
-    "noteBounces": "Une réponse en échec définitif place l'adresse sur la liste de suppression de cette intégration, et {{productName}} ne lui envoie plus rien tant qu'un administrateur ne l'a pas effacée (POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "Une réponse en échec définitif place l'adresse sur la liste de suppression de cette intégration, et {{productName}} ne lui envoie plus rien tant qu'un administrateur ne l'a pas effacée (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "addressingSection": "Adressage",
+    "actWhen": "Agir sur",
+    "actWhenAddressed": "Uniquement les e-mails adressés à {{productName}}",
+    "actWhenAlways": "Tous les e-mails",
+    "actWhenHint": "Adressé : une réponse à un e-mail envoyé par {{productName}}, une mention d'une cible (@finance) dans le texte propre de l'expéditeur, ou la boîte nouvellement ajoutée en À. Tout le reste — la boîte seulement en Cc du fil de quelqu'un — est enregistré comme non adressé et ne déclenche rien. Un filtre anti-bruit : qui peut faire agir un agent reste décidé par les réglages des expéditeurs.",
+    "aliases": "Alias",
+    "aliasesHint": "Autres adresses qui livrent dans cette boîte (un alias, une liste de diffusion), séparées par des virgules, 20 au plus. Elles comptent comme celles de la boîte : un e-mail qui leur est envoyé l'adresse, un e-mail venant d'elles est ignoré.",
+    "targetMentions": "Mentions",
+    "targetMentionsHint": "Écrire @finance dans le texte propre de l'expéditeur achemine l'e-mail ici — jamais dans l'historique cité, un e-mail transféré ou une signature. Jusqu'à 10 par cible, uniques entre les cibles.",
+    "targetAddresses": "Adresses",
+    "targetAddressesHint": "Un e-mail à l'une de ces adresses en À ou Cc est acheminé ici en premier. Chacune doit être un alias de l'intégration ou une adresse plus de sa boîte (invoices+finance@…).",
+    "targetAllowedSenders": "Expéditeurs autorisés pour cette cible",
+    "targetAllowedSendersHint": "Si défini, seuls les expéditeurs authentifiés correspondant à l'un de ces motifs atteignent cette cible, quel que soit l'acheminement de l'e-mail. Les autres sont refusés, jamais envoyés à la cible par défaut à la place.",
+    "mailboxLinked": "Cette boîte est associée à la connexion.",
+    "mailboxNotLinked": "Cette boîte n’est pas encore associée à la connexion et ne peut donc pas être lue. Associez-la sous Connexions → Autorisations de boîtes aux lettres."
   },
   "feedback": {
     "title": "Avis",

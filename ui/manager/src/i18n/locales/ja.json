@@ -33,11 +33,23 @@
     "license": "EDDI は Apache License 2.0 でライセンスされたオープンソースソフトウェアです。",
     "licenseLink": "ライセンスを読む"
   },
-  "auth": {
-    "logout": "ログアウト",
-    "userMenu": "ユーザーメニュー",
-    "signedIn": "サインイン済み"
+  "access": {
+    "title": "お使いのロールでは利用できません",
+    "body": "{{held}}としてサインインしています。このページには{{needed}}ロールが必要です。",
+    "role": {
+      "admin": "管理者",
+      "editor": "編集者",
+      "user": "ユーザー",
+      "viewer": "閲覧者",
+      "approver": "承認者",
+      "none": "ロールなし"
+    },
+    "guidedSetup": "ガイド付きセットアップは API キーをボールトに保存するため、管理者が必要です。編集者は「エージェント」ページのクイック作成でエージェントを作成し、後から設定できます。",
+    "quickCreate": "エージェントを開く（クイック作成）",
+    "goTo": "{{page}}へ移動",
+    "openWorkforce": "Workforce を開く"
   },
+  "auth": {},
   "nav": {
     "health": "エージェントの健全性",
     "dashboard": "ダッシュボード",
@@ -220,7 +232,8 @@
       "forbidden": "これを表示する権限がありません。",
       "notFound": "見つかりません。削除された可能性があります。"
     },
-    "rename": "名前を変更"
+    "rename": "名前を変更",
+    "versionLookupFailed": "現在のバージョンが見つかりませんでした。"
   },
   "agents": {
     "confirmDeleteDescription": "この操作は元に戻せません。エージェントとそのすべてのデータが完全に削除されます。",
@@ -268,7 +281,10 @@
     "deployFailedIn": "{{environment}} へのデプロイに失敗しました",
     "undeployCompatibleHint": "互換性のあるデプロイ済みバージョンで続行できる会話は終了されず、次のターンでそのバージョンに移ります。",
     "sortLoadingAll": "並べ替えを完全にするため、すべてのエージェントを読み込んでいます…",
-    "createNamingFailed": "エージェントは作成されましたが、名前を保存できませんでした。エージェントのページで名前を変更してください。"
+    "createNamingFailed": "エージェントは作成されましたが、名前を保存できませんでした。エージェントのページで名前を変更してください。",
+    "deleted": "{{name}} を削除しました",
+    "confirmDeleteNamed": "{{name}} を削除しますか？",
+    "deleteReload": "現在のバージョンを再読み込み"
   },
   "agentDetail": {
     "a2aDescHint": "エージェントカードに表示され、他のエージェントがこのエージェントの機能を理解するのに役立ちます",
@@ -512,6 +528,7 @@
     "removeWorkflow": "エージェントからワークフローを削除",
     "a2aAddSkill": "スキルを追加",
     "saveConflict": "開いた後にこのエージェントが別の場所で変更されました。編集内容は保持されています。確認してから再度保存してください。",
+    "saveWaitForVersion": "最新バージョンをまだ読み込んでいます。少ししてからもう一度保存してください。",
     "saveBeforeDeploy": "デプロイする前に変更を保存または破棄してください",
     "reviewChanges": "変更を確認",
     "unsavedSections": "未保存の変更があるセクション: {{count}}",
@@ -693,7 +710,11 @@
     "step_llm": "モデル",
     "step_apispec": "API 仕様",
     "step_features": "機能",
-    "step_review": "確認"
+    "step_review": "確認",
+    "providerResetNote": "プロバイダーを切り替えたため {{fields}} をリセットしました。以前のプロバイダーの値なので、戻すと復元されます。",
+    "resetModel": "モデル名",
+    "resetApiKey": "API キー",
+    "resetBaseUrl": "ベース URL"
   },
   "packages": {
     "confirmDeleteDescription": "この操作は元に戻せません。ワークフローとそのすべてのデータが完全に削除されます。",
@@ -786,6 +807,8 @@
     "monitorActive": "アクティブを監視",
     "filterByAgent": "エージェントで絞り込み",
     "filterByVersion": "エージェントバージョンで絞り込み",
+    "agentFilterActive": "エージェントの絞り込み: {{agent}}",
+    "clearAgentFilter": "エージェントの絞り込みを解除",
     "allVersions": "すべてのバージョン",
     "version": "v{{version}}",
     "showingRange": "{{from}}–{{to}} を表示",
@@ -846,7 +869,10 @@
     "endReasonRetired": "終了：エージェントのバージョンが廃止されました",
     "waitingForPause": "一時停止の保存を待っています…",
     "searchTranscriptLabel": "トランスクリプトを検索",
-    "matchCount": "一致したステップ: {{matches}}"
+    "matchCount": "一致したステップ: {{matches}}",
+    "errorTitle": "この会話はエラー状態です",
+    "errorNoDetail": "エンジンは理由を記録していません。失敗したターンのサーバーログに詳細があります。",
+    "errorStep": "ステップ {{step}}"
   },
   "resources": {
     "backToWorkflow": "ワークフローに戻る",
@@ -964,7 +990,12 @@
     "updateAgentAndSave": "エージェントを更新して保存",
     "keepEditing": "編集を続ける",
     "discardChanges": "変更を破棄",
-    "deployDone": "デプロイしました — 変更が反映されています"
+    "deployDone": "デプロイしました — 変更が反映されています",
+    "loadingEditor": "エディターを読み込んでいます…",
+    "saveErrorReason": "保存されませんでした: {{reason}}",
+    "savedWithWarnings": "保存しました（警告あり）",
+    "documentCheckFailed": "このドキュメントはエディターで確認できない形をしています。保存する前に JSON タブで修正してください。",
+    "dismissWarnings": "閉じる"
   },
   "rulesEditor": {
     "condCapabilityMatch": "capabilityMatch",
@@ -1654,7 +1685,11 @@
     "agentOpsFollowUpDesc": "エージェント自身の会話または新しい会話向けに、1回限りのフォローアップを予約・一覧・キャンセルします。各実行にはコスト上限があります。",
     "agentOpsMaxPending": "同時に待機できる数",
     "agentOpsHorizon": "期間（日、最大90）",
-    "agentOpsCostPerFire": "実行あたりのコスト上限（$）"
+    "agentOpsCostPerFire": "実行あたりのコスト上限（$）",
+    "temperatureBlocksSave": "temperature は 0 以上の数値にしてください。保存する前に修正してください。",
+    "grPatternBlocksSave": "regex-filter ガードレールに無効なパターンがあります（{{line}} 行目）。保存する前に修正してください。",
+    "grPatternInvalid": "{{line}} 行目は有効な正規表現ではありません: {{detail}}",
+    "grPatternUnchecked": "{{lines}} 行目はこのページでは検証できない構文を使っています。サーバーは保存時にもデプロイ時にもパターンを検証しません。コンパイルできない行は実行時に無視されます。"
   },
   "outputEditor": {
     "labelPlaceholder": "リンクラベル...",
@@ -1976,7 +2011,9 @@
     "noMatchesHint": "検索の対象はここに読み込み済みのエントリのみです。さらに過去を調べるには、古いエントリを読み込むか、フィルターを調整してください。",
     "searchLogsLabel": "読み込み済みのログエントリを検索",
     "errorCount_one": "エラー {{count}} 件",
-    "warnCount_one": "警告 {{count}} 件"
+    "warnCount_one": "警告 {{count}} 件",
+    "filteredCountLoaded": "読み込み済み {{total}} 件中 {{shown}} 件",
+    "filterLoadedOnly": "レベルフィルターと件数は、これまでに読み込んだ項目だけが対象です。より古い項目も一致する可能性があります。さらに遡って検索するには古い項目を読み込んでください。"
   },
   "secrets": {
     "loadError": "シークレットを読み込めませんでした",
@@ -2658,7 +2695,15 @@
       "title": "検索をテスト",
       "saveFirst": "検索するには、まずこのナレッジベースを保存してください。"
     },
-    "legacyIngestionNote": "一度きりのテキスト用です。ここで追加したドキュメントは後から一覧表示・更新・削除できません。継続して管理するドキュメントは、代わりに「取り込みソース」でファイルソースを追加してください。"
+    "legacyIngestionNote": "一度きりのテキスト用です。ここで追加したドキュメントは後から一覧表示・更新・削除できません。継続して管理するドキュメントは、代わりに「取り込みソース」でファイルソースを追加してください。",
+    "statusTooLarge": "失敗: {{name}} は {{max}} MB を超えているため、ここでは読み込まれませんでした。取り込みソースのファイルソースならより大きなファイルを扱えます。",
+    "statusUploadRejected": "失敗: サーバーがアップロードを拒否しました（{{detail}}）",
+    "reembedWarning": "このナレッジベースには取り込み済みのドキュメントがあり、{{what}}を変更しました。保存しても再埋め込みは行われません。保存済みのベクトルはそのままなので、ドキュメントを再取り込みする（または新しいナレッジベースを作成する）まで、検索結果が悪くなるか得られない可能性があります。",
+    "reembedWarningUnknown": "{{what}}を変更しました。このナレッジベースにすでにドキュメントがある場合（このページでは判断できません。たとえば以前に手動で取り込んだテキストなど）、保存しても再埋め込みされず、再度取り込むまで検索結果が不十分になるか何も返らない可能性があります。",
+    "reembedProvider": "埋め込みプロバイダー",
+    "reembedModel": "埋め込みモデル",
+    "reembedDimension": "ベクトルの次元数",
+    "reembedChunking": "チャンク設定"
   },
   "onboarding": {
     "welcome": {
@@ -2866,7 +2911,8 @@
     "quickCreateDesc": "名前と説明を設定し、詳細は後で設定します。",
     "guidedSetup": "ガイド付きセットアップ",
     "guidedSetupDesc": "LLMプロバイダー、プロンプトを含むステップバイステップのウィザード。",
-    "guidedSetupDescGroup": "チーム、ディスカッションスタイル、任意の承認を順に設定するウィザードです。メンバーのエージェントも作成できます。"
+    "guidedSetupDescGroup": "チーム、ディスカッションスタイル、任意の承認を順に設定するウィザードです。メンバーのエージェントも作成できます。",
+    "guidedSetupAdminOnly": "ガイド付きセットアップは API キーをボールトに保存するため、管理者が必要です。クイック作成を使い、後からエージェントを設定してください。"
   },
   "groups": {
     "actionConflict": "別の操作がまだ進行中か、このディスカッションはそのアクションを受け付けなくなりました。再試行してください。",
@@ -3016,7 +3062,8 @@
     "discardEditsDescription": "設定のセクションがまだ編集中です。パネルを閉じると、そこでの変更は破棄されます。",
     "discardEditsConfirm": "破棄",
     "keepEditing": "編集を続ける",
-    "streamInterrupted": "ライブ接続が切断されました。保存済みのディスカッションを表示しています。実行中は引き続き更新されます。"
+    "streamInterrupted": "ライブ接続が切断されました。保存済みのディスカッションを表示しています。実行中は引き続き更新されます。",
+    "inputDisabledNoMembers": "ディスカッションを始めるには、このグループにメンバーを 1 人以上追加してください"
   },
   "memories": {
     "title": "ユーザーメモリ",
@@ -3440,7 +3487,9 @@
     "presetsNote": "これはこのウィザードに内容を入力するスターターのプリセットです。調整済みのパッケージ化されたディスカッションを使い、既存のエージェントをそのロールに割り当てるには、次をご覧ください：",
     "presetsLink": "グループテンプレート",
     "agentNotDeployed": "エージェントは作成されましたが、デプロイされていません",
-    "deployingAgents": "エージェントをデプロイしています..."
+    "deployingAgents": "エージェントをデプロイしています...",
+    "blockerCreateNeedsAdmin": "{{member}}：新しいエージェントの作成には管理者が必要です。既存のエージェントを選んでください。",
+    "createNewAdminOnly": "新しいエージェントの作成には管理者が必要です。既存のエージェントを使用してください。"
   },
   "groupTemplates": {
     "assignRoles": "役割を割り当て",
@@ -3494,7 +3543,8 @@
     "targetsCol": "ターゲット",
     "type": "タイプ",
     "unnamed": "名前なしチャネル",
-    "version": "バージョン"
+    "version": "バージョン",
+    "duplicated": "チャネルを複製しました"
   },
   "channelDetail": {
     "saveSuccess": "チャンネルを保存しました",
@@ -3545,7 +3595,11 @@
     "selectGroup": "グループを選択…",
     "unknownGroup": "{{id}}（見つかりません）",
     "plaintextSecret": "{{fields}} はシークレットボールトに保存し、${vault:…} で参照してください。平文の認証情報は保存されません。",
-    "plaintextStored": "このチャネルは {{fields}} を平文で保存しています。シークレットボールトに移し、保存して参照に置き換えてください。"
+    "plaintextStored": "このチャネルは {{fields}} を平文で保存しています。シークレットボールトに移し、保存して参照に置き換えてください。",
+    "triggerReserved": "「help」は予約語です。ボットは対象の一覧で応答するため、トリガーにはできません。",
+    "triggerDuplicate": "このトリガーはすでにこの対象にあります。",
+    "channelIdEmpty": "チャンネル ID がないと、ルーターはこの連携を無視します。Slack のメッセージは届きません。",
+    "routerRefreshNote": "メッセージルーターは約 1 分以内に変更を反映します。"
   },
   "health": {
     "title": "健全性",
@@ -4823,7 +4877,10 @@
       "missingCode": "プロバイダーから認可コードが返りませんでした。何も連携されていません — もう一度お試しください。",
       "connectionRemoved": "その接続はもう存在しません — 連携の途中で管理者が削除しました。",
       "exchangeFailed": "プロバイダーが連携を完了できませんでした。もう一度お試しください。続けて失敗する場合は、管理者がこの接続の設定を確認する必要があります。",
-      "unknown": "連携は完了しませんでした。何も変更されていません — もう一度お試しください。"
+      "unknown": "連携は完了しませんでした。何も変更されていません — もう一度お試しください。",
+      "mailboxAccountMismatch": "メールボックスではないアカウントでサインインしたため、何も連携されませんでした。最初からやり直し、メールボックス自体としてサインインしてください。",
+      "mailboxAccountUnverified": "Gmail API からメールボックスのアカウントを読み取れなかったため（API がエラーを返したか応答しませんでした）、何も連携されませんでした。OAuth クライアントのプロジェクトで Gmail API が有効になっていて、https://mail.google.com/ スコープが許可されていることを確認してから、再度連携してください。",
+      "mailboxIsOwn": "それはあなた自身のメールボックスで、自分のアドレスは連携できません。代わりに専用メールボックスを連携してください。"
     },
     "validation": {
       "nameRequired": "名前は必須です — ${connection:name} が指すのはこの名前です。",
@@ -4854,7 +4911,9 @@
       "paramValueTooLong": "パラメーター値は 512 文字以内です。",
       "paramValueCredentialShaped": "これらの値のいずれかがキーまたはトークンのように見えます。このマップは平文で保存され URL で送信されます。ここに置けるのは秘密でないプロトコルパラメーターだけです。",
       "thumbprintFormat": "正しい長さのサムプリントではありません。x5t#S256 には SHA-256、x5t には SHA-1 のサムプリントが必要です（16 進数または base64url）。",
-      "thumbprintRequiredEntra": "Microsoft Entra はキーを証明書のサムプリントでのみ識別します。アプリ登録にアップロードした証明書のサムプリントを貼り付けてください。"
+      "thumbprintRequiredEntra": "Microsoft Entra はキーを証明書のサムプリントでのみ識別します。アプリ登録にアップロードした証明書のサムプリントを貼り付けてください。",
+      "accountCheckRequired": "専用メールボックス接続では、連携したアカウントがそのメールボックスであることの確認方法を指定する必要があります。",
+      "accountCheckOriginRequired": "許可オリジンに https://gmail.googleapis.com を追加してください。メールボックスのアカウントは Gmail API から読み取られます。"
     },
     "backToList": "接続一覧に戻る",
     "headerSecret": "保存済みシークレット",
@@ -4866,7 +4925,9 @@
     "bindingChooser": "キーの出どころ",
     "bindingChoice": {
       "serviceBody": "ボールト内の 1 つのキーを全員に送信します。シンプルですが、エージェントはそのキーで届く範囲すべてにアクセスできます。",
-      "callerSuppliedBody": "{{productName}} は何も保存しません。{{productName}} を呼び出すシステムがリクエストごとに各ユーザー自身の資格情報を送るため、エージェントはそのユーザーができることしかできません。境界となるのは送信先の権限です。"
+      "callerSuppliedBody": "{{productName}} は何も保存しません。{{productName}} を呼び出すシステムがリクエストごとに各ユーザー自身の資格情報を送るため、エージェントはそのユーザーができることしかできません。境界となるのは送信先の権限です。",
+      "perUserBody": "各ユーザーが自分のアカウントを連携し、エージェントはそのユーザーとして動作します。",
+      "mailboxBody": "管理者がメール連携用の専用メールボックス（Google Workspace）を連携します。そのメールボックスのメールの読み取りと返信にのみ使用され、ツールからは決して使用されません。"
     },
     "callerSuppliedHeaderTitle": "呼び出し元システムが送るもの",
     "callerSuppliedHeaderBody": "リクエストごとにヘッダーを 1 つ: 接続名、スペース、続いて {{header}} として送る値全体です。スキームも含めるので「Bearer abc」にエスケープは不要です。資格情報はそのリクエストの間だけ存在し、保存されることはありません。",
@@ -4900,6 +4961,31 @@
         "label": "Google サービス アカウント (JSON キー)",
         "description": "サービス アカウントとして Google API を使い、その秘密鍵で署名します (RFC 7523 JWT ベアラー)。ダウンロードした JSON キー ファイルを Vault の 1 つのエントリとして保存し、秘密鍵として参照してください。発行者とキー ID はそこから読み取られます。https://oauth2.googleapis.com を認証情報エンドポイントの許可リストに追加してください。ドメイン全体の委任がない場合、アカウントは共有されたものしか参照できません。"
       }
+    },
+    "readOnlyForRole": "読み取り専用：接続の変更には管理者ロールが必要です。",
+    "bindingChooserOAuth": "誰のアカウントを連携するか",
+    "bindingMailboxTitle": "専用メールボックスとして解決",
+    "bindingMailboxBody": "管理者は各専用メールボックスとしてサインインして連携します。これらの許可を使用できるのはメールチャネルの IMAP と SMTP のログインのみで、httpcalls、MCP、A2A、ツールは拒否されます。",
+    "accountCheck": "アカウント確認",
+    "accountCheckNone": "メールボックスの確認方法を選択",
+    "accountCheckGoogle": "google-gmail-profile — Gmail プロフィールがそのメールボックスであること",
+    "accountCheckHint": "メールボックスの連携時とトークン更新のたびに、{{productName}} は Gmail API からアカウントを読み取り、アカウントがそのメールボックスでない許可を拒否します。https://gmail.googleapis.com を許可オリジンに追加してください。",
+    "mailbox": {
+      "title": "メールボックスの許可",
+      "description": "メール連携がこの接続で読み取る各専用メールボックスは一度連携する必要があります。自分ではなく、メールボックス自体として Google にサインインしてください。アカウントがそのアドレスでない場合、許可は拒否されます。",
+      "loadFailed": "連携済みのメールボックスを読み込めませんでした。",
+      "empty": "まだ連携済みのメールボックスはありません。",
+      "relink": "プロバイダーがこの許可を拒否しました。メールボックスを再度連携してください。",
+      "unlink": "連携解除",
+      "address": "メールボックスのアドレス",
+      "link": "メールボックスを連携",
+      "saveFirst": "先に変更を保存するか破棄してください。連携するとこのページを離れます。",
+      "linkStartFailed": "メールボックスの連携を開始できませんでした。",
+      "unlinkFailed": "メールボックスの連携を解除できませんでした。",
+      "unlinked": "{{address}} の連携を解除しました。再度連携するまで、そのメール連携はメールを読み取りません。",
+      "unlinkTitle": "このメールボックスの連携を解除しますか？",
+      "unlinkBody": "{{address}} はこの接続で読み取れなくなり、メールボックスを再度連携するまで、そのメール連携は未接続として失敗します。",
+      "linked": "メールボックスを「{{name}}」に連携しました。そのメール連携は次回のポーリングからメールを読み取ります。"
     }
   },
   "workspaces": {
@@ -5811,7 +5897,7 @@
     "modeNote": "トリガーモード：メールがエージェントのターンを開始します。返信は一切送信されません。",
     "openTriggerWarning": "インターネット上の誰でもこのエージェントを実行させられます。送信者の許可リストがなく、DKIM/DMARC アラインメントに失敗したメールも処理されます。許可する送信者を追加するか、認証を必須にしてください。",
     "connection": "接続",
-    "connectionHint": "必須。許可リストに imaps://<host> または imap://<host>:143 を含む、OAUTH2_CLIENT_CREDENTIALS（XOAUTH2）または BASIC（アプリパスワード）接続の名前。",
+    "connectionHint": "必須。OAUTH2_CLIENT_CREDENTIALS（XOAUTH2）または BASIC（アプリパスワード）接続の名前、またはこのアドレスが連携済みの MAILBOX バインドの OAUTH2_AUTHORIZATION_CODE 接続の名前（Google Workspace）。その許可リストには imaps://<host> または imap://<host>:143 が必要です。",
     "address": "メールボックスのアドレス",
     "addressHint": "必須。各メールボックスは 1 つの統合にのみ属せます。",
     "host": "IMAP ホスト",
@@ -5883,13 +5969,24 @@
       "fromNameInvalid": "送信者名は改行を含まず、最大 {{max}} 文字までです。",
       "replyTemplateTooLong": "返信テンプレートは最大 {{max}} 文字までです。",
       "aiDisclosureTooLong": "AI の開示文は最大 {{max}} 文字までです。",
-      "maxRepliesPerThreadPerHour": "返信の上限は 1 から 1000 までの整数である必要があります。"
+      "maxRepliesPerThreadPerHour": "返信の上限は 1 から 1000 までの整数である必要があります。",
+      "aliasesTooMany": "エイリアスは最大 {{max}} 件までです。",
+      "aliasesInvalid": "各エイリアスは有効なメールアドレスである必要があります。",
+      "aliasIsAddress": "メールボックスのアドレス自体はエイリアスではありません。追加のアドレスのみを指定してください。",
+      "mentionInvalid": "メンションは 1～40 文字の英字・数字・_・- で、英字か数字で始め、@ を付けずに書きます。",
+      "mentionsTooMany": "1 つのターゲットのメンションは最大 {{max}} 件です。",
+      "mentionDuplicate": "各メンションが指せるターゲットは 1 つだけです。",
+      "targetAddressInvalid": "各ターゲットアドレスは有効なメールアドレスである必要があります。",
+      "targetAddressNotReceived": "ターゲットアドレスは、メールボックスが受信できるよう、エイリアスのいずれかかメールボックスアドレスのプラスアドレスである必要があります。",
+      "targetAddressDuplicate": "各ターゲットアドレスが指せるターゲットは 1 つだけです。",
+      "targetAllowedSendersInvalid": "ターゲットの各許可送信者は user@domain、*@domain、*@*.domain のいずれかである必要があります。"
     },
     "warning": {
       "openTrigger": "保存しましたが、インターネット上の誰でもこのエージェントを実行させられます。送信者の許可リストがなく、認証されていないメールも処理されます。",
       "toolsWithoutApprovals": "保存しましたが、この統合が対象とするエージェントにツールがあり、ツールの承認がありません。メールの内容は信頼できない入力です。変更を加えるツールには hitlConfig.toolApprovals を追加してください。",
       "aiDisclosureDisabled": "保存しましたが、返信に AI が作成したことが記載されなくなりました。EU AI 法などの透明性ルールは、人々が AI と対話していることを知っているべきだとしています。",
-      "honorReplyTo": "保存しましたが、返信は DMARC が認証しない Reply-To アドレスに送られます。許可されたドメインから認証済みメールを送れる人なら誰でも返信先を決められます。"
+      "honorReplyTo": "保存しましたが、返信は DMARC が認証しない Reply-To アドレスに送られます。許可されたドメインから認証済みメールを送れる人なら誰でも返信先を決められます。",
+      "mailboxNotLinked": "保存しましたが、メールボックスはまだ専用メールボックス接続に連携されていないため読み取れません。管理者が「接続 → メールボックスの許可」で連携します。"
     },
     "defaultTargetHint": "既定のターゲットは、プラスタグ（invoices+urgent@…）や件名が他のどのターゲットのトリガーにも一致しないメールをすべて受け取ります。作成後にターゲットを追加できます。",
     "triggerLabel": "プラスタグまたは件名の単語",
@@ -5922,7 +6019,22 @@
     "replyTemplate": "返信テンプレート",
     "replyTemplateHint": "エージェントの回答を包みます。回答はテキストとして挿入され、テンプレートとして実行されることはありません。変数：",
     "noteDkim": "返信には、メールボックスのドメインについて送信メールに DKIM 署名するメールサーバーと、そのドメインの DMARC レコードが必要です。{{productName}} は署名しません。これらがないと返信は迷惑メールになるか拒否されます。Exchange Online と多くのホスティング事業者は、ドメインで DKIM を有効にすると送信されたメールに署名します。",
-    "noteBounces": "恒久的にバウンスした返信は、そのアドレスをこの統合の抑制リストに追加し、管理者が解除するまで {{productName}} はそのアドレスに何も送りません（POST /channelstore/channels/<id>/email-suppressions/clear）。"
+    "noteBounces": "恒久的にバウンスした返信は、そのアドレスをこの統合の抑制リストに追加し、管理者が解除するまで {{productName}} はそのアドレスに何も送りません（POST /channelstore/channels/<id>/email-suppressions/clear）。",
+    "addressingSection": "宛先指定",
+    "actWhen": "処理対象",
+    "actWhenAddressed": "{{productName}} 宛てのメールのみ",
+    "actWhenAlways": "すべてのメール",
+    "actWhenHint": "宛先指定とは、{{productName}} が送信したメールへの返信、送信者自身の本文でのターゲットへのメンション（@finance）、または新たに To に追加されたメールボックスです。それ以外（他人のスレッドで Cc に入っているだけなど）は「宛先指定なし」として記録され、何も実行されません。これはノイズフィルターであり、誰がエージェントを動かせるかは引き続き送信者の設定で決まります。",
+    "aliases": "エイリアス",
+    "aliasesHint": "このメールボックスに配信される他のアドレス（エイリアス、配布リスト）。カンマ区切りで最大 20 件。メールボックス自身のアドレスとして扱われ、これら宛てのメールは宛先指定となり、これらからのメールは無視されます。",
+    "targetMentions": "メンション",
+    "targetMentionsHint": "送信者自身の本文に @finance と書くとメールはここに振り分けられます（引用履歴、転送メール、署名内は対象外）。ターゲットごとに最大 10 件、ターゲット間で一意。",
+    "targetAddresses": "アドレス",
+    "targetAddressesHint": "To または Cc にこれらのいずれかが含まれるメールは、まずここに振り分けられます。各アドレスは連携のエイリアスか、そのメールボックスのプラスアドレス（invoices+finance@…）である必要があります。",
+    "targetAllowedSenders": "このターゲットに許可する送信者",
+    "targetAllowedSendersHint": "設定すると、メールの振り分け方法にかかわらず、いずれかに一致する認証済み送信者だけがこのターゲットに届きます。それ以外は拒否され、代わりに既定のターゲットへ送られることはありません。",
+    "mailboxLinked": "このメールボックスは接続に連携済みです。",
+    "mailboxNotLinked": "このメールボックスはまだ接続に連携されていないため読み取れません。「接続 → メールボックスの許可」で連携してください。"
   },
   "feedback": {
     "title": "フィードバック",

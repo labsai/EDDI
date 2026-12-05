@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { Toaster } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -32,6 +33,36 @@ function renderChannelDetail(id = "ch1", version = 1, withToaster = false) {
     "/manage/channels/:id",
   );
 }
+
+describe("ChannelDetailPage — a bare link whose version lookup fails", () => {
+  it("shows the retry state instead of opening a version cached from an earlier visit", async () => {
+    // An earlier visit left version 2 in the cache; the lookup on this visit fails.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    queryClient.setQueryData(["channels", "ch1", "currentVersion"], 2);
+    let lookups = 0;
+    const versionsRead: (string | null)[] = [];
+    server.use(
+      http.get("*/channelstore/channels/:id/currentversion", () => {
+        lookups += 1;
+        return lookups === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(3);
+      }),
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        versionsRead.push(new URL(request.url).searchParams.get("version"));
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage("/manage/channels/ch1", <ChannelDetailPage />, "/manage/channels/:id", queryClient);
+
+    const error = await screen.findByTestId("channel-version-error");
+    expect(versionsRead).toEqual([]);
+
+    await user.click(within(error).getByTestId("error-state-retry"));
+    await screen.findByTestId("save-channel-btn");
+    expect(versionsRead).toContain("3");
+    expect(versionsRead).not.toContain("2");
+  });
+});
 
 describe("ChannelDetailPage", () => {
   it("renders loading skeleton initially", () => {
@@ -461,6 +492,55 @@ describe("ChannelDetailPage — email integration", () => {
     await waitFor(() => expect(screen.getByText(/has tools and no tool approvals/)).toBeInTheDocument());
   });
 
+  it("edits a target's mentions, addresses and allowed senders, saves them, and keeps an existing integration on actWhen always", async () => {
+    let saved: { platformConfig?: Record<string, string>; targets?: Record<string, unknown>[] } | undefined;
+    useEmailChannel();
+    server.use(
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        saved = (await request.json()) as typeof saved;
+        return new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } });
+      }),
+    );
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-target-rules-1")).toBeInTheDocument());
+    expect(screen.getByTestId("email-act-when")).toHaveValue("always");
+
+    await user.type(screen.getByTestId("email-target-mentions-1"), "@urgent");
+    await user.type(screen.getByTestId("email-target-addresses-1"), "invoices+urgent@example.com");
+    await user.type(screen.getByTestId("email-target-allowed-senders-1"), "*@supplier.com");
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    await waitFor(() => expect(saved?.targets).toBeDefined());
+    expect(saved?.platformConfig?.actWhen).toBeUndefined();
+    expect(saved?.targets?.[1]).toMatchObject({
+      name: "urgent",
+      mentions: ["urgent"],
+      addresses: ["invoices+urgent@example.com"],
+      allowedSenders: ["*@supplier.com"],
+    });
+    expect(saved?.targets?.[0]).not.toHaveProperty("mentions");
+  });
+
+  it("refuses a target address the mailbox does not receive, without a request", async () => {
+    let requests = 0;
+    useEmailChannel();
+    server.use(
+      http.put("*/channelstore/channels/:id", () => {
+        requests += 1;
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-target-addresses-1")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-target-addresses-1"), "finance@example.com");
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    await waitFor(() => expect(screen.getAllByText(/so the mailbox receives it/).length).toBeGreaterThan(0));
+    expect(requests).toBe(0);
+  });
+
   it("refuses to save an email integration the backend would reject, without a request", async () => {
     let requests = 0;
     useEmailChannel();
@@ -492,7 +572,7 @@ describe("ChannelDetailPage — switching the channel type", () => {
     expect(screen.getByTestId("email-platform-fields")).toBeInTheDocument();
     await user.click(screen.getByText("Raw Configuration"));
     const raw = () => JSON.parse(screen.getByText(/"channelType"/).textContent ?? "{}") as { platformConfig: Record<string, string> };
-    expect(raw().platformConfig).toEqual({ mode: "trigger", transport: "imap" });
+    expect(raw().platformConfig).toEqual({ mode: "trigger", actWhen: "addressed", transport: "imap" });
 
     await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
     expect(raw().platformConfig).toEqual({});
