@@ -40,27 +40,35 @@ public class DocumentSettings {
     /** Prefix of every deployment default for a designer key. */
     public static final String DEFAULTS_PREFIX = "eddi.documents.defaults.";
 
-    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none());
+    private static final DocumentSettings NONE = new DocumentSettings(path -> Optional.empty(), DocumentBounds.none(), true);
 
     private Function<String, Optional<String>> defaults;
     private DocumentBounds bounds;
+    /**
+     * Built by {@link #of} or {@link #none} rather than by CDI: such settings never
+     * read the deployment's configuration, whatever {@link #bounds} they hold.
+     */
+    private boolean explicit;
 
     /** CDI: the deployment's configuration. */
     public DocumentSettings() {
-        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null);
+        this(path -> ConfigProvider.getConfig().getOptionalValue(DEFAULTS_PREFIX + path, String.class), null, false);
     }
 
-    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds) {
+    private DocumentSettings(Function<String, Optional<String>> defaults, DocumentBounds bounds, boolean explicit) {
         this.defaults = defaults;
         this.bounds = bounds;
+        this.explicit = explicit;
     }
 
     /**
      * Explicit defaults (keyed by designer path, without the prefix) and bounds.
+     * {@code null} bounds read the deployment's current bounds; the derived-blob
+     * caps of explicit settings are always the built-in defaults.
      */
     public static DocumentSettings of(Map<String, String> defaults, DocumentBounds bounds) {
         Map<String, String> copy = Map.copyOf(defaults);
-        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds);
+        return new DocumentSettings(path -> Optional.ofNullable(copy.get(path)), bounds, true);
     }
 
     /** No operator default and no bound: the built-in defaults apply. */
@@ -97,7 +105,7 @@ public class DocumentSettings {
      * settings ({@link #of}, {@link #none}) return the built-in defaults.
      */
     public DerivedCaps.Limits derivedCaps() {
-        if (bounds != null) {
+        if (explicit) {
             return DerivedCaps.Limits.defaults();
         }
         Config config = ConfigProvider.getConfig();
@@ -161,6 +169,28 @@ public class DocumentSettings {
         return ConfigProvider.getConfig().getOptionalValue(INDEX_DEFAULT_RAG, String.class).map(String::strip).filter(value -> !value.isEmpty());
     }
 
+    // --- WP-4b.1: daily document spend ceilings ---
+
+    /**
+     * The cumulative daily ceilings and the bucket retention
+     * ({@code eddi.documents.spend.*}). A CDI instance reads the deployment's
+     * configuration on every call; explicit settings ({@link #of}, {@link #none})
+     * return the built-in defaults (no ceiling, 35 days).
+     */
+    public DocumentSpendLimits spendLimits() {
+        if (bounds != null) {
+            return DocumentSpendLimits.defaults();
+        }
+        Config config = ConfigProvider.getConfig();
+        return new DocumentSpendLimits(usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, Double.class)),
+                usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_TEAM_PER_DAY, Double.class)),
+                config.getOptionalValue(DocumentSpendLimits.RETENTION_DAYS, Integer.class).orElse(DocumentSpendLimits.DEFAULT_RETENTION_DAYS));
+    }
+
+    private static OptionalDouble usd(Optional<Double> value) {
+        return value.map(OptionalDouble::of).orElse(OptionalDouble.empty());
+    }
+
     // --- WP-2b.2a: the pixel cap on embedded images ---
 
     /** The most pixels one embedded image may declare before it is decoded. */
@@ -186,27 +216,5 @@ public class DocumentSettings {
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_IMAGES_MAX_PIXELS;
         }
-    }
-
-    // --- WP-4b.1: daily document spend ceilings ---
-
-    /**
-     * The cumulative daily ceilings and the bucket retention
-     * ({@code eddi.documents.spend.*}). A CDI instance reads the deployment's
-     * configuration on every call; explicit settings ({@link #of}, {@link #none})
-     * return the built-in defaults (no ceiling, 35 days).
-     */
-    public DocumentSpendLimits spendLimits() {
-        if (bounds != null) {
-            return DocumentSpendLimits.defaults();
-        }
-        Config config = ConfigProvider.getConfig();
-        return new DocumentSpendLimits(usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_USER_PER_DAY, Double.class)),
-                usd(config.getOptionalValue(DocumentSpendLimits.MAX_PER_TEAM_PER_DAY, Double.class)),
-                config.getOptionalValue(DocumentSpendLimits.RETENTION_DAYS, Integer.class).orElse(DocumentSpendLimits.DEFAULT_RETENTION_DAYS));
-    }
-
-    private static OptionalDouble usd(Optional<Double> value) {
-        return value.map(OptionalDouble::of).orElse(OptionalDouble.empty());
     }
 }

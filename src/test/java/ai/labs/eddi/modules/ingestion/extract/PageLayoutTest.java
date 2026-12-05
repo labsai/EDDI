@@ -13,6 +13,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("PageLayout")
@@ -20,6 +21,14 @@ class PageLayoutTest {
 
     private static Line line(String text, float x, float top, float size) {
         return new Line(text, x, x + text.length() * size / 2, top, size);
+    }
+
+    @Test
+    @DisplayName("refuses run edges that do not come in pairs")
+    void segmentsComeInPairs() {
+        assertThrows(IllegalArgumentException.class, () -> new Line("odd", 50, 300, 10, 10, new float[]{50, 120, 200}));
+        assertThrows(NullPointerException.class, () -> new Line("none", 50, 300, 10, 10, null));
+        assertEquals(4, new Line("pair", 50, 300, 10, 10, new float[]{50, 120, 200, 300}).segments().length);
     }
 
     @Test
@@ -40,6 +49,11 @@ class PageLayoutTest {
         assertFalse(PageLayout.isHeading(line("Chapter 1", 50, 10, 11.9f), 10), "below the ratio");
         assertFalse(PageLayout.isHeading(line("x".repeat(101), 50, 10, 18), 10), "too long");
         assertFalse(PageLayout.isHeading(line("2026", 50, 10, 18), 10), "no letter");
+        // Deseret letters lie outside the Basic Multilingual Plane: two UTF-16 units
+        // each, neither of them a letter on its own.
+        assertTrue(PageLayout.isHeading(line("\uD801\uDC00\uD801\uDC28", 50, 10, 18), 10), "supplementary letters");
+        assertFalse(PageLayout.isHeading(line("\uD835\uDFCE\uD835\uDFCF", 50, 10, 18), 10),
+                "supplementary digits only");
         assertFalse(PageLayout.isHeading(line("Chapter 1", 50, 10, 18), 0), "a page without body text");
     }
 
@@ -53,6 +67,34 @@ class PageLayoutTest {
         }
 
         assertTrue(PageLayout.multiColumn(lines, 10));
+    }
+
+    @Test
+    @DisplayName("finds two columns laid out as one line per row, their runs of glyphs wide apart")
+    void columnsInOneLine() {
+        List<Line> lines = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            lines.add(new Line("Left column text Right column text", 50, 470, 100 + i * 14, 10,
+                    new float[]{50, 250, 320, 470}));
+        }
+
+        assertTrue(PageLayout.multiColumn(lines, 10));
+    }
+
+    @Test
+    @DisplayName("does not take a form's keys and values, or a column of page numbers, for columns")
+    void narrowRunsAreNotColumns() {
+        List<Line> form = new ArrayList<>();
+        List<Line> contents = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            form.add(new Line("Name A value that runs on for a while", 50, 450, 100 + i * 14, 10,
+                    new float[]{50, 110, 200, 450}));
+            contents.add(new Line("A chapter title 12", 50, 540, 100 + i * 14, 10,
+                    new float[]{50, 300, 530, 540}));
+        }
+
+        assertFalse(PageLayout.multiColumn(form, 10), "a key is too narrow for a column");
+        assertFalse(PageLayout.multiColumn(contents, 10), "a page number is too narrow for a column");
     }
 
     @Test
