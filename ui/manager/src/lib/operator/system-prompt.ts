@@ -755,27 +755,19 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
  * seven health reads, so the section is absent rather than wrong when they are
  * not granted. Self-contained on purpose (many changes touch this file).
  */
-const BODY_HEALTH = `Agent Health (usage and quality of an agent over time; measures, outcomes,
-thresholds, attribution and retention: docs page "agent-health"):
+const BODY_HEALTH = `Agent Health (usage and quality of an agent over time; measures, thresholds,
+attribution and retention: docs page "agent-health"):
 - \`GET /agents/{agentId}/usage\`: point-in-time counts. \`GET /agents/{agentId}/health\`:
   the report over \`period\` (7d, 30d default, 90d) or \`from\`/\`to\`,
   optionally \`version\` and \`origin\`.
 - Each measure: \`value\`, \`n\`, \`baseline\`, \`delta\`, \`significant\` (a
   real change, not noise), \`band\` (GREY = too little data, see \`hint\`).
   Null \`status\` is expected until health profiles exist: say so.
-- Effectiveness is judged per closed session by its outcome's evidence, strongest
-  first: \`agent_action\` (mapped in \`healthConfig.outcomes\`),
-  \`self_reported\` (weak), \`agent_closed\`, \`structural\`, \`inferred\`,
-  \`silence\`. When most of \`resolutionRate.breakdown\` is \`silence\` or
-  \`selfReported\`, say those are assumptions, not confirmed resolutions. Below
-  the \`outcomeCoverage\` minimum the rates are null: read
-  \`GET /agents/{agentId}/health/outcome-suggestions\` and suggest a
-  \`healthConfig.outcomes\` mapping; never apply it unasked.
-- \`GET /agents/{agentId}/health/sessions\` lists single sessions (filters
-  \`outcome\`, \`evidence\`, \`origin\`, \`version\`, \`limit\`, \`cursor\`; no
-  user ids, no content). It needs EDIT on the agent and conversation review on
-  the version: a 403 \`reason\` (FORBIDDEN, REVIEW_DISABLED) says which; explain
-  it, do not retry.
+- Outcomes: \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\`
+  = assumptions; say so. Null rates: suggest a \`healthConfig.outcomes\` mapping
+  from \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
+  \`GET /agents/{agentId}/health/sessions\` needs EDIT and review (403
+  \`reason\`: explain, no retry).
 - "Why is agent X red / worse?": name the RED/AMBER measures and the
   \`significant\` changes the wrong way, with value, baseline and n. Read
   \`/health/series\` for them (\`groupBy=version\` or \`origin\`): a step change

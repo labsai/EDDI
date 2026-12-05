@@ -131,8 +131,9 @@ Repo EDDI, branch `feat/agent-health-h3` (#1389). Merge of `feat/agent-health-h2
 to [agent-health.md](../agent-health.md) to fit the prompt cost budget and corrected the `platformFailureRate`
 guidance (provider or platform).
 
-- `ui/manager/src/lib/operator/system-prompt.ts`: H3's session outcomes, evidence ranks, `resolutionRate.breakdown`,
-  outcome suggestions and the sessions drill-down are kept, condensed to H2b's compact style; the definitions
-  (inactivity windows, outcome list, coverage minimum, origins judged) are left to the docs page. Operator revision
-  90 (H2b ships 89), fingerprint and prompt lineage regenerated (union with both sides' committed lines).
+- `ui/manager/src/lib/operator/system-prompt.ts`: the health section keeps H2b's compact form and adds one H3 bullet:
+  read `resolutionRate.breakdown` (mostly `silence`/`selfReported` = assumptions), suggest an outcome mapping from
+  `/health/outcome-suggestions` (never unasked), and the `/health/sessions` access rule. The read_write prompt stays
+  under the 125,000-character cost budget (124,995); evidence ranks, inactivity windows and coverage are on the docs
+  page. Operator revision 90 (H2b ships 89); fingerprint and prompt lineage regenerated (union with both sides' lines).
 - `RestAgentStore`: both sides' imports kept (`HealthConfigValidator` from H3, `SlackNotifyAccess` from main via H2b).
