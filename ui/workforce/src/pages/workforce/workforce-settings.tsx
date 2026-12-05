@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { describeGroupDeleteError } from "@eddi/app-kit/lib/group-delete-errors";
-import { useEndMemberConversationsPrompt } from "@eddi/app-kit/components/groups/end-member-conversations-prompt";
+import { offerEndMemberConversations } from "@eddi/app-kit/hooks/use-end-member-conversations";
 import { cn } from "@eddi/app-kit/lib/utils";
 import {
   useGroup,
@@ -291,8 +291,6 @@ function WorkforceSettings() {
   const { mutateAsync: updateGroupAsync, isPending: isUpdatePending } = useUpdateGroup();
   const deleteMutation = useDeleteGroup();
   const deleteWithMembersMutation = useDeleteGroupWithMembers();
-  /** Asks before ending the active conversations of members the backend refused to delete. */
-  const { offer: offerEndConversations, dialog: endConversationsDialog } = useEndMemberConversationsPrompt();
   const { saveTemplate } = useTemplates();
 
   // ─── Form state ──────────────────────────────────────────────────
@@ -565,7 +563,7 @@ function WorkforceSettings() {
           onSuccess: onDeleted,
           onError: (err) => {
             // Members refused for active conversations: ask before ending them.
-            if (offerEndConversations(err, { groupId: boardId, version, config, onDeleted })) {
+            if (offerEndMemberConversations(err, { groupId: boardId, version, config, onDeleted })) {
               setShowDeleteDialog(false);
               return;
             }
@@ -606,7 +604,6 @@ function WorkforceSettings() {
     resolvedVersion,
     deleteMutation,
     deleteWithMembersMutation,
-    offerEndConversations,
     navigate,
     t,
   ]);
@@ -1858,7 +1855,6 @@ function WorkforceSettings() {
           consequence={deleteMode === "all" ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the group, its workspace and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.") : t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")}
         />
       </AlertDialog>
-      {endConversationsDialog}
     </div>
   );
 }

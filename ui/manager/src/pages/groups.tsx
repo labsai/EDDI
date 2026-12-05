@@ -17,7 +17,7 @@ import { CreateGroupDialog } from "@/components/groups/create-group-dialog";
 import { getGroup, type AgentGroupConfiguration } from "@eddi/app-kit/lib/api/groups";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { describeGroupDeleteError } from "@eddi/app-kit/lib/group-delete-errors";
-import { useEndMemberConversationsPrompt } from "@eddi/app-kit/components/groups/end-member-conversations-prompt";
+import { offerEndMemberConversations } from "@eddi/app-kit/hooks/use-end-member-conversations";
 import { CreateOrWizardDialog } from "@/components/shared/create-or-wizard-dialog";
 import { Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
@@ -80,8 +80,6 @@ export function GroupsPage() {
   );
   const deleteMutation = useDeleteGroup();
   const deleteWithMembersMutation = useDeleteGroupWithMembers();
-  /** Asks before ending the active conversations of members the backend refused to delete. */
-  const endConversationsPrompt = useEndMemberConversationsPrompt();
   const duplicateMutation = useDuplicateGroup();
   /**
    * Whether to take the group's member agents with it.
@@ -215,7 +213,7 @@ export function GroupsPage() {
             // ask before ending them. Everything the prompt needs is captured
             // here, because closing resets this page's delete state.
             if (
-              endConversationsPrompt.offer(err, {
+              offerEndMemberConversations(err, {
                 groupId: target.id,
                 version: target.version,
                 config,
@@ -591,7 +589,6 @@ export function GroupsPage() {
           }
         />
       </AlertDialog>
-      {endConversationsPrompt.dialog}
     </div>
   );
 }

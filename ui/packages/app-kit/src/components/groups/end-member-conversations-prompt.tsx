@@ -1,47 +1,29 @@
-import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertDialog } from "../ui/alert-dialog";
 import { useResumeGroupDeleteEndingConversations } from "../../hooks/use-groups";
-import { GroupMembersDeleteError, type AgentGroupConfiguration } from "../../lib/api/groups";
+import { offerEndMemberConversations, useEndMemberConversationsStore } from "../../hooks/use-end-member-conversations";
 import { describeGroupDeleteError, memberLabel } from "../../lib/group-delete-errors";
-
-interface PendingPrompt {
-  groupId: string;
-  version: number;
-  config: AgentGroupConfiguration;
-  error: GroupMembersDeleteError;
-  onDeleted: () => void;
-}
 
 /**
  * The question a group-and-members delete asks when the backend refused some
  * member agents because they are deployed and have active conversations
- * (`409 AGENT_HAS_OPEN_CONVERSATIONS`).
+ * (`409 AGENT_HAS_OPEN_CONVERSATIONS`); `offerEndMemberConversations` opens it.
  *
- * The delete never ends conversations on its own: `offer` opens a dialog that
- * names those agents and says their active conversations will be ended. Confirm
- * retries exactly those members with `endAllActiveConversations=true` (and, on
- * the permanent path, deletes the group once they are gone); cancel deletes
- * nothing more and reports them as kept.
+ * The delete never ends conversations on its own. The dialog names those agents
+ * and says their active conversations will be ended. Confirm retries exactly
+ * those members with `endAllActiveConversations=true` (and, on the permanent
+ * path, deletes the group once they are gone); cancel deletes nothing more and
+ * reports them as kept.
  *
- * Usage: in the delete's `onError`, `if (prompt.offer(err, ctx)) return;` before
- * the usual error toast, and render `prompt.dialog`.
+ * Mounted once per app (beside the navigation guard), so it outlives the page
+ * that asked — see `useEndMemberConversationsStore`.
  */
-export function useEndMemberConversationsPrompt(): {
-  /** Opens the dialog when `err` names members with active conversations; returns whether it did. */
-  offer: (err: unknown, ctx: Omit<PendingPrompt, "error">) => boolean;
-  dialog: ReactNode;
-} {
+export function EndMemberConversationsPromptHost() {
   const { t } = useTranslation();
-  const [pending, setPending] = useState<PendingPrompt | null>(null);
+  const pending = useEndMemberConversationsStore((s) => s.pending);
+  const setPending = useEndMemberConversationsStore((s) => s.setPending);
   const resume = useResumeGroupDeleteEndingConversations();
-
-  const offer = useCallback((err: unknown, ctx: Omit<PendingPrompt, "error">) => {
-    if (!(err instanceof GroupMembersDeleteError) || err.withOpenConversations.length === 0) return false;
-    setPending({ ...ctx, error: err });
-    return true;
-  }, []);
 
   function cancel() {
     if (!pending) return;
@@ -62,13 +44,16 @@ export function useEndMemberConversationsPrompt(): {
         },
         onError: (err) => {
           setPending(null);
+          // A member that gained conversations since is asked about again;
+          // anything else is reported.
+          if (offerEndMemberConversations(err, { groupId, version, config, onDeleted })) return;
           toast.error(describeGroupDeleteError(err, t));
         },
       },
     );
   }
 
-  const dialog = (
+  return (
     <AlertDialog
       open={pending !== null}
       onOpenChange={(open) => {
@@ -102,6 +87,4 @@ export function useEndMemberConversationsPrompt(): {
       )}
     </AlertDialog>
   );
-
-  return { offer, dialog };
 }

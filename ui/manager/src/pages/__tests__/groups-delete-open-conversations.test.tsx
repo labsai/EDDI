@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { GroupsPage } from "@/pages/groups";
+import { useEndMemberConversationsStore } from "@eddi/app-kit/hooks/use-end-member-conversations";
 
 vi.mock("sonner", async () => {
   const actual = await vi.importActual<typeof import("sonner")>("sonner");
@@ -79,6 +81,7 @@ function serve(calls: DeleteCall[], busy: "open-conversations" | "server-error" 
 
 /** Open the card menu, choose Delete, tick "also delete its agents", confirm. */
 async function deleteGroupWithAgents() {
+  // The question is mounted once per app (AppProviders; renderPage mounts it too), not by the page.
   renderPage("/manage/groups", <GroupsPage />);
   await userEvent.click(await screen.findByTestId(`group-menu-${GROUP.id}`));
   await userEvent.click(await screen.findByRole("button", { name: /^delete$/i }));
@@ -88,6 +91,7 @@ async function deleteGroupWithAgents() {
 
 describe("GroupsPage — members with active conversations", () => {
   beforeEach(() => {
+    useEndMemberConversationsStore.setState({ pending: null });
     vi.mocked(toast.error).mockClear();
     vi.mocked(toast.success).mockClear();
     vi.mocked(toast.warning).mockClear();
@@ -146,5 +150,37 @@ describe("GroupsPage — members with active conversations", () => {
     expect(String(vi.mocked(toast.error).mock.calls[0]![0])).toContain("agent-busy");
     expect(screen.queryByTestId("end-member-conversations-list")).toBeNull();
     expect(calls.some((c) => c.endAll)).toBe(false);
+  });
+
+  it("the question outlives the page that asked it", async () => {
+    // On the soft path the group is already deleted when the question comes, and
+    // the group page / Workforce settings swap to an error state when their
+    // refetch of it fails. The dialog must not go with them.
+    const calls: DeleteCall[] = [];
+    serve(calls);
+    function PageThatGoesAway() {
+      const [shown, setShown] = useState(true);
+      return (
+        <>
+          {shown && <GroupsPage />}
+          <button type="button" data-testid="unmount-page" onClick={() => setShown(false)} />
+        </>
+      );
+    }
+    renderPage("/manage/groups", <PageThatGoesAway />);
+    await userEvent.click(await screen.findByTestId(`group-menu-${GROUP.id}`));
+    await userEvent.click(await screen.findByRole("button", { name: /^delete$/i }));
+    await userEvent.click(await screen.findByTestId("delete-members-checkbox"));
+    await userEvent.click(screen.getByTestId("alert-dialog-confirm"));
+    await screen.findByTestId("end-member-conversations-list");
+
+    // The page that asked goes away; the host (mounted by the app) stays.
+    fireEvent.click(screen.getByTestId("unmount-page"));
+    expect(screen.queryByTestId(`group-menu-${GROUP.id}`)).toBeNull();
+    expect(screen.getByTestId("end-member-conversations-list")).toBeInTheDocument();
+    const before = calls.length;
+    await userEvent.click(screen.getByTestId("alert-dialog-confirm"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(calls.slice(before)).toEqual([{ agentId: "agent-busy", endAll: true }]);
   });
 });

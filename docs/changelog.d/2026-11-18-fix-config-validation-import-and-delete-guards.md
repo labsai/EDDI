@@ -155,13 +155,17 @@ delete reported such a member as "could not be deleted" with no way on.
   (`GroupMembersDeleteError.withOpenConversations`, with the count from the body's `openConversationsCount`, and
   `memberNames` from the group). The body's `code` is read from the parsed body (`openConversationsRefusal` in
   `lib/api/agents.ts`); `ApiClientError.code` is set only for an `{error, message}` envelope and would miss it.
-  `useEndMemberConversationsPrompt` (`components/groups/end-member-conversations-prompt.tsx`) opens a dialog naming
-  those members with their counts and saying their conversations will be ended. **Confirm** runs
+  `offerEndMemberConversations` (`hooks/use-end-member-conversations.ts`) puts the question in a small store, and
+  `EndMemberConversationsPromptHost` (`components/groups/end-member-conversations-prompt.tsx`, mounted once in
+  `AppProviders`, so in both apps) shows a dialog naming those members with their counts and saying their conversations
+  will be ended. It is not owned by the page that asked: on the soft path the group is already deleted, and the group page
+  and Workforce settings swap to an error state when their refetch of it fails, which would have taken a page-owned
+  dialog with them unanswered. **Confirm** runs
   `resumeGroupDeleteEndingConversations`: `endAllActiveConversations=true` only for those members (an id set, never a
   blanket flag, so a member that gains conversations later is asked about again); on the permanent path the whole delete
   runs again (the group is still there, and is purged last), on the soft path only the members still listed (the group is
-  already soft-deleted). **Cancel** deletes nothing more and reports them as kept (`describeGroupDeleteError`). Other
-  failures are reported as before. Wired into the Manager's group list (`pages/groups.tsx`), the group page
+  already soft-deleted); a member refused again for the same reason is asked about again. **Cancel** deletes nothing more
+  and reports them as kept (`describeGroupDeleteError`). Other failures are reported as before. Wired into the Manager's group list (`pages/groups.tsx`), the group page
   (`GroupConfigPanel`, shared with Workforce's board) and Workforce settings, so no entry point still dead-ends.
 - **Single agent delete**: `deleteAgent` / `useDeleteAgent` take `endAllActiveConversations`. The agent page's
   `DeleteAgentDialog` treated every `409` as a stale version (Reload only); for this code it now says how many
@@ -174,6 +178,7 @@ delete reported such a member as "could not be deleted" with no way on.
 - **Tests**: `groups.test.ts` (refusal reported apart with no flag; a 409 without the code stays an ordinary failure;
   soft and permanent resume send the flag only for the confirmed member, the soft one never deletes the group again);
   `groups-delete-open-conversations.test.tsx` (MSW, the guard's exact body: dialog names the member; confirm retries
-  only it with the flag; cancel sends nothing and reports it kept; a 500 is reported as before without the dialog);
+  only it with the flag; cancel sends nothing and reports it kept; a 500 is reported as before without the dialog; the
+  question survives the page that asked it being unmounted);
   `agent-detail-version-conflict.test.tsx` (agent page asks, confirm sends the flag, cancel sends nothing). Each
   mutation-checked (flag for everyone; prompt not offered; refusal ignored on the agent page).
