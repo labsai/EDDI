@@ -269,6 +269,58 @@ class DynamicAgentToolsProviderAttachmentsTest {
         verify(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), sent.capture(), anyBoolean(),
                 any());
         assertEquals("3", String.valueOf(sent.getValue().getContext().get(ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH).getValue()));
+        assertEquals("3",
+                String.valueOf(sent.getValue().getContext().get(ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX).getValue()));
+    }
+
+    @Test
+    @DisplayName("the originator's maxDepth binds a looser delegate: A (maxDepth 1) → B (maxDepth 3) cannot pass the file on")
+    void originatorsCeilingBindsALooserDelegate() throws Exception {
+        // B's memory: the file arrived one hop from the user, under A's limit of 1.
+        memory.getCurrentStep().storeData(new Data<>("context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH,
+                new Context(Context.ContextType.string, "1")));
+        memory.getCurrentStep().storeData(new Data<>("context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX,
+                new Context(Context.ContextType.string, "1")));
+        attachReport();
+        var documents = delegation(true);
+        documents.getSharing().setMaxDepth(3);
+
+        var tool = (ConverseWithAgentAndFilesTool) assemble(provider(), documents);
+        String result = tool.converseWithAgent("agent-c", "hi", null, List.of("report.pdf"));
+
+        assertTrue(result.startsWith("⚠️ Not shared: report.pdf (" + AttachmentShareService.Refusal.DEPTH.text() + ")."), result);
+        verify(store, never()).grantAccess(any(), any());
+    }
+
+    @Test
+    @DisplayName("the inherited hop limit is the strictest on any step: a later, looser one cannot lift it")
+    void inheritedCeilingIsTheStrictest() {
+        memory.getCurrentStep().storeData(new Data<>("context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX,
+                new Context(Context.ContextType.string, "1")));
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>("context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX,
+                new Context(Context.ContextType.string, "3")));
+
+        assertEquals(1, DynamicAgentToolsProvider.resolveAttachmentShareCeiling(memory));
+    }
+
+    @Test
+    @DisplayName("eddi.attachments.max-per-turn=0 means no cap: the share is bounded by maxFilesPerShare alone")
+    void nonPositivePerTurnCapIsUnlimited() throws Exception {
+        List<String> names = new ArrayList<>(List.of("report.pdf"));
+        for (int i = 0; i < 5; i++) {
+            store.put(i + "123456789abcdef0123456f", "notes" + i + ".txt", "text/plain", 10, CALLER);
+            names.add("notes" + i + ".txt");
+        }
+        attachReport();
+        var documents = delegation(true);
+        documents.getSharing().setMaxFilesPerShare(7);
+
+        var tool = (ConverseWithAgentAndFilesTool) assemble(provider(store, DocumentSettings.none(), 0), documents);
+        String result = tool.converseWithAgent("agent-b", "hi", null, names);
+
+        assertTrue(result.startsWith("📎 Shared with the agent: ") && !result.contains("Not shared"), result);
+        assertTrue(store.isGranted("4123456789abcdef0123456f", STARTED));
     }
 
     @Test

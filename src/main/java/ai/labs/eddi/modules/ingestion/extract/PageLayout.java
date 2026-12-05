@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.extract;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * What one page's laid-out lines say about its layout: the body font size,
@@ -38,6 +39,14 @@ final class PageLayout {
      */
     static final float MIN_COLUMN_GAP = 36f;
 
+    /**
+     * The narrowest run of glyphs, in points, that counts as a column's line when
+     * PDFBox laid out a whole row as one line: two inches. A run narrower than that
+     * beside a gap is a page number in a contents page or the key of a form, which
+     * PDFBox already reads in the right order.
+     */
+    static final float MIN_COLUMN_WIDTH = 144f;
+
     private PageLayout() {
     }
 
@@ -46,8 +55,23 @@ final class PageLayout {
      *
      * @param top
      *            distance of the line's top from the page's top, in points
+     * @param segments
+     *            its runs of glyphs as left and right edges in pairs, as
+     *            {@link BoundedTextStripper.LineListener#line} reports them
      */
-    record Line(String text, float x, float xEnd, float top, float fontSize) {
+    record Line(String text, float x, float xEnd, float top, float fontSize, float[] segments) {
+
+        Line {
+            Objects.requireNonNull(segments, "segments");
+            if (segments.length % 2 != 0) {
+                throw new IllegalArgumentException("segments are left and right edges in pairs, got " + segments.length + " values");
+            }
+        }
+
+        /** A line of one run, {@code x} to {@code xEnd}. */
+        Line(String text, float x, float xEnd, float top, float fontSize) {
+            this(text, x, xEnd, top, fontSize, new float[]{x, xEnd});
+        }
 
         /** Characters other than white space. */
         int weight() {
@@ -94,7 +118,8 @@ final class PageLayout {
             return false;
         }
         String text = line.text().strip();
-        return !text.isEmpty() && text.length() <= MAX_HEADING_CHARACTERS && text.chars().anyMatch(Character::isLetter);
+        return !text.isEmpty() && text.length() <= MAX_HEADING_CHARACTERS
+                && text.codePoints().anyMatch(Character::isLetter);
     }
 
     /**
@@ -103,18 +128,23 @@ final class PageLayout {
      * a quarter of the lines and at least three, and every line of the left group
      * ends before the right group begins. An indented paragraph fails the last
      * test, since its lines run across the gap.
+     *
+     * <p>
+     * A line whose runs of glyphs are all at least {@link #MIN_COLUMN_WIDTH} wide
+     * counts as one line per run: a file that writes each row's left entry and then
+     * its right entry has them laid out as one line across the gutter.
      */
     static boolean multiColumn(List<Line> lines, float bodySize) {
-        List<Line> body = new ArrayList<>();
+        List<Span> body = new ArrayList<>();
         for (Line line : lines) {
             if (!isHeading(line, bodySize) && !line.text().isBlank()) {
-                body.add(line);
+                addSpans(line, body);
             }
         }
         if (body.size() < MIN_COLUMN_LINES) {
             return false;
         }
-        body.sort(Comparator.comparingDouble(Line::x));
+        body.sort(Comparator.comparingDouble(Span::x));
         int least = Math.max(3, (body.size() + 3) / 4);
         // One pass, the left group's right edge carried along: a page may hold
         // many thousands of lines.
@@ -130,6 +160,25 @@ final class PageLayout {
             }
         }
         return false;
+    }
+
+    /** A run of glyphs across a page: a whole line, or one column's part of it. */
+    private record Span(float x, float xEnd) {
+    }
+
+    private static void addSpans(Line line, List<Span> body) {
+        float[] segments = line.segments();
+        boolean columns = segments.length > 2;
+        for (int i = 0; columns && i + 1 < segments.length; i += 2) {
+            columns = segments[i + 1] - segments[i] >= MIN_COLUMN_WIDTH;
+        }
+        if (!columns) {
+            body.add(new Span(line.x(), line.xEnd()));
+            return;
+        }
+        for (int i = 0; i + 1 < segments.length; i += 2) {
+            body.add(new Span(segments[i], segments[i + 1]));
+        }
     }
 
     /**
@@ -164,7 +213,7 @@ final class PageLayout {
         float top = row.getFirst().top();
         row.sort(Comparator.comparingDouble(Line::x));
         for (Line line : row) {
-            ordered.add(new Line(line.text(), line.x(), line.xEnd(), top, line.fontSize()));
+            ordered.add(new Line(line.text(), line.x(), line.xEnd(), top, line.fontSize(), line.segments()));
         }
         row.clear();
     }
