@@ -35,6 +35,27 @@ public interface IDeploymentStore {
     List<DeploymentInfo> readDeploymentInfos(DeploymentStatus deploymentStatus) throws IResourceStore.ResourceStoreException;
 
     /**
+     * As {@link #readDeploymentInfos(DeploymentStatus)}, but leaving out a record
+     * this release cannot read instead of failing (see
+     * {@link IDeploymentStorage#readReadableDeploymentInfos}). Only for callers
+     * that never read a missing record as "not deployed", or that confirm an
+     * absence with the strict read before acting on it.
+     */
+    default List<DeploymentInfo> readReadableDeploymentInfos(DeploymentStatus deploymentStatus)
+            throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentStatus);
+    }
+
+    /**
+     * As {@link IDeploymentStorage#readReadableDeploymentInfos()}: every record,
+     * whatever its status, leaving out (and reporting) the rows this release cannot
+     * read.
+     */
+    default List<DeploymentInfo> readReadableDeploymentInfos() throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos();
+    }
+
+    /**
      * Deletes every deployment record belonging to an Agent, across all
      * environments and versions. For when the whole Agent is gone.
      *
