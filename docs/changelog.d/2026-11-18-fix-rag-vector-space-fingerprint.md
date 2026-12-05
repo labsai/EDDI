@@ -372,3 +372,10 @@ this branch.
 ```decision-log
 | 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
 ```
+
+## 🧹 chore(monitoring): Kubernetes dashboard copy regenerated after the main merge (2026-12-05)
+
+Repo: EDDI, branch `fix/rag-vector-space-fingerprint`. The last `origin/main` merge renumbered the "Refused vector-space
+checks by reason" panel from 469 to 477 in `docs/monitoring/eddi-full-metrics-dashboard.json` (`main` had taken 469 for
+"Streaming transport (SSE)"), but left `k8s/overlays/monitoring/dashboards/eddi-full-metrics-dashboard-2.json` at 469, so
+`Deployment Manifests` failed `scripts/sync-monitoring-assets.py --check`. The copy is regenerated with that script.
