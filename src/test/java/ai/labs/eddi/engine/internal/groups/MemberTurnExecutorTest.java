@@ -22,9 +22,11 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
@@ -803,5 +805,126 @@ class MemberTurnExecutorTest {
         assertTrue(entry.errorReason().startsWith(HumanTurnSkipReasons.AUTOMATED_TURN), entry.errorReason());
         assertTrue(HumanTurnSkipReasons.isHumanSkipReason(entry.errorReason()));
         assertEquals(List.of("h-1"), gc.getHumanMemberIds());
+    }
+
+    // =================================================================
+    // WP 3.1 — a task turn's file parts
+    // =================================================================
+
+    private static final AttachmentSelector TASK_PART = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
+
+    /**
+     * A member that answers every turn, in {@code conv-1} unless the gc names
+     * another.
+     */
+    private MemberTurnExecutor answeringExecutor(GroupConversationService facade, IConversationService conversationService)
+            throws Exception {
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        return new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+    }
+
+    @Test
+    void taskTurn_onALaterTurn_isGivenTheTasksParts_andNotTheDiscussionsFiles() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-1");
+
+        executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null,
+                List.of(TASK_PART));
+
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any(), eq(List.of(TASK_PART)));
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+    }
+
+    @Test
+    void taskTurn_asTheMembersFirstTurn_isStillGivenOnlyTheTasksParts() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));
+        var gc = newGc();
+
+        executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null,
+                List.of(TASK_PART));
+
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any(), eq(List.of(TASK_PART)));
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+    }
+
+    @Test
+    void ordinaryTurn_aLaterTurn_isGivenNothing_asBefore() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = answeringExecutor(facade, Mockito.mock(IConversationService.class));
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-1");
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null, null);
+
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any(), any());
+    }
+
+    @Test
+    void taskTurn_inAFreshConversationAfterTheOldOneEnded_isGivenTheTasksPartsAgain() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var conversationService = Mockito.mock(IConversationService.class);
+        var executor = answeringExecutor(facade, conversationService);
+        doThrow(new IConversationService.ConversationEndedException("ended"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-old");
+
+        executor.executeTaskTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null,
+                List.of(TASK_PART));
+
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-old"), any(), eq(List.of(TASK_PART)));
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any(), eq(List.of(TASK_PART)));
+        verify(facade, never()).grantAndInjectAttachments(any(), any(), any());
+    }
+
+    @Test
+    void taskTurn_withoutParts_isRefused() {
+        assertThrows(IllegalArgumentException.class, () -> executor().executeTaskTurn(member(), newGc(), "input",
+                protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null, null, List.of()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void taskTurn_ofAGroupMember_handsTheSubGroupTheTasksParts_notTheDiscussionsFiles() throws Exception {
+        var facade = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setSynthesizedAnswer("Nested answer");
+        when(facade.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), facade,
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = newGc();
+        gc.setAttachments(List.of(new Attachment("application/pdf", "report.pdf", 100, TASK_PART.storageRef()),
+                new Attachment("application/pdf", "appendix.pdf", 100, "6560a1b2c3d4e5f6a7b8c9d1")));
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        var entry = executor.executeTaskTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.EXECUTE), null,
+                null, List.of(TASK_PART));
+
+        assertEquals("Nested answer", entry.content());
+        ArgumentCaptor<List<Attachment>> handed = ArgumentCaptor.forClass(List.class);
+        verify(facade).discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), handed.capture(), any(), eq("gc-1"), any(), any());
+        assertEquals(1, handed.getValue().size(), "only the task's part");
+        Attachment part = handed.getValue().getFirst();
+        assertEquals(TASK_PART.storageRef(), part.getStorageRef());
+        assertEquals("report.pdf", part.getFileName());
+        assertEquals("4-7", part.getMetadata().get(AttachmentSelector.META_PAGES));
+        assertEquals("u2", part.getMetadata().get(AttachmentSelector.META_UNIT));
     }
 }

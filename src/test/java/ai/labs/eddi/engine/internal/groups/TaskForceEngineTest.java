@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.MemberFailurePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.MemberUnavailablePolicy;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskAttachmentRef;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -23,6 +24,9 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -640,5 +644,167 @@ class TaskForceEngineTest {
 
         assertTrue(result, "the bracketed aside must not hide the verdict behind it");
         assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(task.id()).status());
+    }
+
+    // =================================================================
+    // WP 3.1 — task file parts
+    // =================================================================
+
+    private static final AttachmentSelector U2 = new AttachmentSelector("6560a1b2c3d4e5f6a7b8c9d0", "4-7", "u2", "0123456789abcdef");
+
+    private AgentGroupConfiguration configWithTasks(TaskDefinition... tasks) {
+        var config = new AgentGroupConfiguration();
+        config.setModeratorAgentId(MODERATOR);
+        config.setMembers(List.of(member(MODERATOR), member(AGENT_A), member(AGENT_B)));
+        config.setTasks(List.of(tasks));
+        return config;
+    }
+
+    private static TaskDefinition taskWithParts(String subject, List<String> dependsOn, TaskAttachmentRef... refs) {
+        return new TaskDefinition(subject, "do " + subject, "ALL", dependsOn, 0, null, List.of(refs), null);
+    }
+
+    private TaskAttachmentResolver resolverAnswering(TaskAttachmentResolver.Resolution resolution) {
+        var resolver = mock(TaskAttachmentResolver.class);
+        when(resolver.resolve(any(), any())).thenReturn(resolution);
+        return resolver;
+    }
+
+    @Test
+    void materialize_aTaskWithParts_carriesTheResolvedSelectors() {
+        var engine = engine();
+        engine.setTaskAttachmentResolver(resolverAnswering(new TaskAttachmentResolver.Resolution(List.of(U2), null)));
+        var config = configWithTasks(taskWithParts("Chapter 2", List.of(), new TaskAttachmentRef(0, "u2", null)),
+                new TaskDefinition("Plain", "no file"));
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+
+        engine.materializeConfiguredTasks(gc, config, 0, executePhase());
+
+        TaskItem chapter = gc.getTaskList().all().stream().filter(t -> t.subject().equals("Chapter 2")).findFirst().orElseThrow();
+        TaskItem plain = gc.getTaskList().all().stream().filter(t -> t.subject().equals("Plain")).findFirst().orElseThrow();
+        assertEquals(List.of(U2), chapter.attachments());
+        assertEquals(SharedTaskList.TaskStatus.ASSIGNED, chapter.status());
+        assertTrue(plain.attachments().isEmpty(), "a task without refs carries no parts");
+    }
+
+    @Test
+    void materialize_partsThatCannotBeResolved_failTheTaskBeforeItRuns_andItsDependentWaits() {
+        var engine = engine();
+        engine.setTaskAttachmentResolver(resolverAnswering(
+                new TaskAttachmentResolver.Resolution(List.of(), "file part 1 names attachment 4, but the discussion has 1 attachment")));
+        var config = configWithTasks(taskWithParts("Chapter 2", List.of(), new TaskAttachmentRef(4, "u2", null)),
+                new TaskDefinition("Merge", "merge it", "ALL", List.of("Chapter 2"), 1));
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+
+        engine.materializeConfiguredTasks(gc, config, 0, executePhase());
+
+        TaskItem chapter = gc.getTaskList().all().stream().filter(t -> t.subject().equals("Chapter 2")).findFirst().orElseThrow();
+        TaskItem merge = gc.getTaskList().all().stream().filter(t -> t.subject().equals("Merge")).findFirst().orElseThrow();
+        assertEquals(SharedTaskList.TaskStatus.FAILED, chapter.status());
+        assertNull(chapter.assignedAgentId(), "a task that cannot run is never assigned");
+        assertTrue(chapter.attachments().isEmpty());
+        assertTrue(chapter.verificationNote().contains("attachment 4"), chapter.verificationNote());
+        assertTrue(gc.getTranscript().stream().anyMatch(e -> e.type() == TranscriptEntryType.ERROR && e.errorReason() != null
+                && e.errorReason().contains("Chapter 2")));
+        assertTrue(gc.getTaskList().findExecutableTasks().stream().noneMatch(t -> t.id().equals(merge.id())),
+                "a dependent of a failed task does not become executable");
+    }
+
+    @Test
+    void materialize_noResolver_failsATaskWithParts_neverRunsItWithTheWholeFile() {
+        var engine = engine();
+        var config = configWithTasks(taskWithParts("Chapter 2", List.of(), new TaskAttachmentRef(0, "u2", null)));
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+
+        engine.materializeConfiguredTasks(gc, config, 0, executePhase());
+
+        TaskItem chapter = gc.getTaskList().all().getFirst();
+        assertEquals(SharedTaskList.TaskStatus.FAILED, chapter.status());
+        assertTrue(chapter.attachments().isEmpty());
+    }
+
+    /**
+     * Spec step 5: PLAN and an EXECUTE without a plan both materialize. The guard
+     * that keeps them from filing the configured tasks twice is EXECUTE's "only
+     * while the list is empty" — relied on, not replaced.
+     */
+    @Test
+    void execute_afterPlanMaterialized_doesNotFileTheConfiguredTasksAgain() throws Exception {
+        var engine = engine();
+        var config = configWithTasks(new TaskDefinition("Research", "gather facts"), new TaskDefinition("Write", "write it up"));
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        engine.materializeConfiguredTasks(gc, config, 0, executePhase());
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(AGENT_A, AGENT_A, "done", 0, "Execution", TranscriptEntryType.TASK_RESULT, Instant.now(),
+                        null, null));
+
+        engine.executeTaskExecutionPhase(gc, config, executePhase(), protocol(), "Q", 1, null, new AtomicInteger(), 50);
+
+        assertEquals(2, gc.getTaskList().size(), "the EXECUTE phase found the tasks PLAN filed and filed none of its own");
+    }
+
+    @Test
+    void execute_aTaskWithParts_runsAsATaskTurnWithExactlyThoseParts() throws Exception {
+        var engine = engine();
+        var gc = new GroupConversation();
+        gc.setId("gc-tf");
+        var taskList = new SharedTaskList();
+        taskList.addTask(new TaskItem("t-1", "Chapter 2", "summarize", SharedTaskList.TaskStatus.ASSIGNED, AGENT_A, AGENT_A, List.of(), null,
+                null, false, 0, Instant.now(), null, null, null, List.of(U2)));
+        gc.setTaskList(taskList);
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(member(AGENT_A)));
+        when(memberTurnExecutor.executeTaskTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(AGENT_A, AGENT_A, "summary", 0, "Execution", TranscriptEntryType.TASK_RESULT, Instant.now(),
+                        null, null));
+
+        engine.executeTaskExecutionPhase(gc, config, executePhase(), protocol(), "Q", 0, null, new AtomicInteger(), 50);
+
+        verify(memberTurnExecutor).executeTaskTurn(any(), eq(gc), argThat(input -> input.contains("pages 4-7 (u2)")), any(), anyInt(), any(),
+                any(), any(), eq(List.of(U2)));
+        verify(memberTurnExecutor, never()).executeAgentTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any());
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, taskList.findById("t-1").status());
+    }
+
+    @Test
+    void execute_aResumedDiscussion_sendsTheSamePages() throws Exception {
+        var json = new JsonSerialization(SerializationCustomizer.configureObjectMapper(new ObjectMapper(), false));
+        var stored = new GroupConversation();
+        stored.setId("gc-tf");
+        var storedList = new SharedTaskList();
+        storedList.addTask(new TaskItem("t-1", "Chapter 2", "summarize", SharedTaskList.TaskStatus.ASSIGNED, AGENT_A, AGENT_A, List.of(),
+                null, null, false, 0, Instant.now(), null, null, null, List.of(U2)));
+        stored.setTaskList(storedList);
+        // What a restart reads back from either database: the same JSON document.
+        GroupConversation gc = json.deserialize(json.serialize(stored), GroupConversation.class);
+        var engine = engine();
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(member(AGENT_A)));
+        when(memberTurnExecutor.executeTaskTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(AGENT_A, AGENT_A, "summary", 0, "Execution", TranscriptEntryType.TASK_RESULT, Instant.now(),
+                        null, null));
+
+        engine.executeTaskExecutionPhase(gc, config, executePhase(), protocol(), "Q", 0, null, new AtomicInteger(), 50);
+
+        verify(memberTurnExecutor).executeTaskTurn(any(), any(), any(), any(), anyInt(), any(), any(), any(), eq(List.of(U2)));
+    }
+
+    @Test
+    void buildTaskExecutionInput_aTaskWithoutParts_saysNothingAboutFiles() throws Exception {
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        var engine = engine();
+        when(templatingEngine.processTemplate(any(), any(), any())).thenReturn("Task: Write");
+
+        String input = engine.buildTaskExecutionInput(new TaskItem("Write", "it", 0), "Q?", executePhase(), gc);
+
+        assertEquals("Task: Write", input);
+        assertNull(TaskForceEngine.describeParts(new TaskItem("Write", "it", 0)));
+        assertEquals("pages 4-7 (u2), the whole file", TaskForceEngine.describeParts(new TaskItem("Write", "it", 0)
+                .withAttachments(List.of(U2, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c9d1")))));
     }
 }

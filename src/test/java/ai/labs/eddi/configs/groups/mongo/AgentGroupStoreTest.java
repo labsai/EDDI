@@ -906,4 +906,56 @@ class AgentGroupStoreTest {
         assertTrue(e.getMessage().contains("phases[0].onApproved needs requiresApproval: true"), e.getMessage());
         assertTrue(e.getMessage().contains("hitlConfig.granularity: TASK"), e.getMessage());
     }
+
+    // --- WP 3.1: a configured task's file parts ---
+
+    private AgentGroupConfiguration configWithTaskParts(List<AgentGroupConfiguration.TaskAttachmentRef> refs) {
+        var c = config(DiscussionStyle.TASK_FORCE, null, "mod");
+        c.setMembers(List.of(new GroupMember("a", "A", 1, null)));
+        c.setTasks(List.of(new AgentGroupConfiguration.TaskDefinition("Chapter", "summarize", "ALL", List.of(), 0, null, refs, null)));
+        return c;
+    }
+
+    @Test
+    void taskFileParts_wellFormed_pass() {
+        var c = configWithTaskParts(List.of(new AgentGroupConfiguration.TaskAttachmentRef(0, "u3", null),
+                new AgentGroupConfiguration.TaskAttachmentRef(1, null, "12-19"), new AgentGroupConfiguration.TaskAttachmentRef(0, "u3.1", "4 - 9"),
+                new AgentGroupConfiguration.TaskAttachmentRef(2, null, null)));
+
+        assertTrue(AgentGroupStore.taskAttachmentProblems(c).isEmpty(), AgentGroupStore.taskAttachmentProblems(c).toString());
+    }
+
+    @Test
+    void taskFileParts_malformed_areRejectedAtSaveTime_eachNamed() {
+        var refs = new ArrayList<AgentGroupConfiguration.TaskAttachmentRef>();
+        refs.add(new AgentGroupConfiguration.TaskAttachmentRef(-1, null, null));
+        refs.add(new AgentGroupConfiguration.TaskAttachmentRef(null, "u1", null));
+        refs.add(new AgentGroupConfiguration.TaskAttachmentRef(0, null, "nine to five"));
+        refs.add(new AgentGroupConfiguration.TaskAttachmentRef(0, null, "9-5"));
+        refs.add(new AgentGroupConfiguration.TaskAttachmentRef(0, "chapter three", null));
+        refs.add(null);
+        var c = configWithTaskParts(refs);
+
+        String problems = String.join("; ", AgentGroupStore.memberAndLimitProblems(c));
+
+        assertTrue(problems.contains("tasks[0].attachments[0].attachmentIndex must be 0 or more"), problems);
+        assertTrue(problems.contains("tasks[0].attachments[1].attachmentIndex is required"), problems);
+        assertTrue(problems.contains("tasks[0].attachments[2].pages"), problems);
+        assertTrue(problems.contains("tasks[0].attachments[3].pages"), problems);
+        assertTrue(problems.contains("tasks[0].attachments[4].unit must be a chapter id"), problems);
+        assertTrue(problems.contains("tasks[0].attachments[5] is null"), problems);
+        assertThrows(IllegalArgumentException.class, () -> AgentGroupStore.validateMembersAndLimits(c));
+    }
+
+    @Test
+    void taskFileParts_tooMany_areRejectedAtSaveTime() {
+        var refs = new ArrayList<AgentGroupConfiguration.TaskAttachmentRef>();
+        for (int i = 0; i <= AgentGroupStore.MAX_TASK_ATTACHMENTS; i++) {
+            refs.add(new AgentGroupConfiguration.TaskAttachmentRef(0, null, null));
+        }
+
+        String problems = String.join("; ", AgentGroupStore.taskAttachmentProblems(configWithTaskParts(refs)));
+
+        assertTrue(problems.contains("at most " + AgentGroupStore.MAX_TASK_ATTACHMENTS), problems);
+    }
 }
