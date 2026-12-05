@@ -31,7 +31,11 @@
     "initFailedBody": "Le Manager n'a pas pu terminer la connexion. Le service d'authentification est peut-être injoignable ou votre session a été rejetée.",
     "signInAgain": "Se reconnecter",
     "sessionExpiredTitle": "Votre session a expiré.",
-    "sessionExpiredBody": "Les modifications non enregistrées sont toujours sur cette page — copiez ce dont vous avez besoin avant de vous reconnecter."
+    "sessionExpiredBody": "Les modifications non enregistrées sont toujours sur cette page — copiez ce dont vous avez besoin avant de vous reconnecter.",
+    "logout": "Déconnexion",
+    "userMenu": "Menu utilisateur",
+    "signedIn": "Session ouverte",
+    "initFailedBodyWorkforce": "Workforce n’a pas pu terminer la connexion. Le service d’authentification est peut-être injoignable ou votre session a été rejetée."
   },
   "nav": {
     "modeManager": "Gestionnaire",
@@ -327,7 +331,9 @@
     "runSkipConflict": "{{codes}} figure aussi dans la liste à ignorer : cette instruction ne s'exécute donc jamais pour ce code.",
     "httpCodeFilterSkipSet": "Un champ « Exécuter sur les codes » vide utilise 200, 201 ; un champ « Ignorer les codes » vide n'ignore rien.",
     "useDefaultSkipCodes": "Utiliser la liste à ignorer par défaut",
-    "scope": "Portée"
+    "scope": "Portée",
+    "retryIdempotency": "{{method}} n’est pas idempotent : une requête rejouée a peut-être déjà été traitée (commande, paiement ou message en double). N’activez les nouvelles tentatives que si le point de terminaison ignore les répétitions, par exemple grâce à une clé d’idempotence.",
+    "bodyEscapeHelp": "Les valeurs sont insérées telles quelles, sauf si le serveur est configuré pour les échapper : une valeur contenant un guillemet peut donc sortir d’une chaîne JSON. Pour l’échapper vous-même, enveloppez-la dans json:serialize sans ajouter de guillemets, par exemple {json:serialize(memory.current.input)}."
   },
   "llmEditor": {
     "unknownType": "{{type}} (personnalisé)"
@@ -914,7 +920,11 @@
     "restricted_other": "Réservée à {{count}} agents",
     "restrictedTooltip": "Autorisée pour : {{agents}}",
     "notGrantedAdmin": "Cet agent n'a pas encore accès à cette clé. Vous serez invité à l'ajouter lors du déploiement.",
-    "notGrantedNonAdmin": "Cet agent n'a pas encore accès à cette clé. Demandez à un administrateur de l'autoriser avant de déployer."
+    "notGrantedNonAdmin": "Cet agent n'a pas encore accès à cette clé. Demandez à un administrateur de l'autoriser avant de déployer.",
+    "createAllAgents": "Ce champ ne sait pas à quel agent il appartient : le secret est donc créé pour tous les agents. Restreignez-le ensuite dans Secrets.",
+    "literalNudge": "Cela ressemble à un secret saisi en clair. Il serait enregistré dans la configuration, son historique de versions et les exports. Stockez-le plutôt dans le coffre et référencez-le.",
+    "literalStoreInVault": "Stocker dans le coffre",
+    "literalKeepPlain": "Garder en clair"
   },
   "Workforce": {
     "advisor": {
@@ -959,7 +969,8 @@
       "useDefaultKey": "Clé par défaut de l'effectif",
       "useExisting": "Utiliser un agent existant",
       "useStarterPrompt": "Insérer une invite de départ",
-      "yourAdvisors": "Vos conseillers"
+      "yourAdvisors": "Vos conseillers",
+      "createNeedsAdmin": "La création d'un nouveau conseiller nécessite un administrateur. Utilisez plutôt un agent existant."
     }
   },
   "connections": {
@@ -980,7 +991,8 @@
     "binding": {
       "perUser": "Par personne",
       "service": "Partagée",
-      "callerSupplied": "Fourni par l'appelant"
+      "callerSupplied": "Fourni par l'appelant",
+      "mailbox": "Boîte aux lettres dédiée"
     },
     "status": {
       "active": "Connecté",
