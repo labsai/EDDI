@@ -95,6 +95,19 @@ class ApiAgentSyncServiceTest {
                "/orders":{"delete":{"tags":["Orders"],"operationId":"deleteOrders","summary":"Purge","responses":{"204":{"description":"ok"}}}}}}
             """;
 
+    /**
+     * A reused operationId: the name {@code listUsers} now calls {@code /accounts},
+     * and {@code /users} is called {@code listAccounts}. Nothing is removed.
+     */
+    private static final String SPEC_REBOUND = """
+            {"openapi":"3.0.0","info":{"title":"T","version":"4"},"servers":[{"url":"https://api.example.com"}],
+             "paths":{
+               "/items":{"get":{"tags":["Items"],"operationId":"listItems","summary":"List items","responses":{"200":{"description":"ok"}}},
+                         "post":{"tags":["Items"],"operationId":"createItem","summary":"Create","responses":{"201":{"description":"ok"}}}},
+               "/users":{"get":{"tags":["Users"],"operationId":"listAccounts","summary":"List users","responses":{"200":{"description":"ok"}}}},
+               "/accounts":{"get":{"tags":["Users"],"operationId":"listUsers","summary":"List accounts","responses":{"200":{"description":"ok"}}}}}}
+            """;
+
     private final ObjectMapper mapper = new ObjectMapper();
     private IRestAgentStore agentStore;
     private IRestWorkflowStore workflowStore;
@@ -259,6 +272,48 @@ class ApiAgentSyncServiceTest {
         assertTrue(refused.references().stream().anyMatch(r -> r.contains("toolApprovals.requireApproval 'listUsers'")),
                 refused.references().toString());
         verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("a rule naming a tool whose name now calls another endpoint is refused, so the gate cannot move to the wrong endpoint")
+    void referenceToReboundNameRefused() {
+        agent.getHitlConfig().getToolApprovals().setRequireApproval(List.of("http.post:*", "http:listUsers"));
+        var taskApprovals = new ToolApprovalsConfig();
+        taskApprovals.setRequireApproval(List.of("listUsers"));
+        taskApprovals.setExempt(List.of("http:listUsers"));
+        llm.tasks().getFirst().setToolApprovals(taskApprovals);
+        var quotas = new ToolQuotaConfig();
+        var rule = new ToolQuotaConfig.Rule();
+        rule.setLimit(1);
+        rule.setWindow("P1D");
+        quotas.setTools(new LinkedHashMap<>(Map.of("listUsers", rule)));
+        llm.tasks().getFirst().setToolQuotas(quotas);
+
+        var refused = assertThrows(ApiAgentSyncService.DanglingReferencesException.class,
+                () -> service.sync(AGENT_ID, request(SPEC_REBOUND, null, null)));
+
+        var refs = refused.references().toString();
+        assertEquals(4, refused.references().size(), refs);
+        assertTrue(refused.references().stream()
+                .anyMatch(r -> r.contains("agent hitlConfig.toolApprovals.requireApproval 'http:listUsers'")
+                        && r.contains("now calls GET /accounts instead of GET /users")),
+                refs);
+        assertTrue(refused.references().stream().anyMatch(r -> r.contains("toolApprovals.requireApproval 'listUsers'")), refs);
+        assertTrue(refused.references().stream().anyMatch(r -> r.contains("toolApprovals.exempt 'http:listUsers'")), refs);
+        assertTrue(refused.references().stream().anyMatch(r -> r.contains("toolQuotas.tools.listUsers")), refs);
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an endpoint-qualified rule follows the endpoint, so a reused name does not refuse the sync")
+    void endpointQualifiedRuleSurvivesReboundName() throws Exception {
+        agent.getHitlConfig().getToolApprovals().setRequireApproval(List.of("http.post:*", "http.get:/users"));
+
+        SyncResult result = service.sync(AGENT_ID, request(SPEC_REBOUND, null, null));
+
+        assertEquals(List.of("listAccounts"), result.addedTools());
+        assertEquals(List.of("listUsers"), result.changedTools());
+        assertEquals(List.of("http.post:*", "http.get:/users"), agent.getHitlConfig().getToolApprovals().getRequireApproval());
     }
 
     @Test
