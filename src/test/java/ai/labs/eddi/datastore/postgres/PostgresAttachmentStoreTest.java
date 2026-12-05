@@ -12,7 +12,6 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.InOrder;
 
 import javax.sql.DataSource;
 import java.lang.reflect.Field;
@@ -228,9 +227,17 @@ class PostgresAttachmentStoreTest {
 
         sut.deleteByConversation("conv-1");
 
-        InOrder order = inOrder(connection);
-        order.verify(connection).prepareStatement(contains("root_ref IS NULL ORDER BY storage_ref FOR UPDATE"));
-        order.verify(connection).prepareStatement(contains("DELETE FROM attachments WHERE conversation_id = ?"));
+        // The SQL in the order it was prepared, read from the recorded invocations
+        // (a verify(connection).prepareStatement(...) reads to static analysis as an
+        // unclosed statement).
+        List<String> prepared = mockingDetails(connection).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("prepareStatement"))
+                .map(invocation -> (String) invocation.getArgument(0))
+                .toList();
+        int lock = indexOfFirst(prepared, "root_ref IS NULL ORDER BY storage_ref FOR UPDATE");
+        int bulkDelete = indexOfFirst(prepared, "DELETE FROM attachments WHERE conversation_id = ?");
+        assertTrue(lock >= 0, "the roots are locked: " + prepared);
+        assertTrue(bulkDelete > lock, "the bulk delete runs after the lock: " + prepared);
     }
 
     @Test
@@ -413,5 +420,14 @@ class PostgresAttachmentStoreTest {
 
         assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class, () -> sut.delete("ref", "conv-other"));
         verify(preparedStatement, never()).executeUpdate();
+    }
+
+    private static int indexOfFirst(List<String> sql, String fragment) {
+        for (int i = 0; i < sql.size(); i++) {
+            if (sql.get(i).contains(fragment)) {
+                return i;
+            }
+        }
+        return -1;
     }
 }

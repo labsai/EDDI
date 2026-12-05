@@ -39,6 +39,7 @@ The store can now hold **views of an uploaded file** (its manifest, page-window 
 - **A ref read from the primary is found again.** `findFileByRef` retries a miss on the primary, so `load` or `getMetadata` right after `findDerived` or `listDerived` does not report "not found" from a lagging secondary.
 - **PostgreSQL.** `grantAccess` inserts the grant row on the root the legacy `UPDATE ... RETURNING` locked; `deleteByConversation` locks the conversation's roots in `storage_ref` order before its bulk DELETE (no deadlock with a `storeDerived` evicting slices) and fires the root events once the deletion committed, even if the legacy prune after it fails; a derived row records `clock_timestamp()` as `created_at`, so the writer that took the source lock last is the newest.
 - `application.properties` now says which derived caps count media only and that the slice and text budgets are separate. `PostgresAttachmentStoreIT` runs its delete callback in a `FutureTask`, so an assertion in it fails the test.
+- `PostgresAttachmentStoreTest` checks the lock-before-delete order from the mock's recorded `prepareStatement` invocations instead of `inOrder(...).verify(connection).prepareStatement(...)`, which code scanning read as two unclosed statements (2026-12-05).
 
 ### What's next
 
