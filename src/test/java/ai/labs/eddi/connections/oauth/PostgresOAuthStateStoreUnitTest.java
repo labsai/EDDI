@@ -4,11 +4,15 @@
  */
 package ai.labs.eddi.connections.oauth;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchemaTestSupport;
+
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -171,7 +175,8 @@ class PostgresOAuthStateStoreUnitTest {
         // instead of running forever against a table that was never created.
         doThrow(new SQLException("could not obtain lock on relation")).doReturn(true).when(statement).execute(anyString());
 
-        store.deleteExpired();
+        assertThrows(IllegalStateException.class, () -> store.deleteExpired());
+        PostgresSchemaTestSupport.reset(); // the back-off between two calls is covered by PostgresSchemaTest
         store.deleteExpired();
         store.deleteExpired();
 
@@ -180,19 +185,68 @@ class PostgresOAuthStateStoreUnitTest {
     }
 
     @Test
-    @DisplayName("schema — an initialisation failure is logged, not thrown, and the operation still runs")
+    @DisplayName("schema — an initialisation failure surfaces to the caller instead of being swallowed")
     void schemaFailureDoesNotAbortTheCall() throws Exception {
-        // On a deployment whose table already exists and whose app user holds no DDL
-        // grant, refusing to continue would take account linking down over a step that
-        // had nothing left to do.
+        // Carrying on only moved the failure to a later "relation does not exist" with
+        // the
+        // cause lost; every other PostgreSQL store already throws here.
         doThrow(new SQLException("permission denied for schema public")).when(connection).createStatement();
+
+        assertThrows(IllegalStateException.class, () -> store.deleteExpired());
+        verify(preparedStatement, never()).executeUpdate();
+    }
+
+    @Test
+    @DisplayName("schema — a failed initialisation is not fatal when the table and its added columns exist (a role without DDL rights)")
+    void schemaFailureWithTheTablePresentProceeds() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        // the catalogue answers for the table and for every column the ALTERs add
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
         when(preparedStatement.executeUpdate()).thenReturn(2);
 
         assertEquals(2, store.deleteExpired());
-        verify(preparedStatement).executeUpdate();
+        assertEquals(2, store.deleteExpired());
+
+        verify(preparedStatement, times(5)).setString(1, "connection_oauth_states"); // the table, then once per column
+        verify(preparedStatement).setString(2, "nonce_hash");
+        verify(preparedStatement).setString(2, "connection_id");
+        verify(preparedStatement).setString(2, "mailbox_address");
+        verify(preparedStatement).setString(2, "linker_email_hash");
+        verify(statement, times(1)).execute(anyString());
+        verify(resultSet, times(5)).close(); // one catalogue result per probe
+        verify(preparedStatement, times(7)).close(); // five probes and two deletes
+    }
+
+    @Test
+    @DisplayName("schema — a failed initialisation still surfaces when a column the ALTERs add is missing")
+    void schemaFailureWithAMissingColumnThrows() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        // the table exists, nonce_hash does not
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+
+        assertThrows(IllegalStateException.class, () -> store.deleteExpired());
+        verify(preparedStatement, never()).executeUpdate();
+        verify(resultSet, times(2)).close(); // the table's and the missing column's
+        verify(preparedStatement, times(2)).close();
     }
 
     // ==================== create ====================
+
+    @ParameterizedTest
+    @ValueSource(strings = {"alice\u0000", "alice\uD800", "alice\uDC00"})
+    @DisplayName("create — a principal PostgreSQL would store changed is refused, never rewritten into another principal's name")
+    void principalThatWouldBeNormalisedIsRefused(String lossy) throws Exception {
+        OAuthState state = newState();
+        state.setPrincipal(lossy);
+
+        assertThrows(IllegalArgumentException.class, () -> store.create(state));
+        // nor can an erasure under it reach the U+FFFD principal's flows
+        assertEquals(0, store.deleteByPrincipal(lossy));
+        // the sanitising data source would have bound "alice" + U+FFFD for both
+        verify(connection, never()).prepareStatement(anyString());
+    }
 
     @Test
     @DisplayName("create — every column of the in-flight flow is bound, in order, and consumed_at is left NULL")
