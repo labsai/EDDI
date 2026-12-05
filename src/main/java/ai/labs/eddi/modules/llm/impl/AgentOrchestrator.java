@@ -23,6 +23,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -299,6 +300,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
 
     @Inject
     volatile DocumentSettings documentSettings;
+
+    /**
+     * The one rule for files leaving the deployment (A2A peers' {@code files}).
+     * Field-injected for the same reason as the stores above; null under direct
+     * construction, where no A2A tool takes files.
+     */
+    @Inject
+    volatile EgressGate egressGate;
 
     /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
@@ -1052,12 +1061,12 @@ class AgentOrchestrator implements IAgentOrchestrator {
 
     /**
      * A2A tool discovery, extracted to {@link A2AToolsProvider} (R2 step 2).
-     * Constructed per call for symmetry with the other per-call providers; its one
-     * dependency is constructor-injected, so this could be hoisted if it ever
-     * mattered.
+     * Constructed per call, and it must stay so: it remembers which of this turn's
+     * tools take files, so its mandatory-approval rules answer for exactly the
+     * tools it offered.
      */
     private A2AToolsProvider a2aToolsProvider() {
-        return new A2AToolsProvider(a2aToolProviderManager);
+        return new A2AToolsProvider(a2aToolProviderManager, egressGate);
     }
 
     /** @see ToolLoopRunner#executeWithTools */

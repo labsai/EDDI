@@ -4,13 +4,31 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.attachments.EgressGate;
+import ai.labs.eddi.engine.hitl.tools.ApproverRule;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.PeerBinding;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.model.chat.request.json.JsonArraySchema;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import dev.langchain4j.model.chat.request.json.JsonStringSchema;
+import dev.langchain4j.service.tool.ToolExecutor;
 
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Discovers A2A (agent-to-agent) tools for the task's configured peer agents
@@ -23,17 +41,56 @@ import java.util.Map;
  * alongside the other externally-discovered sources, so a remote A2A tool can
  * never displace a governed built-in of the same name.
  * <p>
- * Same package as {@code AgentOrchestrator} as the other providers, for
- * consistency — this one has no {@link WorkflowTraversal} dependency, so it
- * would work equally well in a separate package, but splitting one provider out
- * from its siblings for no functional reason is not an improvement.
+ * <b>Files (egress).</b> A peer's skill tools gain an {@code attachments}
+ * argument — names of the conversation's files — only when all of these hold on
+ * this turn: the peer's {@code files.allow} is true, the effective
+ * tool-approval config has an active gate
+ * ({@link EgressGate#approvalConfigured}), the turn is not a group member's
+ * (whose pauses no human sees), and the peer is not reached in the pre-0.2
+ * dialect (which carries no files from here). Otherwise the schema is exactly
+ * what it was, and a call that passes {@code attachments} anyway is refused,
+ * never sent as text only.
+ * <p>
+ * Every call of such a tool that carries a file is gated by the
+ * {@link MandatoryApprovalRule} from {@link #mandatoryApprovals}, reason code
+ * {@value #REASON_FILE_EGRESS}, {@link ApproverRule#ANY_PERMITTED_APPROVER}:
+ * {@code exempt} and auto-approval do not apply. Its executor then hands the
+ * names to {@link EgressGate#clear}, the only source of file bytes for a peer.
+ * <p>
+ * A per-turn object: built for one turn, bound to that turn's memory, never
+ * cached. {@link #mandatoryApprovals} answers for the tools {@link #contribute}
+ * offered on the same instance.
  */
 class A2AToolsProvider implements ToolSourceProvider {
 
+    /** Reason code of the mandatory approval of a file-carrying call. */
+    static final String REASON_FILE_EGRESS = "file-egress";
+
+    static final String ATTACHMENTS_DESCRIPTION = "Names of files from this conversation to send along, exactly as they are listed "
+            + "(whole files only). A call that sends files waits for a human approval before anything leaves.";
+
+    static final String REFUSED_NO_FILES = "Error: this tool does not send files; call it again without 'attachments'.";
+
     private final A2AToolProviderManager a2aToolProviderManager;
+    private final EgressGate egressGate;
+
+    /**
+     * Tool name → the peer it calls, for the tools offered with an
+     * {@code attachments} argument this turn. Written by {@link #contribute}.
+     */
+    private final Map<String, PeerBinding> fileTools = new LinkedHashMap<>();
 
     A2AToolsProvider(A2AToolProviderManager a2aToolProviderManager) {
+        this(a2aToolProviderManager, null);
+    }
+
+    /**
+     * @param egressGate
+     *            the egress rule; {@code null} means no tool takes files
+     */
+    A2AToolsProvider(A2AToolProviderManager a2aToolProviderManager, EgressGate egressGate) {
         this.a2aToolProviderManager = a2aToolProviderManager;
+        this.egressGate = egressGate;
     }
 
     @Override
@@ -48,10 +105,157 @@ class A2AToolsProvider implements ToolSourceProvider {
             return ToolContribution.empty();
         }
         var result = a2aToolProviderManager.discoverTools(a2aAgents);
+        boolean approvalConfigured = egressGate != null && (ctx.groupConversationId() == null || ctx.groupConversationId().isBlank())
+                && egressGate.approvalConfigured(ctx.memory(), ctx.task().getToolApprovals());
+
+        List<ToolSpecification> specs = new ArrayList<>();
+        Map<String, ToolExecutor> executors = new HashMap<>();
+        for (ToolSpecification spec : result.toolSpecs()) {
+            String name = spec.name();
+            ToolExecutor executor = name != null ? result.executors().get(name) : null;
+            PeerBinding peer = name != null ? result.peers().get(name) : null;
+            if (executor == null) {
+                specs.add(spec); // the registry skips a spec without an executor, as before
+                continue;
+            }
+            if (approvalConfigured && eligible(peer)) {
+                specs.add(withAttachments(spec));
+                executors.put(name, fileExecutor(executor, peer, ctx.memory(), ctx.task()));
+                fileTools.put(name, peer);
+            } else {
+                specs.add(spec);
+                executors.put(name, textOnly(executor));
+            }
+        }
         // Resolvers, so a gated A2A call is pinnable. Passing Map.of() here — which
         // is what this did — is what left an approver looking at a tool name with no
         // peer URL and no fingerprint to re-check against.
-        return new ToolContribution(result.toolSpecs(), result.executors(), Map.of(), Map.of(), List.of(), Map.of(),
-                result.requestResolvers());
+        return new ToolContribution(specs, executors, Map.of(), Map.of(), List.of(), Map.of(), result.requestResolvers());
+    }
+
+    /**
+     * One rule for the file tools this instance offered: a call whose
+     * {@code attachments} is non-empty — or unreadable — needs a human approval
+     * from whoever the agent's HITL config lets approve, whatever its
+     * {@code exempt} patterns say.
+     */
+    @Override
+    public List<MandatoryApprovalRule> mandatoryApprovals(ToolAssemblyContext ctx) {
+        if (fileTools.isEmpty()) {
+            return List.of();
+        }
+        Map<String, PeerBinding> gated = Map.copyOf(fileTools);
+        return List.of(request -> fileEgressApproval(gated, request));
+    }
+
+    static Optional<MandatoryApproval> fileEgressApproval(Map<String, PeerBinding> gated, ToolExecutionRequest request) {
+        PeerBinding peer = request == null ? null : gated.get(request.name());
+        if (peer == null || !A2AFileArguments.carriesFiles(request.arguments())) {
+            return Optional.empty();
+        }
+        int count;
+        try {
+            count = A2AFileArguments.names(request.arguments()).size();
+        } catch (IllegalArgumentException e) {
+            count = -1;
+        }
+        String files = count < 0 ? "files" : count == 1 ? "1 file" : count + " files";
+        return Optional.of(new MandatoryApproval(REASON_FILE_EGRESS, ApproverRule.ANY_PERMITTED_APPROVER,
+                "Sends " + files + " of this conversation out of this deployment to the A2A agent at " + hostOf(peer) + "."));
+    }
+
+    /** Whether a peer can be offered files at all. */
+    private static boolean eligible(PeerBinding peer) {
+        return peer != null && peer.config() != null && peer.config().getFiles() != null && peer.config().getFiles().allowed()
+                && peer.endpoint() != null && peer.endpoint().dialect() != A2AToolProviderManager.RemoteDialect.LEGACY;
+    }
+
+    /** The spec with the {@code attachments} argument added. */
+    static ToolSpecification withAttachments(ToolSpecification spec) {
+        JsonObjectSchema params = spec.parameters();
+        var builder = JsonObjectSchema.builder();
+        if (params != null) {
+            builder.addProperties(params.properties());
+            if (params.required() != null) {
+                builder.required(params.required());
+            }
+        }
+        builder.addProperty(A2AFileArguments.ATTACHMENTS,
+                JsonArraySchema.builder().items(new JsonStringSchema()).description(ATTACHMENTS_DESCRIPTION).build());
+        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(builder.build()).build();
+    }
+
+    /**
+     * A tool that takes no files: a call carrying any is refused, so nothing is
+     * sent that the caller believed would carry them.
+     */
+    private static ToolExecutor textOnly(ToolExecutor delegate) {
+        return (request, memoryId) -> {
+            List<String> names;
+            try {
+                names = A2AFileArguments.names(request.arguments());
+            } catch (IllegalArgumentException e) {
+                // Unreadable arguments: the call fails as it always did. Whatever the
+                // delegate makes of them, it sends no file — it has none to send.
+                return delegate.execute(request, memoryId);
+            }
+            if (names.stream().anyMatch(n -> n != null && !n.isBlank())) {
+                return REFUSED_NO_FILES;
+            }
+            return delegate.execute(request, memoryId);
+        };
+    }
+
+    /**
+     * A file tool's executor: without files, the plain call; with files, the names
+     * go to {@link EgressGate#clear} and only what it clears is sent.
+     */
+    private ToolExecutor fileExecutor(ToolExecutor delegate, PeerBinding peer, IConversationMemory memory, LlmConfiguration.Task task) {
+        return (request, memoryId) -> {
+            List<String> names;
+            String message;
+            try {
+                names = A2AFileArguments.names(request.arguments());
+                message = A2AFileArguments.message(request.arguments());
+            } catch (IllegalArgumentException e) {
+                return "Error: " + e.getMessage() + "; nothing was sent.";
+            }
+            if (names.stream().allMatch(n -> n == null || n.isBlank())) {
+                return delegate.execute(request, memoryId);
+            }
+            EgressGate.Outcome outcome = egressGate.clear(memory, task.getToolApprovals(), names,
+                    a2aToolProviderManager.filePolicy(peer.config()));
+            if (!outcome.cleared()) {
+                return "Error: no files were sent and the message was not delivered — " + outcome.refusalText();
+            }
+            A2AToolProviderManager.FileCallResult result = a2aToolProviderManager.executeWithFiles(peer, message, outcome.files());
+            if (result.sent()) {
+                egressGate.recordSent(memory, outcome, "a2a", destinationOf(peer));
+                a2aToolProviderManager.countOutboundFiles(outcome.files().size());
+            }
+            return result.text();
+        };
+    }
+
+    /** The peer's configured URL without query or fragment, for the ledger. */
+    static String destinationOf(PeerBinding peer) {
+        String url = peer.endpoint() != null ? peer.endpoint().url() : peer.config().getUrl();
+        try {
+            URI uri = URI.create(url);
+            return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), uri.getPath(), null, null).toString();
+        } catch (Exception e) {
+            return "(unparseable URL)";
+        }
+    }
+
+    /** The host the designer configured for the peer, for the approver. */
+    static String hostOf(PeerBinding peer) {
+        String url = peer.config() != null && peer.config().getUrl() != null ? peer.config().getUrl() : peer.endpoint().url();
+        try {
+            String host = URI.create(url).getHost();
+            return host != null ? host : "(unknown host)";
+        } catch (IllegalArgumentException e) {
+            return "(unknown host)";
+        }
     }
 }

@@ -363,6 +363,27 @@ class DocumentationAccuracyTest {
                 "rag.md does not document maxRagContextChars");
     }
 
+    /**
+     * An A2A peer's {@code files} block is an egress switch: a designer who cannot
+     * find its fields, or does not read that every file-carrying call needs an
+     * approval, configures something other than they think.
+     */
+    @Test
+    @DisplayName("a2a-protocol.md documents every field of an A2A peer's files block and the approval it needs")
+    void a2aFilesFieldsAreDocumented() {
+        String model = read("src/main/java/ai/labs/eddi/modules/llm/model/LlmConfiguration.java");
+        String doc = section(read("docs/a2a-protocol.md"), "### Sending files to a peer", "\\n### ");
+        assertTrue(model.contains("private A2AFilesConfig files"), "A2AAgentConfig no longer declares files");
+        for (String field : List.of("allow", "mimeTypes", "maxBytesPerCall")) {
+            assertTrue(
+                    model.contains("private " + (field.equals("allow") ? "Boolean " : field.equals("mimeTypes") ? "List<String> " : "Long ") + field),
+                    "A2AFilesConfig no longer declares " + field);
+            assertTrue(doc.contains("`" + field + "`"), "a2a-protocol.md's files section does not document " + field);
+        }
+        assertTrue(doc.contains("eddi.a2a.files.outbound.max-bytes-per-call"), "the files section does not name the operator bound");
+        assertTrue(doc.contains("file-egress"), "the files section does not name the mandatory approval");
+    }
+
     // ------------------------------------------------------------- properties
 
     /**

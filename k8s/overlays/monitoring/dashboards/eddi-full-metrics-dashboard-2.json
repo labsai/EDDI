@@ -1709,12 +1709,12 @@
 {
 "id":479,
 "type":"timeseries",
-"title":"A2A files taken in",
+"title":"A2A files in and out",
 "datasource":{
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_a2a_files_total` by `direction` — files stored from inbound A2A file parts (`eddi.a2a.files.inbound`); zero while it is `off`.",
+"description":"`eddi_a2a_files_total` by `direction` — `inbound`: files stored from inbound A2A file parts (`eddi.a2a.files.inbound`), zero while it is `off`; `outbound`: files sent to peers after a `file-egress` approval (`a2aAgents[].files`).",
 "gridPos":{
 "h":7,
 "w":12,

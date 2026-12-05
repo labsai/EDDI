@@ -460,6 +460,7 @@ Configure remote A2A agents in your LLM task configuration. They are discovered 
 | `apiKey` | string | — | A `${vault:...}` or `${connection:...}` reference, to prevent secret leakage. A raw key still works but logs a warning |
 | `timeoutMs` | long | `30000` | Timeout for A2A operations |
 | `skillsFilter` | string[] | all skills | Only expose specific skills (by id or name) |
+| `files` | object | `null` (no files) | Whether the conversation's files may be sent to this peer — see [Sending files to a peer](#sending-files-to-a-peer) |
 
 > **⚠️ Security:** Always use vault references (`${vault:my-key}`) for API keys. Raw keys trigger a runtime warning and risk leakage in configuration exports. See [Secrets Vault](secrets-vault.md).
 
@@ -471,6 +472,43 @@ Configure remote A2A agents in your LLM task configuration. They are discovered 
 4. **Mapping:** Each skill becomes a `ToolSpecification` with a `message` parameter
 5. **Execution:** When the LLM calls the tool, one send is made in the peer's dialect. The result is read in any of the three shapes. A task that did not complete reaches the model as such — `A2A agent task failed: …`, `… needs more input: …`, `… is still working …` — never as an answer.
 6. **Caching:** Agent Cards are cached for 5 minutes to avoid redundant fetches, per `url` and `apiKey`: a card fetched with one credential — which may list skills the peer shows only to that caller — is never served to a config with another credential or none. Configs naming the same `apiKey` reference share a card.
+
+### Sending files to a peer
+
+A file sent to a peer leaves the deployment, so it is an **egress decision**, and it is off unless three things are true:
+
+1. **The designer opts in, per peer**, with a `files` block:
+
+   ```json
+   {
+     "url": "https://partner.example.com/a2a/agents/reviewer",
+     "apiKey": "${vault:partner-key}",
+     "files": { "allow": true, "mimeTypes": ["application/pdf", "image/png"], "maxBytesPerCall": 5242880 }
+   }
+   ```
+
+   | Field | Default | Meaning |
+   |---|---|---|
+   | `allow` | `false` | Whether this peer's tools may carry files at all |
+   | `mimeTypes` | empty: any type | The media types that may be sent; exact types such as `application/pdf`, no wildcards. Empty or absent allows every type the attachment store accepted |
+   | `maxBytesPerCall` | the operator bound | Most bytes one call may carry, all its files together. May only **lower** `eddi.a2a.files.outbound.max-bytes-per-call` (10 MB): a higher value is refused at save with the bound named; a stored one that is higher (an import, or a bound tightened later) is clamped with one warning |
+
+2. **The agent has a tool-approval gate.** The **effective** tool-approval config — the agent-level `toolApprovals` combined with the task's, exactly as the tool loop combines them — must have a non-empty `requireApproval`. Without one there is nobody to ask, and the `attachments` argument is simply **not offered**: the tool schema is exactly what it is without `files`. See [HITL — mandatory approvals](hitl.md#mandatory-approvals).
+3. **A human approves every call that carries a file.** The peer's skill tools gain an optional `attachments` argument — names of the conversation's files, exactly as they are listed to the model. Every call whose `attachments` is non-empty **pauses** for an approval (reason code `file-egress`, any approver the agent's HITL config admits). This pause is mandatory: an `exempt` pattern naming the tool, an empty `requireApproval` on the task, a timeout policy and earned autonomy cannot switch it off. The approver sees a server-written line ("Sends 1 file of this conversation out of this deployment to the A2A agent at partner.example.com") next to the call.
+
+After the approval, `EgressGate` decides each file and sends **nothing** if it refuses any of them:
+
+- the name must be a file's **exact** display name in the conversation's listing — not a listing number, which can point at another file by the time the call is approved;
+- **whole files only** — an uploaded file or a stored view of one (an extracted image, say). A page range (`report.pdf#p4-9`, a unit) is refused: this release has no page-range slice builder for outbound files, and a part is never widened to the whole file;
+- the file's root must not be **withheld** in the conversation (a file of a turn an input guardrail refused) and must be readable by it;
+- the root's **owner** decides whose file it is: the conversation itself, or the conversation's own user (another conversation of theirs, their library) — the latter only when that user was authenticated, not self-asserted. A file **another user** owns — granted to this conversation by a group with a HUMAN member, for instance — never leaves. A **team** file leaves only when the team allows external sharing (`allowExternalShare`); until the team library ships that setting, every team file is refused. All of this is evaluated on the **root**, so an image or a slice of a team document is a team document;
+- the peer's `mimeTypes`, at most `eddi.attachments.max-per-turn` files (5) and the byte cap, for all files of the call together.
+
+A file is always sent as **inline bytes** (base64) — never a URL: a 1.0 peer gets `{"raw", "filename", "mediaType"}`, a 0.3 peer `{"kind": "file", "file": {"name", "mimeType", "bytes"}}`, the shapes the [server side reads](#file-parts). A peer reached in the **pre-0.2** dialect is offered no `attachments` argument, and a file-carrying call to it is refused: that dialect carries no files from EDDI. A tool that takes no files refuses a call that passes `attachments` anyway, rather than delivering the message without them.
+
+Each egress is written to the conversation's **audit ledger** (`taskId` `attachment.egress`): the destination (the peer's URL without query), each file's media type and size, and who approved it (`approvedBy`, `onBehalfOf`, `actingAs`) — never a file name, storage reference or byte. Files sent are counted in `eddi_a2a_files_total{direction="outbound"}`.
+
+> **What this does not cover.** The approval and `allowExternalShare` govern **file arguments**. An agent that can read a document can still put its *text* into any outbound tool it holds — this peer's `message`, an httpcall, an MCP tool. That is controlled by which tools the designer gives such an agent and by the ordinary tool approvals.
 
 ### Tool Naming
 
