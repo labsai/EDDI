@@ -142,10 +142,8 @@ public class OAuthTokenClient {
                 warnedKeys.clear();
             }
             if (warnedKeys.add(connection.getName() + ":" + key.rsaBits())) {
-                LOGGER.warnf("Connection '%s' signs its JWT assertions with a %d-bit RSA key. It works, but %d bits or more are recommended "
-                        + "(see docs/cryptography.md); rotate the key at the provider and store the new one in the vault. "
-                        + "eddi.connections.jwt.min-rsa-bits refuses shorter keys.", sanitize(connection.getName()), key.rsaBits(),
-                        SigningKey.RECOMMENDED_RSA_BITS);
+                LOGGER.warnf("Connection '%s': this JWT assertion key is RSA-%d; %d bits or more are recommended where the provider "
+                        + "accepts it (see docs/cryptography.md).", sanitize(connection.getName()), key.rsaBits(), SigningKey.RECOMMENDED_RSA_BITS);
             }
         }
         return key;
