@@ -777,7 +777,15 @@
     "finishEditingFirst": "先に、編集中のセクションを保存するか取り消してください",
     "editBasics": "名前、メンバー、設定を編集",
     "hitlApprovalCompletesBacklogTask": "承認をバックログ上の完了とみなす",
-    "hitlApprovalCompletesBacklogTaskHelp": "常設チーム：人が承認したタスクは、ケイデンス実行の書き戻し時に完了のまま残り、バックログに戻って再実行されることはありません。タイムアウトによる自動承認は対象外です。"
+    "hitlApprovalCompletesBacklogTaskHelp": "常設チーム：人が承認したタスクは、ケイデンス実行の書き戻し時に完了のまま残り、バックログに戻って再実行されることはありません。タイムアウトによる自動承認は対象外です。",
+    "endConversationsTitle": "アクティブな会話を終了しますか？",
+    "endConversationsDesc": "これらのメンバーエージェントはデプロイ済みでアクティブな会話があるため、削除されませんでした。削除するとそれらの会話は終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
+    "activeConversationsN": "アクティブな会話: {{n}}",
+    "endConversationsConfirm": "会話を終了して削除",
+    "keepTheseAgents": "これらのエージェントを残す",
+    "deleteMembersKeptOpenConversations": "アクティブな会話があるため、これらのメンバーエージェントは残されました: {{names}}。",
+    "deleteGroupDeletedState": "グループは削除されました。",
+    "deleteGroupKeptState": "グループは残されました。"
   },
   "taskBoard": {
     "failed": "失敗",

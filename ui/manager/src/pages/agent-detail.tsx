@@ -88,7 +88,7 @@ import { ExportAgentDialog } from "@/components/agents/export-agent-dialog";
 import { CompatibilityGenerationBadge } from "@/components/agents/compatibility-generation-badge";
 import { DeploymentImpactPanel } from "@/components/agents/deployment-impact-panel";
 import { useWorkflowDescriptors } from "@/hooks/use-workflows";
-import { parseResourceUri, type EnvironmentStatus, type Agent } from "@eddi/app-kit/lib/api/agents";
+import { openConversationsRefusal, parseResourceUri, type EnvironmentStatus, type Agent } from "@eddi/app-kit/lib/api/agents";
 import { useDeployWithGrants, isGrantFailure } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { deployFailureMessage, fixGrantAndRedeploy, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
 import { useLatestVersions } from "@/hooks/use-latest-versions";
@@ -145,6 +145,8 @@ export function AgentDetailPage() {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   /** What the server said still depends on the agent, when it refused the delete (409). */
   const [deleteConflict, setDeleteConflict] = useState<ConflictDetails | null>(null);
+  /** The delete was refused because the agent has active conversations; the dialog asks before ending them. */
+  const [deleteOpenConversations, setDeleteOpenConversations] = useState<{ count: number | null } | null>(null);
   const [showExportDialog, setShowExportDialog] = useState(false);
   // Undeploy confirmation — tracks which environment is being undeployed plus
   // the two destructive query options (default OFF).
@@ -518,12 +520,19 @@ export function AgentDetailPage() {
     setShowDeleteDialog(open);
     if (!open) {
       setDeleteConflict(null);
+      setDeleteOpenConversations(null);
     }
   }
 
-  function handleDelete() {
+  /**
+   * `endAllActiveConversations` is only ever true from the dialog's "End
+   * conversations and delete", shown after the server refused for exactly that.
+   */
+  function handleDelete(endAllActiveConversations = false) {
     deleteMutation.mutate(
-      { id: id!, version: resolvedVersion },
+      endAllActiveConversations
+        ? { id: id!, version: resolvedVersion, endAllActiveConversations: true }
+        : { id: id!, version: resolvedVersion },
       {
         onSuccess: () => {
           toast.success(t("agents.deleted", "{{name}} deleted", { name: agentDisplayName }));
@@ -535,6 +544,12 @@ export function AgentDetailPage() {
         onError: (err) => {
           // A 409 is the server saying something still uses the agent: keep the
           // dialog open and show what, instead of a bare toast.
+          const open = openConversationsRefusal(err);
+          if (open) {
+            setDeleteOpenConversations(open);
+            return;
+          }
+          setDeleteOpenConversations(null);
           const conflict = conflictDetails(err);
           if (conflict) setDeleteConflict(conflict);
           else toast.error(getErrorMessage(err));
@@ -1474,8 +1489,10 @@ export function AgentDetailPage() {
         onOpenChange={closeDeleteDialog}
         agentName={agentDisplayName}
         conflict={deleteConflict}
+        openConversations={deleteOpenConversations}
         isPending={deleteMutation.isPending}
-        onConfirm={handleDelete}
+        onConfirm={() => handleDelete()}
+        onConfirmEndingConversations={() => handleDelete(true)}
         onReload={() => {
           // A refused delete is usually a stale version: read the current one
           // instead of sending the same request again.

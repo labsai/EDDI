@@ -285,7 +285,10 @@
     "createNamingFailed": "Agente criado, mas não foi possível guardar o respetivo nome. Mude-o na página do agente.",
     "deleted": "{{name}} excluído",
     "confirmDeleteNamed": "Excluir {{name}}?",
-    "deleteReload": "Recarregar a versão atual"
+    "deleteReload": "Recarregar a versão atual",
+    "deleteOpenConversations": "Não foi excluído: o agente está implantado e tem {{n}} conversa(s) ativa(s). Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "deleteOpenConversationsNoCount": "Não foi excluído: o agente está implantado e tem conversas ativas. Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "deleteEndConversationsConfirm": "Encerrar conversas e excluir"
   },
   "agentDetail": {
     "a2aDescHint": "Apresentado no Agent Card — ajuda outros agentes a entender o que este agente faz",

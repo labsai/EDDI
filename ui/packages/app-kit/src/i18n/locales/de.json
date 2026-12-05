@@ -777,7 +777,15 @@
     "finishEditingFirst": "Speichern oder verwerfen Sie zuerst den Abschnitt, den Sie gerade bearbeiten",
     "editBasics": "Name, Mitglieder und Einstellungen bearbeiten",
     "hitlApprovalCompletesBacklogTask": "Freigabe gilt im Backlog als erledigt",
-    "hitlApprovalCompletesBacklogTaskHelp": "Ständige Teams: Eine Aufgabe, die eine Person freigibt, bleibt beim Zurückschreiben des Kadenzlaufs erledigt, statt ins Backlog zurückzukehren und erneut zu laufen. Automatische Freigaben nach Zeitüberschreitung zählen nicht."
+    "hitlApprovalCompletesBacklogTaskHelp": "Ständige Teams: Eine Aufgabe, die eine Person freigibt, bleibt beim Zurückschreiben des Kadenzlaufs erledigt, statt ins Backlog zurückzukehren und erneut zu laufen. Automatische Freigaben nach Zeitüberschreitung zählen nicht.",
+    "endConversationsTitle": "Aktive Unterhaltungen beenden?",
+    "endConversationsDesc": "Diese Mitglieds-Agenten sind bereitgestellt und haben aktive Unterhaltungen, deshalb wurden sie nicht gelöscht. Wenn du sie löschst, werden diese Unterhaltungen beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "activeConversationsN": "aktive Unterhaltungen: {{n}}",
+    "endConversationsConfirm": "Unterhaltungen beenden und löschen",
+    "keepTheseAgents": "Diese Agenten behalten",
+    "deleteMembersKeptOpenConversations": "Diese Mitglieds-Agenten wurden behalten, weil sie aktive Unterhaltungen haben: {{names}}.",
+    "deleteGroupDeletedState": "Die Gruppe wurde gelöscht.",
+    "deleteGroupKeptState": "Die Gruppe wurde behalten."
   },
   "taskBoard": {
     "failed": "Fehlgeschlagen",

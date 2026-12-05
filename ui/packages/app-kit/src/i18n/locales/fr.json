@@ -784,7 +784,15 @@
     "finishEditingFirst": "Enregistrez ou annulez d'abord la section en cours de modification",
     "editBasics": "Modifier le nom, les membres et les paramètres",
     "hitlApprovalCompletesBacklogTask": "Une approbation vaut achèvement dans le backlog",
-    "hitlApprovalCompletesBacklogTaskHelp": "Équipes permanentes : une tâche approuvée par une personne reste terminée lors de la réécriture du cycle, au lieu de revenir dans le backlog et d'être exécutée à nouveau. Les approbations automatiques après délai ne comptent pas."
+    "hitlApprovalCompletesBacklogTaskHelp": "Équipes permanentes : une tâche approuvée par une personne reste terminée lors de la réécriture du cycle, au lieu de revenir dans le backlog et d'être exécutée à nouveau. Les approbations automatiques après délai ne comptent pas.",
+    "endConversationsTitle": "Mettre fin aux conversations actives ?",
+    "endConversationsDesc": "Ces agents membres sont déployés et ont des conversations actives, ils n'ont donc pas été supprimés. Les supprimer met fin à ces conversations ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
+    "activeConversationsN": "conversations actives : {{n}}",
+    "endConversationsConfirm": "Terminer les conversations et supprimer",
+    "keepTheseAgents": "Conserver ces agents",
+    "deleteMembersKeptOpenConversations": "Ces agents membres ont été conservés car ils ont des conversations actives : {{names}}.",
+    "deleteGroupDeletedState": "Le groupe a été supprimé.",
+    "deleteGroupKeptState": "Le groupe a été conservé."
   },
   "taskBoard": {
     "failed": "Échoué",

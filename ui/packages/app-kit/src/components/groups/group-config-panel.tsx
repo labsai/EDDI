@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { getErrorMessage } from "../../lib/api-client";
 import { describeGroupDeleteError } from "../../lib/group-delete-errors";
 import { useDeleteGroup, useDeleteGroupWithMembers, useUpdateGroup } from "../../hooks/use-groups";
+import { useEndMemberConversationsPrompt } from "./end-member-conversations-prompt";
 import { CatalogListingToggle } from "../shared/catalog-listing-toggle";
 import { GroupAdvancedEditor } from "./group-advanced-editor";
 import { GroupHitlEditor } from "./group-hitl-editor";
@@ -151,6 +152,8 @@ export function GroupConfigPanel({
     );
   }
   const deleteWithMembersMutation = useDeleteGroupWithMembers();
+  /** Asks before ending the active conversations of members the backend refused to delete. */
+  const endConversationsPrompt = useEndMemberConversationsPrompt();
 
   const hitl = config.hitlConfig;
   const approvalPhaseNames = (config.phases ?? []).filter((p) => p.requiresApproval).map((p) => p.name);
@@ -200,16 +203,25 @@ export function GroupConfigPanel({
 
   function handleDeleteWithMembers() {
     if (!groupId || groupVersion == null) return;
+    const onDeleted = () => {
+      toast.success(t("groups.deleteWithMembersSuccess", "Group and all member agents deleted"));
+      // The group is gone; a dirty page must not hold back leaving it.
+      allowNextNavigation();
+      navigate("/manage/groups");
+    };
     deleteWithMembersMutation.mutate(
       { groupId, version: groupVersion, config, permanent: deletePermanently },
       {
-        onSuccess: () => {
-          toast.success(t("groups.deleteWithMembersSuccess", "Group and all member agents deleted"));
-          // The group is gone; a dirty page must not hold back leaving it.
-          allowNextNavigation();
-          navigate("/manage/groups");
+        onSuccess: onDeleted,
+        onError: (err) => {
+          // Members refused for active conversations: ask before ending them.
+          if (endConversationsPrompt.offer(err, { groupId, version: groupVersion, config, onDeleted })) {
+            setShowDeleteConfirm(null);
+            setDeletePermanently(false);
+            return;
+          }
+          toast.error(t("common.error"), { description: describeGroupDeleteError(err, t) });
         },
-        onError: (err) => toast.error(t("common.error"), { description: describeGroupDeleteError(err, t) }),
       }
     );
   }
@@ -910,6 +922,7 @@ export function GroupConfigPanel({
           )}
         </div>
       )}
+      {endConversationsPrompt.dialog}
     </div>
   );
 }

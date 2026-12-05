@@ -285,7 +285,10 @@
     "createNamingFailed": "Agente creado, pero no se pudo guardar su nombre. Cámbialo desde su página.",
     "deleted": "{{name}} eliminado",
     "confirmDeleteNamed": "¿Eliminar {{name}}?",
-    "deleteReload": "Recargar la versión actual"
+    "deleteReload": "Recargar la versión actual",
+    "deleteOpenConversations": "No se eliminó: el agente está desplegado y tiene {{n}} conversación(es) activa(s). Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "deleteOpenConversationsNoCount": "No se eliminó: el agente está desplegado y tiene conversaciones activas. Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "deleteEndConversationsConfirm": "Finalizar conversaciones y eliminar"
   },
   "agentDetail": {
     "a2aDescHint": "Se muestra en la Agent Card — ayuda a otros agentes a entender qué hace este agente",

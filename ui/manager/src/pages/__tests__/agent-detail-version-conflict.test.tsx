@@ -214,4 +214,68 @@ describe("Agent detail — a save that conflicts", () => {
       sessionManagement: { autoSnapshot: { enabled: true } },
     });
   });
+
+  it("a delete refused for active conversations asks, and only the confirmation sends endAllActiveConversations", async () => {
+    const deletes: boolean[] = [];
+    server.use(
+      http.delete("*/agentstore/agents/:id", ({ params, request }) => {
+        if (params.id !== agentId) return;
+        const endAll = new URL(request.url).searchParams.get("endAllActiveConversations") === "true";
+        deletes.push(endAll);
+        if (endAll) return new HttpResponse(null, { status: 204 });
+        // ResourceInUseGuard.requireNoOpenConversations' body, field for field.
+        return HttpResponse.json(
+          {
+            error: "2 active conversation(s) are open on this deployed agent and it was not deleted.",
+            code: "AGENT_HAS_OPEN_CONVERSATIONS",
+            resource: { type: "agent", id: agentId },
+            openConversations: { "1": 2 },
+            openConversationsCount: 2,
+            override: "endAllActiveConversations=true",
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+
+    await user.click(screen.getByTestId("delete-agent-btn"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+
+    // Refused once, without the flag: the dialog says why and offers to end them.
+    expect(await screen.findByTestId("delete-agent-open-conversations")).toHaveTextContent("2");
+    expect(screen.queryByTestId("delete-agent-reload")).toBeNull();
+    expect(deletes).toEqual([false]);
+
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await waitFor(() => expect(deletes).toEqual([false, true]));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  });
+
+  it("cancelling after an open-conversations refusal sends nothing more", async () => {
+    const deletes: boolean[] = [];
+    server.use(
+      http.delete("*/agentstore/agents/:id", ({ params, request }) => {
+        if (params.id !== agentId) return;
+        deletes.push(new URL(request.url).searchParams.get("endAllActiveConversations") === "true");
+        return HttpResponse.json(
+          { error: "open", code: "AGENT_HAS_OPEN_CONVERSATIONS", openConversationsCount: 1 },
+          { status: 409 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+
+    await user.click(screen.getByTestId("delete-agent-btn"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await screen.findByTestId("delete-agent-open-conversations");
+    await user.click(screen.getByTestId("alert-dialog-cancel"));
+
+    await waitFor(() => expect(screen.queryByTestId("delete-agent-open-conversations")).toBeNull());
+    expect(deletes).toEqual([false]);
+  });
 });

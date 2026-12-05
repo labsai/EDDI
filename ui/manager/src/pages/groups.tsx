@@ -17,6 +17,7 @@ import { CreateGroupDialog } from "@/components/groups/create-group-dialog";
 import { getGroup, type AgentGroupConfiguration } from "@eddi/app-kit/lib/api/groups";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { describeGroupDeleteError } from "@eddi/app-kit/lib/group-delete-errors";
+import { useEndMemberConversationsPrompt } from "@eddi/app-kit/components/groups/end-member-conversations-prompt";
 import { CreateOrWizardDialog } from "@/components/shared/create-or-wizard-dialog";
 import { Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
@@ -79,6 +80,8 @@ export function GroupsPage() {
   );
   const deleteMutation = useDeleteGroup();
   const deleteWithMembersMutation = useDeleteGroupWithMembers();
+  /** Asks before ending the active conversations of members the backend refused to delete. */
+  const endConversationsPrompt = useEndMemberConversationsPrompt();
   const duplicateMutation = useDuplicateGroup();
   /**
    * Whether to take the group's member agents with it.
@@ -192,19 +195,38 @@ export function GroupsPage() {
       // request's pending state is left alone.
       if (deleteRequestRef.current !== request) return;
       setReadingConfig(false);
+      const target = deleteTarget;
+      const announceDeleted = () =>
+        toast.success(
+          t(
+            "groups.deleteWithMembersSuccess",
+            "Group and all member agents deleted",
+          ),
+        );
       deleteWithMembersMutation.mutate(
-        { groupId: deleteTarget.id, version: deleteTarget.version, config, permanent: deletePermanently },
+        { groupId: target.id, version: target.version, config, permanent: deletePermanently },
         {
           onSuccess: () => {
-            toast.success(
-              t(
-                "groups.deleteWithMembersSuccess",
-                "Group and all member agents deleted",
-              ),
-            );
+            announceDeleted();
             closeDeleteDialog();
           },
-          onError: (err) => toast.error(describeGroupDeleteError(err, t)),
+          onError: (err) => {
+            // Members refused for active conversations: close this dialog and
+            // ask before ending them. Everything the prompt needs is captured
+            // here, because closing resets this page's delete state.
+            if (
+              endConversationsPrompt.offer(err, {
+                groupId: target.id,
+                version: target.version,
+                config,
+                onDeleted: announceDeleted,
+              })
+            ) {
+              closeDeleteDialog();
+              return;
+            }
+            toast.error(describeGroupDeleteError(err, t));
+          },
         },
       );
       return;
@@ -569,6 +591,7 @@ export function GroupsPage() {
           }
         />
       </AlertDialog>
+      {endConversationsPrompt.dialog}
     </div>
   );
 }

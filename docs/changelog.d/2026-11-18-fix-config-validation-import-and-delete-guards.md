@@ -35,11 +35,11 @@ No request header or parameter makes a save lenient. Warnings shown to the calle
 - Saving an LLM config or workflow that cannot run is a 400; what the runtime tolerates is accepted as before.
 - Deleting a used workflow/config (including one only a deployed older version uses) is a 409; a deployed agent with active conversations is a 409; a store that cannot answer the check is a 503.
 - A failed export is a 500 (422 for a configuration that cannot be serialized) instead of a smaller archive.
-- **The Manager must ship the UI follow-up together with this branch**: `deleteGroupWithMembers` deletes deployed member agents and must pass `endAllActiveConversations=true` (or ask), or a member with active conversations is reported as "could not be deleted" forever.
+- **The Manager follow-up ships on this branch** (see the 2026-12-05 "Manager asks before ending a member's conversations" entry below): a deleted agent or group member with active conversations is no longer reported as "could not be deleted" forever; the Manager asks, then retries with `endAllActiveConversations=true`.
 
 ### What is left
 
-Persisting the deployment failure reason in the deployment record (both backends) — left out because open PRs #1398 and #1416 change `PostgresDeploymentStorage` and the undeploy ordering. A deployment made with `autoDeploy=false` is not recorded and so does not pin resources for the in-use guard. Manager "used by" confirmation and the `force` / `endAllActiveConversations` options (UI follow-up branch).
+Persisting the deployment failure reason in the deployment record (both backends) — left out because open PRs #1398 and #1416 change `PostgresDeploymentStorage` and the undeploy ordering. A deployment made with `autoDeploy=false` is not recorded and so does not pin resources for the in-use guard. Manager "used by" confirmation and the `force` option (a UI follow-up; the `endAllActiveConversations` question shipped on this branch, 2026-12-05).
 
 ## fix(configs): review round on PR #1492 — in-use check scope, proxy-safe step registry, sync descriptors (2026-11-25)
 
@@ -144,3 +144,36 @@ Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Findings of
   shared `McpToolUtils.responseJson` is unchanged (it deliberately keeps resource-authored 503/504 text).
 - **Docs.** `agent-sync-guide.md` no longer says the pipeline never loads a parser document, and says what a create does
   with a dictionary only a parser document names; `deployment-management-of-agents.md` describes the cascade's check.
+
+## 🖥️ fix(manager): ask before a delete ends an agent's active conversations (2026-12-05)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. The Manager follow-up this branch's agent-delete guard
+needs: a deployed agent with active conversations is refused with `409 AGENT_HAS_OPEN_CONVERSATIONS`, and the group
+delete reported such a member as "could not be deleted" with no way on.
+
+- **Group + agents delete** (`@eddi/app-kit` `deleteGroupWithMembers`): a member refused for that code is reported apart
+  (`GroupMembersDeleteError.withOpenConversations`, with the count from the body's `openConversationsCount`, and
+  `memberNames` from the group). The body's `code` is read from the parsed body (`openConversationsRefusal` in
+  `lib/api/agents.ts`); `ApiClientError.code` is set only for an `{error, message}` envelope and would miss it.
+  `useEndMemberConversationsPrompt` (`components/groups/end-member-conversations-prompt.tsx`) opens a dialog naming
+  those members with their counts and saying their conversations will be ended. **Confirm** runs
+  `resumeGroupDeleteEndingConversations`: `endAllActiveConversations=true` only for those members (an id set, never a
+  blanket flag, so a member that gains conversations later is asked about again); on the permanent path the whole delete
+  runs again (the group is still there, and is purged last), on the soft path only the members still listed (the group is
+  already soft-deleted). **Cancel** deletes nothing more and reports them as kept (`describeGroupDeleteError`). Other
+  failures are reported as before. Wired into the Manager's group list (`pages/groups.tsx`), the group page
+  (`GroupConfigPanel`, shared with Workforce's board) and Workforce settings, so no entry point still dead-ends.
+- **Single agent delete**: `deleteAgent` / `useDeleteAgent` take `endAllActiveConversations`. The agent page's
+  `DeleteAgentDialog` treated every `409` as a stale version (Reload only); for this code it now says how many
+  conversations are active and offers **End conversations and delete**. The Agents list's dialog does the same.
+- **i18n**: eight `groups.*` keys in `@eddi/app-kit`'s locales and three `agents.*` keys in the Manager's, in all eleven
+  locales. **Docs**: [deployment-management-of-agents.md](../deployment-management-of-agents.md#delete-guards-409)
+  says what the Manager does.
+- **Platform Operator**: unchanged. Its allow-list holds no agent or group `DELETE`, and its prompt does not describe
+  the Manager's delete dialogs, so there is nothing for it to learn here; no revision bump.
+- **Tests**: `groups.test.ts` (refusal reported apart with no flag; a 409 without the code stays an ordinary failure;
+  soft and permanent resume send the flag only for the confirmed member, the soft one never deletes the group again);
+  `groups-delete-open-conversations.test.tsx` (MSW, the guard's exact body: dialog names the member; confirm retries
+  only it with the flag; cancel sends nothing and reports it kept; a 500 is reported as before without the dialog);
+  `agent-detail-version-conflict.test.tsx` (agent page asks, confirm sends the flag, cancel sends nothing). Each
+  mutation-checked (flag for everyone; prompt not offered; refusal ignored on the agent page).
