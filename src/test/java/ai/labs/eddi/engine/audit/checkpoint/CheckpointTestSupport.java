@@ -223,6 +223,8 @@ public final class CheckpointTestSupport {
         private final Map<String, List<AuditCheckpointLeaf>> leaves = new LinkedHashMap<>();
         /** Runs between {@link #insertLeaves} and {@link #commit}, once. */
         public volatile Runnable beforeCommit;
+        /** The next commit stores its checkpoint and then throws, once. */
+        public volatile boolean failAfterCommit;
 
         public synchronized void tamper(AuditCheckpoint checkpoint) {
             checkpoints.put(checkpoint.number(), checkpoint);
@@ -256,7 +258,7 @@ public final class CheckpointTestSupport {
 
         @Override
         public synchronized List<AuditCheckpoint> list(int skip, int limit) {
-            return checkpoints.descendingMap().values().stream().skip(skip).limit(limit).toList();
+            return checkpoints.tailMap(0L, true).descendingMap().values().stream().skip(skip).limit(limit).toList();
         }
 
         @Override
@@ -266,7 +268,7 @@ public final class CheckpointTestSupport {
 
         @Override
         public synchronized long count() {
-            return checkpoints.size();
+            return checkpoints.tailMap(0L, true).size();
         }
 
         @Override
@@ -283,9 +285,15 @@ public final class CheckpointTestSupport {
                 beforeCommit = null;
                 hook.run();
             }
+            boolean stored;
             synchronized (this) {
-                return checkpoints.putIfAbsent(checkpoint.number(), checkpoint) == null;
+                stored = checkpoints.putIfAbsent(checkpoint.number(), checkpoint) == null;
             }
+            if (failAfterCommit) {
+                failAfterCommit = false;
+                throw new IllegalStateException("write concern timeout: the acknowledgement was lost");
+            }
+            return stored;
         }
 
         @Override
@@ -302,19 +310,16 @@ public final class CheckpointTestSupport {
         }
 
         @Override
-        public synchronized Set<String> coveredEntryIds(Collection<String> entryIds) {
-            Set<String> covered = new HashSet<>();
-            for (AuditCheckpoint checkpoint : checkpoints.values()) {
-                if (checkpoint.number() < 0) {
-                    continue;
-                }
+        public synchronized Map<String, Set<Long>> coveringCheckpoints(Collection<String> entryIds) {
+            Map<String, Set<Long>> covering = new LinkedHashMap<>();
+            for (AuditCheckpoint checkpoint : checkpoints.tailMap(0L, true).values()) {
                 for (AuditCheckpointLeaf leaf : leaves.getOrDefault(checkpoint.id(), List.of())) {
                     if (leaf.index() >= 0 && leaf.index() < checkpoint.leafCount() && entryIds.contains(leaf.entryId())) {
-                        covered.add(leaf.entryId());
+                        covering.computeIfAbsent(leaf.entryId(), k -> new HashSet<>()).add(checkpoint.number());
                     }
                 }
             }
-            return covered;
+            return covering;
         }
 
         @Override
@@ -329,7 +334,7 @@ public final class CheckpointTestSupport {
 
         @Override
         public synchronized Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
-            return checkpoints.descendingMap().values().stream().filter(c -> c.keyVersion() == keyVersion).findFirst();
+            return checkpoints.tailMap(0L, true).descendingMap().values().stream().filter(c -> c.keyVersion() == keyVersion).findFirst();
         }
     }
 }

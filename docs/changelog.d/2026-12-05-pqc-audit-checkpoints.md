@@ -27,8 +27,8 @@
 
 **Verification:**
 
-- 122 unit tests in six classes. They cover the format (golden vectors; 0, 1, 2, 3, 4, 5, 7, 8, 9 and 1000 leaves), writing, verifying (altered HMAC; altered, removed and added agent signature; reordering; deletion; back-dated insertion; altered and re-signed checkpoints; removed checkpoints; altered, removed and added leaves), erasure through the real `AuditLedgerService`, key handling, the schedule and the REST class. `AuditCheckpointInteropTest` verifies a checkpoint signed here with a second ML-DSA implementation (Bouncy Castle's lightweight signer), which pins "ML-DSA-87" as the pure variant with an empty context.
-- `MongoAuditCheckpointStoreIT` (16 tests) and `PostgresAuditCheckpointStoreIT` (17) run one contract against real servers: the store, the two ledger reads, and the whole path with a real signing ledger, including tampering in the database, a real erasure, and two nodes racing for the same checkpoints.
+- 131 unit tests in six classes. They cover the format (golden vectors; 0, 1, 2, 3, 4, 5, 7, 8, 9 and 1000 leaves), writing, verifying (altered HMAC; altered, removed and added agent signature; reordering; deletion; back-dated insertion; altered and re-signed checkpoints; removed checkpoints; altered, removed and added leaves), erasure through the real `AuditLedgerService`, key handling, the schedule and the REST class. `AuditCheckpointInteropTest` verifies a checkpoint signed here with a second ML-DSA implementation (Bouncy Castle's lightweight signer), which pins "ML-DSA-87" as the pure variant with an empty context.
+- `MongoAuditCheckpointStoreIT` (18 tests) and `PostgresAuditCheckpointStoreIT` (18) run one contract against real servers: the store, the two ledger reads, and the whole path with a real signing ledger, including tampering in the database, a real erasure, and two nodes racing for the same checkpoints.
 - `AuditCheckpointIT` and `PostgresAuditCheckpointIT` run the feature in a started EDDI over HTTP on each database, with the real vault and the real schedule poller: a checkpoint is requested, read back and verified with nothing but the served public key, and the next one is written by the `audit-checkpoints` schedule on its own.
 - Mutation check of the guards: 35 mutants of the service, the format and the key handling (a skipped signature, key-id, chain, window, root or leaf comparison; a redaction accepted without comparing; an ignored commit result; a dropped prefix or length; an unsigned field). 33 fail a unit test. One was an unreachable guard, which is removed. One survives and is kept as defence in depth: the check of the key's parameter set, which the JDK's `ML-DSA-87` key factory already enforces.
 
@@ -40,6 +40,15 @@
 - **A key version that has signed is never created again.** After a vault restore from before the key was made, a run would have created a different pair under the same version number. The run now fails and says what to do.
 - **Verification is bounded per call**: 50,000 leaves after the first checkpoint, with `truncated` and `nextFrom` in the report. `key-version` is capped at 1000.
 - The docs no longer call the checkpoint stores insert-only without qualification.
+
+**After the second review (same branch):**
+
+- **A writer verifies the newest checkpoint before chaining onto it**: format, key id, ML-DSA signature, and that its window does not end more than two minutes past this node's horizon. A hand-written row as the newest checkpoint used to be chained onto, or, with a window far in the future, made every run idle with no failure and a fresh-looking gauge. A properly signed checkpoint from a node whose clock ran ahead had the same effect on the other nodes. Either now fails the run with a message that says which. The gauge is set only from checkpoints this node verified or committed.
+- **Only a checkpoint whose signature verifies covers an entry**, for the writer and for `uncoveredEntries`. The store returns which rows list an entry (`coveringCheckpoints`); the service checks each row's signature once per run or call. `uncoveredEntries` is not computed for a checkpoint whose signature does not verify, so a forged window of "everything" cannot make a call scan the ledger.
+- **MongoDB**: every read of the chain is restricted to rows whose `_id` is a number of 0 or more; a row with a text id sorted above all numbers and was read as the newest. Such rows count in `strayCheckpointRows`.
+- **A row is a redaction only in the shape an erasure leaves** (the marker alone in `input`, no `output`, `llmDetail` or `toolCalls`). A holder of the ledger's HMAC key could otherwise replace content, add a marker, re-sign, and have it reported as redacted.
+- **Leaves are discarded only on a definite lost commit.** A commit that throws may have landed; removing its leaves would leave a committed checkpoint at `ROOT_MISMATCH` for good.
+- The refusal to change or delete the `audit-checkpoints` schedule says what that schedule is for.
 
 **Not in this change (next steps):** publishing roots outside the deployment (until then a database writer can delete the newest checkpoints, and the signing time is only the deployment's own clock); an offline verification tool; key rotation tooling beyond the version number; a Manager screen; an MCP tool.
 

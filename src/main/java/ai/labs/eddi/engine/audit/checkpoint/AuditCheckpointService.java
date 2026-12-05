@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -109,6 +110,13 @@ public class AuditCheckpointService {
      */
     private static final Set<AuditVerificationStatus> LEDGER_FAILURES = EnumSet.of(AuditVerificationStatus.INVALID,
             AuditVerificationStatus.UNKNOWN_KEY, AuditVerificationStatus.AGENT_SIGNATURE_INVALID);
+
+    /**
+     * How far past this node's horizon the newest checkpoint's window may end
+     * before a run refuses to continue after it: the clock difference between two
+     * nodes that is still taken for ordinary.
+     */
+    static final Duration HEAD_CLOCK_TOLERANCE = Duration.ofMinutes(2);
 
     static final String METRIC_RUNS = "eddi_audit_checkpoint_runs_total";
     static final String METRIC_ENTRIES = "eddi_audit_checkpoint_entries_total";
@@ -224,7 +232,16 @@ public class AuditCheckpointService {
         int written = 0;
         long entries = 0;
         boolean lostRace = false;
+        heldKeyOrRefuse();
         Optional<AuditCheckpoint> previous = checkpointStore.latest();
+        // Which checkpoint rows have a signature that verifies, as far as this run had
+        // to find out. Only those cover an entry.
+        Map<Long, Boolean> verified = new HashMap<>();
+        if (previous.isPresent()) {
+            requireTrustworthyHead(previous.get(), horizon);
+            verified.put(previous.get().number(), true);
+            lastCreatedSeconds.set(previous.get().createdAt() / 1000);
+        }
         long readUpTo = 0;
         for (int i = 0; i < MAX_CHECKPOINTS_PER_RUN; i++) {
             long previousTo = previous.map(AuditCheckpoint::toExclusive).orElse(0L);
@@ -236,27 +253,67 @@ public class AuditCheckpointService {
             if (horizon <= scanFrom) {
                 break;
             }
-            Pending pending = collectUncovered(scanFrom, horizon);
+            Pending pending = collectUncovered(scanFrom, horizon, verified);
             if (pending.refs().isEmpty()) {
                 break;
             }
             AuditCheckpoint checkpoint = sign(previous, previousTo, Math.max(previousTo, pending.readUpTo()), pending.refs());
             if (checkpoint == null) {
                 lostRace = true;
-                previous = checkpointStore.latest();
                 break;
             }
             written++;
             entries += checkpoint.leafCount();
             previous = Optional.of(checkpoint);
+            verified.put(checkpoint.number(), true);
+            lastCreatedSeconds.set(checkpoint.createdAt() / 1000);
             readUpTo = pending.readUpTo();
             if (readUpTo >= horizon) {
                 break;
             }
         }
-        previous.ifPresent(latest -> lastCreatedSeconds.set(latest.createdAt() / 1000));
         Outcome outcome = written > 0 ? Outcome.CREATED : lostRace ? Outcome.LOST_RACE : Outcome.IDLE;
-        return new RunResult(outcome, written, entries, previous.map(AuditCheckpoint::number).orElse(-1L));
+        // After a lost race the newest checkpoint is the other node's. It is reported,
+        // and nothing else is done with it: the next run verifies it before use.
+        Optional<AuditCheckpoint> newest = lostRace ? checkpointStore.latest() : previous;
+        return new RunResult(outcome, written, entries, newest.map(AuditCheckpoint::number).orElse(-1L));
+    }
+
+    /**
+     * Refuses to continue a chain whose newest row this node cannot stand behind.
+     * <p>
+     * The row comes from a database someone may be able to write to, and the next
+     * checkpoint signs its hash and starts its window where that row says. So it is
+     * checked first:
+     * <ul>
+     * <li><b>its signature</b> (format, key id, ML-DSA-87). A row without a valid
+     * one is not a checkpoint. Chaining onto it would have the real key vouch for
+     * it, and a row claiming a window far in the future would otherwise make every
+     * run find nothing to do, quietly, for good;</li>
+     * <li><b>its window end against this node's clock.</b> A properly signed
+     * checkpoint whose window ends later than this node could have closed it was
+     * signed by a node whose clock runs ahead. Entries written since then lie
+     * inside a window that is already closed; continuing after it would leave them
+     * uncovered and looking back-dated.</li>
+     * </ul>
+     * Either way the run fails, which is counted, logged and written to the
+     * schedule's fire log, until someone has looked at the row.
+     */
+    private void requireTrustworthyHead(AuditCheckpoint head, long horizon) {
+        Verdict signature = checkSignature(head);
+        if (signature != null) {
+            throw new IllegalStateException("Audit checkpoint " + head.number() + ", the newest row in the checkpoint store, does not verify ("
+                    + signature.status() + ": " + signature.detail() + "). No checkpoint is chained onto it. If the row was not written by this "
+                    + "deployment, remove it and its leaves from the checkpoint store; GET /auditstore/checkpoints/verify shows the state of "
+                    + "the chain.");
+        }
+        long ahead = head.toExclusive() - horizon;
+        if (ahead > HEAD_CLOCK_TOLERANCE.toMillis()) {
+            throw new IllegalStateException("Audit checkpoint " + head.number() + " closes its window at " + Instant.ofEpochMilli(head.toExclusive())
+                    + ", " + Duration.ofMillis(ahead) + " ahead of where this node's clock puts the end of a window. The node that signed it has a "
+                    + "clock that runs ahead, or this node's runs behind. No checkpoint is written until this node's clock has passed that time; "
+                    + "fix the clocks, and cover the entries written in between with POST /auditstore/checkpoints?lookback=<duration>.");
+        }
     }
 
     /**
@@ -268,10 +325,10 @@ public class AuditCheckpointService {
     private record Pending(List<AuditEntryRef> refs, long readUpTo) {
     }
 
-    private Pending collectUncovered(long fromMs, long toMs) {
+    private Pending collectUncovered(long fromMs, long toMs, Map<Long, Boolean> verified) {
         List<AuditEntryRef> uncovered = new ArrayList<>();
         long readUpTo = scan(fromMs, toMs, page -> {
-            Set<String> covered = checkpointStore.coveredEntryIds(page.stream().map(AuditEntryRef::id).toList());
+            Set<String> covered = covered(page, verified);
             for (AuditEntryRef ref : page) {
                 if (!covered.contains(ref.id())) {
                     uncovered.add(ref);
@@ -280,6 +337,34 @@ public class AuditCheckpointService {
             return uncovered.size() < settings.maxEntries();
         });
         return new Pending(uncovered, readUpTo);
+    }
+
+    /**
+     * Which of these entries are a leaf of a checkpoint whose signature verifies.
+     * <p>
+     * The store can only say which rows list an entry. A row is a checkpoint when
+     * its signature verifies, and only then does it cover anything: leaf rows under
+     * a row someone wrote by hand must not make an entry look covered. Each row's
+     * signature is checked once per run or per verification call.
+     *
+     * @param verified
+     *            the answers so far, by checkpoint number; added to
+     */
+    private Set<String> covered(List<AuditEntryRef> page, Map<Long, Boolean> verified) {
+        Set<String> covered = new HashSet<>();
+        checkpointStore.coveringCheckpoints(page.stream().map(AuditEntryRef::id).toList()).forEach((entryId, numbers) -> {
+            for (Long number : numbers) {
+                if (verified.computeIfAbsent(number, this::signatureVerifies)) {
+                    covered.add(entryId);
+                    return;
+                }
+            }
+        });
+        return covered;
+    }
+
+    private boolean signatureVerifies(long number) {
+        return checkpointStore.byNumber(number).map(checkpoint -> checkSignature(checkpoint) == null).orElse(false);
     }
 
     /** Receives one page of whole timestamp groups; false stops the scan. */
@@ -358,16 +443,20 @@ public class AuditCheckpointService {
                 clock.millis(), key.version(), key.keyId(), AuditCheckpointFormat.ALGORITHM, null, AuditCheckpointFormat.VERSION);
         AuditCheckpoint checkpoint = unsigned.withSignature(keys.sign(key, AuditCheckpointFormat.statement(unsigned)));
 
-        boolean committed = false;
         try {
             checkpointStore.insertLeaves(leaves);
-            committed = checkpointStore.commit(checkpoint);
-        } finally {
-            if (!committed) {
-                discardAttempt(id);
-            }
+        } catch (RuntimeException e) {
+            // Nothing was committed, so whatever part of the leaves was stored is no
+            // checkpoint's.
+            discardAttempt(id);
+            throw e;
         }
-        if (!committed) {
+        // A commit that throws is not a commit that failed: the insert may have landed
+        // and only its acknowledgement been lost. The leaves are removed on a definite
+        // "no" alone. Otherwise they stay: if the checkpoint is there they are its
+        // leaves, and if it is not they belong to no checkpoint and cover nothing.
+        if (!checkpointStore.commit(checkpoint)) {
+            discardAttempt(id);
             LOGGER.infof("Audit checkpoint %d was written by another node first; this node's attempt is discarded", number);
             return null;
         }
@@ -392,6 +481,14 @@ public class AuditCheckpointService {
      *             a version that has signed checkpoints
      */
     public CheckpointKey signingKey() {
+        return heldKeyOrRefuse().orElseGet(() -> keys.signingKey(settings.keyVersion()));
+    }
+
+    /**
+     * The key of the configured version if the vault holds it, after refusing the
+     * case described on {@link #signingKey()}. Creates nothing.
+     */
+    private Optional<CheckpointKey> heldKeyOrRefuse() {
         int version = settings.keyVersion();
         Optional<CheckpointKey> held = keys.existingKey(version);
         Optional<AuditCheckpoint> signed = checkpointStore.anySignedWithKeyVersion(version);
@@ -401,7 +498,7 @@ public class AuditCheckpointService {
                     + ". No new key is created under a version that has signed checkpoints. Restore the vault's system values, or set "
                     + "eddi.audit.checkpoints.key-version to an unused version and pin the new public key.", null);
         }
-        return held.orElseGet(() -> keys.signingKey(version));
+        return held;
     }
 
     private void discardAttempt(String checkpointId) {
@@ -434,6 +531,7 @@ public class AuditCheckpointService {
         long leaves = 0;
         boolean truncated = false;
         long strayCheckpointRows = checkpointStore.countOutsideChain();
+        Map<Long, Boolean> verified = new HashMap<>();
         boolean allValid = strayCheckpointRows == 0;
         for (AuditCheckpoint checkpoint : range) {
             // Verifying loads every covered entry. One checkpoint is always verified,
@@ -446,7 +544,7 @@ public class AuditCheckpointService {
             if (predecessor == null || predecessor.number() != checkpoint.number() - 1) {
                 predecessor = checkpoint.number() == 0 ? null : checkpointStore.byNumber(checkpoint.number() - 1).orElse(null);
             }
-            Result result = verifyOne(checkpoint, predecessor);
+            Result result = verifyOne(checkpoint, predecessor, verified);
             results.add(result);
             uncovered += result.uncoveredEntries();
             allValid &= result.status() == Status.VALID;
@@ -463,12 +561,13 @@ public class AuditCheckpointService {
                 strayCheckpointRows, truncated, nextFrom, results);
     }
 
-    private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor) {
+    private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor, Map<Long, Boolean> verified) {
         EntryCheck entries = new EntryCheck();
         Status status = Status.VALID;
         String detail = null;
 
         Verdict signature = checkSignature(checkpoint);
+        verified.put(checkpoint.number(), signature == null);
         if (signature != null) {
             status = signature.status();
             detail = signature.detail();
@@ -504,7 +603,12 @@ public class AuditCheckpointService {
                 detail = entries.ledgerFailed + " covered entr(y/ies) match their leaf but fail the ledger's own check";
             }
         }
-        countUncovered(checkpoint, entries);
+        // The window is only a window if the checkpoint is one. A row with no valid
+        // signature may claim any range, and a claim of "everything" must not make this
+        // call read the whole ledger.
+        if (signature == null) {
+            countUncovered(checkpoint, entries, verified);
+        }
         return new Result(checkpoint.number(), status, detail, checkpoint.createdAt(), checkpoint.leafCount(), entries.intact, entries.redacted,
                 entries.missing, entries.changed, entries.uncovered, entries.ledgerFailed, entries.ledgerIntegrity, entries.missingIds,
                 entries.changedIds, entries.uncoveredIds, entries.ledgerFailedIds);
@@ -691,7 +795,7 @@ public class AuditCheckpointService {
         if (current.equals(leaf.leafHash())) {
             return LeafMatch.INTACT;
         }
-        String originalHmac = originalHmacOf(entry);
+        String originalHmac = hasErasureShape(entry) ? originalHmacOf(entry) : null;
         if (originalHmac != null) {
             try {
                 String original = AuditCheckpointFormat.leafHash(entry.id(), entry.conversationId(), entry.sequence(), originalHmac,
@@ -706,18 +810,37 @@ public class AuditCheckpointService {
         return LeafMatch.CHANGED;
     }
 
+    /**
+     * Whether the row looks exactly as an erasure leaves it: the marker is all
+     * there is in {@code input}, and {@code output}, {@code llmDetail} and
+     * {@code toolCalls} are gone ({@code withPayload(marker, null, null, null)} in
+     * {@code AuditLedgerService}). A row that carries a marker next to content of
+     * its own was not redacted, whatever the marker says, and is reported as
+     * changed: otherwise someone holding the ledger's HMAC key could replace an
+     * entry's content, add a marker and re-sign, and the checkpoint would call it a
+     * redaction.
+     */
+    private static boolean hasErasureShape(AuditEntry entry) {
+        return entry.input() != null && entry.input().size() == 1 && entry.input().containsKey(AuditLedgerService.REDACTION_MARKER_KEY)
+                && isEmpty(entry.output()) && isEmpty(entry.llmDetail()) && isEmpty(entry.toolCalls());
+    }
+
+    private static boolean isEmpty(Map<String, Object> map) {
+        return map == null || map.isEmpty();
+    }
+
     /** The HMAC a redacted entry's marker says the row carried before, or null. */
     private static String originalHmacOf(AuditEntry entry) {
         return entry.input() != null && entry.input().get(AuditLedgerService.REDACTION_MARKER_KEY) instanceof Map<?, ?> marker
                 && marker.get("originalHmac") instanceof String original ? original : null;
     }
 
-    private void countUncovered(AuditCheckpoint checkpoint, EntryCheck check) {
+    private void countUncovered(AuditCheckpoint checkpoint, EntryCheck check, Map<Long, Boolean> verified) {
         if (checkpoint.toExclusive() <= checkpoint.fromInclusive()) {
             return;
         }
         scan(checkpoint.fromInclusive(), checkpoint.toExclusive(), page -> {
-            Set<String> covered = checkpointStore.coveredEntryIds(page.stream().map(AuditEntryRef::id).toList());
+            Set<String> covered = covered(page, verified);
             for (AuditEntryRef ref : page) {
                 if (!covered.contains(ref.id())) {
                     check.uncovered++;

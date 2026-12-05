@@ -17,6 +17,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -64,6 +65,15 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
     /** MongoDB's {@code E11000 duplicate key} error code. */
     private static final int DUPLICATE_KEY_ERROR = 11000;
 
+    /**
+     * A row of the chain: its {@code _id} is a number, 0 or higher. MongoDB accepts
+     * any type as {@code _id} and sorts a string above every number, so without the
+     * type test a hand-written row with a text id would be read as the newest
+     * checkpoint. A comparison with a number alone is not enough either: the sort
+     * that finds the newest row has to be restricted too.
+     */
+    private static final Bson IN_CHAIN = Filters.and(Filters.type(F_ID, "number"), Filters.gte(F_ID, 0L));
+
     private final MongoCollection<Document> checkpoints;
     private final MongoCollection<Document> leaves;
 
@@ -79,7 +89,8 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public Optional<AuditCheckpoint> latest() {
-        return Optional.ofNullable(checkpoints.find().sort(new Document(F_ID, -1)).limit(1).first()).map(MongoAuditCheckpointStore::fromDocument);
+        return Optional.ofNullable(checkpoints.find(IN_CHAIN).sort(new Document(F_ID, -1)).limit(1).first())
+                .map(MongoAuditCheckpointStore::fromDocument);
     }
 
     @Override
@@ -90,7 +101,7 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
     @Override
     public List<AuditCheckpoint> list(int skip, int limit) {
         List<AuditCheckpoint> result = new ArrayList<>();
-        for (Document doc : checkpoints.find().sort(new Document(F_ID, -1)).skip(Math.max(0, skip)).limit(Math.max(1, limit))) {
+        for (Document doc : checkpoints.find(IN_CHAIN).sort(new Document(F_ID, -1)).skip(Math.max(0, skip)).limit(Math.max(1, limit))) {
             result.add(fromDocument(doc));
         }
         return result;
@@ -99,7 +110,8 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
     @Override
     public List<AuditCheckpoint> range(long fromNumber, int limit) {
         List<AuditCheckpoint> result = new ArrayList<>();
-        for (Document doc : checkpoints.find(Filters.gte(F_ID, fromNumber)).sort(new Document(F_ID, 1)).limit(Math.max(1, limit))) {
+        for (Document doc : checkpoints.find(Filters.and(IN_CHAIN, Filters.gte(F_ID, fromNumber))).sort(new Document(F_ID, 1))
+                .limit(Math.max(1, limit))) {
             result.add(fromDocument(doc));
         }
         return result;
@@ -107,7 +119,7 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public long count() {
-        return checkpoints.countDocuments();
+        return checkpoints.countDocuments(IN_CHAIN);
     }
 
     @Override
@@ -170,10 +182,10 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
     }
 
     @Override
-    public Set<String> coveredEntryIds(Collection<String> entryIds) {
-        Set<String> covered = new HashSet<>();
+    public Map<String, Set<Long>> coveringCheckpoints(Collection<String> entryIds) {
+        Map<String, Set<Long>> covering = new LinkedHashMap<>();
         if (entryIds == null || entryIds.isEmpty()) {
-            return covered;
+            return covering;
         }
         // Leaf rows at a negative position are never signed; the upper bound needs the
         // checkpoint's leaf count and is applied below.
@@ -183,21 +195,19 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
             leavesByCheckpoint.computeIfAbsent(doc.getString(F_CHECKPOINT_ID), k -> new ArrayList<>()).add(doc);
         }
         if (leavesByCheckpoint.isEmpty()) {
-            return covered;
+            return covering;
         }
-        // Only a committed checkpoint inside the chain covers anything, and only at the
-        // positions it signs.
-        for (Document checkpoint : checkpoints
-                .find(Filters.and(Filters.in(F_CHECKPOINT_ID, new ArrayList<>(leavesByCheckpoint.keySet())), Filters.gte(F_ID, 0L)))
+        // Only a committed row inside the chain, and only at the positions it signs.
+        for (Document checkpoint : checkpoints.find(Filters.and(IN_CHAIN, Filters.in(F_CHECKPOINT_ID, new ArrayList<>(leavesByCheckpoint.keySet()))))
                 .projection(new Document(F_CHECKPOINT_ID, 1).append(F_LEAF_COUNT, 1))) {
             long leafCount = number(checkpoint, F_LEAF_COUNT);
             for (Document leaf : leavesByCheckpoint.get(checkpoint.getString(F_CHECKPOINT_ID))) {
                 if (number(leaf, L_INDEX) < leafCount) {
-                    covered.add(leaf.getString(L_ENTRY_ID));
+                    covering.computeIfAbsent(leaf.getString(L_ENTRY_ID), k -> new HashSet<>()).add(number(checkpoint, F_ID));
                 }
             }
         }
-        return covered;
+        return covering;
     }
 
     @Override
@@ -208,12 +218,14 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public long countOutsideChain() {
-        return checkpoints.countDocuments(Filters.lt(F_ID, 0L));
+        return checkpoints.countDocuments(Filters.nor(IN_CHAIN));
     }
 
     @Override
     public Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
-        return Optional.ofNullable(checkpoints.find(Filters.eq(F_KEY_VERSION, keyVersion)).sort(new Document(F_ID, -1)).limit(1).first())
+        return Optional
+                .ofNullable(
+                        checkpoints.find(Filters.and(IN_CHAIN, Filters.eq(F_KEY_VERSION, keyVersion))).sort(new Document(F_ID, -1)).limit(1).first())
                 .map(MongoAuditCheckpointStore::fromDocument);
     }
 

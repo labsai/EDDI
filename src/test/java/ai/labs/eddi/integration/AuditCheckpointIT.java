@@ -201,8 +201,8 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         given().contentType(ContentType.JSON)
                 .body(Map.of("name", AuditCheckpointSchedules.SCHEDULE_NAME, "triggerType", "HEARTBEAT", "heartbeatIntervalSeconds", 60))
                 .post("/schedulestore/schedules").then().statusCode(400).body(containsString("cannot be created or updated"));
-        int deleteStatus = given().delete("/schedulestore/schedules/" + schedule.getId()).statusCode();
-        assertTrue(deleteStatus >= 400, "deleting the system schedule is refused, got " + deleteStatus);
+        given().delete("/schedulestore/schedules/" + schedule.getId()).then().statusCode(409)
+                .body(containsString("It writes the audit ledger's checkpoints"));
         assertTrue(scheduleStore.readScheduleByName(AuditCheckpointSchedules.SCHEDULE_NAME).isPresent());
 
         // --- New entries; nobody asks for a checkpoint. The poller fires the schedule

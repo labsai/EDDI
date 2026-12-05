@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -74,6 +75,18 @@ class AuditCheckpointScheduleTest {
             assertTrue(AuditCheckpointSchedules.isSystem(schedule("renamed", "agent-1", AuditCheckpointSchedules.checkpointMetadata())));
             assertFalse(AuditCheckpointSchedules.isSystem(schedule("audit-checkpoints", "agent-1", null)));
             assertFalse(AuditCheckpointSchedules.isSystem(null));
+        }
+
+        @Test
+        void theRefusalToChangeItSaysWhatItIsFor_notWhatTheAlertScheduleIsFor() throws Exception {
+            Method purpose = RestScheduleStore.class.getDeclaredMethod("systemSchedulePurpose", ScheduleConfiguration.class);
+            purpose.setAccessible(true);
+
+            String ours = (String) purpose.invoke(null, schedule("audit-checkpoints", null, AuditCheckpointSchedules.checkpointMetadata()));
+            String alerts = (String) purpose.invoke(null, schedule("alerts-maintenance", null, Map.of("alertType", "alert_maintenance")));
+
+            assertEquals("It writes the audit ledger's checkpoints. To stop them, set eddi.audit.checkpoints.enabled=false.", ours);
+            assertEquals("It runs alert retries, digests and retention.", alerts);
         }
 
         @Test

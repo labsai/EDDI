@@ -21,7 +21,9 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -107,7 +109,8 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public List<AuditCheckpoint> list(int skip, int limit) {
-        return query("SELECT " + COLUMNS + " FROM audit_checkpoints ORDER BY number DESC LIMIT ? OFFSET ?", (long) Math.max(1, limit),
+        return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE number >= 0 ORDER BY number DESC LIMIT ? OFFSET ?",
+                (long) Math.max(1, limit),
                 (long) Math.max(0, skip));
     }
 
@@ -121,7 +124,7 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
     public long count() {
         ensureSchema();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM audit_checkpoints");
+                PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM audit_checkpoints WHERE number >= 0");
                 ResultSet rs = ps.executeQuery()) {
             rs.next();
             return rs.getLong(1);
@@ -236,22 +239,22 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
      * out rows no checkpoint signs.
      */
     @Override
-    public Set<String> coveredEntryIds(Collection<String> entryIds) {
-        Set<String> covered = new HashSet<>();
+    public Map<String, Set<Long>> coveringCheckpoints(Collection<String> entryIds) {
+        Map<String, Set<Long>> covering = new LinkedHashMap<>();
         if (entryIds == null || entryIds.isEmpty()) {
-            return covered;
+            return covering;
         }
         ensureSchema();
-        String sql = "SELECT DISTINCT l.entry_id FROM audit_checkpoint_leaves l JOIN audit_checkpoints c ON c.id = l.checkpoint_id"
+        String sql = "SELECT DISTINCT l.entry_id, c.number FROM audit_checkpoint_leaves l JOIN audit_checkpoints c ON c.id = l.checkpoint_id"
                 + " WHERE l.entry_id = ANY(?) AND c.number >= 0 AND l.leaf_index >= 0 AND l.leaf_index < c.leaf_count";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setArray(1, conn.createArrayOf("text", entryIds.toArray()));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    covered.add(rs.getString(1));
+                    covering.computeIfAbsent(rs.getString(1), k -> new HashSet<>()).add(rs.getLong(2));
                 }
             }
-            return covered;
+            return covering;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read checkpoint coverage", e);
         }
@@ -288,7 +291,8 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
-        return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE key_version = ? ORDER BY number DESC LIMIT 1", (long) keyVersion).stream()
+        return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE key_version = ? AND number >= 0 ORDER BY number DESC LIMIT 1",
+                (long) keyVersion).stream()
                 .findFirst();
     }
 

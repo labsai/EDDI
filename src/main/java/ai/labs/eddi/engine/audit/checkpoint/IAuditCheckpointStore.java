@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -33,7 +34,12 @@ import java.util.Set;
  */
 public interface IAuditCheckpointStore {
 
-    /** The checkpoint with the highest number, or empty when there is none. */
+    /**
+     * The checkpoint with the highest number, or empty when there is none.
+     * <p>
+     * This is a row read from the database, not a verified checkpoint. A writer
+     * verifies it before chaining onto it.
+     */
     Optional<AuditCheckpoint> latest();
 
     /** The checkpoint with this number. */
@@ -45,7 +51,7 @@ public interface IAuditCheckpointStore {
     /** Checkpoints with a number of at least {@code fromNumber}, oldest first. */
     List<AuditCheckpoint> range(long fromNumber, int limit);
 
-    /** Number of committed checkpoints. */
+    /** Number of committed checkpoints in the chain (numbered 0 or higher). */
     long count();
 
     /** Stores the leaves of one attempt; all carry the same checkpoint id. */
@@ -69,17 +75,31 @@ public interface IAuditCheckpointStore {
     List<AuditCheckpointLeaf> leaves(String checkpointId, long skip, int limit);
 
     /**
-     * Which of these ledger entries are covered by a checkpoint.
+     * Which checkpoint rows list each of these ledger entries as a leaf they sign.
      * <p>
-     * An entry is covered only by a leaf the checkpoint signs: a leaf row whose
-     * checkpoint is committed with a number of at least 0, at a position from 0 to
-     * that checkpoint's leaf count less one. The rows are in a database someone may
-     * be able to write to; a leaf row at any other position, or under a checkpoint
-     * row outside the chain, is not bound by any signed root and covers nothing.
+     * Only a leaf a checkpoint can sign counts: a leaf row whose checkpoint is
+     * committed with a number of at least 0, at a position from 0 to that
+     * checkpoint's leaf count less one. The rows are in a database someone may be
+     * able to write to; a leaf row at any other position, or under a checkpoint row
+     * outside the chain, is bound by no signed root.
+     * <p>
+     * <strong>The store does not check signatures.</strong> A row returned here is
+     * a row, not yet a checkpoint: whether it covers the entry is for the caller to
+     * decide by verifying that checkpoint's signature, which
+     * {@code AuditCheckpointService} does.
      *
-     * @return the subset of {@code entryIds} that is covered
+     * @return for each entry that some such row lists, the numbers of those rows;
+     *         an entry no row lists is not a key
      */
-    Set<String> coveredEntryIds(Collection<String> entryIds);
+    Map<String, Set<Long>> coveringCheckpoints(Collection<String> entryIds);
+
+    /**
+     * The entries some committed checkpoint row lists, signatures unchecked: the
+     * keys of {@link #coveringCheckpoints}.
+     */
+    default Set<String> coveredEntryIds(Collection<String> entryIds) {
+        return coveringCheckpoints(entryIds).keySet();
+    }
 
     /**
      * How many leaf rows of this checkpoint lie outside the positions it signs,
@@ -88,8 +108,9 @@ public interface IAuditCheckpointStore {
     long strayLeafCount(String checkpointId, long leafCount);
 
     /**
-     * How many checkpoint rows have a number below 0. The chain starts at 0, so no
-     * writer stores such a row.
+     * How many checkpoint rows are not part of the chain: a number below 0, or (on
+     * a store that could hold one) an id that is not a number. No writer stores
+     * such a row. Every other read here leaves these rows out.
      */
     long countOutsideChain();
 

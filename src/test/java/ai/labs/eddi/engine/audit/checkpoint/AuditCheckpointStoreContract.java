@@ -201,6 +201,11 @@ public interface AuditCheckpointStoreContract {
                 store.coveredEntryIds(List.of("e0", "e1", "e2", "below", "beyond", "far-beyond", "planted")));
         assertEquals(3, store.strayLeafCount("committed", 3));
         assertEquals(1, store.countOutsideChain());
+        assertEquals(Map.of("e0", Set.of(0L), "e1", Set.of(0L), "e2", Set.of(0L)),
+                store.coveringCheckpoints(List.of("e0", "e1", "e2", "below", "beyond", "far-beyond", "planted")));
+        assertEquals(1, store.count());
+        assertEquals(List.of(0L), store.list(0, 10).stream().map(AuditCheckpoint::number).toList());
+        assertTrue(store.anySignedWithKeyVersion(2).filter(c -> c.number() < 0).isEmpty());
         // The planted rows are invisible to the chain's own reads.
         assertEquals(0, store.latest().orElseThrow().number());
         assertEquals(List.of(0L), store.range(0, 10).stream().map(AuditCheckpoint::number).toList());
@@ -216,6 +221,18 @@ public interface AuditCheckpointStoreContract {
 
         assertEquals(1, store.anySignedWithKeyVersion(2).orElseThrow().number());
         assertTrue(store.anySignedWithKeyVersion(1).isEmpty());
+    }
+
+    @Test
+    default void anEntryListedByTwoCheckpoints_namesBoth() {
+        IAuditCheckpointStore store = checkpointStore();
+        store.insertLeaves(leaves("attempt-0", "shared", "only-0"));
+        store.insertLeaves(leaves("attempt-1", "only-1", "shared"));
+        assertTrue(store.commit(checkpoint(0, "attempt-0")));
+        assertTrue(store.commit(checkpoint(1, "attempt-1")));
+
+        assertEquals(Map.of("shared", Set.of(0L, 1L), "only-0", Set.of(0L), "only-1", Set.of(1L)),
+                store.coveringCheckpoints(List.of("shared", "only-0", "only-1", "nowhere")));
     }
 
     // === The ledger reads ===

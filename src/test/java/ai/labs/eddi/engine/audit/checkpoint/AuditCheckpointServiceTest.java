@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.audit.checkpoint;
 
+import ai.labs.eddi.engine.audit.AuditHmac;
+import ai.labs.eddi.engine.audit.AuditKeyring;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.AuditLedgerTestFactory;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKey;
@@ -410,6 +412,159 @@ class AuditCheckpointServiceTest {
             AuditCheckpointService rotated = service(new AuditCheckpointSettings(true, Duration.ofHours(1), SETTLE, LOOKBACK, 100, 2), null);
 
             assertEquals(2, rotated.signingKey().version());
+        }
+
+        /** A row someone wrote into the store as the next checkpoint. */
+        private AuditCheckpoint forgedAfter(AuditCheckpoint head, long to, long created) {
+            return new AuditCheckpoint("forged", head.number() + 1, AuditCheckpointFormat.statementHash(head), head.toExclusive(), to, 1,
+                    "88".repeat(32), created, 1, head.keyId(), "ML-DSA-87", Base64.getEncoder().encodeToString(new byte[4627]),
+                    "eddi-audit-checkpoint-v1");
+        }
+
+        private double lastCreatedGauge() {
+            return meters.find(AuditCheckpointService.METRIC_LAST_CREATED).gauge().value();
+        }
+
+        /**
+         * Without a check of the newest row, a forged one whose window ends far in the
+         * future made every run find nothing to do: idle, no failure, no fire log, and
+         * a gauge that looked fresh.
+         */
+        @Test
+        void aForgedNewestRowClaimingTheFuture_failsTheRun_insteadOfSilencingIt() {
+            append(T0, 2);
+            service.run(null);
+            AuditCheckpoint head = checkpoints.byNumber(0).orElseThrow();
+            double gaugeBefore = lastCreatedGauge();
+            long farFuture = T0.plus(Duration.ofDays(3650)).toEpochMilli();
+            checkpoints.tamper(forgedAfter(head, farFuture, farFuture));
+            clock.advance(Duration.ofHours(1));
+            append(T0.plus(Duration.ofMinutes(70)), 2);
+
+            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> service.run(null));
+
+            assertTrue(refused.getMessage().contains("Audit checkpoint 1, the newest row in the checkpoint store, does not verify"),
+                    refused.getMessage());
+            assertTrue(refused.getMessage().contains("SIGNATURE_INVALID"), refused.getMessage());
+            assertEquals(1, runs("failed"));
+            assertEquals(0, runs("idle"));
+            assertEquals(gaugeBefore, lastCreatedGauge(), "the gauge never shows a row that was not verified");
+            assertEquals(2, checkpoints.count(), "nothing was chained onto the forged row");
+            // Once the row is gone, the next run covers what waited.
+            checkpoints.remove(1);
+            assertEquals(new RunResult(Outcome.CREATED, 1, 2, 1), service.run(null));
+        }
+
+        /**
+         * The other use of a forged newest row: a plausible window and leaf rows of its
+         * own, so the real key would sign the next checkpoint onto it and its leaves
+         * would pass for coverage.
+         */
+        @Test
+        void aForgedNewestRowWithLeaves_isNotChainedOnto_andItsLeavesCoverNothing() {
+            append(T0, 2);
+            service.run(null);
+            AuditCheckpoint head = checkpoints.byNumber(0).orElseThrow();
+            clock.advance(Duration.ofHours(1));
+            List<AuditEntry> hidden = append(T0.plus(Duration.ofMinutes(70)), 1);
+            checkpoints.tamper(forgedAfter(head, clock.millis() - SETTLE.toMillis() - 1000, clock.millis() - 1000));
+            checkpoints.insertLeaves(List.of(new AuditCheckpointLeaf("forged", 0, hidden.getFirst().id(), "99".repeat(32), null)));
+
+            assertThrows(IllegalStateException.class, () -> service.run(null));
+
+            assertEquals(2, checkpoints.count());
+            List<Result> results = service.verify(0, 10).checkpoints();
+            assertEquals(List.of(Status.VALID, Status.SIGNATURE_INVALID), results.stream().map(Result::status).toList());
+            assertEquals(0, results.get(1).uncoveredEntries(), "a row that is no checkpoint has no window to scan");
+            // Removed, the entry it claimed is covered for real.
+            checkpoints.remove(1);
+            assertEquals(new RunResult(Outcome.CREATED, 1, 1, 1), service.run(null));
+            assertEquals(List.of(hidden.getFirst().id()),
+                    checkpoints.leaves(checkpoints.byNumber(1).orElseThrow().id(), 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+        }
+
+        /**
+         * A row in the middle of the chain that someone replaced, keeping its leaves:
+         * the entries it lists are not covered by anything that verifies.
+         */
+        @Test
+        void leavesUnderACheckpointRowThatDoesNotVerify_coverNothing() {
+            List<AuditEntry> first = append(T0, 2);
+            service.run(null);
+            clock.advance(Duration.ofHours(1));
+            append(T0.plus(Duration.ofMinutes(70)), 2);
+            service.run(null);
+            AuditCheckpoint replaced = checkpoints.byNumber(0).orElseThrow();
+            checkpoints.tamper(replaced.withSignature(Base64.getEncoder().encodeToString(new byte[4627])));
+            clock.advance(Duration.ofMinutes(10));
+
+            RunResult result = service.run(Duration.ofDays(1));
+
+            assertEquals(new RunResult(Outcome.CREATED, 1, 2, 2), result);
+            assertEquals(first.stream().map(AuditEntry::id).toList(),
+                    checkpoints.leaves(checkpoints.byNumber(2).orElseThrow().id(), 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+        }
+
+        /**
+         * No attacker needed: a node whose clock runs ahead signs a valid checkpoint
+         * with a window that ends in this node's future.
+         */
+        @Test
+        void aValidNewestCheckpointFromANodeWhoseClockRunsAhead_failsTheRun() {
+            append(T0, 2);
+            service.run(null);
+            AuditCheckpoint head = checkpoints.byNumber(0).orElseThrow();
+            long theirHorizon = clock.millis() - SETTLE.toMillis() + Duration.ofHours(8).toMillis();
+            checkpoints.tamper(signed(new AuditCheckpoint("ahead", 1, AuditCheckpointFormat.statementHash(head), head.toExclusive(), theirHorizon, 0,
+                    AuditCheckpointFormat.merkleRoot(List.of()), clock.millis() + Duration.ofHours(8).toMillis(), 1, null, "ML-DSA-87", null,
+                    "eddi-audit-checkpoint-v1")));
+            append(Instant.ofEpochMilli(clock.millis()).minus(Duration.ofMinutes(20)), 1);
+            clock.advance(Duration.ofMinutes(30));
+
+            IllegalStateException refused = assertThrows(IllegalStateException.class, () -> service.run(null));
+
+            assertTrue(refused.getMessage().contains("ahead of where this node's clock puts the end of a window"), refused.getMessage());
+            assertEquals(1, runs("failed"));
+            assertEquals(2, checkpoints.count());
+        }
+
+        @Test
+        void aNewestCheckpointWithinTheClockTolerance_isContinued() {
+            append(T0, 2);
+            service.run(null);
+            AuditCheckpoint head = checkpoints.byNumber(0).orElseThrow();
+            long slightlyAhead = clock.millis() - SETTLE.toMillis() + AuditCheckpointService.HEAD_CLOCK_TOLERANCE.toMillis();
+            AuditCheckpoint theirs = signed(new AuditCheckpoint("slightly-ahead", 1, AuditCheckpointFormat.statementHash(head), head.toExclusive(),
+                    slightlyAhead, 0, AuditCheckpointFormat.merkleRoot(List.of()), clock.millis(), 1, null, "ML-DSA-87", null,
+                    "eddi-audit-checkpoint-v1"));
+            checkpoints.tamper(theirs);
+            // Exactly at the tolerance: accepted, and there is nothing to cover yet.
+            assertEquals(Outcome.IDLE, service.run(null).outcome());
+            clock.advance(Duration.ofHours(1));
+            append(Instant.ofEpochMilli(slightlyAhead).plusSeconds(60), 1);
+
+            RunResult result = service.run(null);
+
+            assertEquals(new RunResult(Outcome.CREATED, 1, 1, 2), result);
+            assertEquals(AuditCheckpointFormat.statementHash(theirs), checkpoints.byNumber(2).orElseThrow().previousHash());
+        }
+
+        /**
+         * A commit that throws may still have landed. Its leaves must stay: removing
+         * them would leave a committed checkpoint without the leaves its root needs.
+         */
+        @Test
+        void aCommitThatThrowsAfterLanding_keepsItsLeaves_andTheCheckpointVerifies() {
+            append(T0, 3);
+            checkpoints.failAfterCommit = true;
+
+            assertThrows(IllegalStateException.class, () -> service.run(null));
+
+            assertEquals(1, runs("failed"));
+            AuditCheckpoint landed = checkpoints.byNumber(0).orElseThrow();
+            assertEquals(3, checkpoints.leaves(landed.id(), 0, 10).size());
+            assertTrue(service.verify(0, 10).allValid());
+            assertEquals(Outcome.IDLE, service.run(null).outcome(), "and the next run continues after it");
         }
 
         @Test
@@ -915,11 +1070,12 @@ class AuditCheckpointServiceTest {
     class Erasure {
 
         private static final String USER = "alice";
+        private static final String MASTER_KEY = "master-key-for-checkpoint-tests";
         private AuditLedgerService ledgerService;
 
         @BeforeEach
         void aSigningLedger() {
-            ledgerService = AuditLedgerTestFactory.signing(ledger, "master-key-for-checkpoint-tests");
+            ledgerService = AuditLedgerTestFactory.signing(ledger, MASTER_KEY);
             service = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 10_000), ledgerService);
         }
 
@@ -1029,6 +1185,31 @@ class AuditCheckpointServiceTest {
             assertEquals(List.of(row.id()), result.ledgerFailedEntryIds());
         }
 
+        /**
+         * The case only a holder of the ledger's HMAC key can produce: the content is
+         * replaced, a marker naming the true original HMAC is added, and the row is
+         * re-signed, so it verifies under the ledger's key. It is not the shape an
+         * erasure leaves, so it is a changed entry.
+         */
+        @Test
+        void contentReplacedAndResignedWithTheLedgersKey_underAMarker_isAChangedEntry() {
+            turn(USER, 0);
+            AuditLedgerTestFactory.flush(ledgerService);
+            service.run(null);
+            AuditEntry row = ledger.rows().getFirst();
+            AuditEntry rewritten = row.withPayload(
+                    Map.of(AuditLedgerService.REDACTION_MARKER_KEY, Map.of("originalHmac", row.hmac()), "input", "what the attacker wants read"),
+                    Map.of("output", "and its answer"), null, null);
+            ledger.tamper(rewritten.withHmac(AuditHmac.computeHmac(rewritten, AuditKeyring.fromMasterKey(MASTER_KEY).signingKey())));
+
+            Result result = verifyOnly();
+
+            assertEquals(Map.of("VALID", 1L), result.ledgerIntegrity(), "precondition: the forged row verifies under the ledger's key");
+            assertEquals(Status.ENTRIES_CHANGED, result.status());
+            assertEquals(List.of(row.id()), result.changedEntryIds());
+            assertEquals(0, result.redactedEntries());
+        }
+
         @Test
         void aRowThatFailsBothWays_isReportedAsChanged_once() {
             turn(USER, 0);
@@ -1110,6 +1291,35 @@ class AuditCheckpointServiceTest {
         void aRedactedRowMovedToAnotherPosition_isAChange() {
             assertEquals(LeafMatch.CHANGED,
                     AuditCheckpointService.matchLeaf(leaf, redacted("v5:key:original-hmac", "v5:key:new", null).withSequence(4)));
+        }
+
+        /**
+         * A redaction leaves nothing but the marker. A marker next to content is not a
+         * redaction, whatever it says.
+         */
+        @Test
+        void aMarkerNextToOtherContent_isAChange_notARedaction() {
+            Map<String, Object> marker = Map.of("originalHmac", "v5:key:original-hmac");
+            AuditEntry extraInput = original
+                    .withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, marker, "note", "rewritten by hand"), null, null, null)
+                    .withHmac("v5:key:new").withAgentSignature(null);
+            AuditEntry withOutput = original
+                    .withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, marker), Map.of("output", "rewritten by hand"), null, null)
+                    .withHmac("v5:key:new").withAgentSignature(null);
+            AuditEntry withLlmDetail = original
+                    .withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, marker), null, Map.of("prompt", "rewritten"), null)
+                    .withHmac("v5:key:new").withAgentSignature(null);
+            AuditEntry withToolCalls = original
+                    .withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, marker), null, null, Map.of("tool", "rewritten"))
+                    .withHmac("v5:key:new").withAgentSignature(null);
+            AuditEntry emptyMaps = original.withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, marker), Map.of(), Map.of(), Map.of())
+                    .withHmac("v5:key:new").withAgentSignature(null);
+
+            assertEquals(LeafMatch.CHANGED, AuditCheckpointService.matchLeaf(leaf, extraInput));
+            assertEquals(LeafMatch.CHANGED, AuditCheckpointService.matchLeaf(leaf, withOutput));
+            assertEquals(LeafMatch.CHANGED, AuditCheckpointService.matchLeaf(leaf, withLlmDetail));
+            assertEquals(LeafMatch.CHANGED, AuditCheckpointService.matchLeaf(leaf, withToolCalls));
+            assertEquals(LeafMatch.REDACTED, AuditCheckpointService.matchLeaf(leaf, emptyMaps), "a store may return an absent map as empty");
         }
 
         @Test
