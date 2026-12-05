@@ -283,8 +283,10 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   (`LlmTask.withdrawPreviewOfFailedTurn`) takes the cause; `LiveAnswerStream`
   gains `CAUSE_FAILED`. Test:
   `LlmTaskStreamTextFieldTest.ReviewRound5.providerFailureWithoutFallbackWithdrawsPreview`.
-- **Docs:** the REST reference now says a retraction can be followed by a
-  terminal `error` rather than `done` (the answer was rejected or the model
-  call failed and no fallback is configured), so a client waits for either.
+- **Docs:** the REST reference now says a client waits for the stream's
+  terminal event (`done` or `error`) after a retraction, and that a rejected
+  answer or a failed model call without a fallback leaves nothing to replace
+  the withdrawn text: the turn fails as any task failure does (`task_failed`,
+  then usually `done` with `conversationState: ERROR`).
   `metrics.md` and the Full Metrics dashboard (and its Kubernetes copy) list
   the `failed` cause.
