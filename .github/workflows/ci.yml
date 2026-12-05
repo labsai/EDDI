@@ -1446,8 +1446,11 @@ jobs:
           path: target/failsafe-reports/
           retention-days: 14
 
-      # Both agents' execution data: the failsafe JaCoCo agent (jacoco-it.exec) and
-      # quarkus-jacoco inside the @QuarkusTest application (jacoco-quarkus.exec).
+      # Integration-test execution data. Since Quarkus 4 the quarkus-jacoco extension's
+      # offline runtime and the failsafe JaCoCo agent are the same JaCoCo version, so
+      # the @QuarkusTest probes are recorded by the agent's runtime into jacoco-it.exec
+      # and no separate jacoco-quarkus.exec is written. It is still uploaded (and
+      # merged by the pom) for the day the two versions differ again.
       - name: Upload integration-test coverage data
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -1516,11 +1519,14 @@ jobs:
       # JaCoCo's merge and check goals skip with an info line when a data file is
       # absent, so a renamed or empty artifact would turn the gate into a check of
       # less data — or of nothing — that still reports green. Refuse to run without
-      # all three.
+      # both. jacoco-quarkus.exec is not required: since Quarkus 4 its data is part of
+      # jacoco-it.exec (see the upload step in Integration Tests); without
+      # quarkus-jacoco an IT run covers about a third fewer classes, which the 90/80
+      # gate below grades.
       - name: Every execution-data file is present
         run: |
           set -euo pipefail
-          for f in target/jacoco.exec target/jacoco-it.exec target/jacoco-quarkus.exec; do
+          for f in target/jacoco.exec target/jacoco-it.exec; do
             if [ ! -s "$f" ]; then
               echo "::error::$f is missing or empty, so the merged coverage gate would grade incomplete data"
               exit 1
