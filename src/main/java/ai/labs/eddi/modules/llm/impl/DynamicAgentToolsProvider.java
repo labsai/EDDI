@@ -55,6 +55,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -92,6 +93,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 class DynamicAgentToolsProvider implements ToolSourceProvider {
 
     private static final Logger LOGGER = Logger.getLogger(DynamicAgentToolsProvider.class);
+
+    /**
+     * Refusal of {@code create_sub_agent} in a standalone conversation's opening
+     * turn, which has no conversation id yet.
+     */
+    static final String NO_CONVERSATION_ID_YET = "⚠️ A sub-agent cannot be created in the conversation's opening turn, "
+            + "before the conversation is stored. Create it in a later turn.";
 
     /**
      * Converts a stored context map back into a typed {@link DynamicAgentConfig}.
@@ -402,6 +410,13 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             // ran is torn down at once.
             Supplier<String> creationGate = standaloneConversation
                     ? () -> {
+                        if (callerConversationId == null) {
+                            // The opening (CONVERSATION_START) turn runs before the store
+                            // assigns the conversation its id. An agent created now would
+                            // carry an origin naming no conversation, which no end, delete
+                            // or sweep could match — it would stay deployed for good.
+                            return NO_CONVERSATION_ID_YET;
+                        }
                         String ended = standalone.endedRefusal(callerConversationId);
                         // Check and reservation in one step, so concurrent creations of the
                         // same user cannot all pass the last free slot.
@@ -409,16 +424,18 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     }
                     : null;
             Runnable releaseGate = standaloneConversation ? () -> standalone.releaseCreation(userId) : null;
-            Predicate<String> afterCreate = standaloneConversation
-                    ? agentId -> {
-                        StandaloneDynamicAgents.AfterSetup outcome = standalone.afterSetup(callerConversationId, agentId);
-                        if (outcome == StandaloneDynamicAgents.AfterSetup.LEFT_DEPLOYED) {
+            Function<String, CreateSubAgentTool.AfterCreate> afterCreate = standaloneConversation
+                    ? agentId -> switch (standalone.afterSetup(callerConversationId, agentId)) {
+                        case OPEN -> CreateSubAgentTool.AfterCreate.USE;
+                        case TORN_DOWN -> CreateSubAgentTool.AfterCreate.TORN_DOWN;
+                        case LEFT_DEPLOYED -> {
                             // Ended, but the teardown was skipped: tracked in this turn's
                             // created list, so the cleanup when this turn settles
                             // (ConversationStepRunner.tearDownSubAgentsIfEnded) tries again.
+                            // Still deployed, and the tool says so.
                             sharedCreatedIds.add(agentId);
+                            yield CreateSubAgentTool.AfterCreate.LEFT_FOR_CLEANUP;
                         }
-                        return outcome != StandaloneDynamicAgents.AfterSetup.OPEN;
                     }
                     : null;
             tools.add(new CreateSubAgentTool(agentSetupService,

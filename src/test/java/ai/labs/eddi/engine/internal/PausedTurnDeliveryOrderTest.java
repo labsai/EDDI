@@ -610,6 +610,47 @@ class PausedTurnDeliveryOrderTest {
             verify(handler, times(1)).onComplete(delivered.capture());
             assertEquals(ConversationState.ERROR, delivered.getValue().getConversationState());
         }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        @DisplayName("whose write lost to a writer that ended the conversation (the idle sweep) tears down its sub-agents from its live memory")
+        void writeLostToAnEnd_tearsDownFromLiveMemory() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            doReturn(true).when(instance).isResolvable();
+            doReturn(standalone).when(instance).get();
+            conversationService.standaloneDynamicAgents = instance;
+            var turn = new SayTurn(ConversationState.READY);
+            doAnswer(inv -> {
+                // The sweep's compare-and-set to ENDED landed while the turn ran.
+                doReturn(ConversationState.ENDED).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+                throw new ConcurrentConversationModificationException(CONVERSATION_ID, 1L);
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            sayScheduled(turn, mock(ConversationResponseHandler.class));
+
+            verify(standalone).cleanup(eq(CONVERSATION_ID), any(IConversationMemory.class));
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        @DisplayName("whose write lost to a writer that left the conversation open keeps its sub-agents")
+        void writeLostToAnOpenWriter_keepsSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            doReturn(true).when(instance).isResolvable();
+            doReturn(standalone).when(instance).get();
+            conversationService.standaloneDynamicAgents = instance;
+            var turn = new SayTurn(ConversationState.READY);
+            doReturn(ConversationState.READY).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doAnswer(inv -> {
+                throw new ConcurrentConversationModificationException(CONVERSATION_ID, 1L);
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            sayScheduled(turn, mock(ConversationResponseHandler.class));
+
+            verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
+        }
     }
 
     @Nested

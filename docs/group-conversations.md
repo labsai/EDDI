@@ -1448,7 +1448,11 @@ unless the model retained them with `retain_agent`. Only an agent whose
 retained there (`retain: true` at creation, or `retain_agent` since; `unretain_agent`
 clears it), is touched — and the
 end finds such agents by that origin too, so one a turn created but never stored
-is not missed. An ended conversation creates no further sub-agents. A user may
+is not missed. Nothing is torn down before the end has stored `ENDED`: an end that
+fails first leaves the conversation open and its agents in place. An ended
+conversation creates no further sub-agents, and neither does a conversation's opening
+(`CONVERSATION_START`) turn, which runs before the conversation has an id an agent's
+origin could name: the tool refuses there and works from the next turn. A user may
 have at most `eddi.dynamic-agents.standalone.max-live-per-user` (default 20)
 such agents deployed at once, across all their conversations; at the cap the
 tool refuses with a message naming `teardown_agent`.
@@ -1465,8 +1469,12 @@ unreachable, so the lease manager hands out an unfenced, node-local handle; reta
 and unretain are then refused too, with "cluster coordination is unavailable, try
 again"), the lease is lost before the undeploy or before
 the delete, or the agent was retained or changed while it was undeployed (the flag
-and version are read again right before the delete; an agent kept at that point is
-undeployed but intact). One window remains: the agent store offers no
+and version are read again right before the delete). An agent kept at that point is
+intact but only briefly unavailable: teardown marks its deployment records undeployed
+before it removes the agent from the runtime, in every environment it is deployed to,
+and puts those records back when it keeps the agent, so the deployment sweep deploys
+it again on its next pass. A record that cannot be read or marked stops the teardown
+before anything is undeployed. One window remains: the agent store offers no
 version-checked permanent delete, so a delete that takes longer than the lease's
 safety margin (two heartbeats between its local validity and its server-side
 expiry) could overlap a retain on another node. With clustering off, a per-node

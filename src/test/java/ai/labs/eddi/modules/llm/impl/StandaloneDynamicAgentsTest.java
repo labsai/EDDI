@@ -4,17 +4,20 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -42,6 +45,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -109,6 +113,10 @@ class StandaloneDynamicAgentsTest {
 
     private static IConversationLeaseManager sharedLeases(Set<String> held) {
         IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+        // A healthy cluster: clustered, and every granted handle fenced — so the
+        // two-node tests pass the check that a clustered handle carries a fence.
+        when(leases.isClustered()).thenReturn(true);
+        AtomicLong fences = new AtomicLong();
         when(leases.acquireKey(anyString(), any(Duration.class))).thenAnswer(invocation -> {
             String key = invocation.getArgument(0);
             if (!held.add(key)) {
@@ -116,6 +124,7 @@ class StandaloneDynamicAgentsTest {
             }
             LeaseHandle handle = mock(LeaseHandle.class);
             when(handle.key()).thenReturn(key);
+            when(handle.fence()).thenReturn(fences.incrementAndGet());
             return CompletableFuture.completedFuture(handle);
         });
         doAnswer(invocation -> {
@@ -289,12 +298,48 @@ class StandaloneDynamicAgentsTest {
         config.setAllowCreation(true);
         var created = new ArrayList<String>();
         var tool = new CreateSubAgentTool(setup, mock(IConversationService.class), "parent", "user-1", config, created, null, CONVERSATION,
-                null, null, null, agentId -> true);
+                null, null, null, agentId -> CreateSubAgentTool.AfterCreate.TORN_DOWN);
 
         String result = tool.createSubAgent("Helper", "You help", null, null, null, null);
 
         assertTrue(result.contains("torn down"), result);
         assertTrue(created.isEmpty(), "a torn-down agent is not tracked");
+    }
+
+    @Test
+    @DisplayName("the opening turn, before the conversation has an id, creates no standalone sub-agent")
+    void openingTurnCreatesNoStandaloneAgent() throws Exception {
+        var setup = mock(AgentSetupService.class);
+        when(setup.setupAgent(any(), any())).thenReturn(SetupResult.builder().action("setup_complete").agentId("child").build());
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        var provider = new DynamicAgentToolsProvider(setup, mock(CapabilityRegistryService.class), mock(IConversationService.class),
+                agentFactory, agentStore, deploymentStore, new LiveDiscussionRegistry(), mock(IAgentGroupStore.class), null);
+        provider.standaloneAgents = service(20);
+        List<Object> tools = new ArrayList<>();
+        // CONVERSATION_START: the store has not assigned the id yet.
+        provider.addDynamicAgentTools(tools, List.of("create_sub_agent"), new ConversationMemory("parent", 1, "user-1"));
+
+        String result = ((CreateSubAgentTool) tools.get(0)).createSubAgent("Helper", "You help", null, null, null, null);
+
+        assertEquals(DynamicAgentToolsProvider.NO_CONVERSATION_ID_YET, result);
+        verify(setup, never()).setupAgent(any(), any());
+    }
+
+    @Test
+    @DisplayName("create_sub_agent says an agent whose teardown was skipped is still there, not that it was torn down")
+    void toolReportsASkippedTeardownAsPending() throws Exception {
+        var setup = mock(AgentSetupService.class);
+        when(setup.setupAgent(any(), any())).thenReturn(SetupResult.builder().action("setup_complete").agentId("late").build());
+        var config = new DynamicAgentConfig();
+        config.setEnabled(true);
+        config.setAllowCreation(true);
+        var tool = new CreateSubAgentTool(setup, mock(IConversationService.class), "parent", "user-1", config, new ArrayList<>(), null,
+                CONVERSATION, null, null, null, agentId -> CreateSubAgentTool.AfterCreate.LEFT_FOR_CLEANUP);
+
+        String result = tool.createSubAgent("Helper", "You help", null, null, null, null);
+
+        assertFalse(result.contains("torn down and"), result);
+        assertTrue(result.contains("could not be torn down yet"), result);
     }
 
     @Test
@@ -541,17 +586,21 @@ class StandaloneDynamicAgentsTest {
         verify(agentStore, times(1)).read("groups", 1);
     }
 
-    private static DeploymentInfo deployedInProduction(String agentId) {
+    private static DeploymentInfo deployedIn(Environment environment, String agentId) {
         var info = deployed(agentId);
-        info.setEnvironment(Environment.production);
+        info.setEnvironment(environment);
         return info;
+    }
+
+    private void recordDeployed(Environment environment, String agentId) throws Exception {
+        when(deploymentStore.getDeploymentInfo(environment.toString(), agentId, 1)).thenReturn(deployedIn(environment, agentId));
     }
 
     @Test
     @DisplayName("teardown marks the deployment record undeployed before it drops the agent from the registry")
     void teardownFlipsTheRecordBeforeUndeploying() throws Exception {
         agent("sub-1", released());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployedInProduction("sub-1")));
+        recordDeployed(Environment.production, "sub-1");
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
@@ -561,13 +610,71 @@ class StandaloneDynamicAgentsTest {
         order.verify(agentStore).deleteAllPermanently("sub-1");
         order.verify(deploymentStore).deleteDeploymentInfos("sub-1");
         verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        // The child's own records, read by key: never a scan of every deployed row.
+        verify(deploymentStore, never()).readDeploymentInfos(any());
+        verify(deploymentStore, never()).readDeploymentInfos();
+    }
+
+    @Test
+    @DisplayName("a child an administrator also deployed to test is undeployed there too, its record flipped first, before the delete")
+    void teardownCoversEveryEnvironment() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        recordDeployed(Environment.test, "sub-1");
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        InOrder order = inOrder(deploymentStore, agentFactory, agentStore);
+        order.verify(deploymentStore).setDeploymentInfo("test", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(agentFactory).undeployAgent(Environment.test, "sub-1", null);
+        order.verify(agentStore).deleteAllPermanently("sub-1");
+        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
+    }
+
+    @Test
+    @DisplayName("a record that cannot be flipped stops the teardown: nothing undeployed, the records already flipped put back")
+    void failedRecordFlipKeepsTheAgent() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        when(deploymentStore.getDeploymentInfo("test", "sub-1", 1)).thenThrow(new IResourceStore.ResourceStoreException("store down"));
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+        InOrder order = inOrder(deploymentStore);
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+    }
+
+    @Test
+    @DisplayName("an agent retained when the sweep's index was built and unretained since is still found, and its own flag decides")
+    void indexDoesNotFilterOnTheCachedRetainFlag() throws Exception {
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("flipped")));
+        var retained = new DynamicOrigin("parent", CONVERSATION, null, "user-1");
+        retained.setRetained(true);
+        agent("flipped", retained);
+        var service = service(20);
+        var index = service.newOriginIndex();
+        // Loaded now, while the agent is retained.
+        service.cleanupInSweep(CONVERSATION, index);
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+
+        // unretain_agent stores retained=false; the same index still names the agent.
+        agent("flipped", released());
+        service.cleanupInSweep(CONVERSATION, index);
+
+        verify(agentStore).deleteAllPermanently("flipped");
     }
 
     @Test
     @DisplayName("an agent kept after it was undeployed gets its deployment record back as deployed")
     void keptAgentGetsItsRecordBack() throws Exception {
         agent("sub-1", released());
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployedInProduction("sub-1")));
+        recordDeployed(Environment.production, "sub-1");
         doAnswer(invocation -> {
             var configuration = new AgentConfiguration();
             var origin = new DynamicOrigin("parent", CONVERSATION, null, "user-1");

@@ -125,12 +125,35 @@ class ConversationStepRunnerEndedStateTest {
     }
 
     @Test
-    @DisplayName("a turn settling while the end is under way, before ENDED is stored, still tears down its sub-agents")
+    @DisplayName("a turn settling while an end is under way here, before ENDED is stored, hands its memory to that end")
     void endUnderWayBeforeEndedIsStored() {
         IConversationMemory memory = mock(IConversationMemory.class);
         // The end has signalled the cancel but not stored ENDED yet.
-        when(service.isEnding(ID)).thenReturn(true);
+        when(service.handOverToEnd(ID, memory)).thenReturn(true);
         when(store.getConversationState(ID)).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service).handOverToEnd(ID, memory);
+        verify(service, never()).tearDownStandaloneSubAgents(anyString(), any(IConversationMemory.class));
+    }
+
+    @Test
+    @DisplayName("no end under way here and ENDED not stored (a plain cancel, or an end running on another node): nothing is torn down")
+    void notEndedHereTearsNothingDown() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service, never()).tearDownStandaloneSubAgents(anyString(), any(IConversationMemory.class));
+    }
+
+    @Test
+    @DisplayName("an end that finished between the state read and the hand-over: the second read sees ENDED and tears down")
+    void endFinishedDuringTheHandOver() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY, ConversationState.ENDED);
 
         runner.tearDownSubAgentsIfEnded(ID, memory);
 

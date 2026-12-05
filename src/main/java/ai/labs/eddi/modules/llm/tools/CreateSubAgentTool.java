@@ -34,7 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ConcurrentHashMap;
@@ -78,10 +78,21 @@ public class CreateSubAgentTool {
     private final DelegationBudget budget;
     /** Asked before setup; a non-null answer refuses. May be null. */
     private final Supplier<String> creationGate;
-    /**
-     * Asked after setup; {@code true} means the agent was torn down. May be null.
-     */
-    private final Predicate<String> afterCreate;
+    /** Asked after setup whether the new agent may be used. May be null. */
+    private final Function<String, AfterCreate> afterCreate;
+
+    /** What the {@code afterCreate} check found once the agent was set up. */
+    public enum AfterCreate {
+        /** The conversation is open: the agent is used. */
+        USE,
+        /** The conversation ended meanwhile, and the agent was torn down. */
+        TORN_DOWN,
+        /**
+         * The conversation ended meanwhile, but the teardown had to be skipped: the
+         * agent is still deployed, tracked for the cleanup when this turn settles.
+         */
+        LEFT_FOR_CLEANUP
+    }
     /** Run after setup when the gate admitted the creation. May be null. */
     private final Runnable releaseGate;
 
@@ -160,10 +171,11 @@ public class CreateSubAgentTool {
 
     /**
      * @param afterCreate
-     *            asked with the new agent's id once it is set up: {@code true} when
-     *            it was torn down at once because the conversation ended meanwhile
-     *            ({@code StandaloneDynamicAgents#tearDownIfEnded}). {@code null}
-     *            asks nothing.
+     *            asked with the new agent's id once it is set up: anything but
+     *            {@link AfterCreate#USE} when the conversation ended meanwhile
+     *            ({@code StandaloneDynamicAgents#afterSetup}), saying whether the
+     *            agent was torn down or left for a later cleanup. {@code null} asks
+     *            nothing.
      */
     public CreateSubAgentTool(AgentSetupService agentSetupService,
             IConversationService conversationService,
@@ -176,7 +188,7 @@ public class CreateSubAgentTool {
             String groupConversationId,
             DelegationBudget budget,
             Supplier<String> creationGate,
-            Predicate<String> afterCreate) {
+            Function<String, AfterCreate> afterCreate) {
         this(agentSetupService, conversationService, parentAgentId, userId, config, createdAgentIds, retainedAgentIds,
                 callerConversationId, groupConversationId, budget, creationGate, afterCreate, null);
     }
@@ -199,7 +211,7 @@ public class CreateSubAgentTool {
             String groupConversationId,
             DelegationBudget budget,
             Supplier<String> creationGate,
-            Predicate<String> afterCreate,
+            Function<String, AfterCreate> afterCreate,
             Runnable releaseGate) {
         this.releaseGate = releaseGate;
         this.afterCreate = afterCreate;
@@ -483,12 +495,17 @@ public class CreateSubAgentTool {
                 }
             }
             String agentId = result.agentId();
-            if (afterCreate != null && afterCreate.test(agentId)) {
+            AfterCreate outcome = afterCreate != null ? afterCreate.apply(agentId) : AfterCreate.USE;
+            if (outcome == AfterCreate.TORN_DOWN) {
                 // The conversation ended while the agent was being set up, possibly after
-                // the end's own cleanup ran: torn down at once rather than left deployed
-                // (or, when that teardown had to be skipped, left to the cleanup when this
-                // turn settles). Either way it is not used.
+                // the end's own cleanup ran: torn down at once rather than left deployed.
                 return "⚠️ This conversation ended while the sub-agent was being created, so it is torn down and not used.";
+            }
+            if (outcome == AfterCreate.LEFT_FOR_CLEANUP) {
+                // Ended too, but the teardown had to be skipped: still deployed, and left to
+                // the cleanup when this turn settles. Not used either way.
+                return "⚠️ This conversation ended while the sub-agent was being created, so it is not used. It could not be "
+                        + "torn down yet and is left for the conversation's cleanup.";
             }
             createdAgentIds.add(agentId);
             if (Boolean.TRUE.equals(retain)) {

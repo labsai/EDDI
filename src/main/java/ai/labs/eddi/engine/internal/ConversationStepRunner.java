@@ -1071,6 +1071,9 @@ class ConversationStepRunner {
                                     // commit ran. Left there, the state endpoint advertised a pending
                                     // approval the store never held, and /resume then failed.
                                     refreshCachedState(conversationId);
+                                    // Not stored: if that writer ended the conversation, the
+                                    // sub-agents this turn created go with it.
+                                    tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                                     return;
                                 }
                                 committed.set(true);
@@ -1136,6 +1139,7 @@ class ConversationStepRunner {
                             conversationService.forgetUnpersistedTurn(conversationId);
                             recordForTheWaitingDispatcher(fencedTurns, conversationId, e, dispatcherGaveUp);
                             refreshCachedState(conversationId);
+                            tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                         } catch (ConcurrentConversationModificationException e) {
                             // The turn ran, its reply was already handed to the caller
                             // (renderOutput fires from inside the pipeline callable, before
@@ -1154,6 +1158,10 @@ class ConversationStepRunner {
                             }
                             conversationService.forgetUnpersistedTurn(conversationId);
                             refreshCachedState(conversationId);
+                            // The writer that won may have ended the conversation (the idle
+                            // sweep, an end): this turn's memory is not stored, so the
+                            // sub-agents it created are known to it alone.
+                            tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                         } catch (ResourceStoreException e) {
                             conversationService.forgetUnpersistedTurn(conversationId);
                             if (dispatcherGaveUp.getAsBoolean()) {
@@ -1326,19 +1334,33 @@ class ConversationStepRunner {
      * left the conversation READY, and one that completed was handled here already.
      */
     /**
-     * A cancelled turn whose conversation was really ended (an explicit end raises
-     * the same cancel flag): the sub-agents it created exist only in this live
-     * memory, which is never stored, so the end's own cleanup — which reads the
-     * stored snapshot — cannot see them. Tear them down from here, now that the
-     * turn has stopped creating any. A plain cancel leaves the conversation open
-     * and its agents in place.
+     * A turn whose memory is not stored (cancelled, abandoned, or its write lost to
+     * a concurrent writer such as the idle sweep) in a conversation that was really
+     * ended: the sub-agents it created may exist only in this live memory, so tear
+     * them down from here, now that the turn has stopped creating any. Never before
+     * {@code ENDED} is stored: an end that fails before that leaves the
+     * conversation open, and its agents with it. A plain cancel leaves them too.
+     * <ul>
+     * <li>{@code ENDED} stored: torn down here.</li>
+     * <li>An end under way on this node, not stored yet: the memory is handed to
+     * it, and it tears down once it has stored {@code ENDED}
+     * ({@code ConversationService#handOverToEnd}).</li>
+     * <li>Otherwise (no end, or one running on another node): nothing here. That
+     * end's own cleanup, after it stored {@code ENDED}, finds the agents by their
+     * {@code dynamicOrigin}.</li>
+     * </ul>
      */
     void tearDownSubAgentsIfEnded(String conversationId, IConversationMemory conversationMemory) {
         try {
-            // The end marks the conversation before it signals the cancel and stores
-            // ENDED after: a turn settling in between sees the mark, not the state.
-            if (conversationService.isEnding(conversationId) || conversationService.wasEndSignalled(conversationMemory)
-                    || conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED) {
+            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED) {
+                conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
+                return;
+            }
+            if (conversationService.handOverToEnd(conversationId, conversationMemory)) {
+                return;
+            }
+            // The end may have finished between the read above and the hand-over.
+            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED) {
                 conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
             }
         } catch (RuntimeException e) {

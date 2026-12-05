@@ -63,7 +63,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class StandaloneDynamicAgents {
 
     private static final Logger LOGGER = Logger.getLogger(StandaloneDynamicAgents.class);
-    private static final Environment DEFAULT_ENV = Environment.production;
 
     /** Default of {@code eddi.dynamic-agents.standalone.max-live-per-user}. */
     public static final int DEFAULT_MAX_LIVE_PER_USER = 20;
@@ -320,8 +319,15 @@ public class StandaloneDynamicAgents {
      * flag on the agent itself is what the origin search reads.
      */
     private static boolean isTaggedFor(DynamicOrigin origin, String conversationId, String owner) {
-        return origin != null && !origin.isRetained() && origin.getCreatedInGroupConversationId() == null
-                && conversationId.equals(origin.getCreatedInConversationId())
+        return origin != null && !origin.isRetained() && isStandaloneOf(origin, conversationId, owner);
+    }
+
+    /**
+     * Whether {@code origin} makes the agent a standalone sub-agent of
+     * {@code conversationId} (and of {@code owner}, when known), retained or not.
+     */
+    private static boolean isStandaloneOf(DynamicOrigin origin, String conversationId, String owner) {
+        return origin != null && origin.getCreatedInGroupConversationId() == null && conversationId.equals(origin.getCreatedInConversationId())
                 && (owner == null || owner.equals(origin.getCreatedForUserId()));
     }
 
@@ -335,9 +341,11 @@ public class StandaloneDynamicAgents {
      * — and grouped by the conversation that created them. One sweep ending many
      * conversations reads every deployed agent once instead of once per
      * conversation. A snapshot: teardown still re-reads each agent's origin and
-     * retain flag under its lease before touching it, and an agent created after
-     * the index was read is caught by {@link #tearDownIfEnded}. Not thread-safe:
-     * one sweep, one thread.
+     * retain flag under its lease before touching it, and the retain flag read here
+     * filters nothing. Build it after the conversations it serves were ended: an
+     * agent deployed before an end is then in it, and one whose setup finishes
+     * after the end is torn down by {@link #afterSetup}. Not thread-safe: one
+     * sweep, one thread.
      */
     public final class OriginIndex {
         private Map<String, List<Map.Entry<String, DynamicOrigin>>> byConversation;
@@ -356,7 +364,11 @@ public class StandaloneDynamicAgents {
             }
             List<String> tagged = new ArrayList<>();
             for (Map.Entry<String, DynamicOrigin> entry : byConversation.getOrDefault(conversationId, List.of())) {
-                if (isTaggedFor(entry.getValue(), conversationId, owner)) {
+                // Not filtered on the retain flag read when the index was built: an
+                // unretain_agent since then stored retained=false, and nothing else would
+                // name the agent. teardownLocked reads the flag again under the agent's
+                // lease, so one still retained stays.
+                if (isStandaloneOf(entry.getValue(), conversationId, owner)) {
                     tagged.add(entry.getKey());
                 }
             }
@@ -555,8 +567,13 @@ public class StandaloneDynamicAgents {
                     sanitize(conversationId));
             return false;
         }
+        if (versionRead == null) {
+            LOGGER.warnf("[DYNAMIC] The version of sub-agent '%s' cannot be read — kept (conversation %s)", sanitize(agentId),
+                    sanitize(conversationId));
+            return false;
+        }
         SubAgentLocks.markTearingDown(agentId);
-        List<Integer> flipped = List.of();
+        List<FlippedRecord> flipped = new ArrayList<>();
         boolean deleted = false;
         try {
             if (!guard.stillHeld()) {
@@ -567,9 +584,17 @@ public class StandaloneDynamicAgents {
             // The records first, the registry second (as TeardownAgentTool does): the
             // deployment sweep deploys what is recorded deployed and not served, so a
             // sweep between the registry drop and the record delete would deploy the
-            // agent again — and could keep serving it after its config is deleted.
-            flipped = markRecordsUndeployed(agentId);
-            agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+            // agent again — and could keep serving it after its config is deleted. In
+            // every environment: an administrator may have deployed the agent to test
+            // too, and its config is deleted for all of them. A record that cannot be
+            // read or flipped stops the teardown (the finally puts back what was
+            // flipped): undeploying under a record still saying deployed is the race.
+            if (!markRecordsUndeployed(agentId, versionRead, flipped)) {
+                return false;
+            }
+            for (Environment environment : Environment.values()) {
+                agentFactory.undeployAgent(environment, agentId, null);
+            }
             // Last checks before the irreversible step: the lease is still ours, and
             // the agent is unchanged and still not retained. An agent kept here gets
             // its records back (finally below), so the sweep deploys it again.
@@ -607,39 +632,51 @@ public class StandaloneDynamicAgents {
         }
     }
 
+    /** A deployment record {@link #markRecordsUndeployed} flipped. */
+    private record FlippedRecord(Environment environment, Integer version) {
+    }
+
     /**
-     * Marks the agent's {@code DEFAULT_ENV} deployment records undeployed.
+     * Marks the agent's deployed records undeployed, in every environment and for
+     * every version up to {@code currentVersion}: point reads of this agent's own
+     * records, not a scan of every deployed row.
      *
-     * @return the versions whose record this flipped, for {@link #restoreRecords}
+     * @param flipped
+     *            receives each record this flipped, for {@link #restoreRecords} —
+     *            also those flipped before a failure
+     * @return {@code false} when a record could not be read or written (logged)
      */
-    private List<Integer> markRecordsUndeployed(String agentId) {
-        List<Integer> flipped = new ArrayList<>();
+    private boolean markRecordsUndeployed(String agentId, int currentVersion, List<FlippedRecord> flipped) {
         if (deploymentStore == null) {
-            return flipped;
+            return true;
         }
         try {
-            for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
-                if (info.getEnvironment() == DEFAULT_ENV && agentId.equals(info.getAgentId())) {
-                    deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, info.getAgentVersion(),
-                            DeploymentInfo.DeploymentStatus.undeployed);
-                    flipped.add(info.getAgentVersion());
+            for (Environment environment : Environment.values()) {
+                for (int version = 1; version <= currentVersion; version++) {
+                    DeploymentInfo info = deploymentStore.getDeploymentInfo(environment.toString(), agentId, version);
+                    if (info != null && info.getDeploymentStatus() == DeploymentInfo.DeploymentStatus.deployed) {
+                        deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.undeployed);
+                        flipped.add(new FlippedRecord(environment, version));
+                    }
                 }
             }
+            return true;
         } catch (Exception e) {
-            LOGGER.warnf("[DYNAMIC] Could not mark the deployment record(s) of sub-agent '%s' undeployed: %s", sanitize(agentId),
+            LOGGER.warnf("[DYNAMIC] Could not mark the deployment record(s) of sub-agent '%s' undeployed — kept: %s", sanitize(agentId),
                     sanitize(e.getMessage()));
+            return false;
         }
-        return flipped;
     }
 
     /** Puts back the records {@link #markRecordsUndeployed} flipped. */
-    private void restoreRecords(String agentId, List<Integer> versions) {
-        for (Integer version : versions) {
+    private void restoreRecords(String agentId, List<FlippedRecord> records) {
+        for (FlippedRecord record : records) {
             try {
-                deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
+                deploymentStore.setDeploymentInfo(record.environment().toString(), agentId, record.version(),
+                        DeploymentInfo.DeploymentStatus.deployed);
             } catch (Exception e) {
-                LOGGER.errorf("[DYNAMIC] Sub-agent '%s' version %d is kept, but its deployment record now says undeployed: %s",
-                        sanitize(agentId), version, sanitize(e.getMessage()));
+                LOGGER.errorf("[DYNAMIC] Sub-agent '%s' version %d is kept, but its %s deployment record now says undeployed: %s",
+                        sanitize(agentId), record.version(), record.environment(), sanitize(e.getMessage()));
             }
         }
     }

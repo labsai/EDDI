@@ -30,7 +30,9 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -39,7 +41,6 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
-import java.lang.reflect.Field;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -248,25 +249,52 @@ class ConversationServiceEndedConversationTest {
             assertFalse(conversationService.isEnding(CONVERSATION_ID), "the mark is cleared once the end is done");
         }
 
-        @Test
-        @DisplayName("a remote end signal marks the running turn's memory as ended; a plain cancel does not")
         @SuppressWarnings("unchecked")
-        void endSignalMarksTheTurn() throws Exception {
-            Field field = ConversationService.class.getDeclaredField("inFlightConversations");
-            field.setAccessible(true);
-            var inFlight = (Map<String, IConversationMemory>) field.get(conversationService);
-            IConversationMemory endedTurn = mock(IConversationMemory.class);
-            IConversationMemory cancelledTurn = mock(IConversationMemory.class);
+        private StandaloneDynamicAgents standalone() {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            doReturn(true).when(instance).isResolvable();
+            doReturn(standalone).when(instance).get();
+            conversationService.standaloneDynamicAgents = instance;
+            return standalone;
+        }
 
-            inFlight.put("ended", endedTurn);
-            inFlight.put("cancelled", cancelledTurn);
-            assertTrue(conversationService.signalLocalInFlight("ended", true));
-            assertTrue(conversationService.signalLocalInFlight("cancelled", false));
+        @Test
+        @DisplayName("a cancelled turn that settles before ENDED is stored hands its memory over; it is torn down once ENDED is stored")
+        void handedOverTurnIsTornDownAfterEndedIsStored() {
+            StandaloneDynamicAgents standalone = standalone();
+            IConversationMemory turn = mock(IConversationMemory.class);
+            AtomicBoolean handedOver = new AtomicBoolean();
+            // The turn settles while the end reads the state, before it stores ENDED.
+            doAnswer(invocation -> {
+                handedOver.set(conversationService.handOverToEnd(CONVERSATION_ID, turn));
+                return ConversationState.READY;
+            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
 
-            assertTrue(conversationService.wasEndSignalled(endedTurn));
-            assertFalse(conversationService.wasEndSignalled(cancelledTurn));
-            verify(endedTurn).setCancelled(true);
-            verify(cancelledTurn).setCancelled(true);
+            conversationService.endConversation(CONVERSATION_ID, "user:alice");
+
+            assertTrue(handedOver.get(), "an end under way takes the memory");
+            InOrder order = inOrder(conversationMemoryStore, standalone);
+            order.verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            order.verify(standalone).cleanup(CONVERSATION_ID, turn);
+            assertFalse(conversationService.handOverToEnd(CONVERSATION_ID, turn), "once the end is over, nothing is taken");
+        }
+
+        @Test
+        @DisplayName("an end that fails before it stores ENDED tears down nothing, not even what a cancelled turn handed over")
+        void failedEndTearsNothingDown() {
+            StandaloneDynamicAgents standalone = standalone();
+            IConversationMemory turn = mock(IConversationMemory.class);
+            doAnswer(invocation -> {
+                conversationService.handOverToEnd(CONVERSATION_ID, turn);
+                throw new IllegalStateException("store down");
+            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+
+            assertThrows(IllegalStateException.class, () -> conversationService.endConversation(CONVERSATION_ID, "user:alice"));
+
+            verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
+            verify(standalone, never()).cleanup(anyString());
+            assertFalse(conversationService.isEnding(CONVERSATION_ID));
         }
     }
 }

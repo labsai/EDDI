@@ -1686,14 +1686,18 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 // run all undeploy attempts of old agents after all current agents have been
                 // deployed and see
                 // if we can undeploy Agent version if we end old conversations
-                // One origin index for the whole pass: ending a conversation tears down
-                // its origin-tagged sub-agents, and reading every deployed agent once per
-                // ended conversation grows with conversations times agents.
-                sweepOriginIndex = newSweepOriginIndex();
+                // The conversations this pass ends have their sub-agents torn down once
+                // every end is written, through one origin index read after them all:
+                // reading every deployed agent once per ended conversation grows with
+                // conversations times agents, and an index read before an end could
+                // miss a sub-agent deployed between the two.
+                endedInPass = new ArrayList<>();
                 try {
                     postUndeloymentAttempts.forEach(UndeploymentExecutor::attemptUndeploy);
                 } finally {
-                    sweepOriginIndex = null;
+                    List<String> ended = endedInPass;
+                    endedInPass = null;
+                    tearDownSubAgentsOfEnded(ended);
                 }
             }
         } catch (ResourceStoreException e) {
@@ -1912,11 +1916,12 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
     }
 
     /**
-     * The origin index of the running {@link #manageAgentDeployments} pass, or
-     * {@code null} outside one (each cleanup then reads the deployments itself).
-     * The pass never runs concurrently with itself.
+     * The conversations the running {@link #manageAgentDeployments} pass ended,
+     * whose sub-agents it tears down once it has ended them all; {@code null}
+     * outside a pass (a cleanup then runs at once). The pass never runs
+     * concurrently with itself.
      */
-    private StandaloneDynamicAgents.OriginIndex sweepOriginIndex;
+    private List<String> endedInPass;
 
     private StandaloneDynamicAgents.OriginIndex newSweepOriginIndex() {
         if (standaloneDynamicAgents == null || !standaloneDynamicAgents.isResolvable()) {
@@ -1932,16 +1937,35 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
 
     /**
      * The standalone sub-agents an ended conversation created and did not retain go
-     * with it. Never fatal to the sweep.
+     * with it — inside a pass, once the pass has ended every conversation it ends.
+     * Never fatal to the sweep.
      */
     private void tearDownStandaloneSubAgents(String conversationId) {
-        if (standaloneDynamicAgents == null || !standaloneDynamicAgents.isResolvable()) {
+        if (endedInPass != null) {
+            endedInPass.add(conversationId);
             return;
         }
-        try {
-            standaloneDynamicAgents.get().cleanupInSweep(conversationId, sweepOriginIndex);
-        } catch (RuntimeException e) {
-            LOGGER.warn(format("Could not tear down the sub-agents of ended conversation (id: %s): %s", conversationId, e.getMessage()));
+        tearDownSubAgentsOfEnded(List.of(conversationId));
+    }
+
+    /**
+     * Tears down the sub-agents of {@code ended} through one origin index, read now
+     * — after every one of them was ended. An agent deployed before its
+     * conversation's end is therefore in the index; one whose setup finishes after
+     * the end is torn down by its own post-setup check
+     * ({@code StandaloneDynamicAgents#afterSetup}).
+     */
+    private void tearDownSubAgentsOfEnded(List<String> ended) {
+        if (ended == null || ended.isEmpty() || standaloneDynamicAgents == null || !standaloneDynamicAgents.isResolvable()) {
+            return;
+        }
+        StandaloneDynamicAgents.OriginIndex index = newSweepOriginIndex();
+        for (String conversationId : ended) {
+            try {
+                standaloneDynamicAgents.get().cleanupInSweep(conversationId, index);
+            } catch (RuntimeException e) {
+                LOGGER.warn(format("Could not tear down the sub-agents of ended conversation (id: %s): %s", conversationId, e.getMessage()));
+            }
         }
     }
 

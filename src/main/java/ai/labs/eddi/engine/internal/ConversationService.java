@@ -1024,53 +1024,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Override
     public boolean signalLocalInFlight(String conversationId) {
-        return signalLocalInFlight(conversationId, false);
-    }
-
-    /**
-     * As {@link #signalLocalInFlight(String)}, saying whether the signal is an end.
-     * An ended turn's memory is marked before it is cancelled, so its finalization
-     * tears down the sub-agents it created from that live memory
-     * ({@code ConversationStepRunner.tearDownSubAgentsIfEnded}) — the end's own
-     * cleanup, on whichever node ran it, reads a stored snapshot that does not hold
-     * them. A plain cancel leaves them in place.
-     */
-    public boolean signalLocalInFlight(String conversationId, boolean ending) {
         var inFlightMemory = conversationId == null ? null : inFlightConversations.get(conversationId);
         if (inFlightMemory == null) {
             return false;
         }
-        if (ending) {
-            endSignalledTurns.add(inFlightMemory);
-        }
         inFlightMemory.setCancelled(true);
         return true;
     }
-
-    /**
-     * Turn memories cancelled by an end rather than a plain cancel. Weak, keyed by
-     * the memory object: an entry goes with the turn's memory, so a turn that
-     * finished before it saw the cancel leaves nothing behind.
-     */
-    private final Set<IConversationMemory> endSignalledTurns = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-
-    /** Whether {@code memory}'s turn was cancelled by an end. */
-    boolean wasEndSignalled(IConversationMemory memory) {
-        return memory != null && endSignalledTurns.contains(memory);
-    }
-
-    /**
-     * The value of {@link #CANCEL_REASON} for a cancel that ends the conversation.
-     */
-    public static final String CANCEL_REASON_END = "end";
-
-    /**
-     * Optional field of the {@code conversation-cancel} request:
-     * {@value #CANCEL_REASON_END} for an end. Absent means a plain cancel, which is
-     * what a node of an earlier version sends and how it reads the field it does
-     * not know.
-     */
-    public static final String CANCEL_REASON = "reason";
 
     /**
      * {@link #signalLocalInFlight(String)} for one turn only: {@code turn} is the
@@ -1099,15 +1059,6 @@ public class ConversationService implements IConversationService, UserErasurePar
      * @return true when the executing node confirmed it signalled a running turn
      */
     boolean signalRemoteInFlight(String conversationId) {
-        return signalRemoteInFlight(conversationId, false);
-    }
-
-    /**
-     * As {@link #signalRemoteInFlight(String)}; {@code ending} tells the executing
-     * node the cancel is an end — see
-     * {@link #signalLocalInFlight(String, boolean)}.
-     */
-    boolean signalRemoteInFlight(String conversationId, boolean ending) {
         if (leaseManager == null || clusterRpc == null || !leaseManager.isClustered() || !clusterRpc.isClustered()) {
             return false;
         }
@@ -1115,10 +1066,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         if (holder.isEmpty()) {
             return false;
         }
-        Map<String, Object> request = ending
-                ? Map.of("conversationId", conversationId, CANCEL_REASON, CANCEL_REASON_END)
-                : Map.of("conversationId", conversationId);
-        var reply = clusterRpc.call(holder.get().node(), IClusterRpc.CONVERSATION_CANCEL, request);
+        var reply = clusterRpc.call(holder.get().node(), IClusterRpc.CONVERSATION_CANCEL, Map.of("conversationId", conversationId));
         boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
         if (signalled) {
             LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
@@ -1186,15 +1134,61 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     @Override
     public void endConversation(String conversationId, String endedBy, String endReason) {
-        // Marked before the in-flight turn is signalled, cleared once the end's own
-        // cleanup is done: a cancelled turn finishing in between, while the store
-        // does not say ENDED yet, still tears down the sub-agents it created from its
-        // live memory (ConversationStepRunner.tearDownSubAgentsIfEnded).
-        endingConversations.add(conversationId);
+        // Registered before the in-flight turn is signalled, closed once the end is
+        // over. A cancelled turn that settles in between, while the store does not say
+        // ENDED yet, hands its live memory to this end instead of tearing anything
+        // down itself (ConversationStepRunner.tearDownSubAgentsIfEnded): the end may
+        // still fail before ENDED is stored, and the conversation would then stay open
+        // without the sub-agents it created. Torn down here only once ENDED is stored.
+        EndUnderWay end = new EndUnderWay();
+        endingConversations.put(conversationId, end);
         try {
-            endConversationMarked(conversationId, endedBy, endReason);
+            endConversationMarked(conversationId, endedBy, endReason, end);
         } finally {
-            endingConversations.remove(conversationId);
+            endingConversations.remove(conversationId, end);
+            List<IConversationMemory> handedOver = end.close();
+            if (end.endedStored()) {
+                for (IConversationMemory memory : handedOver) {
+                    try {
+                        tearDownStandaloneSubAgents(conversationId, memory);
+                    } catch (RuntimeException e) {
+                        LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                                e.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * An end running on this node: the live memories of the turns it cancelled that
+     * settled before it stored {@code ENDED}, and whether it did.
+     */
+    static final class EndUnderWay {
+        private final List<IConversationMemory> handedOver = new ArrayList<>();
+        private boolean closed;
+        private volatile boolean endedStored;
+
+        /** @return {@code false} once the end is over: the caller decides itself */
+        synchronized boolean handOver(IConversationMemory memory) {
+            if (closed) {
+                return false;
+            }
+            handedOver.add(memory);
+            return true;
+        }
+
+        synchronized List<IConversationMemory> close() {
+            closed = true;
+            return List.copyOf(handedOver);
+        }
+
+        void markEndedStored() {
+            endedStored = true;
+        }
+
+        boolean endedStored() {
+            return endedStored;
         }
     }
 
@@ -1202,14 +1196,27 @@ public class ConversationService implements IConversationService, UserErasurePar
      * The conversations this node is ending right now — see
      * {@link #endConversation(String, String, String)}.
      */
-    private final Set<String> endingConversations = ConcurrentHashMap.newKeySet();
+    private final Map<String, EndUnderWay> endingConversations = new ConcurrentHashMap<>();
 
     /** Whether this node is ending {@code conversationId} at this moment. */
     boolean isEnding(String conversationId) {
-        return conversationId != null && endingConversations.contains(conversationId);
+        return conversationId != null && endingConversations.containsKey(conversationId);
     }
 
-    private void endConversationMarked(String conversationId, String endedBy, String endReason) {
+    /**
+     * Hands a cancelled turn's live memory to the end this node is running for
+     * {@code conversationId}, which tears its sub-agents down once {@code ENDED} is
+     * stored — and not at all when the end fails before that.
+     *
+     * @return {@code false} when no end is under way here (or it is already over):
+     *         the turn reads the stored state itself
+     */
+    boolean handOverToEnd(String conversationId, IConversationMemory memory) {
+        EndUnderWay end = conversationId == null ? null : endingConversations.get(conversationId);
+        return end != null && end.handOver(memory);
+    }
+
+    private void endConversationMarked(String conversationId, String endedBy, String endReason, EndUnderWay end) {
         long startTime = System.nanoTime();
         // Signal any in-flight resume on this pod (mirrors cancelConversation): a
         // resume that already passed the AWAITING_HUMAN->IN_PROGRESS CAS would
@@ -1218,19 +1225,20 @@ public class ConversationService implements IConversationService, UserErasurePar
         // skip persistence, so ENDED wins.
         var inFlightMemory = inFlightConversations.get(conversationId);
         if (inFlightMemory != null) {
-            // Marked as an end before it is cancelled, like a remote end signal.
-            endSignalledTurns.add(inFlightMemory);
             inFlightMemory.setCancelled(true);
             LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", conversationId);
         } else {
             // Cluster mode: the turn may be running on the node that holds the lease.
-            signalRemoteInFlight(conversationId, true);
+            // Its sub-agents are not torn down there before ENDED is stored; this end's
+            // own cleanup below finds them by their dynamicOrigin.
+            signalRemoteInFlight(conversationId);
         }
         // Ending a PAUSED conversation terminally resolves its pending approval:
         // disarm the timeout schedule (a stale fire would log spurious errors and
         // leave a dead schedule row forever) and clear the persisted bookmark.
         ConversationState previousState = conversationMemoryStore.getConversationState(conversationId);
         setConversationState(conversationId, ConversationState.ENDED);
+        end.markEndedStored();
         if (endReason != null) {
             try {
                 conversationMemoryStore.setConversationEndReason(conversationId, endReason);

@@ -337,9 +337,10 @@ class ConversationStepRunnerAbandonedTurnTest {
 
     /** Submits a say and returns the coordinator's task for it (the n-th one). */
     /**
-     * End signal, then the watchdog gives up, then the turn ends late: the
-     * sub-agents that turn created exist only in its live memory, so the teardown
-     * still runs from it — and nothing is stored, no state written.
+     * End signal, then the watchdog gives up, then the end stores ENDED, then the
+     * turn ends late: the sub-agents that turn created exist only in its live
+     * memory, so the teardown still runs from it — and nothing is stored, no state
+     * written.
      */
     @SuppressWarnings("unchecked")
     private StandaloneDynamicAgents endSignalledThenAbandoned() throws Exception {
@@ -352,12 +353,14 @@ class ConversationStepRunnerAbandonedTurnTest {
         doAnswer(invocation -> {
             callbacks.add(invocation.getArgument(1));
             // The end reaches the running turn before the watchdog gives up on it.
-            signalled.set(conversationService.signalLocalInFlight(CONVERSATION_ID, true));
+            signalled.set(conversationService.signalLocalInFlight(CONVERSATION_ID));
             return new CompletableFuture<>();
         }).when(runtime).submitCallable(any(Callable.class), any(IRuntime.IFinishedExecution.class), any());
 
         assertDoesNotThrow(submitTurn(1)::call, "the watchdog gives up");
         assertTrue(signalled.get(), "the end signal reached the running turn");
+        // The end (on this node or another) has stored ENDED by the time the turn ends.
+        doReturn(ConversationState.ENDED).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
         clearInvocations(conversationMemoryStore);
         return standalone;
     }
