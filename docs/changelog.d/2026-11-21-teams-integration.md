@@ -118,8 +118,8 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 ### Fixes from the PR review (#1588, after merging `main` again)
 
 - **CI.** `teams:` joined `ReservedPrincipals.PREFIXES` (`ReservedPrincipalsTest`): a Teams user id is a synthetic
-  principal no signed-in user may carry. `main` had moved the operator to revision 86 meanwhile, so Teams takes 87
-  (fingerprint `1d6cea620a004c7d`); merging `main` also brought DOMPurify 3.5.1 (the Trivy finding). The Teams dashboard panel moved
+  principal no signed-in user may carry. `main` had moved the operator to revision 88 meanwhile, so Teams takes 89
+  (fingerprint `efe8bd215a0bfbf0`); merging `main` also brought DOMPurify 3.5.1 (the Trivy finding). The Teams dashboard panel moved
   to id 480, since `main`'s streaming panel had taken 469 (`MetricsDashboardCoverageTest.panelIdsAreUnique`).
 - **A SERVICE connection that changes its OAuth identity drops its stored tokens.** Client credentials mint a token
   that is kept as a grant and reused until it expires. Grants were deleted only when the auth type or binding changed,
