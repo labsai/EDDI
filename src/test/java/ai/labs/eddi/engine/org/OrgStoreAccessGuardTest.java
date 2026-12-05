@@ -37,15 +37,19 @@ class OrgStoreAccessGuardTest {
     private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bDataSource\\b");
     private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.");
 
-    /** Must stay routed: the storage every configuration store writes through. */
-    private static final Set<String> ROUTED_FLOOR = Set.of("MongoResourceStorage", "PostgresResourceStorage");
+    /**
+     * Must stay routed: the storage every configuration store writes through, and
+     * the conversation memory and checkpoint stores.
+     */
+    private static final Set<String> ROUTED_FLOOR = Set.of("MongoResourceStorage", "PostgresResourceStorage", "ConversationMemoryStore",
+            "PostgresConversationMemoryStore", "MongoConversationCheckpointStore", "PostgresConversationCheckpointStore");
 
     private static final Set<String> NOT_YET_ROUTED = Set.of(
-            "AgentTriggerStore", "AlertEventStore", "AlertRuleStore", "AuditStore", "BrandingStore", "ConversationMemoryStore",
-            "ConversationRatingStore", "DatabaseLogs", "EmbeddingStoreFactory", "GlobalVariableStore", "GridFsAttachmentStore",
+            "AgentTriggerStore", "AlertEventStore", "AlertRuleStore", "AuditStore", "BrandingStore", "ConversationRatingStore", "DatabaseLogs",
+            "EmbeddingStoreFactory", "GlobalVariableStore", "GridFsAttachmentStore",
             "HitlToolJournalStore", "MigrationLogStore", "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore",
             "MongoAutonomyStateStore", "MongoConnectionGrantStore", "MongoConnectionNameClaimStore", "MongoConnectionSettingsStore",
-            "MongoConversationCheckpointStore", "MongoDeploymentStorage", "MongoEmailMailboxStateStore", "MongoEmailMessageLedger",
+            "MongoDeploymentStorage", "MongoEmailMailboxStateStore", "MongoEmailMessageLedger",
             "MongoEmailSuppressionStore", "MongoIngestedFileStore", "MongoIngestionStateStore", "MongoLessonHistoryStore",
             "MongoModelPriceCatalogStore", "MongoOAuthStateStore", "MongoOutcomeEventStore", "MongoScheduleStore",
             "MongoSecretPersistence", "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore",
@@ -54,7 +58,7 @@ class OrgStoreAccessGuardTest {
             "PostgresAgentTriggerStore", "PostgresAlertEventStore", "PostgresAlertRuleStore", "PostgresApprovalDecisionStore",
             "PostgresAttachmentStore", "PostgresAuditSampleStore", "PostgresAuditStore", "PostgresAutonomyStateStore",
             "PostgresBrandingStore", "PostgresConnectionGrantStore", "PostgresConnectionNameClaimStore", "PostgresConnectionSettingsStore",
-            "PostgresConversationCheckpointStore", "PostgresConversationMemoryStore", "PostgresConversationRatingStore",
+            "PostgresConversationRatingStore",
             "PostgresDatabaseLogs", "PostgresDeploymentStorage", "PostgresEmailMailboxStateStore", "PostgresEmailMessageLedger",
             "PostgresEmailSuppressionStore", "PostgresFieldIndexSwaps", "PostgresGlobalVariableStore", "PostgresHealthCheck",
             "PostgresHitlToolJournalStore", "PostgresIngestedFileStore", "PostgresIngestionStateStore", "PostgresLessonHistoryStore",

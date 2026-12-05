@@ -112,7 +112,11 @@ class OrgContextTest {
             // the direct stores that share the package are the code to fix, not storage
             assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresScheduleStore"));
             assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresFieldIndexSwaps"));
-            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.DescriptorStore"));
+            // the routed stores read the binding and never make one: their caller is named
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.DescriptorStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.engine.memory.ConversationMemoryStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresConversationMemoryStore"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.engine.memory.ConversationMemoryStoreX"));
             assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastorex.Other"));
         }
 

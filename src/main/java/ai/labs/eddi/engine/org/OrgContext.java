@@ -97,22 +97,28 @@ public final class OrgContext {
             OrgPropagation.class.getName(), OrgQuotaKeys.class.getName(), OrgCollections.class.getName(), OrgSql.class.getName(),
             OrgSql.Predicate.class.getName());
     /**
-     * The generic resource storage under every configuration store, and the
-     * abstract stores that reach it. Their frames are never the code to fix: an
-     * unbound write through them is a missing binding in whoever called the store,
-     * so the site named is that caller. Without this, every unbound configuration
-     * write would report as one site inside the storage, and the WARN-once-per-site
-     * rule would hide all but the first.
+     * The stores routed through {@link OrgCollections} and {@link OrgSql}, and the
+     * abstract stores that reach them: the generic resource storage under every
+     * configuration store, the descriptor store on top of it, and the conversation
+     * memory and checkpoint stores. Their frames are never the code to fix: they
+     * read the binding, they never make one, so an unbound call through them is a
+     * missing binding in whoever called the store, and the site named is that
+     * caller. Without this, every unbound configuration or conversation write would
+     * report as one site inside the store, and the WARN-once-per-site rule would
+     * hide all but the first.
      * <p>
-     * Named one by one, not by package: the direct stores that share
-     * {@code ai.labs.eddi.datastore} are the code to fix when they run unbound, and
-     * a background thread started inside them must not be named after its executor.
-     * Names, not class literals, so the org package does not depend on the storage;
-     * {@code OrgContextTest} checks that each one still resolves.
+     * Named one by one, not by package: the direct stores not routed yet are the
+     * code to fix when they run unbound, and a background thread started inside
+     * them must not be named after its executor. Names, not class literals, so the
+     * org package does not depend on the stores; {@code OrgContextTest} checks that
+     * each one still resolves.
      */
     static final Set<String> STORAGE_CLASSES = Set.of("ai.labs.eddi.datastore.IResourceStorage", "ai.labs.eddi.datastore.AbstractResourceStore",
             "ai.labs.eddi.datastore.HistorizedResourceStore", "ai.labs.eddi.datastore.ModifiableHistorizedResourceStore",
-            "ai.labs.eddi.datastore.mongo.MongoResourceStorage", "ai.labs.eddi.datastore.postgres.PostgresResourceStorage");
+            "ai.labs.eddi.datastore.mongo.MongoResourceStorage", "ai.labs.eddi.datastore.postgres.PostgresResourceStorage",
+            "ai.labs.eddi.datastore.DescriptorStore", "ai.labs.eddi.engine.memory.ConversationMemoryStore",
+            "ai.labs.eddi.datastore.postgres.PostgresConversationMemoryStore", "ai.labs.eddi.engine.memory.MongoConversationCheckpointStore",
+            "ai.labs.eddi.datastore.postgres.PostgresConversationCheckpointStore");
 
     /**
      * Read from the configuration when the class loads, not only when

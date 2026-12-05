@@ -9,6 +9,7 @@ import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -22,6 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OrgCollectionsTest {
 
     static final OrgId ACME = OrgId.of("acme");
+
+    @BeforeEach
+    void clearWarnedSites() {
+        // capped and static: other test classes in the fork may have filled it
+        OrgContext.resetWarnings();
+    }
 
     @AfterEach
     void reset() {

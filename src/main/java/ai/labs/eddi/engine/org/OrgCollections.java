@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.org;
 
 import com.mongodb.client.model.Filters;
+import org.bson.BsonDocument;
+import org.bson.BsonString;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 
@@ -61,6 +63,18 @@ public final class OrgCollections {
     public static Document stamp(Document document) {
         Objects.requireNonNull(document, "document");
         document.put(ORG_ID_FIELD, OrgContext.require().value());
+        return document;
+    }
+
+    /**
+     * {@link #stamp(Document)} for a document a codec encoded: the way a store
+     * stamps a typed model (a record) that has no org field of its own.
+     *
+     * @return {@code document}
+     */
+    public static BsonDocument stamp(BsonDocument document) {
+        Objects.requireNonNull(document, "document");
+        document.put(ORG_ID_FIELD, new BsonString(OrgContext.require().value()));
         return document;
     }
 }

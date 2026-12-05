@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.memory;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgCollections;
+import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
@@ -159,6 +161,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Override
     public String storeConversationMemorySnapshot(ConversationMemorySnapshot snapshot) throws IResourceStore.ResourceStoreException {
+        stamp(snapshot);
         String conversationId = snapshot.getConversationId();
         if (conversationId != null) {
             if (isPureAppend(snapshot)) {
@@ -208,6 +211,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     @Override
     public boolean storeConversationMemorySnapshotIfState(ConversationMemorySnapshot snapshot, ConversationState expectedState)
             throws IResourceStore.ResourceStoreException {
+        stamp(snapshot);
         String conversationId = snapshot.getConversationId();
         if (conversationId == null || expectedState == null) {
             // A conditional store only makes sense against an existing document with a
@@ -278,7 +282,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         Long fenceToken = snapshot.getFenceToken();
         for (int attempt = 0;; attempt++) {
             var result = conversationCollectionObject.replaceOne(
-                    Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence())), snapshot);
+                    scoped(Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence()))), snapshot);
             if (result.getMatchedCount() > 0) {
                 return true;
             }
@@ -310,7 +314,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      * gone.
      */
     private Long storedFence(String conversationId) {
-        Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+        Document stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
                 .projection(new Document(KEY_FENCE, 1)).first();
         return stored != null && stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null;
     }
@@ -452,7 +456,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         for (int attempt = 1;; attempt++) {
             var filter = withFence(Filters.and(revisionFilter(conversationId, attemptRevision), appendPreconditions(loadedRevision)),
                     fenceToken);
-            var result = conversationCollectionDocument.updateOne(filter, update);
+            var result = conversationCollectionDocument.updateOne(scoped(filter), update);
             if (result.getMatchedCount() > 0) {
                 if (attempt == 1) {
                     snapshot.setRevision(loadedRevision + 1);
@@ -462,7 +466,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 }
                 return;
             }
-            var stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+            var stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
                     .projection(new Document(KEY_REVISION, 1).append(KEY_HISTORY_REVISION, 1).append(KEY_CONVERSATION_STATE, 1)
                             .append(KEY_FENCE, 1))
                     .first();
@@ -604,7 +608,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      */
     private IResourceStore.ResourceStoreException conversationNotWritten(String conversationId, long expectedRevision, Long fenceToken) {
         Document stored = conversationCollectionDocument
-                .find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+                .find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
                 .projection(new Document(OBJECT_ID, 1).append(KEY_FENCE, 1)).first();
         if (stored != null && fenceToken != null && stored.get(KEY_FENCE) instanceof Number storedFence
                 && storedFence.longValue() > fenceToken) {
@@ -617,6 +621,29 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         return new IResourceStore.ResourceStoreException(
                 "Conversation '" + conversationId + "' no longer exists — the turn was NOT persisted. "
                         + "The conversation document was deleted concurrently (e.g. erasure or retention cleanup).");
+    }
+
+    /**
+     * Every filter and every leading {@code $match} on the conversation collection
+     * goes through {@link OrgCollections#filter}: unchanged before the marker,
+     * limited to the bound org after it (plan §8.3). That includes the re-reads
+     * that explain a missed write, so another org's document reads as gone, not as
+     * a concurrent modification.
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /**
+     * Sets the snapshot's org to the bound org before any write, overwriting what
+     * it carried (plan §6.4, §8.1). Every write path encodes the snapshot, so the
+     * org lands on the document with the write itself: a full replace, an insert
+     * and an append's {@code $set} alike. Without it, an append would
+     * {@code $unset} the field, because {@code orgId} is one of
+     * {@link ConversationMemorySnapshot#TOP_LEVEL_KEYS}.
+     */
+    private static void stamp(ConversationMemorySnapshot snapshot) {
+        snapshot.setOrgId(OrgContext.require().value());
     }
 
     /**
@@ -637,7 +664,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        return finishLoad(conversationId, conversationCollectionObject.find(new Document(OBJECT_ID, new ObjectId(conversationId))).first());
+        return finishLoad(conversationId, conversationCollectionObject.find(scoped(new Document(OBJECT_ID, new ObjectId(conversationId)))).first());
     }
 
     /**
@@ -649,7 +676,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        return finishLoad(conversationId, conversationCollectionObject.find(new Document(OBJECT_ID, new ObjectId(conversationId)))
+        return finishLoad(conversationId, conversationCollectionObject.find(scoped(new Document(OBJECT_ID, new ObjectId(conversationId))))
                 .projection(Projections.exclude(RESUME_ONLY_BATCH_FIELDS)).first());
     }
 
@@ -703,7 +730,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 .append(KEY_CONVERSATION_OUTPUTS, lastElementIfArray(outputs));
         var unset = new ArrayList<>(RESUME_ONLY_BATCH_FIELDS);
         unset.add(KEY_REDO_CACHE);
-        return List.of(Aggregates.match(Filters.eq(OBJECT_ID, conversationId)), new Document("$set", set), new Document("$unset", unset));
+        return List.of(Aggregates.match(scoped(Filters.eq(OBJECT_ID, conversationId))), new Document("$set", set), new Document("$unset", unset));
     }
 
     private static Document arrayOrEmpty(String path) {
@@ -818,7 +845,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             }
             query.put(KEY_CONVERSATION_STATE, new Document("$ne", ENDED.toString()));
 
-            conversationCollectionObject.find(query).forEach(retRet::add);
+            conversationCollectionObject.find(scoped(query)).forEach(retRet::add);
             return retRet;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -886,7 +913,8 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 filters.add(Filters.gt(OBJECT_ID, new ObjectId(afterConversationId)));
             }
             var batch = new ArrayList<ConversationActivitySummary>();
-            conversationCollectionDocument.find(Filters.and(filters)).projection(ACTIVITY_PROJECTION).sort(Sorts.ascending(OBJECT_ID)).limit(limit)
+            conversationCollectionDocument.find(scoped(Filters.and(filters))).projection(ACTIVITY_PROJECTION).sort(Sorts.ascending(OBJECT_ID))
+                    .limit(limit)
                     .forEach(document -> batch.add(toActivitySummary(document)));
             return batch;
         } catch (Exception e) {
@@ -900,7 +928,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             if (conversationId == null || !ObjectId.isValid(conversationId)) {
                 return null;
             }
-            Document document = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+            Document document = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
                     .projection(ACTIVITY_PROJECTION).first();
             return document == null ? null : toActivitySummary(document);
         } catch (Exception e) {
@@ -935,7 +963,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 filters.add(Filters.gt(OBJECT_ID, new ObjectId(afterConversationId)));
             }
             var batch = new ArrayList<ConversationGenerationCandidate>();
-            conversationCollectionDocument.find(Filters.and(filters))
+            conversationCollectionDocument.find(scoped(Filters.and(filters)))
                     .projection(Projections.include(KEY_CONVERSATION_STATE, KEY_AGENT_VERSION, KEY_COMPATIBILITY_GENERATION))
                     .sort(Sorts.ascending(OBJECT_ID)).limit(limit).forEach(document -> {
                         Object version = document.get(KEY_AGENT_VERSION);
@@ -969,7 +997,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             filters.add(Filters.eq(KEY_CONVERSATION_STATE, ENDED.name()));
             Map<Integer, Long> counts = new HashMap<>();
             conversationCollectionDocument
-                    .aggregate(List.of(Aggregates.match(Filters.and(filters)),
+                    .aggregate(List.of(Aggregates.match(scoped(Filters.and(filters))),
                             Aggregates.group("$" + KEY_AGENT_VERSION, Accumulators.sum("n", 1L))))
                     .forEach(document -> {
                         if (document.get(OBJECT_ID) instanceof Number version && document.get("n") instanceof Number n) {
@@ -1000,11 +1028,11 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             Document newRevision = new Document("$add", Arrays.asList(new Document("$ifNull", Arrays.asList("$" + KEY_REVISION, 0L)), 1L));
             var set = new Document(KEY_COMPATIBILITY_GENERATION, targetGeneration).append(KEY_REVISION, newRevision)
                     .append(KEY_HISTORY_REVISION, newRevision);
-            var result = conversationCollectionDocument.updateOne(filter, List.of(new Document("$set", set)));
+            var result = conversationCollectionDocument.updateOne(scoped(filter), List.of(new Document("$set", set)));
             if (result.getMatchedCount() > 0) {
                 return GenerationUpgradeOutcome.UPGRADED;
             }
-            Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, id))
+            Document stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, id)))
                     .projection(new Document(KEY_AGENT_ID, 1).append(KEY_CONVERSATION_STATE, 1).append(KEY_COMPATIBILITY_GENERATION, 1)).first();
             if (stored == null) {
                 return GenerationUpgradeOutcome.NOT_FOUND;
@@ -1034,14 +1062,14 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                     new Document("$lt", List.of(lastInteraction, Date.from(idleSince)))))));
             Bson filter = Filters.and(filters);
             if (dryRun) {
-                return conversationCollectionDocument.countDocuments(filter);
+                return conversationCollectionDocument.countDocuments(scoped(filter));
             }
             var set = new ArrayList<Bson>();
             set.add(Updates.set(KEY_CONVERSATION_STATE, ENDED.name()));
             if (endReason != null) {
                 set.add(Updates.set(KEY_END_REASON, endReason));
             }
-            return conversationCollectionDocument.updateMany(filter, Updates.combine(set)).getModifiedCount();
+            return conversationCollectionDocument.updateMany(scoped(filter), Updates.combine(set)).getModifiedCount();
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
@@ -1054,7 +1082,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         }
         var updateConversationStateField = new Document("$set", new Document(KEY_CONVERSATION_STATE, conversationState.name()));
 
-        conversationCollectionDocument.updateOne(new Document(OBJECT_ID, new ObjectId(conversationId)), updateConversationStateField);
+        conversationCollectionDocument.updateOne(scoped(new Document(OBJECT_ID, new ObjectId(conversationId))), updateConversationStateField);
     }
 
     @Override
@@ -1062,7 +1090,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return;
         }
-        conversationCollectionDocument.updateOne(new Document(OBJECT_ID, new ObjectId(conversationId)),
+        conversationCollectionDocument.updateOne(scoped(new Document(OBJECT_ID, new ObjectId(conversationId))),
                 new Document("$set", new Document(KEY_END_REASON, endReason)));
     }
 
@@ -1071,7 +1099,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return;
         }
-        conversationCollectionDocument.deleteOne(new Document(OBJECT_ID, new ObjectId(conversationId)));
+        conversationCollectionDocument.deleteOne(scoped(new Document(OBJECT_ID, new ObjectId(conversationId))));
     }
 
     /**
@@ -1096,7 +1124,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 Projections.include(KEY_USER_ID, KEY_ENVIRONMENT, KEY_CONVERSATION_STATE, KEY_AGENT_ID, KEY_AGENT_VERSION),
                 Projections.computed(KEY_STEP_COUNT,
                         new Document("$size", new Document("$ifNull", List.of("$" + KEY_CONVERSATION_STEPS, List.of())))));
-        for (Document document : conversationCollectionDocument.find(Filters.in(OBJECT_ID, requested.keySet())).projection(projection)) {
+        for (Document document : conversationCollectionDocument.find(scoped(Filters.in(OBJECT_ID, requested.keySet()))).projection(projection)) {
             String conversationId = requested.get(document.getObjectId(OBJECT_ID));
             Object environment = document.get(KEY_ENVIRONMENT);
             Object agentVersion = document.get(KEY_AGENT_VERSION);
@@ -1126,7 +1154,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        Document conversationMemoryDocument = conversationCollectionDocument.find(new Document(OBJECT_ID, new ObjectId(conversationId)))
+        Document conversationMemoryDocument = conversationCollectionDocument.find(scoped(new Document(OBJECT_ID, new ObjectId(conversationId))))
                 .projection(new Document(KEY_CONVERSATION_STATE, 1).append(OBJECT_ID, 0)).first();
         if (conversationMemoryDocument == null) {
             return null;
@@ -1142,7 +1170,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
-        Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+        Document stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
                 .projection(new Document(KEY_REVISION, 1)).first();
         return stored == null ? null : longOrUnversioned(stored.get(KEY_REVISION));
     }
@@ -1152,7 +1180,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return new StateAndRevision(null, null);
         }
-        Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+        Document stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
                 .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1)).first();
         if (stored == null) {
             return new StateAndRevision(null, null);
@@ -1172,7 +1200,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         Bson query = Filters.and(Filters.eq(KEY_AGENT_ID, agentId), Filters.eq(KEY_AGENT_VERSION, agentVersion),
                 Filters.nin(KEY_CONVERSATION_STATE,
                         ENDED.toString(), ConversationState.AWAITING_HUMAN.toString()));
-        return conversationCollectionDocument.countDocuments(query);
+        return conversationCollectionDocument.countDocuments(scoped(query));
     }
 
     @Override
@@ -1181,7 +1209,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         Bson open = Filters.and(Filters.eq(KEY_AGENT_ID, agentId),
                 Filters.nin(KEY_CONVERSATION_STATE, ENDED.toString(), ConversationState.AWAITING_HUMAN.toString()));
         Map<Integer, Long> counts = new LinkedHashMap<>();
-        for (Document group : conversationCollectionDocument.aggregate(List.of(Aggregates.match(open),
+        for (Document group : conversationCollectionDocument.aggregate(List.of(Aggregates.match(scoped(open)),
                 Aggregates.group("$" + KEY_COMPATIBILITY_GENERATION, Accumulators.sum("n", 1L))))) {
             Object generation = group.get("_id");
             counts.merge(generation instanceof Number number ? Integer.valueOf(number.intValue()) : null,
@@ -1193,16 +1221,17 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     @Override
     public ConversationUsage getConversationUsage(String agentId) {
         Bson byAgent = Filters.eq(KEY_AGENT_ID, agentId);
-        long total = conversationCollectionDocument.countDocuments(byAgent);
-        long active = conversationCollectionDocument.countDocuments(Filters.and(byAgent, Filters.ne(KEY_CONVERSATION_STATE, ENDED.toString())));
-        long users = conversationCollectionDocument.distinct("userId", byAgent, String.class).into(new ArrayList<>()).size();
+        long total = conversationCollectionDocument.countDocuments(scoped(byAgent));
+        long active = conversationCollectionDocument
+                .countDocuments(scoped(Filters.and(byAgent, Filters.ne(KEY_CONVERSATION_STATE, ENDED.toString()))));
+        long users = conversationCollectionDocument.distinct("userId", scoped(byAgent), String.class).into(new ArrayList<>()).size();
         return new ConversationUsage(total, active, users);
     }
 
     @Override
     public List<String> getEndedConversationIds() {
         List<String> ids = new ArrayList<>();
-        conversationCollectionDocument.find(Filters.eq(KEY_CONVERSATION_STATE, ENDED.toString()))
+        conversationCollectionDocument.find(scoped(Filters.eq(KEY_CONVERSATION_STATE, ENDED.toString())))
                 .forEach(document -> ids.add(document.get(OBJECT_ID).toString()));
         return ids;
     }
@@ -1216,7 +1245,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
                 Filters.eq(KEY_CONVERSATION_STATE, expected.name()));
         var update = new Document("$set", new Document(KEY_CONVERSATION_STATE, target.name()));
-        var result = conversationCollectionDocument.updateOne(filter, update);
+        var result = conversationCollectionDocument.updateOne(scoped(filter), update);
         // matchedCount (not modifiedCount) so a no-op CAS (expected == target) still
         // reports success — consistent with storeConversationMemorySnapshotIfState.
         return result.getMatchedCount() > 0;
@@ -1231,13 +1260,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
                 Filters.eq(KEY_CONVERSATION_STATE, expected.name())), fence);
         var update = new Document("$set", new Document(KEY_CONVERSATION_STATE, target.name()));
-        return conversationCollectionDocument.updateOne(filter, update).getMatchedCount() > 0;
+        return conversationCollectionDocument.updateOne(scoped(filter), update).getMatchedCount() > 0;
     }
 
     @Override
     public List<String> findConversationIdsByState(ConversationState state) {
         List<String> ids = new ArrayList<>();
-        conversationCollectionDocument.find(Filters.eq(KEY_CONVERSATION_STATE, state.name()))
+        conversationCollectionDocument.find(scoped(Filters.eq(KEY_CONVERSATION_STATE, state.name())))
                 .projection(new Document(OBJECT_ID, 1))
                 .forEach(document -> ids.add(document.get(OBJECT_ID).toString()));
         return ids;
@@ -1283,13 +1312,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      */
     private List<PendingApprovalSummary> pendingOldestFirst(Bson filter, int limit) {
         List<PendingApprovalSummary> out = collectPendingSummaries(
-                conversationCollectionObject.find(Filters.and(filter, Filters.ne(KEY_HITL_PAUSED_AT, null)))
+                conversationCollectionObject.find(scoped(Filters.and(filter, Filters.ne(KEY_HITL_PAUSED_AT, null))))
                         .projection(PENDING_SUMMARY_PROJECTION)
                         .sort(Sorts.ascending(KEY_HITL_PAUSED_AT))
                         .limit(limit));
         if (out.size() < limit) {
             out.addAll(collectPendingSummaries(
-                    conversationCollectionObject.find(Filters.and(filter, Filters.eq(KEY_HITL_PAUSED_AT, null)))
+                    conversationCollectionObject.find(scoped(Filters.and(filter, Filters.eq(KEY_HITL_PAUSED_AT, null))))
                             .projection(PENDING_SUMMARY_PROJECTION)
                             .limit(limit - out.size())));
         }
@@ -1326,8 +1355,8 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         // $max: never lowers; the revision is deliberately not touched, so the turn
         // that is about to write on the revision it loaded does not conflict with it.
         conversationCollectionDocument.updateOne(
-                Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
-                        Filters.or(Filters.exists(KEY_FENCE, false), Filters.lt(KEY_FENCE, fence))),
+                scoped(Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
+                        Filters.or(Filters.exists(KEY_FENCE, false), Filters.lt(KEY_FENCE, fence)))),
                 Updates.max(KEY_FENCE, fence));
     }
 
@@ -1346,14 +1375,14 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             unset.append(field, "");
         }
         conversationCollectionDocument.updateOne(
-                new Document(OBJECT_ID, new ObjectId(conversationId)),
+                scoped(new Document(OBJECT_ID, new ObjectId(conversationId))),
                 new Document("$unset", unset));
     }
 
     @Override
     public List<String> getConversationIdsByUserId(String userId) {
         List<String> ids = new ArrayList<>();
-        conversationCollectionDocument.find(new Document("userId", userId))
+        conversationCollectionDocument.find(scoped(new Document("userId", userId)))
                 .projection(new Document(OBJECT_ID, 1))
                 .forEach(document -> ids.add(document.get(OBJECT_ID).toString()));
         return ids;
@@ -1361,7 +1390,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Override
     public long deleteConversationsByUserId(String userId) {
-        return conversationCollectionDocument.deleteMany(new Document("userId", userId)).getDeletedCount();
+        return conversationCollectionDocument.deleteMany(scoped(new Document("userId", userId))).getDeletedCount();
     }
 
     @Override

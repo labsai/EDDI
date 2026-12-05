@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.org;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
@@ -37,6 +38,12 @@ import static org.mockito.Mockito.when;
 class OrgSqlTest {
 
     static final OrgId ACME = OrgId.of("acme");
+
+    @BeforeEach
+    void clearWarnedSites() {
+        // capped and static: other test classes in the fork may have filled it
+        OrgContext.resetWarnings();
+    }
 
     @AfterEach
     void reset() {
