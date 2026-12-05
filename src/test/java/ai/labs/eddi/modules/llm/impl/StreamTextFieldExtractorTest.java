@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -310,7 +311,11 @@ class StreamTextFieldExtractorTest {
             for (String reply : List.of("[{\"answer\": \"nested\"}]", "  \n[{\"answer\": \"nested\"}]",
                     "```json\n[{\"answer\": \"nested\"}]\n```", "```\n[ {\"answer\": \"nested\"} ]```", "Here: [{\"answer\": \"nested\"}]",
                     "Here:\n[\n  {\"answer\": \"nested\"}\n]",
-                    "{\"x\": 1} [{\"answer\": \"nested\"}]")) {
+                    "{\"x\": 1} [{\"answer\": \"nested\"}]", "Here: [1, {\"answer\": \"nested\"}]", "[\"a]\", {\"answer\": \"nested\"}]",
+                    "[[1], {\"answer\": \"nested\"}]", "[unclosed {\"answer\": \"nested\"}")) {
+                // the parser selects no "answer" from it either
+                Object parsed = new ModelOutputParser(new JsonSerialization(MAPPER)).parse(reply, true).value();
+                assertFalse(parsed instanceof Map<?, ?> map && map.containsKey("answer"), reply + " parsed to " + parsed);
                 for (boolean pass : new boolean[]{false, true}) {
                     for (int i = 0; i <= reply.length(); i++) {
                         var extractor = new StreamTextFieldExtractor("answer", pass);
@@ -333,6 +338,9 @@ class StreamTextFieldExtractorTest {
             assertEquals("hi", extract(List.of("Here [1] is it: {\"answer\": \"hi\"}")));
             assertEquals("hi", extract(List.of("{\"list\": [1, 2], \"answer\": \"hi\"}")));
             assertEquals("Note [x]: hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("Note [x]: {\"answer\": \"hi\"}")));
+            // the parser skips a top-level array and takes the object after it
+            assertEquals("hi", extract(List.of("[1] {\"answer\": \"hi\"}")));
+            assertEquals("[note] hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of("[note", "] {\"answer\": \"hi\"}")));
         }
     }
 }

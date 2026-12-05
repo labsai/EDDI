@@ -335,15 +335,18 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
 
 ### What changed
 
-- **A root array streams nothing.** `StreamTextFieldExtractor` skipped a
-  leading `[` and read the first object inside the array as the root, so
-  `[{"answer":"nested"}]` streamed `nested` before the parse retracted it. The
-  scan now ends at a `[` that is the first character other than whitespace or a
-  fence line, and at a `[` followed (after whitespace) by `{` anywhere before
-  the root object, as in `Here: [{...}]`, which the parser leaves unparsed and
-  so never retracts. This holds in both modes and at any chunk split. A bracket
-  in prose that opens no object (`[1]`), or one inside the root object, does
-  not end it. Test: `StreamTextFieldExtractorTest.RootArray`.
+- **No field streams from inside an array.** `StreamTextFieldExtractor`
+  skipped a `[` and read the first object inside the array as the root, so
+  `[{"answer":"nested"}]` streamed `nested`. When the reply was
+  `Here: [1, {...}]`, which the parser leaves unparsed, that preview was never
+  retracted. Outside the root object a `[` now opens an array that is skipped
+  as one unit until its brackets balance, strings inside it included. This is
+  the rule `ModelOutputParser`'s extraction follows: it never takes a root
+  object from inside a top-level array, takes an object after one
+  (`[1] {...}`), and stops at an array that never closes. In pass mode a
+  bracket without a brace (`[1]`, `[note]`) is shown as prose once it closes.
+  Test: `StreamTextFieldExtractorTest.RootArray`, which checks every two-way
+  split in both modes and checks each reply against the parser.
 - **The one-chunk field waits for `postResponse`.** `finishFieldStream` now runs
   after `postResponse`, on the live path and the resume path. A client that
   cannot take text back gets the field as one chunk, and before this it got

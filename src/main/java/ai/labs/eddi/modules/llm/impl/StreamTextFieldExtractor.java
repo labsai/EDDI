@@ -27,12 +27,16 @@ package ai.labs.eddi.modules.llm.impl;
  * commentary, which streams today) until a <code>{</code> or a fence starts the
  * JSON. Braces in such commentary that hold no quoted key are shown once they
  * close; an object with keys is never shown raw, and the whitespace after it
- * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}). A reply
- * whose JSON starts with an array — {@code [} as the first character that is
- * not whitespace or a fence line, or a {@code [} followed (after whitespace) by
- * <code>{</code> anywhere before the root object — has no root object, so
- * nothing in it is returned: the parser selects no field from an array. A
- * bracket in prose that does not open an object ({@code [1]}) is just prose.
+ * only in front of more prose ({@code {"x":1}\nok} shows {@code \nok}).
+ * <p>
+ * Outside the root object, a {@code [} opens an array that is skipped as one
+ * unit until its brackets balance (strings inside it included), as
+ * {@link ModelOutputParser} does: the parser never takes a root object from
+ * inside a top-level array, and an array that never closes ends its search. So
+ * {@code [{"answer":"x"}]} and {@code Here: [1, {"answer":"x"}]} return
+ * nothing, while {@code [1] {"answer":"x"}} returns {@code x}. In pass mode a
+ * bracket that holds no brace ({@code [1]}, {@code [note]}) is shown as prose
+ * once it closes; one that holds a brace is never shown.
  * <p>
  * Pure and single-threaded: one instance per model call, guarded by its caller.
  * It never throws on malformed input; it simply finds nothing. The complete
@@ -51,6 +55,8 @@ final class StreamTextFieldExtractor {
         PROSE,
         /** Skipping whatever precedes the root object. */
         BEFORE_ROOT,
+        /** Skipping a top-level array: it holds no root object. */
+        IN_ARRAY,
         /** Inside the root object, outside the target value. */
         IN_ROOT,
         /** Inside the target string value: returning decoded text. */
@@ -92,19 +98,16 @@ final class StreamTextFieldExtractor {
     /** A high surrogate held back until its partner (or the end) arrives. */
     private char pendingHigh;
 
+    // a top-level array being skipped (IN_ARRAY)
+    private int arrayDepth;
+    private boolean arrayInString;
+    private boolean arrayEscape;
+    /** Whether the array holds a brace: then it is JSON, never shown as prose. */
+    private boolean arrayHasBrace;
     /**
-     * Whether only whitespace and a fence line (<code>```json</code>) have arrived
-     * so far: a {@code [} then starts a root array.
+     * Pass mode: the array's raw text, to show if it was prose. Null when not kept.
      */
-    private boolean leadingOnly = true;
-    /** Backticks of a fence opener seen while still leading (0–3). */
-    private int leadingTicks;
-    /**
-     * Before the root object: a {@code [} was the last character that is not
-     * whitespace, so a <code>{</code> now starts an array element, not a root
-     * object.
-     */
-    private boolean bracketOpen;
+    private StringBuilder arrayRaw;
 
     private boolean found;
     private boolean emitted;
@@ -180,7 +183,14 @@ final class StreamTextFieldExtractor {
             switch (state) {
                 case START -> start(c, out);
                 case PROSE -> prose(c, out);
-                case BEFORE_ROOT -> beforeRoot(c);
+                case BEFORE_ROOT -> {
+                    if (c == '{') {
+                        enterRoot();
+                    } else if (c == '[') {
+                        enterArray();
+                    }
+                }
+                case IN_ARRAY -> inArray(c, out);
                 case IN_ROOT -> {
                     if (rootRaw != null) {
                         rootRaw.append(c);
@@ -209,10 +219,8 @@ final class StreamTextFieldExtractor {
         if (c == '{') {
             enterRoot();
         } else if (c == '[') {
-            // a root array: it holds no root field
-            state = State.DONE;
+            enterArray();
         } else if (c == '`') {
-            leadingTicks = 1;
             state = State.BEFORE_ROOT;
         } else {
             state = State.PROSE;
@@ -220,53 +228,7 @@ final class StreamTextFieldExtractor {
         }
     }
 
-    private void beforeRoot(char c) {
-        if (c == '{' && bracketOpen) {
-            // an object inside an array: the reply has no root object
-            state = State.DONE;
-            return;
-        }
-        trackBracket(c);
-        if (c == '{') {
-            leadingOnly = false;
-            enterRoot();
-            return;
-        }
-        if (!leadingOnly) {
-            return;
-        }
-        if (c == '[') {
-            // a root array: it holds no root field
-            state = State.DONE;
-        } else if (c == '`' && leadingTicks < 3) {
-            leadingTicks++;
-        } else if (leadingTicks == 3 && !Character.isWhitespace(c)) {
-            // the fence's language tag (json) keeps the reply leading; a line break
-            // ends it
-            if (!Character.isLetterOrDigit(c)) {
-                leadingOnly = false;
-            }
-        } else if (!Character.isWhitespace(c) || (leadingTicks > 0 && leadingTicks < 3)) {
-            leadingOnly = false;
-        }
-    }
-
-    /** Notes whether {@code [} was the last character that is not whitespace. */
-    private void trackBracket(char c) {
-        if (c == '[') {
-            bracketOpen = true;
-        } else if (!Character.isWhitespace(c)) {
-            bracketOpen = false;
-        }
-    }
-
     private void prose(char c, StringBuilder out) {
-        if (c == '{' && bracketOpen) {
-            // an object inside an array: the reply has no root object
-            state = State.DONE;
-            return;
-        }
-        trackBracket(c);
         if (holdingWhitespace) {
             // After an object that closed without the field: the line break or blanks
             // that follow a JSON object are shown only in front of more prose, never on
@@ -285,7 +247,6 @@ final class StreamTextFieldExtractor {
             heldTicks++;
             if (heldTicks == 3) {
                 heldTicks = 0;
-                leadingOnly = false;
                 state = State.BEFORE_ROOT;
             }
             return;
@@ -296,13 +257,80 @@ final class StreamTextFieldExtractor {
         }
         if (c == '{') {
             enterRoot();
+        } else if (c == '[') {
+            enterArray();
         } else {
             out.append(c);
         }
     }
 
+    private void enterArray() {
+        state = State.IN_ARRAY;
+        arrayDepth = 1;
+        arrayInString = false;
+        arrayEscape = false;
+        arrayHasBrace = false;
+        arrayRaw = passLeadingProse ? new StringBuilder("[") : null;
+    }
+
+    /**
+     * One character of a top-level array, skipped until its brackets balance. An
+     * array that never closes is skipped to the end, as the parser stops there too.
+     */
+    private void inArray(char c, StringBuilder out) {
+        if (arrayRaw != null) {
+            arrayRaw.append(c);
+            if (arrayRaw.length() > MAX_HELD_BRACE_CHARS) {
+                arrayRaw = null;
+            }
+        }
+        if (arrayInString) {
+            if (arrayEscape) {
+                arrayEscape = false;
+            } else if (c == '\\') {
+                arrayEscape = true;
+            } else if (c == '"') {
+                arrayInString = false;
+            }
+            return;
+        }
+        switch (c) {
+            case '"' -> arrayInString = true;
+            case '{' -> {
+                arrayHasBrace = true;
+                arrayDepth++;
+            }
+            case '[' -> arrayDepth++;
+            case '}', ']' -> {
+                if (--arrayDepth == 0) {
+                    arrayClosed(out);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * The array closed: scanning goes on after it, as the parser's does. In pass
+     * mode a bracket without a brace was prose and is shown now; JSON is not, and
+     * the whitespace after it is held like the whitespace after an object.
+     */
+    private void arrayClosed(StringBuilder out) {
+        if (passLeadingProse) {
+            if (!arrayHasBrace && arrayRaw != null) {
+                out.append(arrayRaw);
+            } else {
+                holdingWhitespace = true;
+            }
+            state = State.PROSE;
+        } else {
+            state = State.BEFORE_ROOT;
+        }
+        arrayRaw = null;
+    }
+
     private void enterRoot() {
-        leadingOnly = false;
         state = State.IN_ROOT;
         depth = 1;
         slot = Slot.KEY_EXPECTED;
