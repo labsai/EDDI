@@ -75,6 +75,11 @@ final class StreamTextFieldExtractor {
 
     // structure tracking inside the root
     private int depth;
+    /**
+     * The open brackets of the root object, innermost last (the root's own brace
+     * first): a closer must match its opener, as in the parser's bracket scan.
+     */
+    private final StringBuilder rootOpeners = new StringBuilder();
     private boolean inString;
     private boolean escape;
     private Slot slot = Slot.KEY_EXPECTED;
@@ -99,7 +104,8 @@ final class StreamTextFieldExtractor {
     private char pendingHigh;
 
     // a top-level array being skipped (IN_ARRAY)
-    private int arrayDepth;
+    /** The open brackets of the array, innermost last. */
+    private final StringBuilder arrayOpeners = new StringBuilder();
     private boolean arrayInString;
     private boolean arrayEscape;
     /** Whether the array holds a brace: then it is JSON, never shown as prose. */
@@ -266,7 +272,8 @@ final class StreamTextFieldExtractor {
 
     private void enterArray() {
         state = State.IN_ARRAY;
-        arrayDepth = 1;
+        arrayOpeners.setLength(0);
+        arrayOpeners.append('[');
         arrayInString = false;
         arrayEscape = false;
         arrayHasBrace = false;
@@ -298,17 +305,34 @@ final class StreamTextFieldExtractor {
             case '"' -> arrayInString = true;
             case '{' -> {
                 arrayHasBrace = true;
-                arrayDepth++;
+                arrayOpeners.append('{');
             }
-            case '[' -> arrayDepth++;
+            case '[' -> arrayOpeners.append('[');
             case '}', ']' -> {
-                if (--arrayDepth == 0) {
+                if (!closes(arrayOpeners, c)) {
+                    mismatch();
+                } else if (arrayOpeners.isEmpty()) {
                     arrayClosed(out);
                 }
             }
             default -> {
             }
         }
+    }
+
+    /**
+     * Pops the innermost opener when {@code closer} matches it, as the parser's
+     * bracket scan does.
+     *
+     * @return false for a closer that does not match (or has no opener)
+     */
+    private static boolean closes(StringBuilder openers, char closer) {
+        int last = openers.length() - 1;
+        if (last < 0 || openers.charAt(last) != (closer == '}' ? '{' : '[')) {
+            return false;
+        }
+        openers.setLength(last);
+        return true;
     }
 
     /**
@@ -333,6 +357,8 @@ final class StreamTextFieldExtractor {
     private void enterRoot() {
         state = State.IN_ROOT;
         depth = 1;
+        rootOpeners.setLength(0);
+        rootOpeners.append('{');
         slot = Slot.KEY_EXPECTED;
         inString = false;
         escape = false;
@@ -380,6 +406,8 @@ final class StreamTextFieldExtractor {
                     keyTooLong = false;
                 } else if (c == '}') {
                     rootClosed(out);
+                } else if (c == ']') {
+                    mismatch();
                 }
             }
             case IN_KEY -> readKey(c);
@@ -394,6 +422,8 @@ final class StreamTextFieldExtractor {
                     slot = Slot.KEY_EXPECTED;
                 } else if (c == '}') {
                     rootClosed(out);
+                } else if (c == ']') {
+                    mismatch();
                 }
             }
             default -> {
@@ -478,14 +508,25 @@ final class StreamTextFieldExtractor {
         } else if (c == '{' || c == '[') {
             slot = Slot.IN_VALUE;
             depth++;
+            rootOpeners.append(c);
         } else if (c == ',') {
             slot = Slot.KEY_EXPECTED;
         } else if (c == '}') {
             rootClosed(out);
+        } else if (c == ']') {
+            mismatch();
         } else {
             // a scalar (number, true, false, null): skipped until , or }
             slot = Slot.IN_VALUE;
         }
+    }
+
+    /**
+     * A closer that does not match its opener: the parser's bracket scan stops
+     * there and takes no object from this point on, so neither does the extractor.
+     */
+    private void mismatch() {
+        state = State.DONE;
     }
 
     /**
@@ -508,8 +549,15 @@ final class StreamTextFieldExtractor {
         }
         switch (c) {
             case '"' -> inString = true;
-            case '{', '[' -> depth++;
+            case '{', '[' -> {
+                depth++;
+                rootOpeners.append(c);
+            }
             case '}', ']' -> {
+                if (!closes(rootOpeners, c)) {
+                    mismatch();
+                    return;
+                }
                 depth--;
                 if (depth == 1) {
                     slot = Slot.AFTER_VALUE;

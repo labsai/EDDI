@@ -306,13 +306,15 @@ class StreamTextFieldExtractorTest {
     class RootArray {
 
         @Test
-        @DisplayName("a field inside a root array is never returned, whatever the split, in either mode")
+        @DisplayName("a field the parser never selects — inside an array, or after a mismatched bracket — is never returned, whatever the split, in either mode")
         void nestedFieldNotStreamed() {
             for (String reply : List.of("[{\"answer\": \"nested\"}]", "  \n[{\"answer\": \"nested\"}]",
                     "```json\n[{\"answer\": \"nested\"}]\n```", "```\n[ {\"answer\": \"nested\"} ]```", "Here: [{\"answer\": \"nested\"}]",
                     "Here:\n[\n  {\"answer\": \"nested\"}\n]",
                     "{\"x\": 1} [{\"answer\": \"nested\"}]", "Here: [1, {\"answer\": \"nested\"}]", "[\"a]\", {\"answer\": \"nested\"}]",
-                    "[[1], {\"answer\": \"nested\"}]", "[unclosed {\"answer\": \"nested\"}")) {
+                    "[[1], {\"answer\": \"nested\"}]", "[unclosed {\"answer\": \"nested\"}", "Here: [1, } {\"answer\": \"nested\"}]",
+                    "[1} {\"answer\": \"nested\"}",
+                    "{\"a\": [1}, \"answer\": \"nested\"}", "{\"a\": 1] , \"answer\": \"nested\"}", "{\"a\": {\"b\": 1]}, \"answer\": \"nested\"}")) {
                 // the parser selects no "answer" from it either
                 Object parsed = new ModelOutputParser(new JsonSerialization(MAPPER)).parse(reply, true).value();
                 assertFalse(parsed instanceof Map<?, ?> map && map.containsKey("answer"), reply + " parsed to " + parsed);

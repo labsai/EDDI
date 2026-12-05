@@ -345,8 +345,12 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   object from inside a top-level array, takes an object after one
   (`[1] {...}`), and stops at an array that never closes. In pass mode a
   bracket without a brace (`[1]`, `[note]`) is shown as prose once it closes.
-  Test: `StreamTextFieldExtractorTest.RootArray`, which checks every two-way
-  split in both modes and checks each reply against the parser.
+  Like the parser's bracket scan, the extractor now matches every closer to its
+  opener, in an array and inside the root object. A mismatch such as
+  `[1, } {...}]` or `{"a": [1}, "answer": ...}` stops the scan, because the
+  parser takes no object from that point on either. Test:
+  `StreamTextFieldExtractorTest.RootArray`, which checks every two-way split in
+  both modes and checks each reply against the parser.
 - **The one-chunk field waits for `postResponse`.** `finishFieldStream` now runs
   after `postResponse`, on the live path and the resume path. A client that
   cannot take text back gets the field as one chunk, and before this it got
