@@ -21,6 +21,7 @@ import {
   grantsTeamLessonReads,
   grantsTeamBudgetReads,
   grantsOversightReads,
+  grantsHealthReads,
   type OperatorScope,
 } from "./tool-scopes";
 import { MODEL_SUGGESTIONS } from "@eddi/app-kit/lib/model-suggestions";
@@ -748,6 +749,30 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   \`canOpenTranscript\` says whether the conversation itself can be read.
 - You cannot mark ratings reviewed, write review notes or export them: triage
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
+
+/**
+ * Agent Health — gated on {@link grantsHealthReads}: every line names one of the
+ * five health reads, so the section is absent rather than wrong when they are
+ * not granted. Self-contained on purpose (many changes touch this file).
+ */
+const BODY_HEALTH = `Agent Health (usage and quality of an agent over time; measures, thresholds,
+attribution and retention: docs page "agent-health"):
+- \`GET /agents/{agentId}/usage\`: point-in-time counts. \`GET /agents/{agentId}/health\`:
+  the report over \`period\` (7d, 30d default, 90d) or \`from\`/\`to\`,
+  optionally \`version\` and \`origin\`.
+- Each measure: \`value\`, \`n\`, \`baseline\`, \`delta\`, \`significant\` (a
+  real change, not noise), \`band\` (GREY = too little data, see \`hint\`).
+  Null \`status\` and effectiveness measures are expected until health profiles
+  and outcomes exist: say so.
+- "Why is agent X red / worse?": name the RED/AMBER measures and the
+  \`significant\` changes the wrong way, with value, baseline and n. Read
+  \`/health/series\` for them (\`groupBy=version\` or \`origin\`): a step change
+  right after one of its \`markers\` points at that change. If
+  \`platformFailureRate\` (provider trouble) rose rather than
+  \`agentFailureRate\` (the agent's own), it is the provider;
+  \`platformIncidents\` of \`GET /health/agents\` (agents needing attention
+  first) only support that. Versions: \`/health/compare?from=7&to=8\`.
+- \`dataThrough\` says how far the numbers are complete. Thresholds are the admin's.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert
@@ -2238,6 +2263,7 @@ export function buildOperatorPromptBody(endpoints: readonly string[]): string {
     ...(grantsTeamLessonReads(endpoints) ? [BODY_TEAM_LESSONS] : []),
     ...(grantsTeamBudgetReads(endpoints) ? [BODY_TEAM_BUDGETS] : []),
     ...(grantsOversightReads(endpoints) ? [BODY_OVERSIGHT] : []),
+    ...(grantsHealthReads(endpoints) ? [BODY_HEALTH] : []),
     BODY_APP_CONTEXT,
     buildModelCatalogueSection(),
     BODY_STYLE,
