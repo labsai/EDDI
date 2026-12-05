@@ -47,17 +47,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     static final String TABLE = "email_message_ledger";
 
     private static final String COLUMNS = "id, integration_id, kind, direction, message_id, conversation_id, source_ref, idempotency_key, "
-            + "recipient, state, attempts, next_attempt_at, claim_token, provider_id, last_error, created_at, updated_at, expires_at, signed";
-
-    /**
-     * Columns added after the table was first created, each with
-     * {@code ADD COLUMN IF NOT EXISTS} so an existing table gains them on the next
-     * start. {@code signed}: whether an OUT row's message left S/MIME-signed (v3
-     * phase C2); null when not known. Each is {@code {column, ddl}}: the DDL runs
-     * only when the column is missing, since ALTER TABLE takes its lock before it
-     * reads IF NOT EXISTS (see {@link #createSchema}).
-     */
-    private static final String[][] ADDED_COLUMNS = {{"signed", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS signed BOOLEAN"}};
+            + "recipient, state, attempts, next_attempt_at, claim_token, provider_id, last_error, created_at, updated_at, expires_at, thread_key, signed";
 
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS email_message_ledger (
@@ -79,10 +69,25 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 created_at TIMESTAMP NOT NULL,
                 updated_at TIMESTAMP,
                 expires_at TIMESTAMP NOT NULL,
+                thread_key VARCHAR(64),
                 CONSTRAINT uq_email_ledger_idempotency UNIQUE (idempotency_key),
                 CONSTRAINT uq_email_ledger_message UNIQUE (integration_id, direction, message_id)
             )
             """;
+
+    /**
+     * Columns added after the table first shipped: {@code CREATE TABLE IF NOT
+     * EXISTS} leaves an existing table as it is, so each is added here, before the
+     * indexes that read it. {@code thread_key}: the thread an OUT row belongs to,
+     * for the per-thread reply cap. {@code signed}: whether an OUT row's message
+     * left S/MIME-signed (v3 phase C2); null when not known. Each is
+     * {@code {column, ddl}}: the DDL runs only when the column is missing, since
+     * ALTER TABLE takes its lock before it reads IF NOT EXISTS (see
+     * {@link #createSchema}).
+     */
+    private static final String[][] ADDED_COLUMNS = {
+            {"thread_key", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64)"},
+            {"signed", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS signed BOOLEAN"}};
 
     private static final String[] INDEXES = {"CREATE INDEX IF NOT EXISTS idx_email_ledger_due ON email_message_ledger (state, next_attempt_at)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_recipient ON email_message_ledger (recipient)",
@@ -96,16 +101,23 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
      * Indexes added after ledgers already held rows: built {@code CONCURRENTLY} in
      * the background ({@link PostgresLateIndexes}), so the build never blocks
      * ledger writes — and with them mail processing — for the length of a plain
-     * {@code CREATE INDEX}. Until one exists its query scans. A node of an earlier
-     * version still runs its DDL unconditionally on first use, which waits for the
-     * build and queues writes behind it: docs/email-integration.md (Operations)
-     * says not to overlap that with a build.
+     * {@code CREATE INDEX}. Until one exists the query it serves scans: the
+     * per-thread reply cap ({@link #countByThreadSince}) and the mail log
+     * ({@link #findByIntegration}). A node of an earlier version still runs its DDL
+     * unconditionally on first use, which waits for the build and queues writes
+     * behind it: docs/email-integration.md (Operations) says not to overlap that
+     * with a build.
      */
     static final List<String[]> LATE_INDEXES = List.<String[]>of(
+            new String[]{"idx_email_ledger_thread", "email_message_ledger (integration_id, thread_key, kind, created_at)"},
             new String[]{"idx_email_ledger_integration_created", "email_message_ledger (integration_id, created_at DESC, id COLLATE \"C\" DESC)"});
 
-    /** Advisory-lock class of the late index builds (ASCII "eeml"). */
-    private static final int INDEX_LOCK_CLASS = 0x65656d6c;
+    /**
+     * First half of the advisory-lock key of a late index build (ASCII "emle"). The
+     * second half is the index name's hash, so two replicas never build the same
+     * index at once.
+     */
+    private static final int INDEX_LOCK_CLASS = 0x656d6c65;
 
     /**
      * Resolved lazily: on a MongoDB deployment the datasource bean is inactive, and
@@ -116,7 +128,10 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     private volatile boolean schemaInitialized;
     private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
 
-    /** Where the late index build runs; a test may swap it for a no-op. */
+    /**
+     * Where the late index build runs: a virtual thread in production. A test swaps
+     * it for a no-op to see the ledger work before the index exists.
+     */
     Consumer<Runnable> indexBuildLauncher = task -> Thread.ofVirtual().name("pg-email-ledger-index-build").start(task);
 
     @Inject
@@ -158,8 +173,25 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
             DataSource dataSource = dataSourceInstance.get();
             indexBuildLauncher.accept(() -> PostgresLateIndexes.buildWithRetries(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES,
-                    "email ledger", "Listing an integration's mail log scans its rows until then"));
+                    "email ledger", "Thread reply caps and the mail log scan an integration's rows until then"));
         }
+    }
+
+    /**
+     * Builds every {@link #LATE_INDEXES} entry once, without the retries (see
+     * {@link PostgresLateIndexes#build}).
+     */
+    void buildLateIndexes() throws SQLException {
+        DataSource dataSource = dataSourceInstance.get();
+        PostgresLateIndexes.build(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES);
+    }
+
+    /**
+     * {@code pg_index.indisvalid} of a ledger index, or null when it does not
+     * exist.
+     */
+    static Boolean isIndexValid(Connection connection, String indexName) throws SQLException {
+        return PostgresLateIndexes.isValid(connection, TABLE, indexName);
     }
 
     /**
@@ -184,7 +216,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public boolean insertIfAbsent(LedgerEntry entry) {
         String sql = "INSERT INTO " + TABLE + " (" + COLUMNS
-                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             int i = 1;
             statement.setString(i++, entry.id());
@@ -205,6 +237,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             statement.setTimestamp(i++, timestamp(entry.createdAt()));
             statement.setTimestamp(i++, timestamp(entry.updatedAt()));
             statement.setTimestamp(i++, timestamp(entry.expiresAt()));
+            statement.setString(i++, entry.threadKey());
             setBoolean(statement, i, entry.signed());
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
@@ -501,6 +534,26 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since) {
+        if (threadKey == null) {
+            return 0;
+        }
+        String sql = "SELECT COUNT(*) FROM " + TABLE
+                + " WHERE integration_id = ? AND thread_key = ? AND kind = ? AND created_at >= ? AND state <> 'SUPPRESSED'";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setString(2, threadKey);
+            statement.setString(3, kind.name());
+            statement.setTimestamp(4, timestamp(since));
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to count the email ledger rows of a thread", e);
+        }
+    }
+
+    @Override
     public List<LedgerEntry> findByRecipient(String recipient) {
         return query("SELECT " + COLUMNS + " FROM " + TABLE + " WHERE recipient = ?", recipient);
     }
@@ -622,7 +675,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 rows.getString("source_ref"), rows.getString("idempotency_key"), rows.getString("recipient"), State.valueOf(rows.getString("state")),
                 rows.getInt("attempts"), instant(rows.getTimestamp("next_attempt_at")), rows.getString("claim_token"), rows.getString("provider_id"),
                 rows.getString("last_error"), instant(rows.getTimestamp("created_at")), instant(rows.getTimestamp("updated_at")),
-                instant(rows.getTimestamp("expires_at")), (Boolean) rows.getObject("signed"));
+                instant(rows.getTimestamp("expires_at")), rows.getString("thread_key"),
+                (Boolean) rows.getObject("signed"));
     }
 
     private static Timestamp timestamp(Instant instant) {
