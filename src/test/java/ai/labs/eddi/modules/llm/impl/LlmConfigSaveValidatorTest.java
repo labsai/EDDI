@@ -152,6 +152,27 @@ class LlmConfigSaveValidatorTest {
         assertTrue(problems.stream().anyMatch(p -> p.startsWith("tasks[0].modelCascade.steps[0].parameters.temperature")), problems.toString());
     }
 
+    /**
+     * Across providers the runtime inherits only vendor-neutral task parameters
+     * (CascadingModelExecutor.mergeParams, CascadeCredentialPolicy). gemini's
+     * thinkingBudget 0 (valid there) never reaches a qwen step, whose minimum is 1,
+     * so it must not be checked there; a qwen step's own 0 still is.
+     */
+    @Test
+    @DisplayName("a vendor-specific task parameter the step never inherits is not checked under the step's provider")
+    void parametersTheStepDoesNotInheritAreNotChecked() throws Exception {
+        String inherited = "{\"tasks\":[{\"id\":\"t\",\"type\":\"gemini\",\"parameters\":{\"modelName\":\"gemini-2.5-flash\",\"thinkingBudget\":\"0\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"steps\":[{\"type\":\"qwen\",\"parameters\":{\"apiKey\":\"k\"}}]}}]}";
+        List<String> problems = problems(inherited);
+        assertTrue(problems.stream().noneMatch(p -> p.contains("steps[0].parameters.thinkingBudget")), problems.toString());
+
+        String own = "{\"tasks\":[{\"id\":\"t\",\"type\":\"gemini\",\"parameters\":{\"modelName\":\"gemini-2.5-flash\"},"
+                + "\"modelCascade\":{\"enabled\":true,\"steps\":[{\"type\":\"qwen\",\"parameters\":{\"apiKey\":\"k\",\"thinkingBudget\":\"0\"}}]}}]}";
+        List<String> ownProblems = problems(own);
+        assertTrue(ownProblems.stream().anyMatch(p -> p.startsWith("tasks[0].modelCascade.steps[0].parameters.thinkingBudget")),
+                ownProblems.toString());
+    }
+
     @Test
     @DisplayName("a disabled cascade never runs, so its steps are not checked: the same steps pass with enabled=false")
     void disabledCascadeIsNotChecked() throws Exception {

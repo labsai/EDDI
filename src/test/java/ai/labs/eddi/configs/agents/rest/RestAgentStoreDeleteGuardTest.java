@@ -8,14 +8,17 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rest.ResourceInUseGuard;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
@@ -32,11 +35,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -61,6 +67,7 @@ class RestAgentStoreDeleteGuardTest {
     private IDeploymentStore deploymentStore;
     private IConversationMemoryStore conversations;
     private RestConversationStore restConversations;
+    private IRestWorkflowStore restWorkflowStore;
     private RestAgentStore store;
 
     @BeforeEach
@@ -74,7 +81,8 @@ class RestAgentStoreDeleteGuardTest {
                 conversations, restConversations, accessGuard);
         var agentFactory = mock(IAgentFactory.class);
         when(agentFactory.getAllDeployedAgents(any())).thenReturn(List.of());
-        store = new RestAgentStore(agentStore, mock(IRestWorkflowStore.class), mock(IDocumentDescriptorStore.class),
+        restWorkflowStore = mock(IRestWorkflowStore.class);
+        store = new RestAgentStore(agentStore, restWorkflowStore, mock(IDocumentDescriptorStore.class),
                 mock(IJsonSchemaCreator.class), mock(IScheduleStore.class), mock(CapabilityRegistryService.class), deploymentStore,
                 accessGuard, mock(AgentSigningService.class), agentFactory, "default", mock(AgentCascadeService.class), guard);
 
@@ -154,5 +162,77 @@ class RestAgentStoreDeleteGuardTest {
         assertEquals(503, refused.getResponse().getStatus());
         verify(restConversations, never()).endActiveConversationsLeavingPaused(any(), anyString());
         verify(agentStore, never()).delete(anyString(), anyInt());
+    }
+
+    private static final String WORKFLOW_ID = "ff00112233445566aa77";
+    private static final String OTHER_AGENT_ID = "bb99887766554433cc22";
+
+    private static IResourceStore.IResourceId id(String id, int version) {
+        return new IResourceStore.IResourceId() {
+            @Override
+            public String getId() {
+                return id;
+            }
+
+            @Override
+            public Integer getVersion() {
+                return version;
+            }
+        };
+    }
+
+    /**
+     * Agent v1 lists the workflow, which is at v2 now; the plan and the re-check
+     * see no other current agent version using it.
+     */
+    private void cascadeOfOneWorkflow(List<IResourceStore.IResourceId> historicalListings) throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(1));
+        var config = new AgentConfiguration();
+        config.setWorkflows(new ArrayList<>(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WORKFLOW_ID + "?version=1"))));
+        when(agentStore.read(AGENT_ID, 1)).thenReturn(config);
+        when(restWorkflowStore.getCurrentResourceId(WORKFLOW_ID)).thenReturn(id(WORKFLOW_ID, 2));
+        // Before the agent delete only this agent refers to it; after it, nobody
+        // current.
+        when(agentStore.getAgentDescriptorsContainingWorkflow(WORKFLOW_ID, 2, true)).thenReturn(List.of(new DocumentDescriptor()), List.of());
+        when(agentStore.findAgentVersionsListing(any())).thenReturn(new ReferringVersions(List.of(), historicalListings));
+        when(restWorkflowStore.deleteWorkflow(anyString(), anyInt(), anyBoolean(), anyBoolean())).thenReturn(Response.ok().build());
+    }
+
+    /**
+     * The cascade's own checks see current agent versions only. A deployed older
+     * version of another agent that lists the workflow pins it as a direct workflow
+     * delete's guard says, so the cascade must keep it.
+     */
+    @Test
+    @DisplayName("cascade keeps a workflow a deployed older version of another agent lists")
+    void cascadeKeepsAWorkflowAnotherDeployedAgentVersionLists() throws Exception {
+        var otherDeployed = new DeploymentInfo();
+        otherDeployed.setAgentId(OTHER_AGENT_ID);
+        otherDeployed.setAgentVersion(1);
+        otherDeployed.setEnvironment(Deployment.Environment.production);
+        var ownDeployed = new DeploymentInfo();
+        ownDeployed.setAgentId(AGENT_ID);
+        ownDeployed.setAgentVersion(1);
+        ownDeployed.setEnvironment(Deployment.Environment.production);
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(ownDeployed, otherDeployed));
+        cascadeOfOneWorkflow(List.of(id(OTHER_AGENT_ID, 1), id(AGENT_ID, 1)));
+
+        assertEquals(200, store.deleteAgent(AGENT_ID, 1, false, true, true).getStatus());
+
+        verify(restWorkflowStore, never()).deleteWorkflow(anyString(), anyInt(), anyBoolean(), anyBoolean());
+    }
+
+    /**
+     * The agent being deleted still has its deployment records while the cascade
+     * runs; its own deployed version must not count as a user.
+     */
+    @Test
+    @DisplayName("cascade still deletes a workflow only the deleted agent's own deployed version lists")
+    void cascadeDeletesAWorkflowOnlyTheDeletedAgentLists() throws Exception {
+        cascadeOfOneWorkflow(List.of(id(AGENT_ID, 1)));
+
+        assertEquals(200, store.deleteAgent(AGENT_ID, 1, false, true, true).getStatus());
+
+        verify(restWorkflowStore).deleteWorkflow(WORKFLOW_ID, 2, false, true);
     }
 }

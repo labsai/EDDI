@@ -337,6 +337,8 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
      * ({@code ResourceUris.require}) both trim a padded {@code config.uri}, but the
      * lookup is an exact match on the stored value: a padded reference was
      * invisible to it, and the in-use guard let the resource it named be deleted.
+     * The same holds for extra query parameters, so a versioned reference is stored
+     * in its canonical form ({@link #canonicalReference}).
      */
     static void trimReferenceUris(WorkflowConfiguration workflow) {
         if (workflow == null || workflow.getWorkflowSteps() == null) {
@@ -375,15 +377,46 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
     }
 
     /**
-     * {@code config} itself when its uri needs no trimming, else a trimmed copy.
+     * {@code config} itself when its uri is already canonical, else a copy with
+     * {@link #canonicalReference the canonical form}.
      */
     private static Map<String, Object> withTrimmedUri(Map<String, Object> config) {
-        if (config == null || !(config.get("uri") instanceof String uri) || uri.equals(uri.trim())) {
+        if (config == null || !(config.get("uri") instanceof String uri)) {
+            return config;
+        }
+        String canonical = canonicalReference(uri);
+        if (uri.equals(canonical)) {
             return config;
         }
         Map<String, Object> copy = new LinkedHashMap<>(config);
-        copy.put("uri", uri.trim());
+        copy.put("uri", canonical);
         return copy;
+    }
+
+    /**
+     * A reference trimmed and, when it names a resource version, reduced to
+     * {@code <path>?version=<n>}: the form the in-use guard asks for. The runtime
+     * reads only the id and the version, so {@code ?version=1&extra=x} resolves
+     * like {@code ?version=1} — and stored that way the exact-match lookup could
+     * not find it, so the guard let the version it names be deleted. Anything else
+     * (a template, a malformed or unversioned URI) is only trimmed.
+     */
+    static String canonicalReference(String uri) {
+        String trimmed = uri.trim();
+        if (!trimmed.startsWith("eddi://") || trimmed.indexOf('?') < 0) {
+            return trimmed;
+        }
+        try {
+            URI parsed = URI.create(trimmed);
+            String path = RestUtilities.pathWithoutVersionQuery(parsed);
+            IResourceStore.IResourceId id = path == null ? null : RestUtilities.extractResourceId(parsed);
+            if (id == null || id.getId() == null || id.getVersion() == null || id.getVersion() < 1) {
+                return trimmed;
+            }
+            return path + VERSION_QUERY_PARAM + id.getVersion();
+        } catch (IllegalArgumentException e) {
+            return trimmed;
+        }
     }
 
     @Override

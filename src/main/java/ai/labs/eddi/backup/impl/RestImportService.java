@@ -2580,8 +2580,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                 // A refused update throws and costs this snippet alone (the
                                 // catch below). It never falls through to a create: that would
                                 // be the duplicate name the check above exists to prevent.
-                                updateTracked(IPromptSnippetStore.class, IRestPromptSnippetStore.resourceURI, localResId.getId(),
-                                        localResId.getVersion(), snippet, restSnippetStore::updateSnippet, transaction);
+                                URI updated = updateTracked(IPromptSnippetStore.class, IRestPromptSnippetStore.resourceURI,
+                                        localResId.getId(), localResId.getVersion(), snippet, restSnippetStore::updateSnippet, transaction);
+                                // A later archive file of the same name must update the version
+                                // just written: the one read before the loop is stale now, and the
+                                // store refuses an update of a version that is not current.
+                                existingSnippetsByName.put(snippetName, RestUtilities.extractResourceId(updated));
                                 LOGGER.debugf("Updated existing snippet '%s' (id=%s, v=%d)", LogSanitizer.sanitize(snippetName),
                                         localResId.getId(), localResId.getVersion());
                                 importedCount++;
@@ -3544,18 +3548,32 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 sink.add(describeMissing(uriString));
             }
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (!(WorkflowExtensions.KEY_URI.equals(entry.getKey()) && entry.getValue() instanceof String)) {
+                if (WorkflowExtensions.KEY_URI.equals(entry.getKey()) && entry.getValue() instanceof String) {
+                    continue;
+                }
+                // A reference the importer reads is any quoted eddi:// string of a
+                // config type, not only one under a "uri" key: checked here at the
+                // map's own depth, like the uri above.
+                if (entry.getValue() instanceof String value) {
+                    if (isMissingFromArchive(value, workflowPath)) {
+                        sink.add(describeMissing(value));
+                    }
+                } else {
                     collectMissing(entry.getValue(), workflowPath, depth + 1, sink);
                 }
             }
         } else if (node instanceof List<?> list) {
+            // Elements one level down, as referencesMissingFile and pruning count them.
             list.forEach(element -> collectMissing(element, workflowPath, depth + 1, sink));
+        } else if (node instanceof String value && isMissingFromArchive(value, workflowPath)) {
+            sink.add(describeMissing(value));
         }
     }
 
     private static String describeMissing(String uriString) {
-        WorkflowExtensions.ExtensionType type = WorkflowExtensions.typeOf(URI.create(uriString));
-        return LogSanitizer.sanitize(uriString) + (type == null ? "" : " (no ." + type.fileExtension() + ".json file in the archive)");
+        String reference = uriString.trim();
+        WorkflowExtensions.ExtensionType type = WorkflowExtensions.typeOf(URI.create(reference));
+        return LogSanitizer.sanitize(reference) + (type == null ? "" : " (no ." + type.fileExtension() + ".json file in the archive)");
     }
 
     /**
@@ -3726,16 +3744,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (node == null || depth > MAX_PRUNE_DEPTH) {
             return false;
         }
+        if (node instanceof String value) {
+            // A bare string reference, e.g. a list element: the importer reads every
+            // quoted eddi:// string of a config type, not only one under "uri".
+            return isMissingFromArchive(value, workflowPath);
+        }
         if (node instanceof Map<?, ?> map) {
-            if (map.get(WorkflowExtensions.KEY_URI) instanceof String uriString
-                    && isMissingFromArchive(uriString, workflowPath)) {
-                return true;
-            }
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                // Only a string uri is this node's own reference (checked above); a
-                // container under the key is walked like any other value, as pruning does.
-                if (!(WorkflowExtensions.KEY_URI.equals(entry.getKey()) && entry.getValue() instanceof String)
-                        && referencesMissingFile(entry.getValue(), workflowPath, depth + 1)) {
+            for (Object value : map.values()) {
+                // A string value is this node's own reference (the "uri" key's or any
+                // other key's), checked at this depth; a container is walked.
+                if (value instanceof String reference
+                        ? isMissingFromArchive(reference, workflowPath)
+                        : referencesMissingFile(value, workflowPath, depth + 1)) {
                     return true;
                 }
             }
@@ -3752,8 +3772,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     /**
-     * Removes nested list entries naming a file the archive lacks; true if any
-     * went.
+     * Removes what names a file the archive lacks, so nothing reported as dropped
+     * stays behind for the importer to read: a list entry that references one
+     * anywhere inside it, and a map entry whose value is such a reference itself (a
+     * string, or a map with its own missing {@code uri}). A map entry that only
+     * contains one deeper is walked instead, so a list of dictionaries loses the
+     * missing entry, not the whole list. True if anything went.
      */
     private boolean pruneMissingEntries(Object node, Path workflowPath, int depth) {
         if (node == null || depth > MAX_PRUNE_DEPTH) {
@@ -3761,6 +3785,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         boolean pruned = false;
         if (node instanceof Map<?, ?> map) {
+            // A nested map's own uri sits one level down: only within the depth
+            // detection reaches, or a reference it cannot see would go unreported.
+            pruned = map.values().removeIf(value -> value instanceof String reference
+                    ? isMissingFromArchive(reference, workflowPath)
+                    : depth < MAX_PRUNE_DEPTH && value instanceof Map<?, ?> nested
+                            && nested.get(WorkflowExtensions.KEY_URI) instanceof String uri && isMissingFromArchive(uri, workflowPath));
             for (Object value : map.values()) {
                 pruned |= pruneMissingEntries(value, workflowPath, depth + 1);
             }
@@ -3780,10 +3810,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * account.
      */
     private boolean isMissingFromArchive(String uriString, Path workflowPath) {
+        if (!uriString.trim().startsWith("eddi://")) {
+            // Every string value is asked; only an eddi:// one is a reference the
+            // importer reads.
+            return false;
+        }
         URI uri;
         IResourceId resourceId;
         try {
-            uri = URI.create(uriString);
+            // Trimmed: the workflow store trims a padded reference before it stores
+            // it, so a padded name of a missing config would land as a dangling one.
+            uri = URI.create(uriString.trim());
             resourceId = RestUtilities.extractResourceId(uri);
         } catch (IllegalArgumentException e) {
             return false;

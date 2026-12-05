@@ -250,6 +250,32 @@ public class ResourceInUseGuard {
         }
     }
 
+    /**
+     * Whether an agent other than {@code deletedAgentId} still uses the workflow —
+     * the test {@link #requireUnused} applies to a direct workflow delete (a
+     * current agent version lists it, or a deployed older one does), over every
+     * version up to {@code version}, as the agent cascade's own plan walks them.
+     * For the agent cascade, whose deleted agent may still have deployment records
+     * at this point: that agent is never counted. Fails closed: a lookup that
+     * cannot answer, or no version to ask about, counts as used.
+     */
+    public boolean workflowUsedByOtherAgents(String workflowId, Integer version, String deletedAgentId) {
+        if (version == null || version < 1) {
+            return true;
+        }
+        List<String> addressed = new ArrayList<>();
+        for (long v = 1; v <= version; v++) {
+            addressed.add(WORKFLOW_URI + workflowId + IRestVersionInfo.versionQueryParam + v);
+        }
+        try {
+            return usersOfWorkflow(addressed).stream().anyMatch(user -> !user.id().equals(deletedAgentId));
+        } catch (RuntimeException | IResourceStore.ResourceStoreException e) {
+            LOGGER.warnf("In-use check of workflow %s during an agent cascade failed; keeping it: %s", LogSanitizer.sanitize(workflowId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
     /** One user of a resource: an agent or workflow version. */
     record User(String type, String id, Integer version) {
     }

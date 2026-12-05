@@ -370,7 +370,7 @@ An archive can name a configuration it does not contain: EDDI's selective export
 workflow whole, references to the configs it left out included, because `strategy=merge` answers
 those from the target's own copy. A **create** has no such copy. Dropping the step used to answer
 `201` for an agent that deploys `READY` and then cannot answer (its LLM step is gone), so it is now
-refused with `422` before anything is written (the archive's workflows are scanned first). A
+refused with `422` before anything is written (the archive's workflows are scanned first). Every reference the import would read counts: a configuration URI under a `uri` key or as any other string value, padded with spaces or not. A
 dictionary that only a carried parser document names counts too: the parser step loads that document
 at deploy time, so it would name a dictionary this instance does not have. With `allowIncomplete=true`
 the entry is removed from the parser document and listed as `… parser document <uri> (entry dropped): …`.
@@ -498,20 +498,26 @@ promoted by older versions:
 
 - **An agent promoted earlier names a parser its instance never had.** Its parser
   step kept the source's parser id. The next sync recreates that parser on the
-  target and repoints the step (it is counted under `created`). Nothing about the
-  agent's behaviour changes: the pipeline builds its parser from the workflow step
-  itself and never loads the document.
+  target and repoints the step (it is counted under `created`). Until then that
+  agent cannot be deployed there: the parser step loads the document its
+  `config.uri` names and merges the document's dictionaries into its own, and a
+  document that does not exist fails the step's configuration.
 - **An archive exported by an older version carries no parser document.** It
-  imports exactly as it always did — the parser step is kept and its reference is
-  left as the archive wrote it, rather than the step being dropped or the import
-  refused.
+  imports as it always did — the parser step is kept and its reference is left as
+  the archive wrote it, rather than the step being dropped or the import refused.
+  Because the step loads that document, the agent deploys only where a parser of
+  that id and version exists; elsewhere, export it again from a current version,
+  which carries the document.
 
 A dictionary that *only* a parser document names — not the workflow's parser step
 — is matched like any other resource: the preview lists it under the parser, a
 change to it is written, and one added on the source is created on the target.
 The parser document is then written naming the target's copies, at the versions
-the sync just wrote. A selective export that leaves such a dictionary out still
-imports; the parser keeps naming it as the archive wrote it.
+the sync just wrote. A selective export that leaves such a dictionary out imports
+by strategy: `merge` keeps the parser naming it, answered by this instance's own
+copy; `create` refuses with `422` listing it, and with `allowIncomplete=true`
+removes the entry from the parser document and reports it — see
+[Incomplete archives](#incomplete-archives).
 
 ## Upgrade Strategy (ZIP Import)
 

@@ -696,11 +696,16 @@ public class McpAdminTools {
     /**
      * A delete the store answered with a refusal instead of throwing: the in-use
      * guard's body when it is one, otherwise the status and the store's text —
-     * never the {@code "deleted"} result.
+     * never the {@code "deleted"} result. A 5xx keeps only its status: the delete
+     * stores do not author server-error bodies for the caller, so whatever one
+     * carries is not passed on.
      */
     private String refusalJson(Response response) throws IOException {
         String refusal = inUseRefusal(response);
-        return refusal != null ? refusal : responseJson(jsonSerialization, response);
+        if (refusal != null) {
+            return refusal;
+        }
+        return responseJson(jsonSerialization, response.getStatus() >= 500 ? Response.status(response.getStatus()).build() : response);
     }
 
     /**

@@ -678,6 +678,14 @@ public class RestAgentStore implements IRestAgentStore {
                 if (stillReferencedAfterAgentDelete(target)) {
                     continue;
                 }
+                // stillReferencedAfterAgentDelete sees current agent versions only. A
+                // DEPLOYED older version of another agent that lists the workflow pins it
+                // too: ask the in-use guard, which counts those, leaving out this agent.
+                if (inUseGuard != null && inUseGuard.workflowUsedByOtherAgents(target.getId(), target.getVersion(), id)) {
+                    log.infof("Skipping cascade-delete of package %s (v%d) — another agent version still uses it", sanitize(target.getId()),
+                            target.getVersion());
+                    continue;
+                }
                 try {
                     // NEVER permanent down a cascade, whatever the request asked for.
                     // The guard in planCascade answers a VERSION-scoped question ("who
@@ -686,9 +694,9 @@ public class RestAgentStore implements IRestAgentStore {
                     // every history row. Soft-deleting the current version keeps the two
                     // scopes in agreement; permanently removing a shared resource stays
                     // an explicit, non-cascading request against that resource.
-                    // The agent that named this workflow is gone by now, which is the
-                    // reason it is being deleted: the in-use guard has nothing to add.
-                    // stillReferencedAfterAgentDelete is this cascade's own in-use check.
+                    // Unguarded because the agent that named this workflow is gone by now
+                    // while its deployment records are not, so the guard would count it;
+                    // the check above already asked the guard without counting it.
                     ResourceInUseGuard.callUnguarded(() -> restWorkflowStore.deleteWorkflow(target.getId(), target.getVersion(), false, true));
                     log.infof("Cascade-deleted package %s (v%d) for Agent %s", sanitize(target.getId()), target.getVersion(),
                             sanitize(id));

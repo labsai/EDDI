@@ -162,10 +162,19 @@ public final class LlmConfigSaveValidator {
             // The step runs with the task's parameters and its own on top
             // (CascadingModelExecutor.mergeParams). Under the task's provider the task's
             // values are checked at task level already; under another provider they are
-            // checked here, against the provider that receives them.
+            // checked here, against the provider that receives them — and only those it
+            // receives: across providers the runtime inherits the vendor-neutral keys
+            // alone (CascadeCredentialPolicy), so a vendor-specific task value such as
+            // gemini's thinkingBudget never reaches the step and is not checked there.
             Map<String, String> effective = step.getParameters();
             if (!Objects.equals(effectiveType, task.getType()) && task.getParameters() != null) {
-                effective = new LinkedHashMap<>(task.getParameters());
+                boolean inherit = CascadeCredentialPolicy.sameProvider(task.getType(), step.getType());
+                effective = new LinkedHashMap<>();
+                for (Map.Entry<String, String> entry : task.getParameters().entrySet()) {
+                    if (inherit || CascadeCredentialPolicy.mayCrossProviders(entry.getKey())) {
+                        effective.put(entry.getKey(), entry.getValue());
+                    }
+                }
                 if (step.getParameters() != null) {
                     effective.putAll(step.getParameters());
                 }

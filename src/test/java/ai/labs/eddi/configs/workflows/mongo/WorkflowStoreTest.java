@@ -140,6 +140,47 @@ class WorkflowStoreTest {
         assertTrue(json.contains("\"uri\":\"" + dictionary + "\""), json);
     }
 
+    /**
+     * The runtime reads only the id and version, so {@code ?version=1&extra=x}
+     * resolves like {@code ?version=1}; stored as written, the in-use guard's
+     * exact-match lookup for {@code ?version=1} missed it and let that version be
+     * deleted.
+     */
+    @Test
+    @DisplayName("create — stores a versioned reference with extra query parameters in its canonical form")
+    void createCanonicalizesReferenceUris() throws Exception {
+        String rag = "eddi://ai.labs.rag/ragstore/rags/aabbccddeeff00112233aadd";
+        var mapper = new ObjectMapper();
+        WorkflowConfiguration config = mapper.readValue("""
+                {"workflowSteps":[{"type":"eddi://ai.labs.rag","config":{"uri":"%s?version=1&extra=x"}}]}
+                """.formatted(rag), WorkflowConfiguration.class);
+
+        IResourceStorage.IResource<WorkflowConfiguration> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getId()).thenReturn("wf-1");
+        when(resource.getVersion()).thenReturn(1);
+        when(resourceStorage.newResource(any())).thenReturn(resource);
+        when(resourceStorage.getCurrentVersion("wf-1")).thenReturn(1);
+
+        store.create(config);
+
+        var stored = ArgumentCaptor.forClass(WorkflowConfiguration.class);
+        verify(resourceStorage).newResource(stored.capture());
+        String json = mapper.writeValueAsString(stored.getValue());
+        assertTrue(json.contains("\"uri\":\"" + rag + "?version=1\""), json);
+    }
+
+    @Test
+    @DisplayName("canonicalReference — leaves templates, unversioned and malformed references trimmed only")
+    void canonicalReferenceLeavesOtherShapesAlone() {
+        assertEquals("eddi://ai.labs.llm/llmstore/llms/aabbccddeeff00112233aabb?version=2",
+                WorkflowStore.canonicalReference(" eddi://ai.labs.llm/llmstore/llms/aabbccddeeff00112233aabb?version=2 "));
+        assertEquals("eddi://ai.labs.llm/llmstore/llms/aabbccddeeff00112233aabb",
+                WorkflowStore.canonicalReference("eddi://ai.labs.llm/llmstore/llms/aabbccddeeff00112233aabb"));
+        assertEquals("{vars.llm}", WorkflowStore.canonicalReference(" {vars.llm}"));
+        assertEquals("eddi://ai.labs.llm/llmstore/llms/x y?version=1&a=b",
+                WorkflowStore.canonicalReference("eddi://ai.labs.llm/llmstore/llms/x y?version=1&a=b"));
+    }
+
     // ==================== read ====================
 
     @Test

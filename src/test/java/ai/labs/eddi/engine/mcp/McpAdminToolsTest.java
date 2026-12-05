@@ -385,6 +385,18 @@ class McpAdminToolsTest {
     }
 
     @Test
+    void deleteAgent_aServerErrorTheStoreReturnsKeepsOnlyItsStatus() throws IOException {
+        when(AgentStore.deleteAgent(AGENT_ID, 1, false, false))
+                .thenReturn(Response.status(500).entity("com.mongodb.MongoTimeoutException at db-internal:27017").build());
+
+        String result = tools.deleteAgent(AGENT_ID, 1, false, false);
+
+        assertFalse(result.contains("db-internal"), result);
+        assertTrue(result.contains("HTTP 500"), result);
+        assertTrue(result.contains("INTERNAL"), result);
+    }
+
+    @Test
     void deleteAgent_handlesException() {
         when(AgentStore.deleteAgent(any(), anyInt(), anyBoolean(), anyBoolean())).thenThrow(new RuntimeException("Not found"));
 

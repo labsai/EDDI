@@ -116,3 +116,31 @@ landed on `main` after this branch's panel and MCP error path were written.
   cannot be serialised answered `String.valueOf(body.get("error"))`. It now keeps the guard's message only when it is a
   string and otherwise answers a stable "The resource is in use", so no arbitrary object's text reaches the caller. A
   test in `McpAdminToolsTest` pins both branches.
+
+## 🔧 fix(configs): review round on the import pre-scan, the agent cascade and cascade parameters (2026-12-05)
+
+Repo: EDDI, branch `fix/config-validation-import-and-delete-guards`. Findings of the CodeRabbit review of `9657385`.
+
+- **Agent cascade and deployed older versions.** `RestAgentStore.deleteAgent` with `cascade=true` re-checked a workflow
+  against current agent versions only (`getAgentDescriptorsContainingWorkflow` skips an older version), so another agent's
+  *deployed* older version that lists it did not keep it. The cascade now also asks
+  `ResourceInUseGuard.workflowUsedByOtherAgents` — the direct workflow delete's test, over every version up to the current
+  one as the plan walks them, without the deleted agent (whose deployment records still exist then) — and keeps the
+  workflow when it answers yes or cannot answer.
+- **Strict create pre-scan.** The importer reads every quoted `eddi://` string of a config type, but detection and pruning
+  looked only under `uri` keys: a bare reference to a missing file passed the pre-scan and failed later with `400`, with or
+  without `allowIncomplete`. `collectMissing`, `referencesMissingFile` and `pruneMissingEntries` now treat any `eddi://`
+  string value as a reference (at the same depth limit), and pruning removes a map entry that is itself such a reference (a string, or a map with its own missing
+  `uri`), so nothing reported as dropped is left for the importer. A padded reference is trimmed before the check, as the
+  workflow store trims it before storing.
+- **Snippet merge.** A second archive file with the same snippet name sent the version read before the loop; the store
+  refused it as stale and the file's content was lost with a log line. The name map now records the version each update wrote.
+- **Cascade parameters at save.** `LlmConfigSaveValidator.checkCascade` checked every task parameter under a step of
+  another provider, while `CascadingModelExecutor.mergeParams` passes it only the vendor-neutral ones
+  (`CascadeCredentialPolicy`): a gemini `thinkingBudget` of 0 was refused under a qwen step that never receives it.
+- **Canonical reference URIs.** The workflow store keeps a versioned step reference as `<path>?version=<n>`: the runtime
+  reads only id and version, and `?version=1&extra=x` stored as written was invisible to the in-use guard's exact match.
+- **MCP delete refusals.** A delete store's 5xx answer keeps only its status in `delete_agent` / `delete_resource`; the
+  shared `McpToolUtils.responseJson` is unchanged (it deliberately keeps resource-authored 503/504 text).
+- **Docs.** `agent-sync-guide.md` no longer says the pipeline never loads a parser document, and says what a create does
+  with a dictionary only a parser document names; `deployment-management-of-agents.md` describes the cascade's check.
