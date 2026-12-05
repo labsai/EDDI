@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
@@ -1227,6 +1228,37 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         // matchedCount (not modifiedCount) so a no-op CAS (expected == target) still
         // reports success — consistent with storeConversationMemorySnapshotIfState.
         return result.getMatchedCount() > 0;
+    }
+
+    @Override
+    public StateAndPause getStateAndPauseFromPrimary(String conversationId) {
+        if (!isStorableId(conversationId)) {
+            return null;
+        }
+        Document stored = conversationCollectionDocument.withReadPreference(ReadPreference.primary())
+                .find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_HITL_PAUSED_AT, 1)).first();
+        if (stored == null) {
+            return null;
+        }
+        Object state = stored.get(KEY_CONVERSATION_STATE);
+        // As endIfStateAndNotPaused: an absent field and an explicit null both mean
+        // "not paused".
+        return new StateAndPause(state != null ? ConversationState.valueOf(state.toString()) : null, stored.get(KEY_HITL_PAUSED_AT) != null);
+    }
+
+    @Override
+    public boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) {
+        if (!isStorableId(conversationId)) {
+            return false;
+        }
+        // eq(field, null) matches an absent field as well as an explicit null.
+        var filter = Filters.and(
+                Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
+                Filters.eq(KEY_CONVERSATION_STATE, expected.name()),
+                Filters.eq(KEY_HITL_PAUSED_AT, null));
+        var update = new Document("$set", new Document(KEY_CONVERSATION_STATE, ConversationState.ENDED.name()));
+        return conversationCollectionDocument.updateOne(filter, update).getMatchedCount() > 0;
     }
 
     @Override

@@ -29,9 +29,10 @@ import java.util.Set;
  * A ledger row names its counterpart by address — the recipient of an outbound
  * row, the sender of an inbound one — and an erasure request names a user id.
  * The addresses taken to be the person's are the user id itself when it is an
- * address, the address of an email channel identity
- * ({@code email:<integrationId>:<address>}), and the email the user directory
- * recorded for that principal — which is why the directory participant runs
+ * address that no user account claims without having verified it, the address
+ * of an email channel identity ({@code email:<integrationId>:<address>}), and
+ * the email the user directory recorded for that principal when the identity
+ * provider marked it verified — which is why the directory participant runs
  * after this one ({@link IGdprParticipant#LAST}). A row whose recipient is an
  * address that belongs to nobody in the directory (a shared mailbox an agent
  * designer typed) is not personal data of this user and is left to retention
@@ -95,19 +96,184 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
 
     /** The normalised addresses that identify {@code userId}. */
     Set<String> addressesOf(String userId) {
-        Set<String> addresses = new LinkedHashSet<>();
-        if (userId == null || userId.isBlank()) {
-            return addresses;
+        return resolve(userId).addresses().keySet();
+    }
+
+    /**
+     * Where each address of {@code userId} came from, for the compliance record —
+     * the sources and counts only, never the addresses, which the ledger must not
+     * hold for an erased person.
+     */
+    @Override
+    public Map<String, Object> auditBasis(String userId) {
+        Resolution resolution = resolve(userId);
+        if (resolution.addresses().isEmpty() && !resolution.unverifiedDirectoryEmailSkipped() && !resolution.unverifiedUserIdAddressSkipped()) {
+            return Map.of();
         }
-        AddressNormalizer.tryNormalize(userId).ifPresent(addresses::add);
+        Map<String, Object> basis = new LinkedHashMap<>();
+        basis.put("emailAddresses", resolution.addresses().size());
+        basis.put("emailAddressSources", List.copyOf(new LinkedHashSet<>(resolution.addresses().values())));
+        basis.put("unverifiedDirectoryEmailSkipped", resolution.unverifiedDirectoryEmailSkipped());
+        basis.put("unverifiedUserIdAddressSkipped", resolution.unverifiedUserIdAddressSkipped());
+        return basis;
+    }
+
+    /**
+     * Tells the caller that an unverified directory address was skipped — without
+     * the address, which the response must not carry. Many identity providers never
+     * set {@code email_verified}, so for a genuine user this is the case where
+     * their ledger and suppression rows are still there after the erasure; left to
+     * the audit ledger alone it was a silent gap.
+     */
+    @Override
+    public List<String> notices(String userId, Operation operation) {
+        Resolution resolution = resolve(userId);
+        List<String> notices = new ArrayList<>();
+        if (resolution.unverifiedUserIdAddressSkipped()) {
+            notices.add(userIdAddressNotice(operation));
+        }
+        if (resolution.unverifiedDirectoryEmailSkipped()) {
+            notices.add(directoryEmailNotice(operation));
+        }
+        return notices;
+    }
+
+    private static String directoryEmailNotice(Operation operation) {
+        // A request under the bare address as user id is the full cascade for whatever
+        // principal that string names, so the notice spells out what it would reach.
+        // The email identities (email:<integrationId>:<address>) are the path that
+        // leaves such an account alone: they resolve the address without reading it.
+        if (operation == Operation.EXPORT) {
+            return UNVERIFIED_DIRECTORY_EMAIL + ": the user directory records an e-mail address for this user that the identity "
+                    + "provider has not marked verified, so the email ledger rows, the email suppression entries and the email "
+                    + "channel identities (email:<integrationId>:<address>, with their conversations and memories) recorded under "
+                    + "that address were not exported. Before exporting under the address, confirm out of band that it belongs to "
+                    + "this person and that no user account uses the address itself as its user id: an export under the address "
+                    + "returns everything EDDI keys by that user id, which would be that account's data.";
+        }
+        return UNVERIFIED_DIRECTORY_EMAIL + ": the user directory records an e-mail address for this user that the identity "
+                + "provider has not marked verified, so the email ledger rows, the email suppression entries and the email "
+                + "channel identities (email:<integrationId>:<address>, with their conversations and memories) recorded under "
+                + "that address were not erased. Before any re-run, confirm out of band that the address belongs to this person "
+                + "and that no user account uses the address itself as its user id: an erasure under the address deletes "
+                + "everything EDDI keys by that user id, that account included. If one does, erase under the address's email "
+                + "identities instead, once per email integration (DELETE /admin/gdpr/email:<integrationId>:<address>): that "
+                + "reaches their conversations and memories and every email ledger row and suppression entry of the address, "
+                + "without that account. Suppression entries alone can be cleared per email integration "
+                + "(POST /channelstore/channels/{id}/email-suppressions/clear).";
+    }
+
+    /**
+     * The user id is itself an address, and the user account under that id has not
+     * been verified for it. Second-erasure caveat: this erasure removes the
+     * account's directory entry (the directory participant runs last), so a later
+     * request under the same id finds no account and does reach the address.
+     */
+    private static String userIdAddressNotice(Operation operation) {
+        String verb = operation == Operation.EXPORT ? "exported" : "erased";
+        String notice = UNVERIFIED_USER_ID_ADDRESS + ": this user id is an e-mail address, but the user account under it has no "
+                + "address the identity provider marked verified that matches it, so the email ledger rows, the email suppression "
+                + "entries and the email channel identities (email:<integrationId>:<address>, with their conversations and "
+                + "memories) recorded under that address were not " + verb + ": they may be another person's.";
+        if (operation == Operation.EXPORT) {
+            return notice + " Export them only after confirming out of band that the address belongs to this person.";
+        }
+        return notice + " This erasure removes the account's directory entry, so a second erasure under the same user id no "
+                + "longer finds an account and does reach that address: run one only after confirming out of band that the "
+                + "address belongs to this person.";
+    }
+
+    /**
+     * Leading code of the unverified-address notice, stable for clients to match
+     * on.
+     */
+    public static final String UNVERIFIED_DIRECTORY_EMAIL = "unverifiedDirectoryEmail";
+
+    /**
+     * Leading code of the notice for a user id that is an address its account has
+     * not been verified for; stable for clients to match on.
+     */
+    public static final String UNVERIFIED_USER_ID_ADDRESS = "unverifiedUserIdAddress";
+
+    /**
+     * The addresses of {@code userId}, each with its source:
+     * {@value #SOURCE_USER_ID} (the id the operator named is itself an address),
+     * {@value #SOURCE_EMAIL_IDENTITY} (an email channel identity, which an
+     * integration mints only for a DKIM-aligned sender) or
+     * {@value #SOURCE_DIRECTORY_VERIFIED}.
+     * <p>
+     * The directory's address counts only when the identity provider said it was
+     * verified ({@code email_verified}). An unverified claim is whatever the
+     * account holder typed into their profile, so honouring it let one user's
+     * erasure delete, and their export disclose, the ledger and suppression rows of
+     * an address that belongs to someone else. Such an address is skipped (fail
+     * closed) and the skip is reported, so the operator can handle that address as
+     * its own request.
+     * <p>
+     * A user id that is itself an address owns that address only when no user
+     * account has that id (the operator named an address, the procedure for a
+     * skipped address) or when the account's directory entry records the same
+     * address as verified. An account id is whatever the identity provider used as
+     * the principal — often a username the account holder chose — so an account
+     * named after somebody else's address would otherwise erase, and export, that
+     * person's ledger rows, suppression entries and email channel identities. A
+     * directory that cannot be read fails the step rather than being taken as "no
+     * account".
+     */
+    Resolution resolve(String userId) {
+        Map<String, String> addresses = new LinkedHashMap<>();
+        if (userId == null || userId.isBlank()) {
+            return new Resolution(addresses, false, false);
+        }
+        Optional<String> userIdAddress = AddressNormalizer.tryNormalize(userId);
+        Optional<DirectoryUser> entry = directory != null && directory.isResolvable() ? directory.get().find(userId) : Optional.empty();
+        if (entry.isEmpty()) {
+            // No account under this id: the operator named an address.
+            userIdAddress.ifPresent(address -> addresses.putIfAbsent(address, SOURCE_USER_ID));
+        }
         // An email channel identity (email:<integrationId>:<address>) names its
         // address.
-        EmailUserIdentity.addressOf(userId).flatMap(AddressNormalizer::tryNormalize).ifPresent(addresses::add);
-        if (directory != null && directory.isResolvable()) {
-            Optional<DirectoryUser> entry = directory.get().find(userId);
-            entry.map(DirectoryUser::email).flatMap(AddressNormalizer::tryNormalize).ifPresent(addresses::add);
+        EmailUserIdentity.addressOf(userId).flatMap(AddressNormalizer::tryNormalize)
+                .ifPresent(address -> addresses.putIfAbsent(address, SOURCE_EMAIL_IDENTITY));
+        boolean unverifiedSkipped = false;
+        Optional<String> recorded = entry.map(DirectoryUser::email).flatMap(AddressNormalizer::tryNormalize);
+        if (recorded.isPresent()) {
+            if (entry.get().emailVerified()) {
+                addresses.putIfAbsent(recorded.get(), SOURCE_DIRECTORY_VERIFIED);
+            } else {
+                // The same address as the user id is reported once, as the user id's.
+                unverifiedSkipped = !addresses.containsKey(recorded.get()) && !recorded.equals(userIdAddress);
+            }
         }
-        return addresses;
+        // An account under an address-shaped id that is not verified for that address.
+        boolean userIdAddressSkipped = userIdAddress.isPresent() && !addresses.containsKey(userIdAddress.get());
+        return new Resolution(addresses, unverifiedSkipped, userIdAddressSkipped);
+    }
+
+    /**
+     * Whether {@code userId} is an address that this person owns, by the rule of
+     * {@link #resolve}: the email identity participant expands only such an id.
+     */
+    public boolean ownsUserIdAddress(String userId) {
+        Optional<String> address = AddressNormalizer.tryNormalize(userId);
+        return address.isPresent() && resolve(userId).addresses().containsKey(address.get());
+    }
+
+    static final String SOURCE_USER_ID = "userId";
+    static final String SOURCE_EMAIL_IDENTITY = "emailIdentity";
+    static final String SOURCE_DIRECTORY_VERIFIED = "directoryVerified";
+
+    /**
+     * @param addresses
+     *            normalised address to its source, in resolution order
+     * @param unverifiedDirectoryEmailSkipped
+     *            the directory recorded an address not otherwise named, and it was
+     *            not verified
+     * @param unverifiedUserIdAddressSkipped
+     *            the user id is an address, a user account has that id, and its
+     *            directory entry does not record that address as verified
+     */
+    record Resolution(Map<String, String> addresses, boolean unverifiedDirectoryEmailSkipped, boolean unverifiedUserIdAddressSkipped) {
     }
 
     @Override

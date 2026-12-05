@@ -941,6 +941,43 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
         }
 
         @Test
+        @DisplayName("getStateAndPauseFromPrimary reports the state and the pause bookmark: absent, cleared and set")
+        void stateAndPause() throws Exception {
+            String plainId = store.storeConversationMemorySnapshot(createSnapshot(null, "agent1", 1, "user1", ConversationState.READY));
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.READY, false), store.getStateAndPauseFromPrimary(plainId));
+
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, true),
+                    store.getStateAndPauseFromPrimary(resumingId), "the bookmark is what endIfStateAndNotPaused refuses on");
+
+            store.clearHitlBookmark(resumingId);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, false),
+                    store.getStateAndPauseFromPrimary(resumingId), "a cleared bookmark no longer counts");
+            assertTrue(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS), "and the write agrees with the read");
+        }
+
+        @Test
+        @DisplayName("endIfStateAndNotPaused ends only from the expected state and only without a pause bookmark")
+        void endIfStateAndNotPaused() throws Exception {
+            var plain = createSnapshot(null, "agent1", 1, "user1", ConversationState.READY);
+            String plainId = store.storeConversationMemorySnapshot(plain);
+            assertFalse(store.endIfStateAndNotPaused(plainId, ConversationState.IN_PROGRESS), "a wrong expected state must miss");
+            assertTrue(store.endIfStateAndNotPaused(plainId, ConversationState.READY));
+            assertEquals(ConversationState.ENDED, store.getConversationState(plainId));
+
+            // A resume in flight: IN_PROGRESS, the approval's bookmark still on the
+            // document.
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertFalse(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS),
+                    "a conversation whose approval is still pending must not be ended");
+            assertEquals(ConversationState.IN_PROGRESS, store.getConversationState(resumingId));
+        }
+
+        @Test
         @DisplayName("storeConversationMemorySnapshotIfState persists only while the state matches (terminal writer wins)")
         void storeConversationMemorySnapshotIfState() throws Exception {
             var snapshot = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);

@@ -238,4 +238,48 @@ class HitlDecisionTest {
             assertFalse(decision.appliesToPause(null));
         }
     }
+    @Nested
+    @DisplayName("owner binding (server-side only)")
+    class OwnerBinding {
+
+        @Test
+        @DisplayName("an unbound decision applies to any committed pause")
+        void unboundAppliesToAnyPause() {
+            assertFalse(decision.isOwnerBound());
+            assertTrue(decision.ownerCheckAppliesTo(Instant.ofEpochMilli(1_000L)));
+            assertTrue(decision.ownerCheckAppliesTo(null));
+        }
+
+        @Test
+        @DisplayName("an owner-bound decision applies only to the pause the check inspected")
+        void boundAppliesOnlyToTheCheckedPause() {
+            decision.bindOwnerCheck(HitlDecision.pauseIdOf(Instant.ofEpochMilli(1_000L)));
+            assertTrue(decision.isOwnerBound());
+            assertTrue(decision.ownerCheckAppliesTo(Instant.ofEpochMilli(1_000L)));
+            assertFalse(decision.ownerCheckAppliesTo(Instant.ofEpochMilli(2_000L)));
+        }
+
+        @Test
+        @DisplayName("an owner checked while nothing was paused applies to no pause")
+        void noPauseCheckedAppliesToNoPause() {
+            decision.bindOwnerCheck(HitlDecision.NO_PAUSE_CHECKED);
+            assertFalse(decision.ownerCheckAppliesTo(Instant.ofEpochMilli(1_000L)));
+            assertFalse(decision.ownerCheckAppliesTo(null));
+        }
+
+        @Test
+        @DisplayName("a request body cannot set the binding, and it is never serialized")
+        void notSettableOrEmittedThroughJson() throws Exception {
+            var mapper = new ObjectMapper();
+            var parsed = mapper.readValue("{\"verdict\":\"APPROVED\",\"ownerBound\":true,"
+                    + "\"ownerCheckedPauseId\":\"1000\"}", HitlDecision.class);
+            assertFalse(parsed.isOwnerBound());
+            assertNull(parsed.getOwnerCheckedPauseId());
+
+            parsed.bindOwnerCheck("1000");
+            String json = mapper.writeValueAsString(parsed);
+            assertFalse(json.contains("ownerBound"), json);
+            assertFalse(json.contains("ownerCheckedPauseId"), json);
+        }
+    }
 }
