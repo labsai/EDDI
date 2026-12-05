@@ -9,14 +9,23 @@ import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.documents.SelectorException.Reason;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
+import ai.labs.eddi.modules.ingestion.extract.document.Block;
+import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -25,6 +34,8 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
@@ -33,8 +44,13 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The structure of a stored PDF, and <em>the only place a unit label becomes
@@ -102,16 +118,18 @@ public class DocumentStructureService {
     private final IAttachmentStore directStore;
     private final PdfStructureExtractor extractor;
     private final DocumentSettings settings;
+    private final MeterRegistry meterRegistry;
     private final Cache<Key, DocumentManifest> cache = Caffeine.newBuilder().expireAfterAccess(CACHE_EXPIRY)
             .maximumSize(CACHE_MAX_ENTRIES).build();
 
     @Inject
     public DocumentStructureService(Instance<IAttachmentStore> attachmentStore, PdfStructureExtractor extractor,
-            DocumentSettings settings) {
+            DocumentSettings settings, MeterRegistry meterRegistry) {
         this.storeInstance = attachmentStore;
         this.directStore = null;
         this.extractor = extractor;
         this.settings = settings;
+        this.meterRegistry = meterRegistry;
     }
 
     /**
@@ -121,10 +139,17 @@ public class DocumentStructureService {
      *            the store, or {@code null} — every call then fails as "not found"
      */
     public DocumentStructureService(IAttachmentStore attachmentStore, PdfStructureExtractor extractor, DocumentSettings settings) {
+        this(attachmentStore, extractor, settings, new SimpleMeterRegistry());
+    }
+
+    /** Direct construction with the registry the meters go to. */
+    public DocumentStructureService(IAttachmentStore attachmentStore, PdfStructureExtractor extractor, DocumentSettings settings,
+            MeterRegistry meterRegistry) {
         this.storeInstance = null;
         this.directStore = attachmentStore;
         this.extractor = extractor;
         this.settings = settings != null ? settings : DocumentSettings.none();
+        this.meterRegistry = meterRegistry != null ? meterRegistry : new SimpleMeterRegistry();
     }
 
     private IAttachmentStore store() {
@@ -228,6 +253,269 @@ public class DocumentStructureService {
     public AttachmentContextExtractor.PartResolver partResolver(SplitConfig split) {
         return (storageRef, conversationId, unit, pages, carriedSplit) -> resolve(storageRef, conversationId, unit, pages,
                 carriedSplit, split);
+    }
+
+    // --- WP-2b.2b: a part's blocks and its IMAGE blobs ---
+
+    /** Meter: images taken from documents and stored, by {@code origin}. */
+    public static final String METER_IMAGES_EXTRACTED = "eddi.document.images.extracted";
+
+    /** Meter: document content refused or left out, by {@code reason}. */
+    public static final String METER_REFUSED = "eddi.document.refused";
+
+    /** Longest edge an agent may ask images to keep; a larger value is clamped. */
+    public static final int MAX_EDGE_PX_CEILING = 4096;
+
+    /**
+     * The {@code unitId} prefix of a stored image:
+     * {@code image:<imageId>:<maxEdgePx>}.
+     */
+    public static final String IMAGE_UNIT_PREFIX = "image:";
+
+    /**
+     * Part of a stored PDF as blocks in reading order: its text, and — when
+     * {@code images.mode} is set — its embedded images, each stored once as a
+     * derived {@link Derivation.Kind#IMAGE} blob of the file and found again by
+     * {@code (imageId, maxEdgePx)} on a later call.
+     *
+     * <p>
+     * The first call with images on also counts the document's images
+     * ({@link PdfStructureExtractor#imageCensus}): the repeated ones (logos) are
+     * kept in the manifest and left out of every unit, and each unit's
+     * {@code imageCount} is filled. Calls without images never pay for that.
+     *
+     * <p>
+     * An image that cannot be stored — the file's per-source cap, the owner's
+     * quota, {@code eddi.documents.images.max-per-document} — becomes a placeholder
+     * block, and the reason is in {@link UnitBlocks#errors()} for the caller's
+     * {@code attachments:errors}.
+     *
+     * @param selector
+     *            the file and the part: its pages, else its unit under
+     *            {@code split}, else the whole file (at most
+     *            {@link ExtractionLimits#maxParts()} pages are read)
+     * @param conversationId
+     *            the conversation asking — the authorization boundary
+     * @param split
+     *            the receiving split; {@code null} for
+     *            {@link SplitConfig#defaults()}
+     * @param images
+     *            the agent's effective {@code images} block; {@code null}, or a
+     *            {@code null} mode, takes no image
+     * @throws SelectorException
+     *             as {@link #resolve} does, and {@link Reason#UNREADABLE}
+     */
+    public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
+                             EffectiveDocumentsConfig.Images images) {
+        if (selector == null) {
+            throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
+        }
+        SplitConfig config = split != null ? split : SplitConfig.defaults();
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, selector.storageRef(), conversationId);
+        if (isView(store, selector.storageRef(), conversationId)) {
+            throw new SelectorException(Reason.NOT_PDF, "only a stored PDF can be read in parts, not a view of one");
+        }
+        requirePdf(store, root, conversationId);
+        DocumentManifest manifest = manifestOfRoot(store, root, conversationId, config);
+        DocumentUnit unit = unitFor(selector, root, conversationId, config, manifest);
+        byte[] bytes;
+        try {
+            bytes = store.load(root, conversationId);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        boolean withImages = images != null && images.mode() != null;
+        if (withImages && !manifest.imagesCounted()) {
+            manifest = countImages(store, root, conversationId, config, manifest, bytes);
+        }
+        StoringSink sink = withImages ? new StoringSink(store, root, conversationId, fileName(store, root, conversationId), images) : null;
+        BlockOptions options = sink == null
+                ? BlockOptions.textOnly()
+                : BlockOptions.withImages(new BlockOptions.Images(sink.maxPerUnit, sink.maxEdgePx, Math.max(0, images.minEdgePx()),
+                        settings.imagesMaxPixels(), Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()),
+                        sink));
+        List<Block> blocks;
+        try {
+            blocks = extractor.blocks(bytes, unit, options, ExtractionLimits.defaults());
+        } catch (UnreadableDocumentException e) {
+            // The extractor's messages describe the file, never quote it.
+            throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
+        }
+        return sink == null ? new UnitBlocks(blocks, Map.of(), List.of()) : new UnitBlocks(blocks, sink.refs, sink.errors);
+    }
+
+    /**
+     * The unit to read: the manifest's unit with exactly the selector's pages (the
+     * named unit first), else pages without a title, so no mid-page note is written
+     * for them.
+     */
+    private DocumentUnit unitFor(AttachmentSelector selector, String root, String conversationId, SplitConfig config,
+                                 DocumentManifest manifest) {
+        int first;
+        int last;
+        if (selector.isWholeFile()) {
+            first = 1;
+            last = manifest.pageCount();
+        } else {
+            AttachmentSelector resolved = resolve(root, conversationId, selector.unit(), selector.pages(), selector.split(), config);
+            SelectorResolver.PageRange range = SelectorResolver.parsePages(resolved.pages());
+            first = range.from();
+            last = range.to();
+        }
+        DocumentUnit match = null;
+        for (DocumentUnit candidate : manifest.units()) {
+            if (candidate.firstPage() == first && candidate.lastPage() == last
+                    && (match == null || candidate.id().equals(selector.unit()))) {
+                match = candidate;
+            }
+        }
+        return match != null ? match : new DocumentUnit(null, null, 1, null, first, last, 0, 0, 0, 0);
+    }
+
+    /**
+     * Counts the document's images once and keeps the result in its manifest:
+     * repeated images, and each unit's {@code imageCount}. A document whose images
+     * cannot be counted is recorded as counted with nothing repeated and counts of
+     * 0, with a warning — so a file that defeats the count costs that pass once,
+     * not on every read — and is read without the repeated-image filter.
+     */
+    private DocumentManifest countImages(IAttachmentStore store, String root, String conversationId, SplitConfig config,
+                                         DocumentManifest manifest, byte[] bytes) {
+        PdfStructureExtractor.ImageCensus census;
+        String warning = null;
+        try {
+            census = extractor.imageCensus(bytes, ExtractionLimits.defaults());
+            warning = census.truncated() ? WARNING_IMAGES_PARTLY_COUNTED : null;
+        } catch (UnreadableDocumentException e) {
+            LOGGER.debugf("The images of a stored PDF could not be counted: %s", LogSanitizer.sanitize(e.getMessage()));
+            census = new PdfStructureExtractor.ImageCensus(List.of(), new int[0], true);
+            warning = WARNING_IMAGES_NOT_COUNTED;
+        }
+        List<DocumentUnit> units = new ArrayList<>(manifest.units().size());
+        for (DocumentUnit u : manifest.units()) {
+            units.add(new DocumentUnit(u.id(), u.title(), u.level(), u.parentId(), u.firstPage(), u.lastPage(), u.estimatedTokens(),
+                    census.figures(u.firstPage(), u.lastPage()), u.tableCount(), u.audioCount()));
+        }
+        List<String> warnings = new ArrayList<>(manifest.warnings());
+        if (warning != null) {
+            warnings.add(warning);
+        }
+        DocumentManifest counted = new DocumentManifest(root, manifest.sha256(), manifest.pageCount(), manifest.splitUsed(), units,
+                manifest.embeddedFiles(), warnings, census.repeatedImages());
+        String hash = config.hash();
+        persist(store, root, conversationId, MANIFEST_UNIT_PREFIX + hash, hash, counted);
+        OwnerRef owner;
+        try {
+            owner = store.ownerOf(root, conversationId);
+        } catch (AttachmentStoreException e) {
+            throw notFound(e);
+        }
+        if (owner != null) {
+            cache.put(new Key(owner.ownerKey() != null ? owner.ownerKey() : "", root, hash), withRoot(counted, null));
+        }
+        return counted;
+    }
+
+    static final String WARNING_IMAGES_PARTLY_COUNTED = "Only part of this PDF's images were looked at when its images were "
+            + "counted: image counts are low, and an image repeated only further on is not recognised as repeated.";
+
+    static final String WARNING_IMAGES_NOT_COUNTED = "This PDF's images could not be counted: image counts are 0, and "
+            + "logos and other repeated images are not recognised.";
+
+    private static String fileName(IAttachmentStore store, String root, String conversationId) {
+        try {
+            IAttachmentStore.Attachment meta = store.getMetadata(root, conversationId);
+            return meta != null && meta.filename() != null ? meta.filename() : "the document";
+        } catch (AttachmentStoreException | RuntimeException e) {
+            return "the document";
+        }
+    }
+
+    /**
+     * Stores each image the extractor hands over as an {@code IMAGE} blob of the
+     * root, keyed {@code image:<imageId>:<maxEdgePx>}: found again rather than
+     * stored twice, refused past the per-document cap, and degraded to a
+     * placeholder with an error when the store refuses it. One per call.
+     */
+    private final class StoringSink implements ImageSink {
+        private final IAttachmentStore store;
+        private final String root;
+        private final String conversationId;
+        private final String fileName;
+        private final int maxPerDocument;
+        final int maxPerUnit;
+        final int maxEdgePx;
+        private int stored = -1;
+        final Map<String, String> refs = new LinkedHashMap<>();
+        final List<String> errors = new ArrayList<>();
+
+        StoringSink(IAttachmentStore store, String root, String conversationId, String fileName, EffectiveDocumentsConfig.Images images) {
+            this.store = store;
+            this.root = root;
+            this.conversationId = conversationId;
+            this.fileName = fileName;
+            this.maxPerDocument = settings.imagesMaxPerDocument();
+            this.maxPerUnit = Math.min(Math.max(0, images.maxPerUnit()), maxPerDocument);
+            int edge = images.maxEdgePx() > 0 ? images.maxEdgePx() : ImageLimits.DEFAULT_MAX_EDGE_PX;
+            this.maxEdgePx = Math.min(edge, MAX_EDGE_PX_CEILING);
+        }
+
+        @Override
+        public Kept accept(ExtractedImage image) {
+            String key = IMAGE_UNIT_PREFIX + image.imageId() + ":" + maxEdgePx;
+            try {
+                Optional<IAttachmentStore.Attachment> existing = store.findDerived(root, Derivation.Kind.IMAGE, key, conversationId);
+                if (existing.isPresent()) {
+                    refs.put(image.imageId(), existing.get().storageRef());
+                    return Kept.KEPT;
+                }
+            } catch (AttachmentStoreException | RuntimeException e) {
+                // not found again: stored again, and the store de-duplicates the bytes
+            }
+            if (stored < 0) {
+                stored = storedImages();
+            }
+            if (stored >= maxPerDocument) {
+                return refused(image, "IMAGE_PER_DOCUMENT_CAP", "this document's limit of " + maxPerDocument + " images was reached");
+            }
+            String extension = "image/png".equals(image.mimeType()) ? ".png" : ".jpg";
+            try {
+                IAttachmentStore.Attachment kept = store.storeDerived(image.bytes(), image.mimeType(), "image-" + image.imageId() + extension,
+                        Derivation.of(root, Derivation.Kind.IMAGE, key).withPage(image.page()), conversationId);
+                stored++;
+                refs.put(image.imageId(), kept.storageRef());
+                meterRegistry.counter(METER_IMAGES_EXTRACTED, "origin", ImageBlock.Origin.EMBEDDED.name()).increment();
+                return Kept.KEPT;
+            } catch (AttachmentDerivedCapException e) {
+                return refused(image, "IMAGE_DERIVED_CAP", "the file has reached its limit of stored views (" + e.getCap() + ")");
+            } catch (AttachmentQuotaExceededException e) {
+                return refused(image, "IMAGE_QUOTA", "the storage quota of the file's owner is full");
+            } catch (AttachmentStoreException | RuntimeException e) {
+                LOGGER.debugf("An image of a stored PDF could not be stored: %s", LogSanitizer.sanitize(e.getMessage()));
+                return refused(image, "IMAGE_NOT_STORED", "it could not be stored");
+            }
+        }
+
+        @Override
+        public void notExtracted(int page, String reason) {
+            meterRegistry.counter(METER_REFUSED, "reason", "IMAGE_" + reason).increment();
+        }
+
+        private Kept refused(ExtractedImage image, String reason, String why) {
+            meterRegistry.counter(METER_REFUSED, "reason", reason).increment();
+            errors.add("An image on page " + image.page() + " of '" + fileName + "' was not included: " + why + ".");
+            return Kept.refused(why);
+        }
+
+        /** Images of the file stored so far, by any agent; unknown counts as none. */
+        private int storedImages() {
+            try {
+                return store.listDerived(root, Derivation.Kind.IMAGE, conversationId).size();
+            } catch (AttachmentStoreException | RuntimeException e) {
+                return 0;
+            }
+        }
     }
 
     /**
@@ -374,7 +662,8 @@ public class DocumentStructureService {
     }
 
     private static DocumentManifest withRoot(DocumentManifest m, String root) {
-        return new DocumentManifest(root, m.sha256(), m.pageCount(), m.splitUsed(), m.units(), m.embeddedFiles(), m.warnings());
+        return new DocumentManifest(root, m.sha256(), m.pageCount(), m.splitUsed(), m.units(), m.embeddedFiles(), m.warnings(),
+                m.repeatedImages());
     }
 
     private IAttachmentStore requireStore() {

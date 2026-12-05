@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * Turns one collected image into bytes a model can take: the embedded JPEG as
@@ -43,8 +44,11 @@ import java.util.Objects;
  * {@link PdfDecodeBudget} armed on this thread.
  *
  * <ol>
- * <li><b>Unsupported codecs</b> — JBIG2 and JPEG 2000 — are refused before
- * PDFBox is asked anything; no codec for them ships.</li>
+ * <li><b>JPEG 2000</b> is refused before PDFBox is asked anything; no codec for
+ * it ships. <b>JBIG2</b> is decoded only as an XObject whose only filter it is,
+ * when a JBIG2 reader is registered, and when {@link Jbig2Guard} has bounded
+ * every bitmap its segment headers ask for; otherwise it is refused as
+ * unsupported.</li>
  * <li><b>{@link ImageDecodeGuard}</b> checks the declared size of the image,
  * its masks and its decode buffers, read as PDFBox reads them, against the
  * pixel cap and what the budget has left, before PDFBox builds a raster or
@@ -103,7 +107,11 @@ public final class ImageNormalizer {
 
     /** Why an image produced no bytes. */
     public enum Reason {
-        /** JBIG2 or JPEG 2000: no codec for it ships. */
+        /**
+         * JPEG 2000, for which no codec ships; or JBIG2 that is inline, behind another
+         * filter, uses symbol coding, halftones or anything else {@link Jbig2Guard}
+         * cannot bound, or has no reader registered.
+         */
         UNSUPPORTED_FORMAT,
         /**
          * A dimension missing or not usable, or a JPEG whose frame header disagrees
@@ -152,6 +160,7 @@ public final class ImageNormalizer {
     }
 
     private final Decoder decoder;
+    private final BooleanSupplier jbig2Available;
 
     /** Decodes with PDFBox. */
     public ImageNormalizer() {
@@ -159,7 +168,17 @@ public final class ImageNormalizer {
     }
 
     ImageNormalizer(Decoder decoder) {
+        this(decoder, Jbig2Guard::readerAvailable);
+    }
+
+    /**
+     * @param jbig2Available
+     *            whether a JBIG2 reader is registered; without one a JBIG2 image is
+     *            refused as unsupported
+     */
+    ImageNormalizer(Decoder decoder, BooleanSupplier jbig2Available) {
         this.decoder = Objects.requireNonNull(decoder, "decoder");
+        this.jbig2Available = Objects.requireNonNull(jbig2Available, "jbig2Available");
     }
 
     /**
@@ -181,7 +200,11 @@ public final class ImageNormalizer {
         COSDictionary dictionary = placement.dictionary();
         boolean inline = placement.inline();
         List<String> filters = filters(dictionary, inline);
-        if (filters.contains("JBIG2Decode") || filters.contains("JPXDecode")) {
+        if (filters.contains("JPXDecode")) {
+            return new Refused(Reason.UNSUPPORTED_FORMAT);
+        }
+        boolean jbig2 = filters.contains("JBIG2Decode");
+        if (jbig2 && (inline || !filters.equals(List.of("JBIG2Decode")) || !jbig2Available.getAsBoolean())) {
             return new Refused(Reason.UNSUPPORTED_FORMAT);
         }
         if (inline && placement.inlineData() == null) {
@@ -198,6 +221,15 @@ public final class ImageNormalizer {
             return new Refused(reason(refusal.get()));
         }
         try {
+            if (jbig2) {
+                // The JBIG2 decoder sizes its bitmaps from the stream's own segment headers,
+                // not the dictionary: they must agree with it and fit what is left
+                var jbig2Refusal = Jbig2Guard.check(placement.stream(), declared.get().width(), declared.get().height(),
+                        bounds.maxPixels(), PdfDecodeBudget.remaining());
+                if (jbig2Refusal.isPresent()) {
+                    return new Refused(jbig2Refusal.get());
+                }
+            }
             JpegHeader header = null;
             if (filters.contains("DCTDecode")) {
                 // The JPEG decoder sizes its raster from the frame header, not the

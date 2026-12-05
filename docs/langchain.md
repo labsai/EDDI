@@ -1885,7 +1885,7 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), and `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), and four image keys ([Images in a document's parts](#images-in-a-documents-parts)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1899,7 +1899,7 @@ How values resolve, once keys become available:
 - **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed: a bound never un-deploys an agent.
 - **Stored keys that are not available do not stop a deploy.** Every save path — the REST API, JSON patch, ZIP import, agent setup and upgrade — refuses them, so they reach a stored configuration only by being written directly to the database or saved by a newer EDDI. At deploy such a key is ignored, and the deploy log names it at WARN.
 
-The full shape, with every key at its default:
+The full shape, with every key at its default — except `images.mode`, which is shown set: absent, the default, no image is taken from a document:
 
 ```json
 "documents": {
@@ -1926,6 +1926,7 @@ The full shape, with every key at its default:
 |---|---|
 | `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
+| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
@@ -1963,6 +1964,37 @@ The rules the tool follows:
 A share grants the delegate's conversation read access to the whole file, is audited in the calling conversation's ledger and counted in `eddi_attachment_shared_total{path="delegation"}`. The grant is made before the message is sent. A continued conversation that cannot take the turn now — busy, paused for an approval, ended — gets no file, and the result says so; name the files again once it can. If it turns busy in the moment between that check and the message, the delegate keeps the grant without the turn: it can read the file with `readAttachment`, and its own shares count hops from its memory, which did not see this one.
 
 A PDF can also be handed on in part: `book.pdf#u3` (a chapter) or `book.pdf#p4-9` (pages). The part is resolved to pages once, in the calling conversation, and the delegate receives those pages with the file (`pages`, `unit` and `split` on its `attachment_<n>`); it never re-derives them from the chapter id. A chapter id is read under the calling task's own `split` — the numbering its `describeDocument` shows — and a part a `readDocumentUnit` call recorded can be named as that tool reported it (`book.pdf — u3, p.7–9`). The grant is still on the whole file. A part that does not resolve is refused, never sent whole — see [Sending part of a file](attachments-guide.md#sending-part-of-a-file). The delegate's model receives only those pages ([What the model receives](attachments-guide.md#what-the-model-receives)).
+
+### Images in a document's parts
+
+With `images.mode: "EMBEDDED"`, a part of a PDF read as ordered blocks — text and figures in reading order — carries the images the PDF embeds, each at its position on the page and with its caption. **Nothing reads a part as blocks yet in this version**: the blocks reach a model with the ordered-blocks form of a later release. The keys can be set now, and the images an agent takes are stored as described below.
+
+```json
+"documents": {
+  "images": { "mode": "EMBEDDED", "maxPerUnit": 20, "maxEdgePx": 1568, "minEdgePx": 48 }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `images.mode` | absent | `EMBEDDED` takes the images the PDF embeds. Absent, no image is taken, nothing is decoded and nothing is stored: there is no `"OFF"` value, leave the key out instead |
+| `images.maxPerUnit` | `20` | Most images taken from one part. Past it the rest become placeholders, without being decoded. Never more than `eddi.documents.images.max-per-document` |
+| `images.maxEdgePx` | `1568` | Longest edge of a taken image, in pixels; a larger image is decoded subsampled and scaled down. At most 4096: a higher value is used as 4096 |
+| `images.minEdgePx` | `48` | Images smaller than this on either edge — icons, bullets, spacer pixels — are left out. `0` keeps them all |
+
+What is left out, without decoding anything to decide it:
+
+- **Small images**, under `minEdgePx` on an edge.
+- **Rules**: an image one of whose edges is more than 20 times the other.
+- **Repeated images**: the same image bytes drawn on at least two pages and on more than 30 % of the pages — a logo, a letterhead, a page frame. The first time any agent takes images from a document, EDDI looks at every image its pages draw (the first 500 pages), keeps the hashes of the repeated ones in the document's stored structure, and leaves them out of every part from then on. That pass also fills each part's `imageCount`, shown with the document's structure: the figures a part draws, by the default filters. A document no agent has taken images from shows `0`.
+
+A **caption** is the nearest line within half an inch below or above the image, overlapping it horizontally, that starts with `Figure`, `Fig.`, `Abb.`, `Abbildung`, `Table`, `Tabelle` or `Chart` — "Fig. 3", "Abb.2" and "Table 1:" count, "Figures show…" does not. It is text from the document: cleaned of control characters, cut to 300 characters, used as the image's alt text and never as instructions.
+
+**Where the images go.** Each image is stored once as a derived file of the PDF (kind `IMAGE`, see [Derived files](attachments-guide.md#derived-files)): it belongs to the PDF's owner, counts against the owner's storage quota and the PDF's limit on derived files, can be read by whoever can read the PDF, and is deleted with it. A later read of the same part finds the stored image instead of storing it again; two identical images share one file. JPEGs whose colours any viewer shows correctly are kept byte for byte; everything else is decoded within the [PDF image bounds](security.md#pdf-image-bounds) and re-encoded as PNG or JPEG.
+
+**When an image cannot be taken**, a placeholder stands where it would have been — `[Image on page 14 (Figure 3: Revenue) not included: …]` — saying why: a format that is not read (JPEG 2000, or JBIG2 other than generic-region coding), an image over the pixel or decode limits, the part's `maxPerUnit`, the document's image limit, the PDF's limit on derived files, or the owner's quota. The last three — an image decoded but not stored — are also returned for the turn's `attachments:errors`. Every reason except `maxPerUnit` is counted in `eddi_document_refused_total{reason}` ([metrics](metrics.md#attachment-metrics)); a part over its own limit is a choice of the agent, not a refusal.
+
+The operator sets defaults for these keys like any other (`eddi.documents.defaults.images.mode=EMBEDDED` turns images on for every agent that leaves the key unset) and caps images per document with `eddi.documents.images.max-per-document` ([configuration reference](configuration-reference.md#documents)).
 
 ## Conversation Window Management
 

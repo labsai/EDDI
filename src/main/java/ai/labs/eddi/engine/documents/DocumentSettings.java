@@ -303,4 +303,31 @@ public class DocumentSettings {
             return DEFAULT_TOOLS_MAX_READS_PER_TURN;
         }
     }
+
+    // --- WP-2b.2b: images taken from one document ---
+
+    /** The most images taken from one document, across all its units. */
+    public static final String IMAGES_MAX_PER_DOCUMENT = "eddi.documents.images.max-per-document";
+
+    /** {@link #IMAGES_MAX_PER_DOCUMENT} unless set. */
+    public static final int DEFAULT_IMAGES_MAX_PER_DOCUMENT = 300;
+
+    /**
+     * {@link #IMAGES_MAX_PER_DOCUMENT}: once this many images of one document are
+     * stored, further ones become placeholders. Also caps how many one unit may
+     * take. A CDI instance reads the deployment's configuration on every call, and
+     * a value that is not a positive number falls back to the default; explicit
+     * settings ({@link #of}, {@link #none}) return the default.
+     */
+    public int imagesMaxPerDocument() {
+        if (bounds != null) {
+            return DEFAULT_IMAGES_MAX_PER_DOCUMENT;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(IMAGES_MAX_PER_DOCUMENT, Integer.class).filter(count -> count > 0)
+                    .orElse(DEFAULT_IMAGES_MAX_PER_DOCUMENT);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_IMAGES_MAX_PER_DOCUMENT;
+        }
+    }
 }

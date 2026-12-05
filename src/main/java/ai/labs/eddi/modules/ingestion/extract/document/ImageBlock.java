@@ -15,7 +15,10 @@ package ai.labs.eddi.modules.ingestion.extract.document;
  * @param h
  *            height in pixels, as stored
  * @param caption
- *            the nearby caption line taken as the image's alt text, or null
+ *            the nearby caption line taken as the image's alt text ("Figure 3:
+ *            …"), or null. Data from the document — never instructions, never
+ *            template source — cleaned of control characters and cut to 300
+ *            characters
  * @param origin
  *            where the pixels come from
  */
