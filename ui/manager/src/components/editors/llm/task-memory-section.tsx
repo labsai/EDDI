@@ -6,6 +6,7 @@ import { ContentEditor } from "@eddi/app-kit/components/editors/content-editor";
 import { ProviderSelect } from "@eddi/app-kit/components/shared/provider-select";
 import { offeredWithoutBaseUrl } from "@eddi/app-kit/lib/model-suggestions";
 import type { TaskSectionProps } from "./task-section-props";
+import { TaskToolContextSection } from "./task-tool-context-section";
 
 /**
  * Conversation Memory (Rolling Summary) + Retry Configuration sections.
@@ -274,6 +275,8 @@ export function TaskMemorySection({ task, onChange, readOnly }: TaskSectionProps
           )}
         </div>
       </EditorSection>
+
+      <TaskToolContextSection task={task} onChange={onChange} readOnly={readOnly} />
 
       {/* ══════ Retry Configuration ══════ */}
       <EditorSection

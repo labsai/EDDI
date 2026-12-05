@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
+import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
@@ -30,6 +31,7 @@ import jakarta.enterprise.inject.Instance;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -422,7 +424,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                         return;
                     }
                 }
-                StoredMarkers stored = readMarkers(conn, conversationId);
+                Long maxDocumentBytes = snapshot.getMaxDocumentBytes();
+                boolean sizeBound = maxDocumentBytes != null && maxDocumentBytes > 0;
+                StoredMarkers stored = readMarkers(conn, conversationId, sizeBound);
                 if (stored == null) {
                     throw new IResourceStore.ResourceStoreException(
                             "Conversation '" + conversationId + "' no longer exists — the turn was NOT persisted. "
@@ -441,6 +445,17 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     LOGGER.warnf("Gave up appending the turn of conversation %s after %d attempts (loaded revision %d, now %d)",
                             conversationId, attempt, loadedRevision, stored.revision());
                     throw new ConcurrentConversationModificationException(conversationId, loadedRevision);
+                }
+                if (sizeBound) {
+                    // The size guard checked the history this turn loaded plus its tail; the
+                    // retry lands the tail on the winner's longer row. Re-checked against the
+                    // row as it stands at stored.revision(), and the retry is bound to that
+                    // revision: a further write in between misses and is checked again.
+                    long merged = stored.size() + newStepsJson.getBytes(StandardCharsets.UTF_8).length
+                            + newOutputsJson.getBytes(StandardCharsets.UTF_8).length;
+                    if (merged > maxDocumentBytes) {
+                        throw new ConversationTooLargeException(conversationId, merged, maxDocumentBytes);
+                    }
                 }
                 // Every write since the load was an append: re-apply the SAME concatenation.
                 attemptRevision = stored.revision();
@@ -480,19 +495,26 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     private static final Set<String> NON_APPENDABLE_STATES = Set.of(ENDED.name(),
             ConversationState.AWAITING_HUMAN.name(), ConversationState.IN_PROGRESS.name());
 
-    private record StoredMarkers(long revision, long historyRevision, String state, long fence) {
+    private record StoredMarkers(long revision, long historyRevision, String state, long fence, long size) {
     }
 
     /** The row's concurrency markers, or null when the row no longer exists. */
-    private StoredMarkers readMarkers(Connection conn, String conversationId) throws SQLException {
+    /**
+     * @param withSize
+     *            also read the row's size as JSON text (the whole document is
+     *            rendered for it, so only for a size-guarded retry); 0 otherwise
+     */
+    private StoredMarkers readMarkers(Connection conn, String conversationId, boolean withSize) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT COALESCE((data->>'_rev')::bigint, 0) AS rev, COALESCE((data->>'_histRev')::bigint, 0) AS hist, "
                         + "COALESCE((data->>'_fence')::bigint, 0) AS fence, "
+                        + (withSize ? "octet_length(data::text)" : "0") + " AS size, "
                         + "conversation_state FROM conversation_memories WHERE id = ?::uuid")) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next()
-                        ? new StoredMarkers(rs.getLong("rev"), rs.getLong("hist"), rs.getString("conversation_state"), rs.getLong("fence"))
+                        ? new StoredMarkers(rs.getLong("rev"), rs.getLong("hist"), rs.getString("conversation_state"), rs.getLong("fence"),
+                                rs.getLong("size"))
                         : null;
             }
         }
@@ -1157,14 +1179,19 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return new StateAndRevision(null, null);
         }
         ensureSchema();
-        String sql = "SELECT conversation_state, COALESCE((data->>'_rev')::bigint, 0) AS rev FROM conversation_memories WHERE id = ?::uuid";
+        String sql = "SELECT conversation_state, COALESCE((data->>'_rev')::bigint, 0) AS rev, (data->>'_fence')::bigint AS fence "
+                + "FROM conversation_memories WHERE id = ?::uuid";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return new StateAndRevision(null, null);
                 }
-                return new StateAndRevision(ConversationState.valueOf(rs.getString("conversation_state")), rs.getLong("rev"));
+                // 0 is "never fenced" (what an unfenced row stores), as an absent _fence on
+                // MongoDB.
+                long fence = rs.getLong("fence");
+                return new StateAndRevision(ConversationState.valueOf(rs.getString("conversation_state")), rs.getLong("rev"),
+                        rs.wasNull() || fence <= 0 ? null : fence);
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to get conversation state and revision", e);
@@ -1270,6 +1297,52 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to compare-and-set conversation state", e);
+        }
+    }
+
+    @Override
+    public StateAndPause getStateAndPauseFromPrimary(String conversationId) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        // One server, no replicas to lag: the ordinary read is the authoritative one.
+        // The pause test is endIfStateAndNotPaused's, negated.
+        String sql = "SELECT conversation_state, (data->'hitlPausedAt' IS NOT NULL AND jsonb_typeof(data->'hitlPausedAt') <> 'null') AS paused "
+                + "FROM conversation_memories WHERE id = ?::uuid";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                String state = rs.getString("conversation_state");
+                return new StateAndPause(state != null ? ConversationState.valueOf(state) : null, rs.getBoolean("paused"));
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read conversation state", e);
+        }
+    }
+
+    @Override
+    public boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) throws IResourceStore.ResourceStoreException {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return false;
+        }
+        ensureSchema();
+        // As compareAndSetState, plus: no pause bookmark (absent, or a JSON null).
+        String sql = "UPDATE conversation_memories SET conversation_state = ?, "
+                + "data = jsonb_set(data, '{conversationState}', to_jsonb(?::text)) "
+                + "WHERE id = ?::uuid AND conversation_state = ? "
+                + "AND (data->'hitlPausedAt' IS NULL OR jsonb_typeof(data->'hitlPausedAt') = 'null')";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, ConversationState.ENDED.name());
+            ps.setString(2, ConversationState.ENDED.name());
+            ps.setString(3, conversationId);
+            ps.setString(4, expected.name());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to end conversation", e);
         }
     }
 
