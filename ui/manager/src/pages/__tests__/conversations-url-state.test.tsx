@@ -4,6 +4,7 @@ import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ConversationsPage } from "@/pages/conversations";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 let requests: URLSearchParams[] = [];
 
@@ -58,6 +59,25 @@ describe("ConversationsPage — URL state and the end of the list", () => {
     expect(last().get("agentId")).toBe("agent1");
     expect(last().get("index")).toBe("2");
     expect(last().get("limit")).toBe("25");
+  });
+
+  it("shows an agent filter from the URL to a role without agents.read, with a Clear that removes it", async () => {
+    useListHandler(1);
+    renderWithProviders(
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-user"] }}>
+        <ConversationsPage />
+      </AuthContext.Provider>,
+      { initialRoute: "/manage/conversations?agent=agent1&version=2" },
+    );
+
+    await waitFor(() => expect(requests.length).toBeGreaterThan(0));
+    expect(last().get("agentId")).toBe("agent1");
+    expect(screen.getByTestId("agent-filter-active")).toHaveTextContent("agent1 v2");
+
+    await userEvent.setup().click(screen.getByTestId("agent-filter-clear"));
+
+    await waitFor(() => expect(last().get("agentId")).toBeNull());
+    expect(screen.queryByTestId("agent-filter-active")).not.toBeInTheDocument();
   });
 
   it("writes a state-filter change to the URL and resets to the first page", async () => {

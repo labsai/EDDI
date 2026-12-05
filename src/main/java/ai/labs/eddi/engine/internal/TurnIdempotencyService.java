@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
@@ -19,6 +22,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -84,7 +88,13 @@ public class TurnIdempotencyService {
     private static final Logger LOGGER = Logger.getLogger(TurnIdempotencyService.class);
 
     /** The step-data key under which a completed turn records its key. */
-    public static final String STEP_KEY = "idempotency:key";
+    public static final String STEP_KEY = MemoryKeys.IDEMPOTENCY_KEY;
+
+    /**
+     * The prefix of a scheduled occurrence's key ({@code ScheduleFireExecutor}),
+     * reserved: {@link #validateKey} refuses it from a client.
+     */
+    public static final String SCHEDULE_KEY_PREFIX = MemoryKeys.OCCURRENCE_KEY_PREFIX;
 
     /** Longest accepted key; longer is a 400. */
     public static final int MAX_KEY_LENGTH = 128;
@@ -98,8 +108,20 @@ public class TurnIdempotencyService {
     private static final int MAX_TRACKED = 10_000;
     private static final int MAX_RECENT = 500;
 
-    /** What a finished turn handed its caller. */
-    public record Outcome(SimpleConversationMemorySnapshot snapshot, boolean skipped) {
+    /**
+     * What a finished turn handed its caller.
+     *
+     * @param cancelRequested
+     *            somebody asked the turn to stop ({@code /cancel}, a cancelling
+     *            disconnect): an interrupted turn then ended because it was
+     *            cancelled, not because it timed out. Handed to the requests
+     *            waiting on the same key, so they are told what the owner is told.
+     *            In memory only, like the rest of this registry.
+     */
+    public record Outcome(SimpleConversationMemorySnapshot snapshot, boolean skipped, boolean cancelRequested) {
+        public Outcome(SimpleConversationMemorySnapshot snapshot, boolean skipped) {
+            this(snapshot, skipped, false);
+        }
     }
 
     /** How a request relates to turns already seen with its key. */
@@ -207,6 +229,15 @@ public class TurnIdempotencyService {
     public interface SnapshotSink {
         void done(SimpleConversationMemorySnapshot snapshot);
 
+        /**
+         * {@link #done(SimpleConversationMemorySnapshot)}, saying whether the turn had
+         * been asked to stop ({@link Outcome#cancelRequested()}): a sink that tells a
+         * cancelled turn from a timed-out one overrides this.
+         */
+        default void done(SimpleConversationMemorySnapshot snapshot, boolean cancelRequested) {
+            done(snapshot);
+        }
+
         /** The turn was dropped without consuming the input (409 on REST). */
         void skipped(SimpleConversationMemorySnapshot snapshot);
     }
@@ -288,7 +319,7 @@ public class TurnIdempotencyService {
         if (outcome.skipped()) {
             sink.skipped(outcome.snapshot());
         } else {
-            sink.done(outcome.snapshot());
+            sink.done(outcome.snapshot(), outcome.cancelRequested());
         }
     }
 
@@ -408,6 +439,12 @@ public class TurnIdempotencyService {
         if (raw == null) {
             return null;
         }
+        if (raw.startsWith(SCHEDULE_KEY_PREFIX)) {
+            // The scheduler reads a stored key of this form as "this occurrence already
+            // ran" (ScheduleFireExecutor): a client turn carrying one in a persistent
+            // conversation would make the scheduler skip its input.
+            throw new InvalidIdempotencyKeyException("Idempotency keys starting with '" + SCHEDULE_KEY_PREFIX + "' are reserved for the scheduler");
+        }
         if (raw.isBlank()) {
             throw new InvalidIdempotencyKeyException("The idempotency key must not be blank");
         }
@@ -432,6 +469,77 @@ public class TurnIdempotencyService {
      */
     public boolean isRecordedIn(ConversationMemorySnapshot snapshot, String key) {
         return key != null && isEnabled() && findStoredStep(snapshot, key) >= 0;
+    }
+
+    /**
+     * Whether any step of {@code snapshot} recorded {@code key}, however long ago
+     * and however many turns back — or carries it for a turn an undo took off the
+     * history ({@link MemoryKeys#SETTLED_OCCURRENCE_KEYS}): undoing the transcript
+     * does not undo what the turn did. Only for a caller whose keys name one unit
+     * of work for good and are never reused — a scheduled occurrence
+     * ({@code ScheduleFireExecutor}), whose retry can come after the TTL has
+     * passed. Request keys, which a client may reuse once the TTL is over, go
+     * through {@link #isRecordedIn}.
+     */
+    public boolean isRecordedAtAnyTime(ConversationMemorySnapshot snapshot, String key) {
+        List<ConversationStepSnapshot> steps = snapshot == null ? null : snapshot.getConversationSteps();
+        if (key == null || steps == null) {
+            return false;
+        }
+        for (int i = steps.size() - 1; i >= 0; i--) {
+            ConversationStepSnapshot step = steps.get(i);
+            if (step == null || step.getWorkflows() == null) {
+                continue;
+            }
+            for (WorkflowRunSnapshot workflow : step.getWorkflows()) {
+                if (workflow == null || workflow.getLifecycleTasks() == null) {
+                    continue;
+                }
+                for (ResultSnapshot result : workflow.getLifecycleTasks()) {
+                    if (result != null && marksSettled(result.getKey(), result.getResult(), key)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@link #isRecordedAtAnyTime(ConversationMemorySnapshot, String)} on the live
+     * memory a turn is built over, without converting every step into a snapshot
+     * first: same rule ({@link #marksSettled}), read from the steps' own data.
+     */
+    public boolean isRecordedInLiveMemory(IConversationMemory memory, String key) {
+        IConversationMemory.IConversationStepStack steps = memory == null ? null : memory.getAllSteps();
+        if (key == null || steps == null) {
+            return false;
+        }
+        for (int i = 0; i < steps.size(); i++) {
+            IConversationMemory.IConversationStep step = steps.get(i);
+            if (step == null) {
+                continue;
+            }
+            for (IData<?> data : step.getAllElements()) {
+                if (data != null && marksSettled(data.getKey(), data.getResult(), key)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The one rule both lookups share: a step datum settles {@code key} when it is
+     * the step's own recorded key ({@link #STEP_KEY}), or a list of occurrences an
+     * undo carried onto the step ({@link MemoryKeys#SETTLED_OCCURRENCE_KEYS}).
+     * Exact keys: step lookups by key are otherwise prefix matches.
+     */
+    static boolean marksSettled(String dataKey, Object value, String key) {
+        if (STEP_KEY.equals(dataKey)) {
+            return key.equals(value);
+        }
+        return MemoryKeys.SETTLED_OCCURRENCE_KEYS.equals(dataKey) && value instanceof Collection<?> keys && keys.contains(key);
     }
 
     /**

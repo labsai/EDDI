@@ -25,9 +25,9 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
-import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.parser.IParserStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
@@ -133,6 +133,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * @author ginccc
  */
 @ApplicationScoped
+@BackupConcurrencyLimited
 public class RestImportService extends AbstractBackupService implements IRestImportService {
     private final RagSourceIngestionService ragSourceIngestionService;
 
@@ -2075,7 +2076,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewLlm(List<LlmConfiguration> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(ILlmStore.class, c, IRestLlmStore.resourceURI, transaction)).toList();
+        // An imported config exists already: the save-time checks of an LLM config only
+        // warn here.
+        return configs.stream()
+                .map(c -> LenientConfigWrite.call(() -> createResourceDirect(ILlmStore.class, c, IRestLlmStore.resourceURI, transaction)))
+                .toList();
     }
 
     private List<URI> createNewProperties(List<PropertySetterConfiguration> configs, ImportTransaction transaction) {
@@ -2115,7 +2120,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestLlmStore store = getRestResourceStore(IRestLlmStore.class);
-        return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config, store::updateLlm, transaction);
+        // Entered inside the callback: updateTracked also calls it for the
+        // compensation.
+        return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateLlm(id, version, document)), transaction);
     }
 
     private URI updateProperty(PropertySetterConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
@@ -3916,10 +3924,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
 
         List<ImportPreview> previews = new ArrayList<>();
+        // One response budget for the whole batch: every preview keeps its source
+        // documents until the batch answers, so a budget per mapping bounded each
+        // mapping but not the heap the batch holds.
+        var budget = RemoteApiResourceSource.ResponseBudget.configured();
         for (SyncMapping mapping : mappings) {
+            if (budget.exhausted()) {
+                previews.add(new ImportPreview(mapping.sourceAgentId(), null, mapping.targetAgentId(), null, List.of(),
+                        "Not previewed: this batch already read " + budget.maxBytes() + " bytes from the source ("
+                                + RemoteApiResourceSource.MAX_TOTAL_RESPONSE_BYTES_PROPERTY + "); preview it in a smaller batch"));
+                continue;
+            }
             try (var source = new RemoteApiResourceSource(
                     sourceUrl, mapping.sourceAgentId(), mapping.sourceAgentVersion(),
-                    sourceAuth, jsonSerialization, remoteSecretScrubber, outbound(), peerSsrf(sourceUrl))) {
+                    sourceAuth, jsonSerialization, remoteSecretScrubber, outbound(), peerSsrf(sourceUrl)).sharing(budget)) {
                 previews.add(redactForCaller(previewOnto(source, mapping.sourceAgentId(), mapping.targetAgentId(), mapping.createNew())));
             } catch (Exception e) {
                 LOGGER.warnf(e, "Batch preview failed for agent %s", LogSanitizer.sanitize(mapping.sourceAgentId()));

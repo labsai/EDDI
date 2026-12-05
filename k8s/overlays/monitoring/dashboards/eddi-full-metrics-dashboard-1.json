@@ -2489,7 +2489,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"Tool calls whose arguments violated the tool's argumentSchema, refused before the approval gate and never executed (eddi.tool.arguments.refused, by source).",
+"description":"Tool calls whose arguments violated the tool's argumentSchema, refused before the approval gate and never executed (eddi.tool.arguments.refused, by source). The `httpcall guard:` series are httpcall tool calls refused because an argument could not be placed in the request without changing its structure (eddi.httpcalls.tool.argument.refused, by reason: bare_value, not_json, empty, structure, reference, header, raw_alias); the refused attempt was not sent (an earlier attempt of the same call, before a retry, may have been).",
 "gridPos":{
 "h":7,
 "w":12,
@@ -2507,6 +2507,17 @@
 "editorMode":"code",
 "range":true,
 "legendFormat":"{{source}}"
+},
+{
+"refId":"B",
+"expr":"sum by (reason) (rate(eddi_httpcalls_tool_argument_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"httpcall guard: {{reason}}"
 }
 ],
 "fieldConfig":{
@@ -3420,7 +3431,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"Aggregate `eddi_tool_cache_hits_total` / `_misses_total`.",
+"description":"Aggregate `eddi_tool_cache_hits_total` / `_misses_total`, and `eddi_tool_cache_skipped_oversized_total`: results not cached because they exceed `eddi.tools.cache.max-entry-chars`.",
 "gridPos":{
 "h":6,
 "w":10,
@@ -3449,6 +3460,17 @@
 "editorMode":"code",
 "range":true,
 "legendFormat":"misses"
+},
+{
+"refId":"C",
+"expr":"sum(rate(eddi_tool_cache_skipped_oversized_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"skipped (oversized)"
 }
 ],
 "fieldConfig":{
@@ -4690,7 +4712,7 @@
 }
 },
 {
-"id":469,
+"id":480,
 "type":"timeseries",
 "title":"streamTextField outcome",
 "datasource":{
@@ -4766,7 +4788,7 @@
 }
 },
 {
-"id":470,
+"id":481,
 "type":"timeseries",
 "title":"Streamed text retracted by reason",
 "datasource":{
@@ -5164,7 +5186,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"Why the cascade moved to a more expensive model: low_confidence, timeout, or an error type. A cascade that never escalates is paying for steps it does not use; one that always escalates is paying twice for every turn.",
+"description":"Why the cascade moved to a more expensive model: low_confidence, timeout, or an error type. A cascade that never escalates is paying for steps it does not use; one that always escalates is paying twice for every turn. Query B, `eddi_llm_confidence_unusable_total` by `source` (judge_unavailable, judge_failed, judge_value, structured_output, bid): confidences that could not be read and so escalated (a bid counts 0.0) — a model answering on another scale, or a broken judge, shows up here as a cost increase.",
 "gridPos":{
 "h":7,
 "w":12,
@@ -5182,6 +5204,17 @@
 "legendFormat":"{{reason}}",
 "range":true,
 "refId":"A"
+},
+{
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"expr":"sum by (source) (rate(eddi_llm_confidence_unusable_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"legendFormat":"unusable confidence {{source}}",
+"range":true,
+"refId":"B"
 }
 ],
 "fieldConfig":{
@@ -10330,12 +10363,12 @@
 {
 "id":79,
 "type":"timeseries",
-"title":"Dead-lettered fires",
+"title":"Dead-lettered fires and schedules without a next fire",
 "datasource":{
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_schedule_fire_deadlettered_total` — retries exhausted; the trigger will not run again without intervention.",
+"description":"`eddi_schedule_fire_deadlettered_total` — retries exhausted; the trigger will not run again without intervention. `eddi_schedule_nextfire_exhausted_total` — a cron had no next fire and its schedule was disabled with reason no-next-fire.",
 "gridPos":{
 "h":7,
 "w":12,
@@ -10346,6 +10379,18 @@
 {
 "refId":"A",
 "expr":"sum(rate(eddi_schedule_fire_deadlettered_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"legendFormat":"dead-lettered fires",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true
+},
+{
+"refId":"B",
+"expr":"sum(rate(eddi_schedule_nextfire_exhausted_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"legendFormat":"no next fire (disabled)",
 "datasource":{
 "type":"prometheus",
 "uid":"${datasource}"
@@ -10391,13 +10436,13 @@
 },
 "options":{
 "legend":{
-"displayMode":"hidden",
+"displayMode":"list",
 "placement":"bottom",
-"showLegend":false,
+"showLegend":true,
 "calcs":[]
 },
 "tooltip":{
-"mode":"single",
+"mode":"multi",
 "sort":"desc"
 }
 }

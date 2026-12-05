@@ -417,6 +417,26 @@ final class LiveAnswerStream {
         }
 
         @Override
+        public void onTurnStarted(String streamingClientDisconnect) {
+            sink.onTurnStarted(streamingClientDisconnect);
+        }
+
+        @Override
+        public void onTurnBound(Object turn) {
+            sink.onTurnBound(turn);
+        }
+
+        @Override
+        public void onCancelRequested() {
+            sink.onCancelRequested();
+        }
+
+        @Override
+        public void onGenerationFinished() {
+            sink.onGenerationFinished();
+        }
+
+        @Override
         public void onComplete() {
             sink.onComplete();
         }

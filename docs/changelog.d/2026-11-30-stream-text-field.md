@@ -105,9 +105,31 @@ and wanted the answer to appear as it is written.
   live; a live step that fails mid-stream and falls back to an earlier step's
   answer is not retracted (`done` reconciles).
 - An answer revised by a human (`onRejection: REVISE`) is emitted as before.
-- Open PR #1487 (unified streaming contract) will need a rebase: the hooks are
-  `LiveAnswerStream.liveSink()`, `ToolLoopStreamingChatModel`'s filter and the
-  `emitAnswerChunk` / `emitFinalAnswer` / `finishFieldStream` helpers in `LlmTask`.
+- Merged with `main` after #1487 (one streaming contract) landed. How the two fit:
+  - The plain path now streams through the streaming bridge inside
+    `StreamingLegacyChatExecutor`. The live answer's filtered sink is handed to it,
+    and the truncation re-ask passes its raised output cap through a new overload.
+  - In the tool-loop bridge, the `streamTextField` filter wins over
+    `forwardJsonRounds`, so raw JSON never reaches the client of a field answer.
+    For a failure, a cancel or the error detail of the partial text, "forwarded"
+    means the text the filter showed, not the raw text it held back.
+  - A `responseValidation` policy that can serve the fallback buffers a task with
+    no live answer, as on `main`. A live answer streams only to a client that can
+    retract, and it retracts for the fallback.
+  - A failure after streamed text still fails the turn (#1487). Text that was
+    later retracted still counts as streamed for that rule. Retraction covers only
+    a re-ask, a guardrail change and a fallback; a stream that breaks off, an idle
+    timeout or a cancel follow #1487.
+  - `TextObservingEventSink` forwards `canRetractStreamedText` and
+    `stream_retracted`. Without that, the per-task observer would have switched
+    retraction off. The cascade's live step counts only text its filter showed as
+    having reached the client.
+  - The two dashboard panels this branch added were renumbered to ids 480 and
+    481, because `main` had taken 469 and 470 in the meantime. The Kubernetes
+    copies were regenerated.
+  - Known limitation: on the plain path the bridge sees the raw tokens before the
+    filter. A provider failure after held-back JSON, with no field text shown, is
+    therefore not retried; the turn fails instead.
 
 ```decision-log
 | 2026-11-30 | One `stream_retracted` event for re-asks, guardrail rewrites and fallbacks; streamed text that may be replaced goes only to sinks that declare they can retract | A guardrail retraction is not a re-ask, so `llm_retry` did not fit; the OpenAI `/v1` and A2A clients treat tokens as final | Extending `llm_retry` with a discard flag; streaming to every sink and relying on `done` |

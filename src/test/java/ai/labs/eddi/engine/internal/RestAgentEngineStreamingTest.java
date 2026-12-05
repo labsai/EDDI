@@ -13,7 +13,6 @@ import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.TaskId;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -55,6 +54,8 @@ class RestAgentEngineStreamingTest {
         conversationService = mock(IConversationService.class);
         conversationAccessGuard = mock(ConversationAccessGuard.class);
         streaming = new RestAgentEngineStreaming(conversationService, conversationAccessGuard);
+        // Disconnect handling runs on a virtual thread in production; here at once.
+        streaming.sseStreams.clientGoneExecutor = Runnable::run;
     }
 
     @Nested
@@ -532,6 +533,9 @@ class RestAgentEngineStreamingTest {
 
         private SseEventSink eventSink;
 
+        /** The handle the service reports for the turn a stream follows. */
+        private static final Object TURN = new Object();
+
         /** Starts a stream and returns the handler the endpoint wired up. */
         private IConversationService.StreamingResponseHandler start(String conversationId) throws Exception {
             eventSink = mock(SseEventSink.class);
@@ -550,6 +554,8 @@ class RestAgentEngineStreamingTest {
 
             var captor = ArgumentCaptor.forClass(IConversationService.StreamingResponseHandler.class);
             verify(conversationService).sayStreaming(eq(conversationId), any(), any(), any(), any(), captor.capture());
+            // As ConversationService does before the turn runs.
+            captor.getValue().onTurnBound(TURN);
             return captor.getValue();
         }
 
@@ -572,8 +578,8 @@ class RestAgentEngineStreamingTest {
             handler.onToken("tok-6");
             handler.onTaskComplete(new TaskId("ai.labs.llm"), "langchain", 5L, Map.of());
 
-            verify(conversationService, times(1)).cancelConversation("conv-1",
-                    ControlSignal.CANCEL_GRACEFUL, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+            verify(conversationService, times(1)).cancelLocalTurn("conv-1",
+                    TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
             // …and nothing is written to a sink the client is no longer reading.
             verify(eventSink, never()).send(any(OutboundSseEvent.class));
         }
@@ -591,8 +597,8 @@ class RestAgentEngineStreamingTest {
 
             handler.onToken("tok-5");
 
-            verify(conversationService, times(1)).cancelConversation("conv-4",
-                    ControlSignal.CANCEL_GRACEFUL, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
+            verify(conversationService, times(1)).cancelLocalTurn("conv-4",
+                    TURN, RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
         }
 
         @Test
@@ -606,7 +612,7 @@ class RestAgentEngineStreamingTest {
 
             handler.onToken("tok-5");
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         @Test
@@ -617,7 +623,7 @@ class RestAgentEngineStreamingTest {
             handler.onToken("hi");
             handler.onComplete(readySnapshot());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         @Test
@@ -630,7 +636,7 @@ class RestAgentEngineStreamingTest {
             when(eventSink.isClosed()).thenReturn(true);
             handler.onComplete(readySnapshot());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         /**
@@ -645,6 +651,7 @@ class RestAgentEngineStreamingTest {
         @DisplayName("with eddi.streaming.cancel-on-client-disconnect off, a disconnect lets the turn finish and persist")
         void disconnectDoesNotCancelWhenTheSwitchIsOff() throws Exception {
             streaming = new RestAgentEngineStreaming(conversationService, conversationAccessGuard, false);
+            streaming.sseStreams.clientGoneExecutor = Runnable::run;
 
             var handler = start("conv-6");
             when(eventSink.isClosed()).thenReturn(true);
@@ -653,7 +660,7 @@ class RestAgentEngineStreamingTest {
             handler.onToken("tok-6");
             handler.onTaskComplete(new TaskId("ai.labs.llm"), "langchain", 5L, Map.of());
 
-            verify(conversationService, never()).cancelConversation(anyString(), any(), anyString());
+            verify(conversationService, never()).cancelLocalTurn(anyString(), any(), anyString());
         }
 
         /**
@@ -917,14 +924,15 @@ class RestAgentEngineStreamingTest {
         }
 
         @Test
-        @DisplayName("anything else stays opaque: fixed message + correlationId, no code")
+        @DisplayName("anything else stays opaque: fixed message + correlationId, the generic internal_error code, not retryable")
         void unknownExceptionsStayOpaque() throws Exception {
             String payload = errorPayloadFor(
                     new RuntimeException("mongodb://replica-set-member:27017 unreachable"));
 
             assertTrue(payload.contains("Internal server error"), payload);
             assertTrue(payload.contains("correlationId"), payload);
-            assertFalse(payload.contains("\"code\""), payload);
+            assertTrue(payload.contains("\"code\":\"internal_error\""), payload);
+            assertTrue(payload.contains("\"retryable\":false"), payload);
             assertFalse(payload.contains("mongodb://"), payload);
         }
     }
