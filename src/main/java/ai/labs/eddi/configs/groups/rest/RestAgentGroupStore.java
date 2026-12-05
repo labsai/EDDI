@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.groups.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.engine.groups.lessons.ILessonHistoryStore;
@@ -70,6 +71,13 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /** Field-injected so direct construction in tests keeps the secure default. */
     @ConfigProperty(name = "eddi.groups.team-budget.admin-only-edits", defaultValue = "true")
     boolean teamBudgetAdminOnlyEdits = true;
+
+    /**
+     * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
+    @Inject
+    SlackNotifyAccess slackNotifyAccess;
 
     @Inject
     public RestAgentGroupStore(IAgentGroupStore groupStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -198,6 +206,12 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         TeamBudgetEditPolicy.check(old != null ? old.getTeamBudget() : null, after, teamBudgetAdminOnlyEdits, resourceAccessGuard);
     }
 
+    private void requireSlackNotifyUse(AgentGroupConfiguration configuration) {
+        if (slackNotifyAccess != null && configuration != null && configuration.getHitlConfig() != null) {
+            slackNotifyAccess.requireUseAtSave(configuration.getHitlConfig().getNotify());
+        }
+    }
+
     private void requireUse(String agentId) {
         if (agentId != null && !agentId.isBlank()) {
             resourceAccessGuard.requireAgentUseAccess(agentId.trim());
@@ -209,6 +223,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         // marker in place of the credential.
         RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireSlackNotifyUse(groupConfiguration);
         requireTeamBudgetChangeAllowed(id, version, groupConfiguration);
         Response response = restVersionInfo.update(id, version, groupConfiguration);
         syncDescriptor(id, groupConfiguration);
@@ -219,6 +234,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     public Response createGroup(AgentGroupConfiguration groupConfiguration) {
         RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireSlackNotifyUse(groupConfiguration);
         TeamBudgetEditPolicy.check(null, groupConfiguration == null ? null : groupConfiguration.getTeamBudget(), teamBudgetAdminOnlyEdits,
                 resourceAccessGuard);
         Response response = restVersionInfo.create(groupConfiguration);

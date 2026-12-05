@@ -1019,7 +1019,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `toolLoadingStrategy`      | string   | `EAGER` sends every tool spec on every request. `LAZY` hides the sources named in `lazySources` behind a `discover_tools` meta-tool, and injects the tools the model asks for from the next iteration on. Use `LAZY` when a large tool set is crowding the context window — see [Lazy tool loading](#lazy-tool-loading) | `EAGER` |
 | `lazySources`              | list     | Which sources `LAZY` hides: any of `builtin`, `http`, `mcp`, `a2a`. Unlisted sources are sent in full. Ignored under `EAGER` | `["builtin"]` |
 | `lazyRetention`            | string   | How long a tool `discover_tools` loaded stays in the request: `turn` (the rest of the turn, across cascade steps and approval pauses) or `conversation` (also later turns, at most `maxToolsInContext` of them) | `turn` |
-| `maxToolsInContext`        | int      | Maximum tool specifications returned per discovery call under `LAZY`. Ignored under `EAGER` | 20 |
+| `maxToolsInContext`        | int      | Under `LAZY`: the most tools one discovery call returns, and the most lazily loaded tools on a request at once (the oldest are unloaded beyond it). Ignored under `EAGER` | 20 |
 | `retry`                    | object   | Retry policy for LLM calls — see [Retry configuration](#retry-configuration) | (none) |
 | `responseValidation`       | object   | Validates the model's response and applies a remediation action. Policies: `onEmpty`, `onTruncation`, `onContentFilter`, `onInvalidJson`, `onSchemaMismatch`, `onContextTooLong`, `onRefusal`, `onStreamingTimeout`. The `fallback` action serves a configurable message — see [Fallback answers and `onError`](#fallback-answers-and-onerror); the `retry` action re-asks the model — see [Recovery policies](#recovery-policies-retry-where-it-helps) | (none) |
 | `onError`                  | object   | `{"action": "fallback" \| "error"}`. With `fallback`, a failed model phase serves the configured fallback and the turn completes normally instead of failing — see [Fallback answers and `onError`](#fallback-answers-and-onerror) | `error` |
@@ -1720,7 +1720,7 @@ An agent whose tools are an API of 60 or more operations sends every tool descri
 
 - **`lazySources`** picks what is hidden. The default, `["builtin"]`, hides the built-in tools only (the behaviour before the field existed). `http`, `mcp` and `a2a` hide those sources; a source not listed is sent in full, as under `EAGER`.
 - **Groups.** With an external source listed, `discover_tools` takes a `group` or `keywords` (or both), and its description lists the groups with a one-line summary each, so the model knows what exists without seeing every tool. An http group is one apicalls configuration (its resource id; the summary is the configuration's [`description`](httpcalls.md#description-of-the-model), which the OpenAPI generator fills from the tag); an MCP group is one server (its `name`, else its host); built-in and A2A tools are grouped as `builtin` and `a2a`. A group may also be named by a word of its summary.
-- **`maxToolsInContext`** caps what one discovery call loads; the result tells the model to narrow with keywords to reach the rest.
+- **`maxToolsInContext`** is a ceiling on the lazily loaded tools of a request, counting tools carried over from earlier turns and every discovery of this turn. One discovery call loads at most that many (the result tells the model to narrow with keywords to reach the rest). When a discovery would take the total over the ceiling, the tools loaded longest ago are unloaded, and the discovery result says so first: *"N tools from earlier discoveries were unloaded to stay within the limit …; call discover_tools again to reload any of them"*, with their names under `unloaded` (metric `eddi.llm.lazy_tools.unloaded`). Re-discovering a loaded tool makes it the most recent. The tools the current discovery returned, `discover_tools` itself, the `answerMode` reply tool and every tool that is not lazily managed are never unloaded and do not count. A run that *starts* over the ceiling — a conversation carry-over or an approval pause recorded before it existed — is trimmed the same way, oldest first, and the trimmed set is recorded; the model gets no note then, but a call to an unloaded tool is refused with a message sending it back to `discover_tools`. Repeating an identical discovery to reload tools is never refused by `toolRepeatGuard.maxIdenticalCalls`. Previously only the carry-over was capped, so three discoveries could leave 60 tools on a request — enough for Gemini to refuse a forced tool call ([Gemini and large tool surfaces](#answering-through-a-reply-tool-answermode-tool)).
 - **Safety is unchanged.** A loaded tool runs through exactly the same approval gate, quotas, rate limits, result guardrails, caching, cost tracking and trace as an eager one. A call to a lazily-hidden tool the model has *not* loaded is refused with a `NOT_EXECUTED` result telling it to call `discover_tools` first — it is never executed and never shown to an approver (trace entry `tool_not_activated`, metric `eddi.llm.lazy_tools.refused`).
 - **Approval pauses.** A paused batch's approved calls run on resume by name, whether or not the resumed turn has discovered them again: every tool's executor is registered regardless of what is loaded.
 - **`lazyRetention`** — `turn` keeps loaded tools until the turn ends (also across cascade steps and pauses); `conversation` carries them into later turns, at most `maxToolsInContext`. The names are kept on the conversation step, not in the task.
@@ -3218,6 +3218,31 @@ request, where native JSON mode is not available (see the matrix above).
 | `answerMode` | `text` — the model writes the JSON as its reply (every existing config); `tool` — it calls the reply tool | `text` |
 | `answerToolName` | The reply tool's name, `[A-Za-z0-9_-]{1,64}` | `reply` |
 | `answerToolChoice` | `required` — the request forces a tool call (OpenAI/Azure `tool_choice: required`, Anthropic `any`, Gemini function-calling mode `ANY`, Mistral `any`); `auto` — the model chooses | `required` |
+| `toolChoiceGrammarBudget` | Gemini only: the largest tool surface (characters of function names, property names at every depth and enum values) sent with a forced call; above it the request is sent with `auto`. `0` or negative disables this proactive downgrade only; the refusal fallback below still applies | `5000` |
+
+**Gemini and large tool surfaces.** In function-calling mode `ANY` Gemini compiles every declared
+function into one constrained-decoding grammar, and refuses one that is too large with a 400: *"The
+specified schema produces a constraint that has too many states for serving"*. The size that counts is
+the literal text the grammar spells out: function names, property names and enum values. Descriptions,
+types and `required` make no difference. Measured on a real deployment, a surface passed up to about
+6,350 such characters and failed from about 7,240; the same surface passes with `auto`. So, for the
+`gemini` provider:
+
+- **Before each request** with `answerToolChoice: "required"`, EDDI estimates the surface that request
+  carries. Over `toolChoiceGrammarBudget` it sends `auto` instead (logged at DEBUG and counted once per
+  run as `eddi.llm.answer_tool{outcome="choice_downgraded"}`). A plain-text answer then goes through
+  `onInvalidJson` exactly as with `answerToolChoice: "auto"`. The estimate is a heuristic, measured on
+  one model; the default of 5,000 keeps a margin below the smallest surface seen to fail, and the next
+  step backstops it. This applies to `EAGER` tool loading too.
+- **If Gemini still refuses** with that 400, the same request is sent once more with `auto`
+  (`outcome="choice_downgrade_retry"`), and the rest of the run stays on `auto`. This happens before the
+  error reaches the retry or cascade machinery, so tools that already ran are not run again by a
+  cascade fallback. A request the outer retry sends again after a transient failure goes out with `auto`
+  directly, so the refused forced request is sent at most once per run. Any other 400 is left alone.
+
+Vertex Gemini (`gemini-vertex`) never receives a per-request forced mode, so it is unaffected. Under
+`LAZY` tool loading, keeping `maxToolsInContext` modest keeps the surface small in the first place
+(see [Lazy tool loading](#lazy-tool-loading)).
 
 **Valid only** with `convertToObject: "true"` and a `responseSchema` that is a JSON Schema with an
 `object` root that [native schema enforcement](#native-schema-enforcement) can convert. Anything else
