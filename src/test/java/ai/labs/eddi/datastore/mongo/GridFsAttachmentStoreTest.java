@@ -466,7 +466,9 @@ class GridFsAttachmentStoreTest {
         doReturn(cursor).when(lineage).iterator();
         when(cursor.hasNext()).thenReturn(true, false, false);
         when(cursor.next()).thenReturn(view);
-        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, lineage);
+        // the ref read to take the source lock, the same read under the lock, then the
+        // lineage
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, byRef, lineage);
         when(chunksCollection.deleteMany(argThat((Bson filter) -> viewId.equals(idIn(filter, "files_id")))))
                 .thenThrow(new MongoException("connection reset"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
@@ -489,7 +491,9 @@ class GridFsAttachmentStoreTest {
         @SuppressWarnings("unchecked")
         MongoCursor<GridFSFile> none = mock(MongoCursor.class);
         doReturn(none).when(empty).iterator();
-        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
+        // the ref read to take the source lock, the same read under the lock, the first
+        // lineage sweep, then the second one fails
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
         RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
         setField("rootDeletedEvent", events);
 
@@ -542,7 +546,7 @@ class GridFsAttachmentStoreTest {
     }
 
     @Test
-    @DisplayName("a root another delete removed first is neither counted nor announced by the conversation sweep, but its lineage is swept")
+    @DisplayName("a root the conversation sweep did not remove is neither counted, announced nor swept: another delete removed it and sweeps its lineage itself, or a promote made it a library document")
     void deleteByConversation_aRootAnotherDeleteRemovedIsNotAnnounced() throws Exception {
         ObjectId id = new ObjectId();
         whenFindIterate(mockFile(id, "conv-1", "text/plain", List.of(), "root-1"));
@@ -552,8 +556,10 @@ class GridFsAttachmentStoreTest {
 
         assertEquals(0, sut.deleteByConversation("conv-1"));
         assertTrue(events.fired().isEmpty());
-        // the conversation's files once, then the lineage sweep under root-1
-        verify(gridFSBucket, times(2)).find(any(Bson.class));
+        // the conversation's files once; no lineage sweep under a root this call did
+        // not
+        // remove, since a promoted root's views are the library's
+        verify(gridFSBucket, times(1)).find(any(Bson.class));
     }
 
     @Test

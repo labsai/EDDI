@@ -54,9 +54,6 @@ class ReservedPrincipalsTest {
             Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("library:", "personal library bucket lock id (LibraryStoreSupport.bucketLock, library:<ownerKey>), never a principal"),
-            Map.entry("derived:", "ConversationListing de-duplication key of a recorded derived selector, never a principal"),
-            Map.entry("manifest:",
-                    "derived-blob unit id of a cached manifest (DocumentStructureService.MANIFEST_UNIT_PREFIX + split hash), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
             Map.entry("schedule:", "Idempotency-Key of a scheduled turn (ScheduleFireExecutor), not a principal"),
