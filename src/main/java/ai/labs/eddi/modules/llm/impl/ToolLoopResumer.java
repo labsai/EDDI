@@ -580,10 +580,17 @@ class ToolLoopResumer {
         if (activatedToolNames == null || activatedToolNames.isEmpty()) {
             return ToolLoopRunner.computeInitialActiveSpecs(setup, true);
         }
-        Set<String> names = new HashSet<>(activatedToolNames);
-        List<ToolSpecification> restored = new ArrayList<>();
+        // In the recorded order, not the catalog's: under LAZY that order is the
+        // recency the maxToolsInContext ceiling unloads by (LazyToolCeiling).
+        Map<String, ToolSpecification> byName = new HashMap<>();
         for (ToolSpecification spec : setup.toolSpecs()) {
-            if (names.contains(spec.name())) {
+            byName.putIfAbsent(spec.name(), spec);
+        }
+        Set<String> added = new HashSet<>();
+        List<ToolSpecification> restored = new ArrayList<>();
+        for (String name : activatedToolNames) {
+            ToolSpecification spec = byName.get(name);
+            if (spec != null && added.add(name)) {
                 restored.add(spec);
             }
         }
