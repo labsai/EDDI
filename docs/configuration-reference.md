@@ -609,6 +609,12 @@ Bounds on designer values: a value above its bound is refused when the configura
 | `eddi.documents.spend.max-per-team-per-day-usd` | (unset) | Dollars one team library's document work may spend per UTC day, on top of the user's ceiling. Unset or negative: no ceiling |
 | `eddi.documents.spend.retention-days` | `35` | UTC days of spend buckets kept, today included; older buckets are deleted by the store when it writes (MongoDB also has a TTL index). At least `1`. A user's buckets are erased with the user |
 
+Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)). Nothing extracts images yet in this version.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.images.max-pixels` | `40000000` (40 MP) | Most pixels one embedded image may declare, and also each of its masks, the masked image PDFBox builds from them, and a CCITT image's decode buffer. A larger one is refused before PDFBox builds a raster or decode buffer for it. So is one whose decoding would take more than the document's decode budget has left. Not a positive number means the default |
+
 ---
 
 ## Backup, export & import
