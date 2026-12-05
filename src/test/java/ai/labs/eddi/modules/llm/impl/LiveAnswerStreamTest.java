@@ -217,4 +217,77 @@ class LiveAnswerStreamTest {
         assertEquals("", stream.visibleText("{\"other\": 1}"));
         assertEquals("raw", new LiveAnswerStream(sink, "t", null, true, meters).visibleText("raw"));
     }
+
+    @Test
+    @DisplayName("fence: a raw token that reaches the filter after the fence shows nothing; the fence reports what was shown before")
+    void fenceDropsLateTokens() {
+        var quiet = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        quiet.liveSink().onToken("{\"answer\": ");
+        assertFalse(quiet.fence());
+        quiet.liveSink().onToken("\"late text\"}");
+        verify(sink, never()).onToken(anyString());
+        assertFalse(quiet.shown());
+
+        var shown = new LiveAnswerStream(sink, "t2", "answer", true, meters);
+        shown.liveSink().onToken("{\"answer\": \"early");
+        assertTrue(shown.fence());
+        shown.liveSink().onToken(" late\"}");
+        verify(sink).onToken("early");
+        verify(sink, never()).onToken(" late");
+    }
+
+    @Test
+    @DisplayName("a field an earlier (tool) round showed does not stand for the final one: a buffered final field is still shown")
+    void earlierRoundFieldDoesNotSuppressFinal() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.startRound(false);
+        stream.liveSink().onToken("{\"answer\": \"Checking stock\"}");
+        stream.startRound(false); // the next round streams no partials
+        stream.emitFieldOf(Map.of("answer", "3 in stock"));
+        InOrder order = inOrder(sink);
+        order.verify(sink).onToken("Checking stock");
+        order.verify(sink).onToken(LiveAnswerStream.ROUND_SEPARATOR + "3 in stock");
+        verify(sink, never()).onStreamRetracted(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a streamed field the parsed object does not hold is retracted; a different value replaces it; a matching one stays")
+    void staleFieldPreviewRetracted() {
+        var absent = new LiveAnswerStream(sink, "a", "answer", true, meters);
+        absent.liveSink().onToken("{\"analysis\": \"first\"}\n{\"answer\": \"discarded\"}");
+        absent.emitFieldOf(Map.of("analysis", "first"));
+        verify(sink).onToken("discarded");
+        verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "a", 9);
+
+        var different = new LiveAnswerStream(sink, "d", "answer", true, meters);
+        different.liveSink().onToken("{\"answer\": \"one\", \"answer\": \"two\"}");
+        different.emitFieldOf(Map.of("answer", "two"));
+        InOrder order = inOrder(sink);
+        order.verify(sink).onToken("one");
+        order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "d", 3);
+        order.verify(sink).onToken("two");
+
+        var same = new LiveAnswerStream(sink, "s", "answer", true, meters);
+        same.liveSink().onToken("{\"answer\": \"line\\r\\nbreak \"}");
+        same.emitFieldOf(Map.of("answer", "line\r\nbreak "));
+        verify(sink, never()).onStreamRetracted(anyString(), eq("s"), anyInt());
+
+        // not an object: the raw reply is stored, and it holds what streamed
+        var unparsed = new LiveAnswerStream(sink, "u", "answer", true, meters);
+        unparsed.liveSink().onToken("{\"answer\": \"cut");
+        unparsed.emitFieldOf("{\"answer\": \"cut");
+        verify(sink, never()).onStreamRetracted(anyString(), eq("u"), anyInt());
+        assertEquals(2, count(LiveAnswerStream.METER_RETRACTED, "reason", "replaced", "cause", "parse"));
+    }
+
+    @Test
+    @DisplayName("visibleText reads the reply as the current round streams it: with the prose of a round without a JSON format")
+    void visibleTextFollowsRoundMode() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        String reply = "DRAFT {\"answer\": \"ok\"}";
+        assertEquals("ok", stream.visibleText(reply));
+        stream.startRound(true);
+        assertEquals("DRAFT ok", stream.visibleText(reply));
+        assertFalse(stream.visibleText(reply).equals(stream.visibleText("[REDACTED] {\"answer\": \"ok\"}")));
+    }
 }

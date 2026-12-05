@@ -113,12 +113,27 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");
                 RescueOptions.validate(task.getResponseValidation(), task.getFieldAliases(), "langchain.task[" + i + "]",
                         convertsToObject(task));
-                StreamTextFieldValidator.validate(task, "langchain.task[" + i + "]", convertsToObject(task));
+                validateStreamTextField(task, "langchain.task[" + i + "]");
                 warnStrictModeImplications(task.getToolApprovals(), fieldPath);
                 // answerMode: the terminal reply tool (convertToObject + object-root
                 // responseSchema, no name collision).
                 AnswerToolConfigValidator.validate(task, "langchain.task[" + i + "]");
             }
+        }
+    }
+
+    /**
+     * A {@code streamTextField} the task cannot use is refused on an interactive
+     * save. An import, sync, upgrade or copy keeps the key with a warning: at run
+     * time it is inert there (it applies only to a {@code convertToObject} task
+     * without {@code answerMode: "tool"}), so the existing config still works as it
+     * did.
+     */
+    private static void validateStreamTextField(LlmConfiguration.Task task, String taskPath) {
+        try {
+            StreamTextFieldValidator.validate(task, taskPath, convertsToObject(task));
+        } catch (IllegalArgumentException e) {
+            refuseOrWarn(List.of(e.getMessage()), "");
         }
     }
 

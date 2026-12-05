@@ -642,10 +642,13 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * <code>{"answer": "...", "analysis": {...}}</code>. Only that value's decoded
          * text is sent as tokens; everything else is held back, and the complete reply
          * goes through the usual parse, validation and {@code postResponse} unchanged.
-         * With it, {@code addToOutput: "false"} no longer suppresses streaming (the
-         * streamed text is a live preview the final snapshot reconciles), and the reply
-         * is never streamed as raw JSON. Requires {@code convertToObject: "true"}; not
-         * with {@code answerMode: "tool"}.
+         * One exception: a tool round without an API-level JSON format still streams
+         * its interim commentary (the prose around its JSON), as it does without this
+         * setting — it does not suppress that prose. With it,
+         * {@code addToOutput: "false"} no longer suppresses streaming (the streamed
+         * text is a live preview the final snapshot reconciles), and the reply is never
+         * streamed as raw JSON. Requires {@code convertToObject: "true"}; not with
+         * {@code answerMode: "tool"}.
          * <p>
          * Kind of absence: a <b>switch</b> — null (every stored config) streams exactly
          * as before.

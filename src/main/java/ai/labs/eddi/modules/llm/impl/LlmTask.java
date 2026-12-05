@@ -891,8 +891,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // and whether it may stream at all (null: neither is configured, or no
         // streaming client — the paths below run exactly as before).
         final LiveAnswerStream liveAnswer = openLiveAnswer(task, memory.getEventSink(),
-                Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT)), retryPolicy != null, guardrailBuffering, guardrailRetracts,
-                addToOutputExplicitlyFalse);
+                Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT)), retryPolicy != null, validationBuffering, guardrailBuffering,
+                guardrailRetracts, addToOutputExplicitlyFalse);
         FormatRetryRunner.ReaskListener retryListener = retryListener(memory, liveAnswer);
         boolean bufferOutput = liveAnswer != null
                 ? !liveAnswer.live()
@@ -2575,7 +2575,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         boolean outputSuppressed = "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT));
         // streamTextField / a retracting output guardrail, as on the live path.
         final LiveAnswerStream liveAnswer = openLiveAnswer(task, memory.getEventSink(), convertObject, retryPolicy != null,
-                outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()),
+                validationMayReplaceAnswer(task, convertObject), outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()),
                 outputGuarded && GuardrailService.retractsStreamedText(task.getOutputGuardrails()), outputSuppressed);
         FormatRetryRunner.ReaskListener retryListener = retryListener(memory, liveAnswer);
         boolean fallbackOnError = task.getOnError() != null && task.getOnError().isFallback();
@@ -4152,12 +4152,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * streams unless a buffering output guardrail holds it back; one that can still
      * be replaced (a re-ask policy, a retracting guardrail) streams only to a
      * client that can take text back. A plain-text answer keeps every rule of
-     * before (a re-ask policy, a rewriting rescue, a buffering guardrail and
+     * before (a re-ask policy, a rewriting rescue, a validation policy that can
+     * replace it with the fallback, a buffering guardrail and
      * {@code addToOutput=false} all buffer it) and streams with a retracting
      * guardrail only to a client that can take text back.
      */
     private LiveAnswerStream openLiveAnswer(Task task, ConversationEventSink sink, boolean convertObject, boolean mayReask,
-                                            boolean guardrailBuffering, boolean guardrailRetracts, boolean addToOutputExplicitlyFalse) {
+                                            boolean validationBuffering, boolean guardrailBuffering, boolean guardrailRetracts,
+                                            boolean addToOutputExplicitlyFalse) {
         if (sink == null) {
             return null;
         }
@@ -4177,7 +4179,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // live; any other gets the field once, when the reply is final.
             live = !guardrailBuffering && canRetract;
         } else {
-            live = !mayReask && !RescueOptions.of(task).rewritesReply() && !guardrailBuffering && !addToOutputExplicitlyFalse && canRetract;
+            live = !mayReask && !RescueOptions.of(task).rewritesReply() && !validationBuffering && !guardrailBuffering && !addToOutputExplicitlyFalse
+                    && canRetract;
         }
         return new LiveAnswerStream(sink, task.getId(), field, live, meterRegistry);
     }
@@ -4257,9 +4260,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (liveAnswer == null || (!blocked && Objects.equals(before, after))) {
             return;
         }
-        // Field mode: the client saw only the field, so a change elsewhere in the JSON
-        // (a redaction inside "analysis") changes nothing on screen — no flicker, no
-        // retraction counted. A block always retracts.
+        // Field mode: the client saw only the field (and, in a tool round without a
+        // JSON format, the prose around the JSON — visibleText reads the reply as that
+        // round streamed it), so a change elsewhere in the JSON (a redaction inside
+        // "analysis") changes nothing on screen — no flicker, no retraction counted. A
+        // block always retracts.
         if (!blocked && liveAnswer.fieldMode() && Objects.equals(liveAnswer.visibleText(before), liveAnswer.visibleText(after))) {
             return;
         }

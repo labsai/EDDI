@@ -183,6 +183,16 @@ class ToolLoopStreamingChatModel implements ChatModel {
     private final LiveAnswerStream answer;
 
     /**
+     * Without {@link #answer}: the live answer whose filtering sink this bridge
+     * forwards its raw tokens to (the no-tools streaming path), or null. A failure
+     * is then judged by what that filter showed — raw JSON it held back never
+     * reached the client, so the call may still be retried — and every call starts
+     * the filter afresh, so a retry is not read as the failed attempt's
+     * continuation.
+     */
+    private final LiveAnswerStream shownBy;
+
+    /**
      * The text the current round put on the client, after the filter. Written by
      * the round's forwarder under its lock, read after the call ended.
      */
@@ -212,6 +222,7 @@ class ToolLoopStreamingChatModel implements ChatModel {
     ToolLoopStreamingChatModel(StreamingChatModel delegate, ConversationEventSink eventSink, StreamPolicy policy, String modelType,
             String metricPath, MeterRegistry meters, LiveAnswerStream answer) {
         this.answer = answer;
+        this.shownBy = answer == null ? LiveAnswerStream.owning(eventSink) : null;
         this.meters = meters != null ? meters : Metrics.globalRegistry;
         this.delegate = delegate;
         this.eventSink = eventSink;
@@ -278,6 +289,9 @@ class ToolLoopStreamingChatModel implements ChatModel {
             roundShownText.setLength(0);
         }
         AbandonableStreamCall call;
+        if (shownBy != null) {
+            shownBy.startRound(false);
+        }
         if (answer != null && (!jsonRound || answer.fieldMode() || forwardJsonRounds)) {
             answer.startRound(!jsonRound);
             call = AbandonableStreamCall.forwardingTo(this::forwardFiltered);
@@ -392,7 +406,7 @@ class ToolLoopStreamingChatModel implements ChatModel {
      */
     private String shownText(AbandonableStreamCall call) {
         if (answer == null) {
-            return call.forwardedText();
+            return shownBy != null ? shownBy.roundShownText() : call.forwardedText();
         }
         synchronized (roundShownText) {
             return roundShownText.toString();
@@ -403,8 +417,9 @@ class ToolLoopStreamingChatModel implements ChatModel {
      * {@code failure} as it should leave this call: unchanged when nothing was
      * forwarded (the retry may run the call again), otherwise a
      * {@link PartiallyStreamedRoundException} the retry will not repeat, with the
-     * forwarded text reported as error detail. With a {@link LiveAnswerStream},
-     * what counts is what reached the client.
+     * forwarded text reported as error detail. With a {@link LiveAnswerStream}
+     * ({@link #answer} or {@link #shownBy}), what counts is what reached the
+     * client.
      */
     private RuntimeException partiallyStreamed(AbandonableStreamCall call, RuntimeException failure, boolean timedOut) {
         String text = shownText(call);

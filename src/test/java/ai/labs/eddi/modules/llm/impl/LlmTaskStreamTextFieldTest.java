@@ -521,4 +521,93 @@ class LlmTaskStreamTextFieldTest {
             assertEquals("[REDACTED]", ((Map<?, ?>) ((Map<?, ?>) templateData.get("taskA")).get("analysis")).get("note"));
         }
     }
+
+    @Nested
+    @DisplayName("review round 3")
+    class ReviewRound3 {
+
+        @Test
+        @DisplayName("a plain answer with a retracting guardrail stays buffered while validation can replace it with the fallback")
+        void plainRetractKeepsValidationBuffer() throws Exception {
+            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(Step.text("All fine.")));
+            var task = task(false, "true");
+            task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
+            var validation = new ResponseValidation();
+            validation.setEnabled(true);
+            validation.setOnTruncation("fallback");
+            validation.setFallbackMessage("Sorry.");
+            task.setResponseValidation(validation);
+
+            run(task);
+
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            assertEquals(List.of("All fine."), tokens());
+        }
+
+        @Test
+        @DisplayName("guardrail_triggered comes before the stream_retracted that withdraws the preview, then the replacement")
+        void guardrailEventPrecedesRetraction() throws Exception {
+            var model = new ScriptedStreamingModel(List.of("The code is ", "SECRET42."));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(false, "true");
+            task.setOutputGuardrails(List.of(regexGuardrail("redact", "SECRET\\d+", "retract")));
+
+            run(task);
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("SECRET42.");
+            order.verify(sink).onGuardrailTriggered(eq("regex-filter"), eq("output"), anyString(), eq("taskA"));
+            order.verify(sink).onStreamRetracted(eq("guardrail"), eq("taskA"), anyInt());
+            order.verify(sink).onToken("The code is [REDACTED].");
+        }
+
+        @Test
+        @DisplayName("a field streamed from an object the parser did not keep is retracted")
+        void fieldOfDiscardedObjectRetracted() throws Exception {
+            var model = new ScriptedStreamingModel(List.of("{\"analysis\": \"first\"}\n", "{\"answer\": \"discarded\"}"));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+
+            run(task);
+
+            // the parser keeps the first object, which has no answer
+            assertEquals(Map.of("analysis", "first"), templateData.get("taskA"));
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("discarded");
+            order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "taskA", 9);
+        }
+
+        @Test
+        @DisplayName("no-tools streaming: a transient failure after held-back raw JSON but before any field text is retried")
+        void transientFailureBeforeFieldTextRetried() throws Exception {
+            var calls = new AtomicInteger();
+            StreamingChatModel model = new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    if (calls.getAndIncrement() == 0) {
+                        handler.onPartialResponse("{\"analysis\": \"x\", \"ans");
+                        handler.onError(new RuntimeException("503 service unavailable"));
+                        return;
+                    }
+                    handler.onPartialResponse("{\"answer\": \"Hello\"}");
+                    handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("{\"answer\": \"Hello\"}"))
+                            .finishReason(FinishReason.STOP).build());
+                }
+            };
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(true, "false");
+            task.setStreamTextField("answer");
+            var retry = new RetryConfiguration();
+            retry.setMaxAttempts(2);
+            retry.setBackoffDelayMs(1L);
+            task.setRetry(retry);
+
+            run(task);
+
+            assertEquals(2, calls.get());
+            assertEquals(List.of("Hello"), tokens());
+            assertEquals("Hello", ((Map<?, ?>) templateData.get("taskA")).get("answer"));
+        }
+    }
 }

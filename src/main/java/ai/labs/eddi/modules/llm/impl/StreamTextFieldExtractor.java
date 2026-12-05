@@ -89,6 +89,8 @@ final class StreamTextFieldExtractor {
 
     private boolean found;
     private boolean emitted;
+    /** The decoded field text returned so far (prose excluded). */
+    private final StringBuilder fieldText = new StringBuilder();
 
     /** Whether text before the JSON is returned (a tool round's commentary). */
     private final boolean passLeadingProse;
@@ -128,6 +130,14 @@ final class StreamTextFieldExtractor {
     /** Whether any decoded field text has been returned. */
     boolean emittedFieldText() {
         return emitted;
+    }
+
+    /**
+     * The decoded field text returned so far — without the prose a pass-mode
+     * extractor returned around it.
+     */
+    String fieldText() {
+        return fieldText.toString();
     }
 
     /** Whether the extractor will return nothing more. */
@@ -476,6 +486,7 @@ final class StreamTextFieldExtractor {
         if (pendingHigh != 0) {
             if (Character.isLowSurrogate(c)) {
                 out.append(pendingHigh);
+                fieldText.append(pendingHigh);
                 paired = true;
             }
             pendingHigh = 0;
@@ -484,6 +495,7 @@ final class StreamTextFieldExtractor {
             pendingHigh = c;
         } else if (!Character.isLowSurrogate(c) || paired) {
             out.append(c);
+            fieldText.append(c);
             emitted = true;
         }
     }

@@ -133,10 +133,72 @@ and wanted the answer to appear as it is written.
     483, because `main` had taken 469 and 470 in the meantime and the open
     Agent Health PR (#1388) uses 480 and 481. The Kubernetes copies were
     regenerated.
-  - Known limitation: on the plain path the bridge sees the raw tokens before the
-    filter. A provider failure after held-back JSON, with no field text shown, is
-    therefore not retried; the turn fails instead.
+  - Known limitation (fixed 2026-12-05, see the entry below): on the plain path
+    the bridge saw the raw tokens before the filter. A provider failure after
+    held-back JSON, with no field text shown, was therefore not retried.
 
 ```decision-log
 | 2026-11-30 | One `stream_retracted` event for re-asks, guardrail rewrites and fallbacks; streamed text that may be replaced goes only to sinks that declare they can retract | A guardrail retraction is not a re-ask, so `llm_retry` did not fit; the OpenAI `/v1` and A2A clients treat tokens as final | Extending `llm_retry` with a discard flag; streaming to every sink and relying on `done` |
 ```
+
+## 🐛 fix(llm): `streamTextField` previews follow the answer that is kept — CodeRabbit round on 1cdb0cb (2026-12-05)
+
+**Repo:** EDDI (`feat/stream-text-field`)
+
+### What changed and why
+
+- **A field an earlier round showed no longer stands for the final one.**
+  `LiveAnswerStream.startRound` resets `fieldShown`: a tool round's field (a JSON
+  round that then calls a tool) is interim text like a plain round's commentary,
+  and a final round that streams no partials still gets its field sent once,
+  after a separator. Before, the earlier preview suppressed it.
+- **A streamed field the parsed object does not hold is withdrawn.** The
+  extractor keeps the decoded field text it returned (`fieldText()`); once the
+  reply is parsed, `emitFieldOf` compares it with the parsed field and, when the
+  field is absent, not a string or different (the parser kept an earlier object
+  of `{"analysis":"first"}\n{"answer":"discarded"}`, or a later duplicate key),
+  sends `stream_retracted` with the new reason **`replaced`** and then the parsed
+  field. A reply that did not parse into an object is stored as its raw text,
+  which holds the preview, so that preview stays.
+- **No-tools streaming retries a transient failure that showed no field text.**
+  The legacy bridge writes to the live answer's filtering sink; it now finds that
+  answer (`LiveAnswerStream.owning`), judges a failure by what the filter showed
+  and restarts the filter on every call, so a retry is not read as the failed
+  attempt's continuation. This removes the known limitation of the first entry.
+- **Cascade, last step timed out or failed:** `shownBeforeFence` fences the live
+  answer's filter too (`LiveAnswerStream.fence()`), so a raw token admitted
+  before the sink's fence cannot show text after an earlier answer was chosen;
+  neither fence waits on client I/O.
+- **Cascade, `returnBestAcrossSteps`:** a live-streamed last step can now give
+  way to an earlier, better step when its preview is retractable: it is withdrawn
+  (`replaced`) and the earlier answer is shown instead. A plain stream keeps the
+  old rule (never superseded).
+- **Plain-text task with a `retract` guardrail:** a `responseValidation` policy
+  that can serve the fallback buffers it again, as the docs and `main` say.
+- **Guardrail on a tool round without a JSON format:** the "did the visible text
+  change" check reads the reply as that round streamed it (prose included), so a
+  guardrail that rewrites the commentary retracts it.
+- **Save-time check:** an import, sync, upgrade or copy (`LenientConfigWrite`)
+  of a task whose `streamTextField` it cannot use logs a WARN and keeps the key,
+  which is inert at run time; an interactive save still refuses it.
+- **Chat clients (`AgentConversation`):** a stream whose text was all
+  retracted and that then closed without `done` is no longer reported as sent
+  when the client has no reconnect delays: what decides is the text still on
+  screen (`tokenCount`), while `tokensReceived` still marks the message consumed.
+- **Manager guardrail editor:** `streaming` is read as the engine reads it
+  (trimmed, any case) by the selector, the safety warning and the buffering
+  note (`retractsWhenStreamed`).
+- **Docs:** the REST reference's `token` row names the tool-round commentary
+  exception, `guardrail_triggered` precedes the `stream_retracted` it causes,
+  `replaced` is documented, and `model-cascade.md` describes the retractable
+  `returnBestAcrossSteps` case. The `streamTextField` Javadoc names the
+  commentary exception.
+
+### Design decisions
+
+- A JSON tool round's field preview is not retracted when the round calls a
+  tool: it is the same kind of interim text as a plain round's commentary, which
+  streams by design, and the `done` snapshot carries only the final answer.
+- One new reason, `replaced`, rather than stretching `fallback`; the clients
+  ignore the reason and remove `chars` whatever it is.
+

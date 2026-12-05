@@ -353,7 +353,7 @@ class ToolLoopStreamingChatModelTest {
         var bridge = new ToolLoopStreamingChatModel(model, eventSink, 30, "openai", answer);
 
         bridge.chat(request());
-        bridge.chat(request());
+        bridge.chat(ChatRequest.builder().messages(List.of(UserMessage.from("hi"))).responseFormat(ResponseFormat.JSON).build());
 
         InOrder inOrder = inOrder(eventSink);
         inOrder.verify(eventSink).onToken("Let me ");
@@ -365,7 +365,7 @@ class ToolLoopStreamingChatModelTest {
     @DisplayName("streamTextField: a round that failed before any field text was shown is retryable, not partially streamed")
     void heldBackTextDoesNotCountAsStreamed() {
         var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
-        RuntimeException providerFailure = new RuntimeException("boom");
+        RuntimeException providerFailure = new RuntimeException("503 service unavailable");
         StreamingChatModel model = new StreamingChatModel() {
             @Override
             public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
@@ -378,7 +378,40 @@ class ToolLoopStreamingChatModelTest {
         var thrown = assertThrows(RuntimeException.class, () -> bridge.chat(request()));
 
         assertSame(providerFailure, thrown);
+        assertTrue(RetryConfiguration.isRetryableError(thrown));
         verify(eventSink, never()).onToken(anyString());
+    }
+
+    @Test
+    @DisplayName("streamTextField, no-tools path: a bridge writing to the live answer's filtering sink judges a failure by what the filter "
+            + "showed, and a retried call starts the filter afresh")
+    void filteringSinkFailureBeforeFieldTextStaysRetryable() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        RuntimeException providerFailure = new RuntimeException("503 service unavailable");
+        var calls = new ArrayDeque<>(List.of("fail", "ok"));
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                if ("fail".equals(calls.poll())) {
+                    handler.onPartialResponse("{\"analysis\": \"x\", \"ans");
+                    handler.onError(providerFailure);
+                    return;
+                }
+                handler.onPartialResponse("{\"answer\": \"Hi\"}");
+                handler.onCompleteResponse(COMPLETE);
+            }
+        };
+        var bridge = new ToolLoopStreamingChatModel(model, answer.liveSink(), policy(true, null), "openai", "legacy");
+
+        var thrown = assertThrows(RuntimeException.class, () -> bridge.chat(request()));
+        assertSame(providerFailure, thrown);
+        assertTrue(RetryConfiguration.isRetryableError(thrown));
+        verify(eventSink, never()).onToken(anyString());
+
+        // the retry's reply is read from its start, not as the rest of the failed key
+        bridge.chat(request());
+        verify(eventSink).onToken("Hi");
+        assertTrue(answer.fieldShown());
     }
 
     @Test

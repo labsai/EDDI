@@ -891,10 +891,13 @@ class CascadingModelExecutor {
                     // returnBestAcrossSteps: an earlier escalated step may have scored higher.
                     // Do NOT swap when the accepted step was already streamed live — the client
                     // has already received its tokens, so returning a different step's text would
-                    // mismatch the stream. Resolve the winner BEFORE recording the accepted-step
-                    // status/metric, so both name the step actually returned.
-                    if (cascade.isReturnBestAcrossSteps() && !stepResult.streamedLive && bestSoFar != null && bestSoFar.stepUsed() != i
-                            && bestSoFar.confidence() > stepResult.confidence) {
+                    // mismatch the stream — unless that preview is a live answer the client can
+                    // take back: it is retracted and the earlier answer shown instead. Resolve
+                    // the winner BEFORE recording the accepted-step status/metric, so both name
+                    // the step actually returned.
+                    if (cascade.isReturnBestAcrossSteps() && bestSoFar != null && bestSoFar.stepUsed() != i
+                            && bestSoFar.confidence() > stepResult.confidence
+                            && (!stepResult.streamedLive || withdrawLivePreview(liveAnswer))) {
                         LOGGER.infof("returnBestAcrossSteps: returning step %d (confidence=%.2f) over accepted step %d (confidence=%.2f)",
                                 bestSoFar.stepUsed(), bestSoFar.confidence(), i, stepResult.confidence);
                         stepTrace.put("status", "superseded_by_best");
@@ -1937,11 +1940,30 @@ class CascadingModelExecutor {
     /**
      * Fences the live step's sink and reports whether text of the step reached the
      * client. With a {@link LiveAnswerStream} the observed sink sits in front of
-     * its filter and sees the raw tokens, so what counts is what the filter showed.
+     * its filter and sees the raw tokens, so what counts is what the filter showed
+     * — and the filter is fenced too: a raw token admitted before the sink's fence
+     * may still be on its way to it, and must not show text after an earlier answer
+     * was chosen. Neither fence waits on the client.
      */
     private static boolean shownBeforeFence(TextObservingEventSink liveSink, LiveAnswerStream liveAnswer) {
         boolean forwarded = liveSink.fence();
-        return liveAnswer != null ? liveAnswer.shown() : forwarded;
+        return liveAnswer != null ? liveAnswer.fence() : forwarded;
+    }
+
+    /**
+     * Whether a live-streamed accepted step may still give way to an earlier step's
+     * better answer ({@code returnBestAcrossSteps}): only when its preview can be
+     * withdrawn — a {@link LiveAnswerStream} on a client that takes text back. What
+     * it showed is retracted; the earlier answer is then shown in its place, once.
+     */
+    private static boolean withdrawLivePreview(LiveAnswerStream liveAnswer) {
+        if (liveAnswer == null || !liveAnswer.live()) {
+            return false;
+        }
+        if (liveAnswer.shown()) {
+            return liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, "best_across_steps");
+        }
+        return true;
     }
 
     /**

@@ -28,12 +28,13 @@ import java.util.Map;
  * client's screen, so no path emits it twice and a fallback never lands on top
  * of streamed text.</li>
  * <li><b>Retract.</b> When the answer is replaced (a re-ask, an output
- * guardrail's rewrite or block, a fallback), {@link #retract} sends
- * {@code stream_retracted} with how many characters this task showed — once per
- * streamed answer, only if something was shown, and only to a sink that can
- * take text back ({@link ConversationEventSink#canRetractStreamedText()}). A
- * sink that cannot never gets such an answer streamed in the first place:
- * {@link #live()} is false and the task buffers, as before.</li>
+ * guardrail's rewrite or block, a fallback, a kept answer that is not the one
+ * previewed), {@link #retract} sends {@code stream_retracted} with how many
+ * characters this task showed — once per streamed answer, only if something was
+ * shown, and only to a sink that can take text back
+ * ({@link ConversationEventSink#canRetractStreamedText()}). A sink that cannot
+ * never gets such an answer streamed in the first place: {@link #live()} is
+ * false and the task buffers, as before.</li>
  * </ul>
  * Thread-safety: tokens arrive on the provider's callback thread (under the
  * stream call's lock), the rest on the task's thread; every state access is
@@ -47,6 +48,12 @@ final class LiveAnswerStream {
     static final String RETRACT_RETRY = "retry";
     static final String RETRACT_GUARDRAIL = "guardrail";
     static final String RETRACT_FALLBACK = "fallback";
+    /**
+     * The answer that is kept is not the one the preview showed: the parsed reply's
+     * field differs from the streamed one, or a cascade returns an earlier step's
+     * answer ({@code returnBestAcrossSteps}).
+     */
+    static final String RETRACT_REPLACED = "replaced";
 
     /** {@code eddi.llm.stream.text_field} outcomes. */
     static final String OUTCOME_STREAMED = "streamed";
@@ -68,6 +75,14 @@ final class LiveAnswerStream {
 
     // guarded by this
     private StreamTextFieldExtractor extractor;
+    /** Whether the current round shows prose before its JSON. */
+    private boolean roundPassesProse;
+    /**
+     * Set when the cascade gives up on the live step: no raw token is shown any
+     * more, so one still on its way through the filter cannot reach the client
+     * after an earlier answer was chosen.
+     */
+    private boolean fenced;
     private boolean roundShown;
     private boolean shown;
     /**
@@ -79,6 +94,11 @@ final class LiveAnswerStream {
     /** What the current round showed, for comparing with a rescued field. */
     private final StringBuilder roundText = new StringBuilder();
     private boolean fieldShown;
+    /**
+     * Whether field text on the client came from the current round's stream (not a
+     * single chunk): what {@link #emitFieldOf} compares with the parsed field.
+     */
+    private boolean roundFieldStreamed;
     private boolean fieldShownLive;
     private boolean fieldShownOnce;
     private boolean outcomeRecorded;
@@ -129,6 +149,20 @@ final class LiveAnswerStream {
     }
 
     /**
+     * The live answer whose {@link #liveSink()} {@code sink} is, or null — for a
+     * streaming bridge handed that sink, which must judge a failure by what the
+     * filter showed, not by the raw text it forwarded.
+     */
+    static LiveAnswerStream owning(ConversationEventSink sink) {
+        return sink instanceof FilteringSink filtering ? filtering.owner() : null;
+    }
+
+    /** What the current round put on the client, separators excluded. */
+    synchronized String roundShownText() {
+        return roundText.toString();
+    }
+
+    /**
      * A new model call (or tool round) begins: a fresh extractor for its raw text.
      *
      * @param passLeadingProse
@@ -137,8 +171,26 @@ final class LiveAnswerStream {
      */
     synchronized void startRound(boolean passLeadingProse) {
         extractor = field != null ? new StreamTextFieldExtractor(field, passLeadingProse) : null;
+        roundPassesProse = passLeadingProse;
         roundShown = false;
         roundText.setLength(0);
+        // A field an earlier round showed (a tool round's interim text) is not this
+        // answer's: the final field is still to be shown, after a separator, when
+        // this round does not stream it.
+        fieldShown = false;
+        roundFieldStreamed = false;
+        fieldShownLive = false;
+    }
+
+    /**
+     * The cascade gave up on the live step: from now on no raw token is shown
+     * ({@link #filter} returns nothing), and the answer tells whether text of it
+     * was shown before. Exact about admission without waiting on the client: a
+     * token that passed the filter before is counted, any later one is dropped.
+     */
+    synchronized boolean fence() {
+        fenced = true;
+        return shown;
     }
 
     /**
@@ -147,6 +199,9 @@ final class LiveAnswerStream {
      * showed text. Empty when nothing is to be shown. Records it as shown.
      */
     synchronized String filter(String raw) {
+        if (fenced) {
+            return "";
+        }
         String text = normalizeLineBreaks(extractor != null ? extractor.feed(raw) : raw == null ? "" : raw);
         if (text.isEmpty()) {
             return "";
@@ -160,6 +215,7 @@ final class LiveAnswerStream {
         shownChars += text.length();
         if (extractor != null && extractor.emittedFieldText()) {
             fieldShown = true;
+            roundFieldStreamed = true;
             fieldShownLive = true;
         }
         return text;
@@ -201,14 +257,24 @@ final class LiveAnswerStream {
 
     /**
      * Field mode: what the client would be shown of a complete raw reply — the
-     * field's decoded text, as the stream extracts it ({@code ""} when absent).
-     * Plain mode: the reply itself.
+     * field's decoded text, as the stream extracts it ({@code ""} when absent),
+     * with the prose around the JSON when the current round shows it (a tool round
+     * without a JSON format). Plain mode: the reply itself.
      */
     String visibleText(String rawReply) {
         if (field == null) {
             return rawReply;
         }
-        return rawReply == null ? "" : new StreamTextFieldExtractor(field, false).feed(rawReply);
+        boolean passProse;
+        synchronized (this) {
+            passProse = roundPassesProse;
+        }
+        return rawReply == null ? "" : new StreamTextFieldExtractor(field, passProse).feed(rawReply);
+    }
+
+    /** Whether a streamed field and a parsed one read the same on the client. */
+    private static boolean sameText(String streamed, String parsed) {
+        return normalizeLineBreaks(streamed).strip().equals(normalizeLineBreaks(parsed).strip());
     }
 
     /** UTF-16 code units shown since the last retraction, separators included. */
@@ -222,9 +288,30 @@ final class LiveAnswerStream {
      * the field turned up only after a repair, the answer was buffered, or a
      * replacement follows a retraction. Never the raw JSON: no string value, no
      * text.
+     * <p>
+     * A streamed field the parsed object does not hold as it was shown — the parser
+     * kept another object of the reply, or a later duplicate key — is retracted
+     * ({@link #RETRACT_REPLACED}) and the parsed field, if any, shown instead. A
+     * reply that did not parse into an object is stored as its raw text, which
+     * holds what streamed, so that preview stays.
      */
     void emitFieldOf(Object parsed) {
-        if (field == null || !(parsed instanceof Map<?, ?> map) || !(map.get(field) instanceof String value) || value.isEmpty()) {
+        if (field == null || !(parsed instanceof Map<?, ?> map)) {
+            return;
+        }
+        String value = map.get(field) instanceof String text && !text.isEmpty() ? text : null;
+        boolean stale;
+        synchronized (this) {
+            stale = roundFieldStreamed && (value == null || extractor == null || !sameText(extractor.fieldText(), value));
+            if (fieldShown && !stale) {
+                return;
+            }
+        }
+        if (stale && !retract(RETRACT_REPLACED, "parse")) {
+            // a client that cannot take text back keeps what it has
+            return;
+        }
+        if (value == null) {
             return;
         }
         String missing = null;
@@ -286,6 +373,7 @@ final class LiveAnswerStream {
                 fieldShownOnce = true;
             }
             fieldShown = false;
+            roundFieldStreamed = false;
         }
         try {
             sink.onStreamRetracted(reason, taskId, chars);
@@ -342,6 +430,10 @@ final class LiveAnswerStream {
      * is delegated unchanged.
      */
     private final class FilteringSink implements ConversationEventSink {
+
+        LiveAnswerStream owner() {
+            return LiveAnswerStream.this;
+        }
 
         @Override
         public void onToken(String token) {
