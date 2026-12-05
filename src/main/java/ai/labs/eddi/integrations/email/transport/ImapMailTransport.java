@@ -5,14 +5,17 @@
 package ai.labs.eddi.integrations.email.transport;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.SmtpSubmitter;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
+import ai.labs.eddi.integrations.email.EmailSmimeSigning;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -120,12 +123,51 @@ public class ImapMailTransport implements MailTransport {
         this.connectionResolver = connectionResolver;
     }
 
+    /**
+     * Signs outgoing mail as {@code emailControl.smime} says. Field-injected so the
+     * test constructors stay as they are; a transport built without it sends
+     * unsigned, except under {@code sign: required}, where it sends nothing.
+     */
+    @Inject
+    Instance<EmailSmimeSigning> smimeSigning;
+
     @Override
     public String send(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        return sendMail(integrationId, settings, mime, recipient).providerResponse();
+    }
+
+    @Override
+    public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
         if (settings == null || !settings.replies()) {
             // Trigger mode sends nothing, whoever asks.
             throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true,
                     "Email integration " + integrationId + " is not in conversation mode and never sends mail.", null);
+        }
+        return submit(integrationId, settings, mime, recipient);
+    }
+
+    @Override
+    public Sent sendSelfTest(String integrationId, EmailChannelSettings settings, byte[] mime) throws MailSendException {
+        if (settings == null || !settings.hasSmtp() || settings.address() == null) {
+            throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true,
+                    "Email integration " + integrationId + " has no smtpHost, so it has no relay to test.", null);
+        }
+        // Always to the mailbox itself, never to an address a caller chose.
+        return submit(integrationId, settings, mime, settings.address());
+    }
+
+    /**
+     * Signs (right before submission, after the body is final) and submits.
+     */
+    private Sent submit(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        EmailSmimeSigning.Prepared prepared;
+        if (smimeSigning != null && smimeSigning.isResolvable()) {
+            prepared = smimeSigning.get().prepare(integrationId, settings, mime);
+        } else if (settings.smimeSign() == EmailControl.SignMode.REQUIRED) {
+            throw new MailSendException(MailSendException.Category.SIGNING, false,
+                    "smime_unavailable: S/MIME signing is not available on this node, and emailControl.smime.sign is required.", null);
+        } else {
+            prepared = new EmailSmimeSigning.Prepared(mime, false);
         }
         SafeSocketConnector.Endpoint endpoint;
         try {
@@ -141,7 +183,9 @@ public class ImapMailTransport implements MailTransport {
                     null);
         }
         SmtpSubmitter.Login login = smtpLogin(settings, endpoint);
-        return SmtpSubmitter.submit(connector, endpoint, settings.address(), login, mime, List.of(new MailAddress(recipient, null)));
+        String provider = SmtpSubmitter.submit(connector, endpoint, settings.address(), login, prepared.mime(),
+                List.of(new MailAddress(recipient, null)));
+        return new Sent(provider, prepared.signed());
     }
 
     /** The SMTP login from the integration's connection, for the SMTP origin. */
@@ -159,7 +203,7 @@ public class ImapMailTransport implements MailTransport {
                 return new SmtpSubmitter.Login(basic.username(), basic.password(), "PLAIN LOGIN");
             }
             // XOAUTH2: the mailbox as the user, the token as the secret.
-            return new SmtpSubmitter.Login(settings.address(), resolver.resolveAccessToken(reference, target, null), "XOAUTH2");
+            return new SmtpSubmitter.Login(settings.address(), xoauth2Token(resolver, reference, target, settings), "XOAUTH2");
         } catch (ConnectionException e) {
             throw new MailSendException(MailSendException.Category.AUTHENTICATION, false,
                     "The SMTP credential of connection '" + settings.connection() + "' could not be resolved for " + endpoint.host() + ": "
@@ -212,8 +256,11 @@ public class ImapMailTransport implements MailTransport {
         return new ImapSession(integrationId, store, folder);
     }
 
-    /** {@code [user, secret, mechanisms]}. */
-    private String[] login(EmailChannelSettings settings) throws MailboxException {
+    /**
+     * {@code [user, secret, mechanisms]}. Package-private for the login-choice
+     * test.
+     */
+    String[] login(EmailChannelSettings settings) throws MailboxException {
         if (connectionResolver == null || !connectionResolver.isResolvable()) {
             throw new MailboxException(MailboxException.Category.CREDENTIAL, "Connections are not available in this deployment.", null);
         }
@@ -227,12 +274,44 @@ public class ImapMailTransport implements MailTransport {
             }
             // XOAUTH2 carries the mailbox as the user and the token as the secret; for a
             // client-credentials grant on Exchange Online that is the shared mailbox.
-            String token = resolver.resolveAccessToken(reference, target, null);
+            String token = xoauth2Token(resolver, reference, target, settings);
             return new String[]{settings.address(), token, "XOAUTH2"};
         } catch (ConnectionException e) {
-            throw new MailboxException(MailboxException.Category.CREDENTIAL,
+            // NOT_CONNECTED on a MAILBOX connection is the one an administrator fixes by
+            // linking the mailbox; its own category lets the poller tell the owners
+            // exactly that. On any other binding it stays a credential failure, or the
+            // owners would be told to link a mailbox that has no grant to link.
+            MailboxException.Category category = e.getReason() == ConnectionException.Reason.NOT_CONNECTED && isMailboxBound(resolver, reference)
+                    ? MailboxException.Category.NOT_CONNECTED
+                    : MailboxException.Category.CREDENTIAL;
+            throw new MailboxException(category,
                     "The IMAP credential of connection '" + settings.connection() + "' could not be resolved: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * The XOAUTH2 token: a {@code MAILBOX}-bound connection's grant for this
+     * integration's own address, any other OAuth connection's token as before.
+     * <p>
+     * A mailbox grant is resolved only through
+     * {@link ConnectionResolver#resolveMailboxAccessToken}, which is why the
+     * binding is read first: {@link ConnectionResolver#resolveAccessToken} refuses
+     * it, so that no other caller can ever spend it.
+     */
+    /** Whether the connection is MAILBOX-bound; false when that cannot be told. */
+    private static boolean isMailboxBound(ConnectionResolver resolver, String reference) {
+        try {
+            return resolver.bindingOf(reference).orElse(null) == Binding.MAILBOX;
+        } catch (ConnectionException e) {
+            return false;
+        }
+    }
+
+    private static String xoauth2Token(ConnectionResolver resolver, String reference, URI target, EmailChannelSettings settings) {
+        if (resolver.bindingOf(reference).orElse(null) == Binding.MAILBOX) {
+            return resolver.resolveMailboxAccessToken(reference, target, settings.address());
+        }
+        return resolver.resolveAccessToken(reference, target, null);
     }
 
     private static String rootMessage(Throwable e) {

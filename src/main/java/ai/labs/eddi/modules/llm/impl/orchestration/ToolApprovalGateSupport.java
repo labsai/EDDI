@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl.orchestration;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -252,11 +253,11 @@ public class ToolApprovalGateSupport {
 
     /**
      * As {@link #normalizeToolCallIds(AiMessage, ToolApprovalsConfig)}, with
-     * {@code alwaysGated} for a gate that is armed without any
-     * {@code requireApproval} pattern: the email approval gate gates calls of an
-     * agent that has no tool approvals of its own, and those calls need ids just
-     * the same (its reason, its expiry and the per-call decision are all keyed by
-     * them).
+     * {@code alwaysGated} for a call that can be gated without any
+     * {@code requireApproval} pattern: a mandatory-approval rule gates it whatever
+     * the patterns say, and the email approval gate gates calls of an agent that
+     * has no tool approvals of its own. Those calls need ids just the same (their
+     * reason, expiry and per-call decision are all keyed by them).
      */
     public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals, boolean alwaysGated) {
         boolean gateActive = alwaysGated || effectiveToolApprovals != null
@@ -403,6 +404,14 @@ public class ToolApprovalGateSupport {
             // on a batch should be able to tell which call brought it.
             var callRule = req.id() != null ? ruleByCallId.get(req.id()) : null;
             call.setMatchedRule(callRule != null ? callRule.getMatch() : null);
+            // A mandatory approval (MandatoryApprovalRule) rides on the call: the resume
+            // enforces its approver, and the approver is shown why it is asked.
+            MandatoryApproval mandatory = gateResult.mandatoryOf(req);
+            if (mandatory != null) {
+                call.setMandatoryReasonCode(mandatory.reasonCode());
+                call.setMandatoryApprover(mandatory.approver().name());
+                call.setMandatorySummary(mandatory.summaryForApprover());
+            }
             pinResolvedRequest(call, req, resolvers);
             calls.add(call);
         }

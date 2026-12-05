@@ -7,6 +7,7 @@ package ai.labs.eddi.connections;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentity;
@@ -26,6 +27,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Turns a {@code ${connection:name}} reference into a credential for
@@ -145,8 +148,18 @@ public class ConnectionResolver {
             countLookupFailure(e);
             throw e;
         }
+        return resolveLoaded(connection, targetUrl, principalOverride);
+    }
+
+    /**
+     * {@link #resolve} for a connection already loaded — so a caller that checked
+     * the document resolves from that same document, not from a second read an edit
+     * may have changed in between.
+     */
+    private ResolvedCredential resolveLoaded(ConnectionConfiguration connection, URI targetUrl, String principalOverride) {
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
         try {
+            refuseMailbox(connection, "an HTTP header (httpcalls, MCP, A2A, ingestion)");
             requireTargetAllowed(connection, targetUrl);
             ResolvedCredential credential = resolveCredential(connection, principalOverride, targetUrl);
             record(connection, "success", sample);
@@ -204,6 +217,7 @@ public class ConnectionResolver {
         }
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
         try {
+            refuseMailbox(connection, "a bare access token outside the email channel (for example the system mailer)");
             requireBareTokenAvailable(connection);
             requireTargetAllowed(connection, targetUrl);
             String accessToken = accessTokenSupplier.accessToken(connection, resolvePrincipal(connection, principalOverride));
@@ -219,6 +233,101 @@ public class ConnectionResolver {
         } catch (ConnectionException e) {
             record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
             throw e;
+        }
+    }
+
+    /**
+     * Resolves the access token of one dedicated mailbox, for the email channel's
+     * IMAP and SMTP {@code XOAUTH2} login — the one place a {@link Binding#MAILBOX}
+     * grant may be spent.
+     * <p>
+     * The grant is the one filed under {@code mailbox:<address>}
+     * ({@link MailboxGrants#principalOf}); no conversation principal is consulted,
+     * because a poll runs as nobody and the mailbox, not a person, owns the grant.
+     * The target must be on the connection's {@code baseUrlAllowlist} exactly as
+     * for every other credential. A missing grant, and one the provider rejected
+     * ({@code invalid_grant}, so the grant reads {@code REFRESH_FAILED}), are both
+     * {@link ConnectionException.Reason#NOT_CONNECTED}: either way an administrator
+     * has to link the mailbox again, and the poll reports exactly that.
+     *
+     * @param reference
+     *            a value containing {@code ${connection:name}}
+     * @param targetUrl
+     *            the mail origin the token is for ({@code imaps://imap.gmail.com},
+     *            {@code smtps://smtp.gmail.com})
+     * @param mailboxAddress
+     *            the integration's mailbox address
+     * @return the live access token, never null or blank
+     * @throws ConnectionException
+     *             {@link ConnectionException.Reason#UNSUPPORTED_PLACEMENT} for a
+     *             connection that is not {@code MAILBOX}-bound, and on every other
+     *             failure
+     */
+    public String resolveMailboxAccessToken(String reference, URI targetUrl, String mailboxAddress) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(parsed);
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
+        try {
+            if (connection.getBinding() != Binding.MAILBOX || connection.getAuthType() != AuthType.OAUTH2_AUTHORIZATION_CODE) {
+                throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                        "Connection '" + connection.getName() + "' is " + connection.getAuthType() + " / " + connection.getBinding()
+                                + ", not an OAUTH2_AUTHORIZATION_CODE connection bound MAILBOX, so it holds no mailbox grants.");
+            }
+            String principal;
+            try {
+                principal = MailboxGrants.principalOf(mailboxAddress);
+            } catch (IllegalArgumentException e) {
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                        "The mailbox address given for connection '" + connection.getName() + "' is not a plain email address: " + e.getMessage());
+            }
+            requireTargetAllowed(connection, targetUrl);
+            String accessToken;
+            try {
+                accessToken = accessTokenSupplier.accessToken(connection, principal);
+            } catch (ConnectionException e) {
+                if (e.getReason() != ConnectionException.Reason.NOT_CONNECTED && e.getReason() != ConnectionException.Reason.GRANT_UNUSABLE) {
+                    throw e;
+                }
+                throw new ConnectionException(ConnectionException.Reason.NOT_CONNECTED,
+                        "The mailbox is not linked to connection '" + connection.getName() + "'"
+                                + (e.getReason() == ConnectionException.Reason.GRANT_UNUSABLE ? " any more (the provider rejected its grant)" : "")
+                                + ". An administrator must link it: POST /connections/" + connection.getName()
+                                + "/mailbox-grants/authorize, or Manager → Connections → Mailbox grants.",
+                        e);
+            }
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE,
+                        "Connection '" + connection.getName() + "' produced an empty access token.");
+            }
+            record(connection, "success", sample);
+            return accessToken;
+        } catch (ConnectionException e) {
+            record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
+            throw e;
+        }
+    }
+
+    /**
+     * Refuses a {@link Binding#MAILBOX} connection on an entry point other than
+     * {@link #resolveMailboxAccessToken}.
+     * <p>
+     * Checked first, before the allowlist: a mailbox grant reads and sends a whole
+     * mailbox, and the answer must name that rule rather than an allowlist the
+     * author could "fix" by adding an origin. Without it the binding would fall
+     * through to {@link #resolvePrincipal}, which maps every non-PER_USER binding
+     * to the service principal and would report a misleading "not connected".
+     */
+    private static void refuseMailbox(ConnectionConfiguration connection, String placement) {
+        if (connection.getBinding() == Binding.MAILBOX) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is bound MAILBOX: its grants belong to dedicated mailboxes and are used only "
+                            + "by the email channel's IMAP/SMTP login, never as " + placement + ". Use a separate connection for anything else.");
         }
     }
 
@@ -260,6 +369,7 @@ public class ConnectionResolver {
         }
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
         try {
+            refuseMailbox(connection, "a username and password login");
             if (connection.getAuthType() != AuthType.BASIC || connection.getBinding() == Binding.CALLER_SUPPLIED) {
                 throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
                         "Connection '" + connection.getName() + "' is " + connection.getAuthType()
@@ -289,9 +399,10 @@ public class ConnectionResolver {
     /**
      * Save-time check of a mail login, without resolving any credential: the
      * connection exists, can log in to a mailbox ({@code BASIC} for an app
-     * password, an OAuth type for {@code XOAUTH2}; never {@code CALLER_SUPPLIED})
-     * and its {@code baseUrlAllowlist} names {@code targetUrl} (a mail origin such
-     * as {@code imaps://outlook.office365.com}). The same rules
+     * password, an OAuth type for {@code XOAUTH2} — a {@code MAILBOX}-bound one
+     * included; never {@code CALLER_SUPPLIED}) and its {@code baseUrlAllowlist}
+     * names {@code targetUrl} (a mail origin such as
+     * {@code imaps://outlook.office365.com}). The same rules
      * {@link #resolveBasicLogin} and {@link #resolveAccessToken} apply when the
      * login happens, checked where the author is waiting for an answer.
      *
@@ -314,6 +425,118 @@ public class ConnectionResolver {
                             + "SERVICE-bound connection for a mailbox.");
         }
         requireTargetAllowed(connection, targetUrl);
+    }
+
+    /**
+     * Save-time check of a connection a channel integration names, without
+     * resolving any credential: the connection exists, is bound
+     * {@link Binding#SERVICE} (an inbound chat event runs as no verified EDDI user,
+     * so a per-user grant could never be used and a caller-supplied one has no
+     * caller), uses one of {@code acceptedAuthTypes} (empty: any), and, when
+     * {@code targetUrl} is given, its {@code baseUrlAllowlist} names that origin.
+     * Without a fixed origin the allowlist must still be non-empty and list https
+     * origins only, so a connection that could never be sent anywhere is refused
+     * where the author is waiting rather than on every send. On every send
+     * {@link #resolveService} re-checks the binding and auth type, refuses a
+     * non-https target, and checks the target against the allowlist.
+     *
+     * @param targetUrl
+     *            the channel type's API origin; {@code null} when it is not fixed
+     *            and is only known per send
+     * @throws ConnectionException
+     *             naming the rule that failed
+     */
+    public void requireServiceTarget(String reference, URI targetUrl, Set<AuthType> acceptedAuthTypes) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceBinding(connection, acceptedAuthTypes);
+        if (targetUrl != null) {
+            requireTargetAllowed(connection, targetUrl);
+            return;
+        }
+        List<String> allowlist = connection.getBaseUrlAllowlist();
+        if (allowlist == null || allowlist.isEmpty()) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + connection.getName() + "' has an empty baseUrlAllowlist, so it may not be sent anywhere.");
+        }
+        for (String allowed : allowlist) {
+            // Canonicalised first, so an entry such as "https://" with no host is
+            // refused as malformed rather than passing a prefix test.
+            if (allowed == null || !canonicalise(allowed, connection).startsWith("https://")) {
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                        "Connection '" + connection.getName() + "' lists a non-https origin in its baseUrlAllowlist; a channel "
+                                + "credential is only ever sent over https.");
+            }
+        }
+    }
+
+    /**
+     * Resolves a channel integration's credential for one send, re-applying the
+     * rules {@link #requireServiceTarget} checked at save time: the connection may
+     * have been edited since (bound {@code PER_USER}, given another auth type), and
+     * a {@code PER_USER} connection resolved here would hand the token of whichever
+     * user's turn is bound to this thread to the chat platform. The checks and the
+     * resolution use one read of the connection, so an edit cannot land between
+     * them. The target must be https: a channel credential never travels in
+     * plaintext, whatever the allowlist would admit.
+     *
+     * @throws ConnectionException
+     *             when the connection is no longer {@code SERVICE}-bound or of an
+     *             accepted auth type, the target is not https, or as
+     *             {@link #resolve} does
+     */
+    public ResolvedCredential resolveService(String reference, URI targetUrl, Set<AuthType> acceptedAuthTypes) {
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        requireServiceBinding(connection, acceptedAuthTypes);
+        if (targetUrl == null || !"https".equalsIgnoreCase(targetUrl.getScheme())) {
+            throw new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED,
+                    "A channel credential is only sent over https, not to " + (targetUrl == null ? "no target" : targetUrl.getScheme()) + ".");
+        }
+        return resolveLoaded(connection, targetUrl, null);
+    }
+
+    /**
+     * The OAuth client id of the connection a reference names, without resolving
+     * anything — so a channel type whose application id is its Entra client id (a
+     * Teams bot) can check at save time that the connection is that application's.
+     *
+     * @return the client id, or empty when the connection does not exist or has no
+     *         OAuth client id
+     */
+    public Optional<String> oauthClientIdOf(String reference) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        try {
+            return connectionRegistry.find(parsed)
+                    .map(ConnectionConfiguration::getOauth)
+                    .map(OAuthConfig::getClientId)
+                    .filter(clientId -> !clientId.isBlank());
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+    }
+
+    private static void requireServiceBinding(ConnectionConfiguration connection, Set<AuthType> acceptedAuthTypes) {
+        if (connection.getBinding() != Binding.SERVICE) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is bound " + connection.getBinding()
+                            + ", but a channel integration acts as no verified user. Use a SERVICE-bound connection.");
+        }
+        AuthType authType = connection.getAuthType();
+        if (authType == null) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + connection.getName() + "' has no authType.");
+        }
+        if (acceptedAuthTypes != null && !acceptedAuthTypes.isEmpty() && !acceptedAuthTypes.contains(authType)) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is " + authType + "; this channel type needs one of "
+                            + new TreeSet<>(acceptedAuthTypes.stream().map(Enum::name).toList()) + ".");
+        }
     }
 
     private static void requireBareTokenAvailable(ConnectionConfiguration connection) {
@@ -432,7 +655,96 @@ public class ConnectionResolver {
             case STATIC -> staticCredential(connection, targetUrl);
             case BASIC -> basicCredential(connection, targetUrl);
             case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride);
+            // A signing key is never a header value: resolving one here would put the
+            // private key into an outbound request.
+            case SMIME_SIGNING -> throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is SMIME_SIGNING: it holds a mail signing certificate, which only an email "
+                            + "integration's transport may use (emailControl.smime.connection). It cannot authenticate an HTTP, MCP or "
+                            + "mail login.");
         };
+    }
+
+    /**
+     * The certificate and key material of an {@code SMIME_SIGNING} connection, as
+     * resolved from the vault. {@link #toString()} prints neither value.
+     *
+     * @param certificate
+     *            a base64 PKCS#12 keystore, or PEM text with the key and chain
+     * @param password
+     *            the keystore or key password, or null
+     */
+    public record SmimeMaterial(String connectionName, String certificate, String password) {
+        @Override
+        public String toString() {
+            return "SmimeMaterial[connection=" + connectionName + "]";
+        }
+    }
+
+    /**
+     * Resolves the signing material of an {@code SMIME_SIGNING} connection for mail
+     * submitted to {@code smtpOrigin} — the one path that may resolve this type.
+     * The connection's {@code baseUrlAllowlist} must name that SMTP origin, and the
+     * vault secrets behind it are held to their own {@code allowedHosts} with the
+     * relay as the destination, exactly as a mail login's password is.
+     *
+     * @throws ConnectionException
+     *             on every failure; never returns null
+     */
+    public SmimeMaterial resolveSmimeSigning(String reference, URI smtpOrigin) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(parsed);
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
+        try {
+            requireSmimeSigning(connection);
+            requireTargetAllowed(connection, smtpOrigin);
+            var smime = connection.getSmimeSigning();
+            String destination = smtpOrigin.toString();
+            String certificate = credentialReferenceResolver.resolveVaultBackedFor(smime.getCertificate(), destination, connection.getName(),
+                    "smimeSigning.certificate");
+            String password = smime.getPassword() == null || smime.getPassword().isBlank()
+                    ? null
+                    : credentialReferenceResolver.resolveVaultBackedFor(smime.getPassword(), destination, connection.getName(),
+                            "smimeSigning.password");
+            record(connection, "success", sample);
+            return new SmimeMaterial(connection.getName(), certificate, password);
+        } catch (ConnectionException e) {
+            record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
+            throw e;
+        }
+    }
+
+    /**
+     * Save-time check of a signing connection, without resolving any secret: it
+     * exists, is {@code SMIME_SIGNING} with a certificate reference, and its
+     * {@code baseUrlAllowlist} names {@code smtpOrigin}.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed
+     */
+    public void requireSmimeSigningTarget(String reference, URI smtpOrigin) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireSmimeSigning(connection);
+        requireTargetAllowed(connection, smtpOrigin);
+    }
+
+    private static void requireSmimeSigning(ConnectionConfiguration connection) {
+        if (connection.getAuthType() != AuthType.SMIME_SIGNING) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is " + connection.getAuthType() + ", not SMIME_SIGNING, so it holds no mail "
+                            + "signing certificate.");
+        }
+        if (connection.getSmimeSigning() == null || connection.getSmimeSigning().getCertificate() == null
+                || connection.getSmimeSigning().getCertificate().isBlank()) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + connection.getName() + "' is SMIME_SIGNING but has no smimeSigning.certificate. Re-save the connection "
+                            + "to apply the current validation rules.");
+        }
     }
 
     /**
@@ -583,6 +895,9 @@ public class ConnectionResolver {
      * config document. This is where the refusal actually happens.
      */
     private String resolvePrincipal(ConnectionConfiguration connection, String principalOverride) {
+        // Every public entry point refuses MAILBOX first; this is the backstop for one
+        // added later that forgets to, so it can never resolve the service principal.
+        refuseMailbox(connection, "a conversation or service credential");
         if (connection.getBinding() != Binding.PER_USER) {
             return SERVICE_PRINCIPAL;
         }

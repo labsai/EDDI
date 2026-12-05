@@ -196,3 +196,11 @@ turn carried.
 - The recorded gate is still replaced by the gate of the latest mail's target; with the change above that is always a
   target of the conversation's own agent, but it can be the weaker of two targets of that agent.
 - The MongoDB and PostgreSQL ledger ITs were not run for this change (it uses existing ledger operations only).
+
+## Email approval gate: merged with the updated base (2026-12-05)
+
+- Merged `fix/email-guard-start-paths` (mandatory tool approvals, S/MIME, MAILBOX connections). The ledger now carries the
+  approval hold and the `signed` flag together; PostgreSQL adds all three columns in one migration list.
+- `EmailApprovalGate.overlay` keeps the mandatory-approval markers when it rebuilds a split; without this the merge
+  dropped them for every batch the email gate added calls to.
+- `eddi.email.approval-gate.expiry` is listed in the configuration reference.

@@ -223,6 +223,22 @@ public class ToolExecutionService {
     }
 
     /**
+     * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
+     * the tool refused the call before doing anything (an httpcall whose arguments
+     * cannot be placed in its request). The call is then accounted as what it was,
+     * a call that never ran: not charged, not cached, its quota reservation given
+     * back, and counted as a failure rather than a success. The model receives the
+     * message verbatim, so it must hold only what the model may see.
+     */
+    public static final class RefusedBeforeRunning extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public RefusedBeforeRunning(String modelMessage) {
+            super(modelMessage, null, false, false);
+        }
+    }
+
+    /**
      * Returns the cost tracker for budget checking.
      */
     public ToolCostTracker getCostTracker() {
@@ -448,7 +464,10 @@ public class ToolExecutionService {
             }
 
             // 4. Cache result (TTL from the canonical slug, key from the dispatch name)
-            if (cacheable) {
+            // A failure is not an answer: a tool that reports one in-band (an "Error:"
+            // string) must not have it replayed for the whole TTL. ToolFailureException
+            // is the explicit signal and never reaches this line.
+            if (cacheable && !isInBandFailure(result)) {
                 cacheService.put(cacheScopeTag, invocation, arguments, result);
             }
 
@@ -608,6 +627,10 @@ public class ToolExecutionService {
      * </ul>
      */
     static String describeFailure(String toolName, long executionTime, Throwable failure) {
+        RefusedBeforeRunning refused = causeOfType(failure, RefusedBeforeRunning.class);
+        if (refused != null) {
+            return refused.getMessage();
+        }
         ToolFailureException toolFailure = causeOfType(failure, ToolFailureException.class);
         if (toolFailure != null) {
             LOGGER.debugf("Tool '%s' reported a failure (%dms): %s", sanitize(toolName), executionTime, sanitize(toolFailure.getMessage()));
@@ -816,5 +839,13 @@ public class ToolExecutionService {
             super("tool execution exceeded " + timeoutMs + "ms", null, false, false);
             this.timeoutMs = timeoutMs;
         }
+    }
+
+    /**
+     * The in-band failure convention of built-in tools: a result starting
+     * {@code Error:}.
+     */
+    static boolean isInBandFailure(String result) {
+        return result != null && result.startsWith("Error:");
     }
 }

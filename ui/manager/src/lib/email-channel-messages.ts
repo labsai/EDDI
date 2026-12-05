@@ -137,6 +137,11 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.readOnlyEverything",
         "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. The agent's own tool approvals still apply. Name the read-only tools instead.",
       );
+    case "email.mailbox-not-linked":
+      return t(
+        "emailChannel.warning.mailboxNotLinked",
+        "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      );
     default:
       return code;
   }

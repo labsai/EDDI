@@ -135,7 +135,7 @@ public class McpAdminTools {
                               @ToolArg(description = "Version number to deploy (required)") Integer version,
                               @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                        defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("deploy_agent"));
         try {
             var env = parseEnvironment(environment);
             int ver = version != null ? version : 1;
@@ -220,7 +220,7 @@ public class McpAdminTools {
                                          defaultValue = "production") String environment,
                                 @ToolArg(description = "End all active conversations? (default: false)", required = false,
                                          defaultValue = "false") Boolean endConversations) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("undeploy_agent"));
         try {
             var env = parseEnvironment(environment);
             int ver = version != null ? version : 1;
@@ -253,7 +253,7 @@ public class McpAdminTools {
                                                + "well inside a proxy timeout)", required = false) Integer limit,
                                        @ToolArg(description = "Continue after this conversation id: the 'nextAfter' of the previous "
                                                + "report when it said truncated (optional)", required = false) String after) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("upgrade_conversations"));
         try {
             var env = parseEnvironment(environment);
             List<Integer> versions = new ArrayList<>();
@@ -279,7 +279,7 @@ public class McpAdminTools {
                                       @ToolArg(description = "Version number (required)") Integer version,
                                       @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                                defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_deployment_status"));
         try {
             var env = parseEnvironment(environment);
             int ver = version != null ? version : 1;
@@ -299,7 +299,7 @@ public class McpAdminTools {
     public String listWorkflows(@ToolArg(description = "Filter string to search workflow names (optional)", required = false) String filter,
                                 @ToolArg(description = "Maximum number of results (default: 20)", required = false,
                                          defaultValue = "20") Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_workflows"));
         try {
             int limitInt = limit != null ? limit : 20;
             String filterStr = filter != null ? filter : "";
@@ -317,7 +317,7 @@ public class McpAdminTools {
                               @ToolArg(description = "Agent description (optional)", required = false) String description,
                               @ToolArg(description = "Comma-separated list of workflow URIs to include (optional, format: eddi://ai.labs.workflow/workflowstore/workflows/ID?version=1)",
                                        required = false) String workflowUris) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_agent"));
         if (name == null || name.isBlank())
             return errorJson("Agent name is required");
         try {
@@ -370,7 +370,7 @@ public class McpAdminTools {
                                        defaultValue = "false") Boolean permanent,
                               @ToolArg(description = "Cascade-delete workflows and resources? (default: false)", required = false,
                                        defaultValue = "false") Boolean cascade) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_agent"));
         try {
             int ver = version != null ? version : 1;
             boolean isPermanent = permanent != null ? permanent : false;
@@ -394,7 +394,7 @@ public class McpAdminTools {
                                        defaultValue = "false") Boolean redeploy,
                               @ToolArg(description = "Environment for redeployment: 'production' (default) or 'test'", required = false,
                                        defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_agent"));
         try {
             if (agentId == null || agentId.isBlank())
                 return errorJson("agentId is required");
@@ -443,7 +443,7 @@ public class McpAdminTools {
             + "with their types and resource URIs. Use this to understand what's inside an agent's workflow.")
     public String readWorkflow(@ToolArg(description = "Workflow ID (required)") String workflowId,
                                @ToolArg(description = "Version number (default: latest)", required = false) Integer version) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_workflow"));
         if (workflowId == null || workflowId.isBlank())
             return errorJson("workflowId is required");
         try {
@@ -472,7 +472,7 @@ public class McpAdminTools {
                                        + "'propertysetter', 'dictionaries', or 'rag' (required)") String resourceType,
                                @ToolArg(description = "Resource ID (required)") String resourceId,
                                @ToolArg(description = "Version number (default: latest)", required = false) Integer version) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_resource"));
         if (resourceType == null || resourceType.isBlank())
             return errorJson("resourceType is required");
         if (resourceId == null || resourceId.isBlank())
@@ -554,7 +554,7 @@ public class McpAdminTools {
                                  @ToolArg(description = "Resource ID (required)") String resourceId,
                                  @ToolArg(description = "Current version number (required)") Integer version,
                                  @ToolArg(description = "Full JSON configuration body (required)") String config) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_resource"));
         if (resourceType == null || resourceType.isBlank())
             return errorJson("resourceType is required");
         if (resourceId == null || resourceId.isBlank())
@@ -589,7 +589,7 @@ public class McpAdminTools {
                                  @ToolArg(description = "Resource type: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', "
                                          + "'propertysetter', or 'dictionaries' (required)") String resourceType,
                                  @ToolArg(description = "Full JSON configuration body (required)") String config) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_resource"));
         if (resourceType == null || resourceType.isBlank())
             return errorJson("resourceType is required");
         if (config == null || config.isBlank())
@@ -625,7 +625,7 @@ public class McpAdminTools {
                                  @ToolArg(description = "Current version number (required)") Integer version,
                                  @ToolArg(description = "Permanently delete? (default: false)", required = false,
                                           defaultValue = "false") Boolean permanent) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_resource"));
         if (resourceType == null || resourceType.isBlank())
             return errorJson("resourceType is required");
         if (resourceId == null || resourceId.isBlank())
@@ -659,7 +659,7 @@ public class McpAdminTools {
                                              defaultValue = "production") String environment,
                                     @ToolArg(description = "Is the new Agent version compatible with the one it replaces? true = conversations already running switch to it on their next turn once it is deployed. Only for changes that cannot break a conversation in progress, e.g. prompt wording or a different model. false (the default) = a breaking change: running conversations stay on their version. Choose false if properties or actions were renamed or removed, or if the new version needs conversation state older conversations do not have.",
                                              required = false, defaultValue = "false") Boolean compatible) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("apply_agent_changes"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         if (resourceMappings == null || resourceMappings.isBlank())
@@ -694,7 +694,7 @@ public class McpAdminTools {
             + "This is the fastest way to understand an agent's full configuration before making changes.")
     public String listAgentResources(@ToolArg(description = "Agent ID (required)") String agentId,
                                      @ToolArg(description = "Agent version (default: latest)", required = false) Integer version) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_agent_resources"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         try {
@@ -920,7 +920,7 @@ public class McpAdminTools {
             + "Returns all configured intents with their Agent deployments. "
             + "Agent triggers enable intent-based conversation management via chat_managed.")
     public String listAgentTriggers() {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_agent_triggers"));
         try {
             var triggerStore = getRestStore(IRestAgentTriggerStore.class);
             List<AgentTriggerConfiguration> triggers = triggerStore.readAllAgentTriggers();
@@ -939,7 +939,7 @@ public class McpAdminTools {
             + "The config must include: intent (string) and agentDeployments (array of {agentId, environment}).")
     public String createAgentTrigger(@ToolArg(description = "Full JSON configuration: "
             + "{\"intent\":\"...\",\"agentDeployments\":[{\"agentId\":\"...\",\"environment\":\"production\"}]} (required)") String config) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_agent_trigger"));
         if (config == null || config.isBlank())
             return errorJson("config is required");
         try {
@@ -968,7 +968,7 @@ public class McpAdminTools {
                                              + "{\"intent\":\"...\",\"agentDeployments\":"
                                              + "[{\"agentId\":\"...\",\"environment\":"
                                              + "\"production\"}]} (required)") String config) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_agent_trigger"));
         if (intent == null || intent.isBlank())
             return errorJson("intent is required");
         if (config == null || config.isBlank())
@@ -990,7 +990,7 @@ public class McpAdminTools {
 
     @Tool(name = "delete_agent_trigger", description = "Delete a Agent trigger for a given intent.")
     public String deleteAgentTrigger(@ToolArg(description = "Intent to delete (required)") String intent) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_agent_trigger"));
         if (intent == null || intent.isBlank())
             return errorJson("intent is required");
         try {
@@ -1036,7 +1036,7 @@ public class McpAdminTools {
                                           defaultValue = "system:scheduler") String userId,
                                  @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                           defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_schedule"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         if (name == null || name.isBlank())
@@ -1098,7 +1098,7 @@ public class McpAdminTools {
                                 @ToolArg(description = "Schedules to skip, default 0", required = false) Integer offset,
                                 @ToolArg(description = "Page size, default " + SCHEDULE_LIST_DEFAULT_LIMIT + ", max "
                                         + SCHEDULE_LIST_MAX_LIMIT, required = false) Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_schedules"));
         try {
             String agentFilter = agentId != null && !agentId.isBlank() ? agentId : null;
             int pageSize = limit == null ? SCHEDULE_LIST_DEFAULT_LIMIT : Math.max(1, Math.min(limit, SCHEDULE_LIST_MAX_LIMIT));
@@ -1150,7 +1150,7 @@ public class McpAdminTools {
     @Tool(name = "read_schedule", description = "Read a schedule's full configuration including fire history. "
             + "Returns the schedule config, human-readable description, and recent fire logs.")
     public String readSchedule(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_schedule"));
         if (scheduleId == null || scheduleId.isBlank())
             return errorJson("scheduleId is required");
         try {
@@ -1190,7 +1190,7 @@ public class McpAdminTools {
 
     @Tool(name = "delete_schedule", description = "Delete a scheduled Agent trigger.")
     public String deleteSchedule(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_schedule"));
         if (scheduleId == null || scheduleId.isBlank())
             return errorJson("scheduleId is required");
         try {
@@ -1212,7 +1212,7 @@ public class McpAdminTools {
             + "right now (CONFLICT, with its state), and an ingestion, email-poll, team-cadence or lesson schedule without EDIT "
             + "on what it drives (FORBIDDEN). A fire past its bound answers TIMEOUT. Returns the fire result with conversation ID.")
     public String fireScheduleNow(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("fire_schedule_now"));
         if (scheduleId == null || scheduleId.isBlank())
             return errorJson("scheduleId is required");
         try {
@@ -1247,7 +1247,7 @@ public class McpAdminTools {
     @Tool(name = "retry_failed_schedule", description = "Re-queue a dead-lettered schedule for another fire attempt. "
             + "Use after investigating and fixing the cause of failure.")
     public String retryFailedSchedule(@ToolArg(description = "Schedule ID (required)") String scheduleId) {
-        requireAnyRole(identity, authEnabled, McpRoles.ADMIN_ONLY);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("retry_failed_schedule"));
         if (scheduleId == null || scheduleId.isBlank())
             return errorJson("scheduleId is required");
         try {
@@ -1274,7 +1274,7 @@ public class McpAdminTools {
                                           @ToolArg(description = "Filter string (optional)", required = false) String filter,
                                           @ToolArg(description = "Maximum number of results (default: 20)", required = false,
                                                    defaultValue = "20") Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_channel_integrations"));
         try {
             int limitInt = limit != null ? limit : 20;
             String filterStr = filter != null ? filter : "";
@@ -1292,7 +1292,7 @@ public class McpAdminTools {
     public String readChannelIntegration(
                                          @ToolArg(description = "Channel integration resource ID (required)") String resourceId,
                                          @ToolArg(description = "Version number (default: latest)", required = false) Integer version) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_channel_integration"));
         if (resourceId == null || resourceId.isBlank())
             return errorJson("resourceId is required");
         try {
@@ -1328,16 +1328,21 @@ public class McpAdminTools {
             + "DKIM/DMARC-aligned senders run turns; always true in conversation mode), senderAllowlist / senderBlocklist (user@domain, "
             + "*@domain, *@*.domain), identityMode (perSender | integration), attachments (drop | metadata | store), "
             + "attachmentMimeTypes (required for store), maxMessageBytes, stripQuotedHistory (true), inputTemplate, "
-            + "maxTurnsPerSenderPerDay (50), dailyCostBudgetUsd, ownerNotifyAddresses. Trigger mode only: correlateThreads (false). "
-            + "Conversation mode only: smtpHost (required), smtpPort (587 STARTTLS | 465 TLS), fromName, replyTemplate ('{output}'), "
+            + "maxTurnsPerSenderPerDay (50), dailyCostBudgetUsd, ownerNotifyAddresses, smtpHost (required in conversation mode; in "
+            + "trigger mode optional, used only by run_email_self_test), smtpPort (587 STARTTLS | 465 TLS), fromName. Trigger mode only: "
+            + "correlateThreads (false). Conversation mode only: replyTemplate ('{output}'), "
             + "aiDisclosure (a default sentence; empty switches it off and warns), threadParticipants (originalSenderOnly | "
             + "anyAuthenticatedParticipant), maxRepliesPerThreadPerHour (5), honorReplyTo (false; warns). For email, "
-            + "targets[].triggers match the address plus-tag or a subject word. Returns the new resource ID and URI, for a webhook "
+            + "targets[].triggers match the address plus-tag or a subject word. Email only, next to platformConfig: emailControl "
+            + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>}} — S/MIME-signs "
+            + "the mail the integration sends; 'required' holds mail rather than send it unsigned. Returns the new resource ID and URI, "
+            + "for a webhook "
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
-            + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to) when there are any.")
+            + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.smime-no-certificate, "
+            + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain) when there are any.")
     public String createChannelIntegration(
                                            @ToolArg(description = "Full JSON configuration body (required)") String config) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_channel_integration"));
         if (config == null || config.isBlank())
             return errorJson("config is required");
         try {
@@ -1371,7 +1376,8 @@ public class McpAdminTools {
 
     @Tool(name = "update_channel_integration", description = "Update an existing channel integration configuration. The body has "
             + "the same shape as create_channel_integration's; for email, switching mode between 'trigger' and 'conversation' keeps the "
-            + "mailbox and its cursor, and the other mode's keys must be removed. For email, a body that empties a non-empty sender "
+            + "mailbox and its cursor, and the other mode's keys must be removed. Send emailControl back unchanged unless you mean to "
+            + "change it: the body replaces the whole document. For email, a body that empties a non-empty sender "
             + "allowlist opens the integration to every sender and is refused unless confirmOpen is true; prefer update_email_senders "
             + "for sender changes. Returns save-time warnings when there are any.")
     public String updateChannelIntegration(
@@ -1380,7 +1386,7 @@ public class McpAdminTools {
                                            @ToolArg(description = "Full JSON configuration body (required)") String config,
                                            @ToolArg(description = "Email only: true confirms emptying a non-empty sender allowlist, which lets "
                                                    + "every sender make the agent run (default false)", required = false) Boolean confirmOpen) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_channel_integration"));
         if (resourceId == null || resourceId.isBlank())
             return errorJson("resourceId is required");
         if (config == null || config.isBlank())
@@ -1459,7 +1465,7 @@ public class McpAdminTools {
                                            @ToolArg(description = "Current version number (required)") Integer version,
                                            @ToolArg(description = "Permanently delete? (default: false)", required = false,
                                                     defaultValue = "false") Boolean permanent) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_channel_integration"));
         if (resourceId == null || resourceId.isBlank())
             return errorJson("resourceId is required");
         try {
@@ -1483,7 +1489,7 @@ public class McpAdminTools {
             + "{version, allow, block} of its current version. An empty allowlist allows every sender (subject to "
             + "requireAuthentication). Pass the version to update_email_senders as expectedVersion.")
     public String listEmailSenders(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_email_senders"));
         if (integrationId == null || integrationId.isBlank())
             return errorJson("integrationId is required");
         try {
@@ -1518,7 +1524,7 @@ public class McpAdminTools {
                                      @ToolArg(description = "Why, for the audit trail", required = false) String reason,
                                      @ToolArg(description = "true to allow removing the last allowlist entry (default: false)", required = false,
                                               defaultValue = "false") Boolean confirmOpen) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_email_senders"));
         if (integrationId == null || integrationId.isBlank())
             return errorJson("integrationId is required");
         if (expectedVersion == null)
@@ -1580,5 +1586,31 @@ public class McpAdminTools {
             // A server-built response (in-process, or a test): its entity is the object.
         }
         return response.getEntity();
+    }
+
+    @Tool(name = "run_email_self_test", description = "Run or read the sending-health self-test of an email channel integration. "
+            + "Without token: sends one short mail from the integration to its own address through its SMTP relay (platformConfig.smtpHost, "
+            + "trigger mode too), S/MIME-signed as emailControl.smime says, and returns {status: 'waiting', token, expiresAt}; the token "
+            + "is shown only once and is valid for 15 minutes. With token: returns the result once the mailbox poll picked the mail up "
+            + "(status waiting | done | expired | send_failed) — the DKIM verdict and signing domain, DMARC alignment, whether the "
+            + "S/MIME signature verified and whether the domain publishes DMARC, each as a plain-language finding with what to do. On "
+            + "Microsoft 365 an unsigned result is 'inconclusive'. The test mail never starts an agent turn. At most 5 tests per "
+            + "integration per hour. Needs edit access to the integration.")
+    public String runEmailSelfTest(
+                                   @ToolArg(description = "Email channel integration resource ID (required)") String integrationId,
+                                   @ToolArg(description = "The token a previous call returned, to read that test's result (omit to start a "
+                                           + "new test)", required = false) String token) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("run_email_self_test"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        try {
+            var channelStore = getRestStore(IRestChannelIntegrationStore.class);
+            var result = token == null || token.isBlank()
+                    ? channelStore.startEmailSelfTest(integrationId)
+                    : channelStore.readEmailSelfTest(integrationId, token.trim());
+            return jsonSerialization.serialize(result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "run_email_self_test", "Failed to run the email self-test", e);
+        }
     }
 }

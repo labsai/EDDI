@@ -476,7 +476,7 @@ public final class EmailApprovalGate {
         if (allowed.size() == result.allowed().size()) {
             return result;
         }
-        return new ToolApprovalGate.GateResult(gated, allowed, reasons);
+        return new ToolApprovalGate.GateResult(gated, allowed, reasons, result.mandatoryByCallId());
     }
 
     /**

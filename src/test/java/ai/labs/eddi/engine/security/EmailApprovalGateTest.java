@@ -5,7 +5,9 @@
 package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -199,6 +201,19 @@ class EmailApprovalGateTest {
             var unknown = new ToolApprovalGate.GateResult(List.of(), List.of(call("c1", "fetch_tool_response_page")), Map.of());
             assertEquals(1, EmailApprovalGate.overlay(gate, unknown, Map.of(), Map.of()).gated().size(),
                     "a loop helper whose source is unknown is gated: only the built-in one is exempt");
+        }
+
+        @Test
+        @DisplayName("gating further calls keeps the mandatory-approval markers of the agent's split")
+        void keepsMandatoryMarkers() {
+            var mandatory = new MandatoryApproval("payment", ApproverRule.CONVERSATION_USER, "Pay an invoice");
+            var agentSplit = new ToolApprovalGate.GateResult(List.of(call("c1", "listOrders")), List.of(call("c2", "createOrder")),
+                    Map.of("c1", "payment"), Map.of("c1", mandatory));
+
+            var split = EmailApprovalGate.overlay(EmailApprovalGate.of(memory(TurnOrigin.EMAIL, actions())), agentSplit, SOURCES, ENDPOINTS);
+
+            assertEquals(2, split.gated().size(), "precondition: the split is rebuilt");
+            assertEquals(Map.of("c1", mandatory), split.mandatoryByCallId());
         }
 
         @Test

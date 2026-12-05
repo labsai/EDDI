@@ -134,7 +134,7 @@ public class EmailMailboxPoller {
             return new PollReport(false, "The integration no longer exists; its poll schedule was removed.");
         }
         EmailIntegration integration = found.get();
-        List<String> errors = EmailChannelSettings.validate(integration.configuration().getPlatformConfig());
+        List<String> errors = EmailChannelSettings.validate(integration.configuration());
         EmailChannelSettings settings = integration.settings();
         if (!errors.isEmpty() || settings.mode() == null) {
             LOGGER.errorf("Email integration %s is not polled: its configuration does not validate: %s", sanitize(integrationId),
@@ -146,6 +146,11 @@ public class EmailMailboxPoller {
             return pollOnce(integration, settings, started);
         } catch (MailboxException e) {
             outcome = "error";
+            if (e.getCategory() == MailboxException.Category.NOT_CONNECTED) {
+                // Backing off cannot fix this one: an administrator has to link the
+                // mailbox. Said once a day, beside the backoff the failure still gets.
+                ownerNotifier.notifyOnce(integrationId, integration.configuration().getName(), settings, Reason.MAILBOX_NOT_LINKED, started);
+            }
             return fail(integrationId, settings, e, started);
         } catch (RuntimeException e) {
             outcome = "error";

@@ -33,12 +33,25 @@
     "license": "EDDI es software de código abierto, con licencia Apache 2.0.",
     "licenseLink": "Leer la licencia"
   },
-  "auth": {
-    "logout": "Cerrar sesión",
-    "userMenu": "Menú de usuario",
-    "signedIn": "Sesión iniciada"
+  "access": {
+    "title": "No disponible para su rol",
+    "body": "Ha iniciado sesión como {{held}}. Esta página requiere el rol {{needed}}.",
+    "role": {
+      "admin": "administrador",
+      "editor": "editor",
+      "user": "usuario",
+      "viewer": "lector",
+      "approver": "aprobador",
+      "none": "ningún rol"
+    },
+    "guidedSetup": "La configuración guiada guarda claves de API en la bóveda, por lo que requiere un administrador. Como editor, puede crear un agente con la creación rápida en la página Agentes y configurarlo después.",
+    "quickCreate": "Abrir Agentes (creación rápida)",
+    "goTo": "Ir a {{page}}",
+    "openWorkforce": "Abrir Workforce"
   },
+  "auth": {},
   "nav": {
+    "health": "Salud de los agentes",
     "dashboard": "Panel",
     "agents": "Agentes",
     "packages": "Flujos de trabajo",
@@ -219,7 +232,8 @@
       "forbidden": "No tienes permiso para ver esto.",
       "notFound": "No encontrado: puede que se haya eliminado."
     },
-    "rename": "Renombrar"
+    "rename": "Renombrar",
+    "versionLookupFailed": "No se pudo encontrar la versión actual."
   },
   "agents": {
     "confirmDeleteDescription": "Esta acción no se puede deshacer. El agente y todos sus datos se eliminarán permanentemente.",
@@ -268,7 +282,10 @@
     "deployFailedIn": "El despliegue falló en {{environment}}",
     "undeployCompatibleHint": "Las conversaciones que una versión compatible desplegada puede continuar no se terminan: pasan a ella en su siguiente turno.",
     "sortLoadingAll": "Cargando todos los agentes para que la ordenación sea completa…",
-    "createNamingFailed": "Agente creado, pero no se pudo guardar su nombre. Cámbialo desde su página."
+    "createNamingFailed": "Agente creado, pero no se pudo guardar su nombre. Cámbialo desde su página.",
+    "deleted": "{{name}} eliminado",
+    "confirmDeleteNamed": "¿Eliminar {{name}}?",
+    "deleteReload": "Recargar la versión actual"
   },
   "agentDetail": {
     "a2aDescHint": "Se muestra en la Agent Card — ayuda a otros agentes a entender qué hace este agente",
@@ -512,6 +529,7 @@
     "removeWorkflow": "Quitar el flujo de trabajo del agente",
     "a2aAddSkill": "Añadir habilidad",
     "saveConflict": "Este agente se modificó en otro lugar desde que lo abriste. Tus cambios se conservan: revísalos y vuelve a guardar.",
+    "saveWaitForVersion": "La versión más reciente aún se está cargando: vuelve a guardar en un momento.",
     "saveBeforeDeploy": "Guarda o descarta tus cambios antes de desplegar",
     "reviewChanges": "Revisar cambios",
     "unsavedSections": "Secciones con cambios sin guardar: {{count}}",
@@ -693,7 +711,11 @@
     "step_llm": "Modelo",
     "step_apispec": "Especificación de API",
     "step_features": "Funciones",
-    "step_review": "Revisión"
+    "step_review": "Revisión",
+    "providerResetNote": "Al cambiar de proveedor se restablecieron: {{fields}}. Pertenecen al proveedor anterior; si vuelves, reaparecen.",
+    "resetModel": "nombre del modelo",
+    "resetApiKey": "clave de API",
+    "resetBaseUrl": "URL base"
   },
   "packages": {
     "confirmDeleteDescription": "Esta acción no se puede deshacer. El workflow y todos sus datos se eliminarán permanentemente.",
@@ -789,6 +811,8 @@
     "monitorActive": "Monitorear activas",
     "filterByAgent": "Filtrar por agente",
     "filterByVersion": "Filtrar por versión de agente",
+    "agentFilterActive": "Filtro de agente: {{agent}}",
+    "clearAgentFilter": "Quitar filtro de agente",
     "allVersions": "Todas las versiones",
     "version": "v{{version}}",
     "showingRange": "Mostrando {{from}}–{{to}}",
@@ -855,7 +879,10 @@
     "endReasonRetired": "Finalizada: la versión del agente fue retirada",
     "waitingForPause": "Esperando a que se guarde la pausa…",
     "searchTranscriptLabel": "Buscar en la transcripción",
-    "matchCount": "Pasos coincidentes: {{matches}}"
+    "matchCount": "Pasos coincidentes: {{matches}}",
+    "errorTitle": "Esta conversación está en estado de error",
+    "errorNoDetail": "El motor no registró ningún motivo. El registro del servidor del turno fallido tiene los detalles.",
+    "errorStep": "Paso {{step}}"
   },
   "resources": {
     "backToWorkflow": "Volver al workflow",
@@ -977,7 +1004,12 @@
     "updateAgentAndSave": "Actualizar el agente y guardar",
     "keepEditing": "Seguir editando",
     "discardChanges": "Descartar cambios",
-    "deployDone": "Desplegado: el cambio ya está activo"
+    "deployDone": "Desplegado: el cambio ya está activo",
+    "loadingEditor": "Cargando el editor…",
+    "saveErrorReason": "No guardado: {{reason}}",
+    "savedWithWarnings": "Guardado, con advertencias",
+    "documentCheckFailed": "Este documento tiene una forma que el editor no puede comprobar: corrígelo en la pestaña JSON antes de guardar.",
+    "dismissWarnings": "Descartar"
   },
   "rulesEditor": {
     "condCapabilityMatch": "capabilityMatch",
@@ -1652,7 +1684,11 @@
     "agentOpsFollowUpDesc": "Reservar, listar y cancelar seguimientos puntuales para la conversación del agente o una nueva. Cada ejecución lleva un tope de coste.",
     "agentOpsMaxPending": "En espera a la vez",
     "agentOpsHorizon": "Horizonte (días, máx. 90)",
-    "agentOpsCostPerFire": "Tope de coste por ejecución ($)"
+    "agentOpsCostPerFire": "Tope de coste por ejecución ($)",
+    "temperatureBlocksSave": "La temperatura debe ser un número de 0 o más: corrígela antes de guardar.",
+    "grPatternBlocksSave": "Un guardrail regex-filter tiene un patrón no válido (línea {{line}}): corrígelo antes de guardar.",
+    "grPatternInvalid": "La línea {{line}} no es una expresión regular válida: {{detail}}",
+    "grPatternUnchecked": "La línea {{lines}} usa una sintaxis que esta página no puede comprobar. El servidor no comprueba los patrones al guardar ni al desplegar: una línea que no puede compilar se ignora en tiempo de ejecución."
   },
   "outputEditor": {
     "labelPlaceholder": "Etiqueta del enlace...",
@@ -1976,7 +2012,9 @@
     "copied": "Entrada de registro copiada",
     "noMatches": "Ninguna entrada cargada coincide con su búsqueda.",
     "noMatchesHint": "La búsqueda solo abarca las entradas ya cargadas aquí. Cargue entradas más antiguas o ajuste los filtros para buscar más atrás.",
-    "searchLogsLabel": "Buscar en las entradas de registro cargadas"
+    "searchLogsLabel": "Buscar en las entradas de registro cargadas",
+    "filteredCountLoaded": "{{shown}} de {{total}} entradas cargadas",
+    "filterLoadedOnly": "El filtro de nivel y los recuentos solo abarcan las entradas cargadas hasta ahora; las más antiguas aún pueden coincidir. Carga entradas anteriores para buscar más atrás."
   },
   "secrets": {
     "loadError": "No se pudieron cargar los secretos",
@@ -2666,7 +2704,15 @@
       "title": "Probar recuperación",
       "saveFirst": "Guarde primero esta base de conocimiento para buscar en ella."
     },
-    "legacyIngestionNote": "Para texto puntual. Los documentos añadidos aquí no se pueden listar, actualizar ni eliminar después; para los documentos que vaya a mantener, añada en su lugar una fuente de Archivos en Fuentes de ingesta."
+    "legacyIngestionNote": "Para texto puntual. Los documentos añadidos aquí no se pueden listar, actualizar ni eliminar después; para los documentos que vaya a mantener, añada en su lugar una fuente de Archivos en Fuentes de ingesta.",
+    "statusTooLarge": "Error: {{name}} supera los {{max}} MB y no se leyó aquí. Una fuente de archivos en Fuentes de ingesta admite archivos más grandes.",
+    "statusUploadRejected": "Error: el servidor rechazó la subida ({{detail}})",
+    "reembedWarning": "Esta base de conocimiento ya tiene documentos ingeridos y cambiaste {{what}}. Al guardar no se vuelven a incrustar: los vectores almacenados no cambian, así que las búsquedas pueden dar malos resultados o ninguno hasta que se vuelvan a ingerir los documentos (o se cree una nueva base).",
+    "reembedWarningUnknown": "Cambiaste {{what}}. Si esta base de conocimiento ya contiene documentos (esta página no puede saberlo, por ejemplo con texto ingerido a mano antes), guardar no los vuelve a vectorizar, y las búsquedas pueden devolver resultados pobres o ninguno hasta que se ingieran de nuevo.",
+    "reembedProvider": "el proveedor de embeddings",
+    "reembedModel": "el modelo de embeddings",
+    "reembedDimension": "la dimensión del vector",
+    "reembedChunking": "la configuración de fragmentos"
   },
   "onboarding": {
     "welcome": {
@@ -2874,7 +2920,8 @@
     "quickCreateDesc": "Establezca un nombre y descripción, configure los detalles más tarde.",
     "guidedSetup": "Configuración guiada",
     "guidedSetupDesc": "Asistente paso a paso con proveedor de LLM, prompts y despliegue.",
-    "guidedSetupDescGroup": "Asistente paso a paso para el equipo, el estilo de discusión y las aprobaciones opcionales; también puede crear los agentes miembro."
+    "guidedSetupDescGroup": "Asistente paso a paso para el equipo, el estilo de discusión y las aprobaciones opcionales; también puede crear los agentes miembro.",
+    "guidedSetupAdminOnly": "La configuración guiada requiere un administrador porque guarda claves de API en la bóveda. Use la creación rápida y configure el agente después."
   },
   "groups": {
     "actionConflict": "Otra operación sigue en curso, o esta discusión ya no acepta esa acción. Vuelva a intentarlo.",
@@ -3026,7 +3073,8 @@
     "discardEditsDescription": "Aún se está editando una sección de la configuración. Si cierras el panel, se descartan los cambios que hiciste en ella.",
     "discardEditsConfirm": "Descartar",
     "keepEditing": "Seguir editando",
-    "streamInterrupted": "Se perdió la conexión en directo. Se muestra la discusión guardada, que se sigue actualizando mientras está en curso."
+    "streamInterrupted": "Se perdió la conexión en directo. Se muestra la discusión guardada, que se sigue actualizando mientras está en curso.",
+    "inputDisabledNoMembers": "Añade al menos un miembro a este grupo para iniciar una discusión"
   },
   "memories": {
     "title": "Memoria del usuario",
@@ -3451,7 +3499,9 @@
     "presetsNote": "Son plantillas de inicio que rellenan este asistente. Para usar una discusión preconfigurada y asignar tus agentes existentes a sus roles, consulta",
     "presetsLink": "Plantillas de grupo",
     "agentNotDeployed": "Agente creado pero no desplegado",
-    "deployingAgents": "Desplegando los agentes..."
+    "deployingAgents": "Desplegando los agentes...",
+    "blockerCreateNeedsAdmin": "{{member}}: crear un agente nuevo requiere un administrador. Elija un agente existente.",
+    "createNewAdminOnly": "Crear un agente nuevo requiere un administrador. Use un agente existente."
   },
   "groupTemplates": {
     "assignRoles": "Asignar roles",
@@ -3506,7 +3556,8 @@
     "targetsCol": "Destinos",
     "type": "Tipo",
     "unnamed": "Canal sin nombre",
-    "version": "Versión"
+    "version": "Versión",
+    "duplicated": "Canal duplicado"
   },
   "channelDetail": {
     "saveSuccess": "Canal guardado",
@@ -3561,7 +3612,298 @@
     "confirmOpenTitle": "¿Quitar el último remitente permitido?",
     "confirmOpenDesc": "Con una lista de permitidos vacía, cualquier remitente puede hacer que el agente se ejecute, limitado solo por la autenticación del remitente, y solo si está activada. El cambio queda registrado en el registro de auditoría.",
     "confirmOpenConfirm": "Guardar y abrir",
-    "plaintextStored": "Este canal guarda {{fields}} en texto plano. Muévelo a la bóveda de secretos y guarda para sustituirlo por una referencia."
+    "plaintextStored": "Este canal guarda {{fields}} en texto plano. Muévelo a la bóveda de secretos y guarda para sustituirlo por una referencia.",
+    "triggerReserved": "«help» está reservado: el bot responde con la lista de destinos, así que no puede ser un disparador.",
+    "triggerDuplicate": "Este disparador ya está en este destino.",
+    "channelIdEmpty": "Sin ID de canal, el enrutador ignora esta integración: ningún mensaje de Slack llega a ella.",
+    "routerRefreshNote": "El enrutador de mensajes recoge los cambios en aproximadamente un minuto."
+  },
+  "health": {
+    "title": "Salud",
+    "subtitle": "¿Cumple este agente su cometido?",
+    "compare": {
+      "open": "Comparar versiones",
+      "measure": "Medida",
+      "change": "Cambio",
+      "verdict": "Veredicto",
+      "better": "Mejor",
+      "worse": "Peor",
+      "noDirection": "Cambiado",
+      "noChange": "Sin cambio claro",
+      "significant": "(significativo)",
+      "title": "Comparar versiones",
+      "older": "Más antigua",
+      "newer": "Más reciente",
+      "same": "Elige dos versiones distintas.",
+      "olderWindow": "Últimos días de la versión anterior",
+      "needTwo": "Este agente solo tiene una versión, así que aún no hay nada que comparar."
+    },
+    "profile": {
+      "open": "Perfil",
+      "saved": "Perfil de salud guardado",
+      "defaults": "Aún no hay un perfil guardado: estos son los valores predeterminados. Al guardar se almacenan para este agente.",
+      "preset": "Preajuste",
+      "critical": "Medidas críticas",
+      "criticalHint": "Una medida crítica en rojo hace que todo el agente requiera atención.",
+      "thresholds": "Umbrales",
+      "addThreshold": "Añadir un umbral",
+      "budgetsAndSlo": "Presupuestos y nivel de servicio",
+      "costPerResolved": "Coste por sesión resuelta (USD)",
+      "sloSuccess": "Objetivo de turnos correctos (%)",
+      "sloApdex": "Tiempo objetivo de Apdex (ms)",
+      "sloMinTurns": "Turnos mínimos antes de una alerta de consumo",
+      "overrides": "Excepciones temporales",
+      "overridesHint": "Ignora una medida durante un tiempo, con un motivo. Una excepción caducada se descarta sin avisar.",
+      "confirmReset": "Confirmar: volver a los valores predeterminados",
+      "reset": "Restablecer valores predeterminados",
+      "title": "Perfil de salud",
+      "noThresholds": "Sin umbrales: se aplican los valores predeterminados del preajuste.",
+      "thresholdUnits": "Las proporciones se introducen en porcentaje; las demás medidas, en su propia unidad (dólares, milisegundos).",
+      "overrideUntil": "Ignorar hasta",
+      "overrideReason": "Motivo",
+      "overrideReasonPlaceholder": "¿Por qué se ignora esta medida?",
+      "removeOverride": "Quitar excepción",
+      "addOverride": "Añadir excepción",
+      "green": "{{measure}}: umbral verde",
+      "red": "{{measure}}: umbral rojo",
+      "overrideTarget": "Medida o sección",
+      "overrideSections": "Secciones",
+      "overrideMeasures": "Medidas",
+      "badNumber": "Algunos campos no son números. Corrígelos y vuelve a guardar.",
+      "otherProblems": "Otros problemas"
+    },
+    "reports": {
+      "open": "Enlaces de informe",
+      "copied": "Enlace copiado",
+      "copyFailed": "No se pudo copiar el enlace",
+      "title": "Enlaces de informe para propietarios",
+      "intro": "Un enlace muestra la salud de este agente a alguien sin acceso al Manager. Es de solo lectura, no contiene conversaciones ni datos de usuarios, y deja de funcionar al caducar o al revocarse.",
+      "expires": "Caduca tras",
+      "sections": "Secciones",
+      "qualityDenied": "No puedes leer las valoraciones, así que no puedes compartirlas.",
+      "create": "Crear enlace",
+      "copy": "Copiar enlace",
+      "shownOnce": "Cópialo ahora: el enlace no se vuelve a mostrar.",
+      "existing": "Enlaces activos",
+      "none": "Aún no hay enlaces.",
+      "revoke": "Revocar",
+      "expiresOn": "Caduca el {{date}}",
+      "revokeLabel": "Revocar el enlace que caduca el {{date}}",
+      "noUrl": "El enlace se creó, pero el servidor no lo devolvió. Revócalo abajo y crea otro.",
+      "revokeConfirm": "¿Revocar este enlace definitivamente?",
+      "revokeYes": "Sí, revocar"
+    },
+    "forbidden": "No tienes permiso para ver la salud de este agente.",
+    "allAgents": "Todos los agentes",
+    "period": "{{from}} a {{to}}",
+    "dataThrough": "Datos hasta {{date}}",
+    "preset": "Preajuste: {{preset}}",
+    "check": {
+      "stale": "obsoleto",
+      "pass": "Superada",
+      "fail": "Fallida",
+      "unknown": "Sin ejecutar"
+    },
+    "export": {
+      "label": "Exportar",
+      "json": "Exportar JSON",
+      "csv": "Exportar CSV",
+      "note": "Las exportaciones cubren solo el periodo elegido, no los filtros de versión u origen."
+    },
+    "filters": {
+      "period": "Periodo",
+      "version": "Versión",
+      "allVersions": "Todas las versiones",
+      "originsDefault": "Orígenes: predeterminados",
+      "originsHint": "Sin selección se usan los orígenes interactivos del preajuste. Las pruebas de agente siempre se excluyen salvo que las elijas.",
+      "originsCount_one": "Origen: {{count}} seleccionado",
+      "originsCount_many": "Orígenes: {{count}} seleccionados",
+      "originsCount_other": "Orígenes: {{count}} seleccionados"
+    },
+    "delta": {
+      "better": "mejor",
+      "worse": "peor",
+      "vsBaseline": "frente al periodo anterior",
+      "significant": "significativo",
+      "notSignificant": "dentro de la variación normal"
+    },
+    "critical": "Medida crítica: determina el estado del agente",
+    "informational": "Solo informativa",
+    "intervalHint": "Rango plausible dado el tamaño de la muestra",
+    "thresholds": {
+      "higher": "Verde desde {{green}}, rojo por debajo de {{red}}",
+      "lower": "Verde hasta {{green}}, rojo desde {{red}}"
+    },
+    "sampleSize": "n={{n}}",
+    "interval": "rango {{range}}",
+    "suggestions": {
+      "title": "Asociar acciones con resultados",
+      "intro": "La resolución, la escalada y el abandono solo pueden determinarse si el agente indica qué significa cada una de sus acciones. Las sesiones de abajo terminan con más frecuencia en estas acciones.",
+      "empty": "Aún no hay candidatas: muy pocas sesiones terminan en una acción reconocible.",
+      "howTitle": "Cómo aplicar una asociación",
+      "how": "Añade cada acción en healthConfig.outcomes dentro de la configuración del agente, por ejemplo \"order_confirmed\": \"RESOLVED\", y luego guarda y despliega la nueva versión.",
+      "openConfig": "Abrir el agente en Agent Studio"
+    },
+    "resolution": {
+      "noSplit": "El desglose en confirmado, cerrado por el agente y silencio aún no está disponible.",
+      "mostlySilence": "Asumido sobre todo por silencio: el {{share}} % de las resoluciones son usuarios que dejaron de escribir, no resultados confirmados.",
+      "confirmed": "Confirmada",
+      "agentClosed": "Cerrada por el agente",
+      "silence": "Silencio",
+      "confirmedHint": "Un evento de resultado o una acción asociada indicó que el problema se resolvió.",
+      "agentClosedHint": "El agente terminó la conversación tras un turno correcto.",
+      "silenceHint": "El usuario simplemente dejó de escribir tras un turno correcto.",
+      "selfReported": "Autoinformado",
+      "selfReportedHint": "El propio modelo del agente informó de que el problema estaba resuelto. Evidencia débil.",
+      "shareNote": "De dónde proceden las sesiones resueltas",
+      "whatMeans": "¿Qué significan?"
+    },
+    "restricted": "No tienes acceso a esta sección.",
+    "noMeasures": "Esta sección aún no tiene medidas.",
+    "viewSessions": "Ver sesiones",
+    "mapOutcomes": "Asociar resultados",
+    "coverage": "Cobertura de resultados {{value}}",
+    "sessions": {
+      "reviewDisabledTitle": "La revisión de conversaciones está desactivada en esta versión",
+      "reviewDisabledBody": "Las cifras de salud no la necesitan, pero listar las sesiones que hay detrás sí. Activa la revisión de conversaciones en la configuración del agente y despliega una nueva versión.",
+      "forbiddenTitle": "No puedes leer las conversaciones de este agente",
+      "forbiddenBody": "Listar sesiones requiere permiso para leer las conversaciones del agente. Pide acceso al propietario del agente.",
+      "title": "Sesiones",
+      "empty": "Ninguna sesión coincide.",
+      "started": "Inicio",
+      "outcome": "Resultado",
+      "evidenceCol": "Evidencia",
+      "origin": "Origen",
+      "turns": "Turnos",
+      "cost": "Coste",
+      "provisional": "provisional",
+      "open": "Abrir",
+      "more": "Página siguiente",
+      "evidence": "Evidencia: {{list}}",
+      "previous": "Página anterior"
+    },
+    "noTrend": "No hay suficientes días con datos para una tendencia.",
+    "seriesError": "No se pudieron cargar algunas tendencias.",
+    "sparklineLabel": "{{label}} durante el periodo, de {{min}} a {{max}}",
+    "noReasons": "Ninguna medida requiere atención.",
+    "overview": {
+      "noStatus": "Estado aún no disponible",
+      "affected": "Afectado por un incidente de la plataforma",
+      "title": "Salud de los agentes",
+      "sort": "Orden",
+      "statusFilter": "Estado",
+      "incidentTitle": "Un incidente de la plataforma afectó a varios agentes",
+      "incidentBody": "Estos fallos proceden de los proveedores de modelos o de la plataforma, no de la configuración de los agentes, así que no se cuentan en su contra.",
+      "empty": "Ningún agente coincide.",
+      "sortAttention": "Lo urgente primero",
+      "sortName": "Nombre",
+      "sortTraffic": "Tráfico",
+      "incident_one": "{{failureClass}}: {{count}} agente, de {{from}} a {{to}}",
+      "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
+      "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
+      "loadMore": "Cargar más"
+    },
+    "measures": {
+      "agentFailureRate": "Fallos causados por el agente",
+      "platformFailureRate": "Fallos de la plataforma",
+      "apdex": "Apdex",
+      "turnDurationP95": "Duración del turno (p95)",
+      "fallbackRate": "Tasa de respaldo",
+      "resolutionRate": "Resolución",
+      "escalationRate": "Escalada",
+      "abandonmentRate": "Abandono",
+      "deflectionRate": "Desvío",
+      "outcomeCoverage": "Cobertura de resultados",
+      "ratingScore": "Valoración",
+      "ratingResponseRate": "Tasa de respuesta a valoraciones",
+      "replyThumbsUp": "Respuestas valoradas como útiles",
+      "guardrailTripRate": "Activaciones de guardarraíles",
+      "costPerSession": "Coste por sesión",
+      "costPerResolvedSession": "Coste por sesión resuelta",
+      "tokensPerTurn": "Tokens por turno",
+      "sessions": "Sesiones",
+      "engagedSessions": "Sesiones con interacción",
+      "distinctUsers": "Usuarios distintos",
+      "returningUserShare": "Usuarios recurrentes",
+      "turnsPerSession": "Turnos por sesión"
+    },
+    "sections": {
+      "reliability": "Fiabilidad",
+      "effectiveness": "Eficacia",
+      "quality": "Calidad",
+      "efficiency": "Eficiencia",
+      "adoption": "Adopción",
+      "business": "Resultados de negocio"
+    },
+    "band": {
+      "green": "En objetivo",
+      "amber": "Vigilar",
+      "red": "Fuera de objetivo",
+      "grey": "Sin valorar"
+    },
+    "status": {
+      "healthy": "Saludable",
+      "watch": "Vigilar",
+      "needsAttention": "Requiere atención",
+      "notEnoughData": "Datos insuficientes"
+    },
+    "drill": {
+      "resolved": "Sesiones resueltas",
+      "escalated": "Sesiones escaladas",
+      "abandoned": "Sesiones abandonadas",
+      "deflected": "Sesiones desviadas",
+      "confirmed": "Sesiones con resolución confirmada",
+      "agentClosed": "Sesiones cerradas por el agente",
+      "silence": "Sesiones asumidas como resueltas por silencio",
+      "selfReported": "Sesiones que el agente informó como resueltas"
+    },
+    "count": {
+      "sessions_one": "{{count}} sesión",
+      "sessions_many": "{{count}} de sesiones",
+      "sessions_other": "{{count}} sesiones"
+    },
+    "unit": {
+      "pp": "pp"
+    },
+    "enums": {
+      "outcome": {
+        "RESOLVED": "Resuelta",
+        "ASSUMED_RESOLVED": "Supuestamente resuelta",
+        "ESCALATED": "Escalada",
+        "ABANDONED": "Abandonada",
+        "FAILED": "Fallida",
+        "DEFLECTED": "Desviada",
+        "ENDED_QUIETLY": "Terminada sin respuesta",
+        "OPEN": "Abierta"
+      },
+      "evidence": {
+        "external_event": "Evento externo",
+        "conversation_id_event": "Evento por conversación",
+        "agent_action": "Acción del agente",
+        "agent_closed": "Cerrada por el agente",
+        "silence": "Silencio",
+        "self_reported": "Autoinformado",
+        "structural": "Estructural",
+        "inferred": "Inferida",
+        "judged": "Juzgada"
+      },
+      "origin": {
+        "api": "API",
+        "v1": "v1-API",
+        "mcp": "MCP",
+        "email": "Correo",
+        "slack": "Slack",
+        "webhook": "Webhook",
+        "schedule": "Programación",
+        "a2a": "A2A",
+        "group_member": "Miembro de grupo",
+        "delegated": "Delegado",
+        "agent_test": "Prueba de agente"
+      }
+    },
+    "markers": {
+      "title": "Cambios en este periodo"
+    }
   },
   "hitl": {
     "loadingApprovalDetails": "Cargando detalles de aprobación…",
@@ -4292,6 +4634,10 @@
       "blockerCredential": "Su clave de modelo se introdujo como texto plano, que nunca se guarda: vuelve a introducirla para actualizar.",
       "reviewAction": "Revisar y actualizar",
       "instructionsUnknown": "Las instrucciones del operador difieren del valor predeterminado actual: son un valor predeterminado anterior o tus propias ediciones.",
+      "instructionsTrimmed": "Las instrucciones del operador son una versión recortada o anterior del valor predeterminado.",
+      "lineageOnlyRemoves": "Tu texto solo elimina líneas del valor predeterminado y no añade ninguna propia, por eso se ha preseleccionado reemplazarlo.",
+      "lineageOlderDefault": "Tu texto solo elimina líneas del valor predeterminado o conserva la redacción de un valor predeterminado anterior, sin añadir nada propio, por eso se ha preseleccionado reemplazarlo.",
+      "lineageEdited": "Tu texto tiene líneas que no están en ningún valor predeterminado que haya publicado el Manager, por eso se ha preseleccionado conservarlo.",
       "instructionsCustomized": "Editaste las instrucciones del operador.",
       "confirmTitle": "¿Actualizar el Platform Operator?",
       "removedTools_other": "{{count}} herramientas eliminadas",
@@ -4560,7 +4906,10 @@
       "missingCode": "El proveedor no devolvió un código de autorización. No se vinculó nada — empiece de nuevo, por favor.",
       "connectionRemoved": "Esa conexión ya no existe — un administrador la eliminó mientras la vinculaba.",
       "exchangeFailed": "El proveedor no completó la vinculación. Inténtelo otra vez; si sigue fallando, un administrador debe revisar los ajustes de esta conexión.",
-      "unknown": "La vinculación no se completó. No se cambió nada — empiece de nuevo, por favor."
+      "unknown": "La vinculación no se completó. No se cambió nada — empiece de nuevo, por favor.",
+      "mailboxAccountMismatch": "Inició sesión con una cuenta que no es el buzón, así que no se vinculó nada. Empiece de nuevo e inicie sesión como el propio buzón.",
+      "mailboxAccountUnverified": "No se pudo leer la cuenta del buzón con la API de Gmail (devolvió un error o no respondió), así que no se vinculó nada. Compruebe que la API de Gmail está habilitada para el proyecto del cliente OAuth y que se concedió el scope https://mail.google.com/, y vuelva a vincular.",
+      "mailboxIsOwn": "Ese es su propio buzón, y su propia dirección no se puede vincular. Vincule un buzón dedicado en su lugar."
     },
     "validation": {
       "nameRequired": "Hace falta un nombre — es a lo que se refiere ${connection:name}.",
@@ -4591,7 +4940,9 @@
       "paramValueTooLong": "Un valor de parámetro tiene como máximo 512 caracteres.",
       "paramValueCredentialShaped": "Uno de estos valores parece una clave o un token. Este mapa se almacena en texto plano y se envía en una URL: aquí solo caben parámetros de protocolo no secretos.",
       "thumbprintFormat": "No es una huella de la longitud correcta: x5t#S256 necesita la huella SHA-256 y x5t la SHA-1 — en hexadecimal o base64url.",
-      "thumbprintRequiredEntra": "Microsoft Entra solo identifica la clave por la huella de su certificado. Pegue la huella del certificado que subió al registro de la aplicación."
+      "thumbprintRequiredEntra": "Microsoft Entra solo identifica la clave por la huella de su certificado. Pegue la huella del certificado que subió al registro de la aplicación.",
+      "accountCheckRequired": "Una conexión de buzón dedicado debe indicar cómo se verifica que la cuenta vinculada es el buzón.",
+      "accountCheckOriginRequired": "Añada https://gmail.googleapis.com a los orígenes permitidos: la cuenta del buzón se lee desde la API de Gmail."
     },
     "backToList": "Volver a Conexiones",
     "headerSecret": "Secreto guardado",
@@ -4603,7 +4954,9 @@
     "bindingChooser": "De dónde procede la clave",
     "bindingChoice": {
       "serviceBody": "Una clave en la bóveda, enviada para todos. Sencillo, pero el agente puede llegar a todo lo que esa clave alcanza.",
-      "callerSuppliedBody": "{{productName}} no almacena nada. El sistema que llama a {{productName}} envía la credencial de cada usuario con cada solicitud, así que el agente solo puede hacer lo que ese usuario puede hacer: los permisos del destino son el límite."
+      "callerSuppliedBody": "{{productName}} no almacena nada. El sistema que llama a {{productName}} envía la credencial de cada usuario con cada solicitud, así que el agente solo puede hacer lo que ese usuario puede hacer: los permisos del destino son el límite.",
+      "perUserBody": "Cada persona conecta su propia cuenta y el agente actúa en su nombre.",
+      "mailboxBody": "Un administrador vincula buzones dedicados (Google Workspace) para integraciones de correo. Solo sirve para leer y responder el correo de ese buzón; nunca lo usan las herramientas."
     },
     "callerSuppliedHeaderTitle": "Lo que envía el sistema que llama",
     "callerSuppliedHeaderBody": "Una cabecera por solicitud: el nombre de la conexión, un espacio y después el valor completo que se enviará como {{header}}, esquema incluido, así que «Bearer abc» no necesita escaparse. La credencial existe solo durante esa solicitud y nunca se almacena.",
@@ -4637,6 +4990,31 @@
         "label": "Cuenta de servicio de Google (clave JSON)",
         "description": "Las API de Google como cuenta de servicio, firmadas con su clave privada (portador JWT, RFC 7523). Guarde el archivo de clave JSON descargado como UNA sola entrada del almacén y haga referencia a ella como clave privada; de ahí se leen el emisor y el ID de clave. Añada https://oauth2.googleapis.com a la lista de permitidos de endpoints de credenciales. Sin delegación en todo el dominio, la cuenta solo ve lo que se comparte con ella."
       }
+    },
+    "readOnlyForRole": "Solo lectura: modificar una conexión requiere el rol de administrador.",
+    "bindingChooserOAuth": "Qué cuenta se vincula",
+    "bindingMailboxTitle": "Se resuelve como un buzón dedicado",
+    "bindingMailboxBody": "Un administrador vincula cada buzón dedicado iniciando sesión como él. Solo el inicio de sesión IMAP y SMTP del canal de correo puede usar estas concesiones; httpcalls, MCP, A2A y las herramientas se rechazan.",
+    "accountCheck": "Comprobación de la cuenta",
+    "accountCheckNone": "Elija cómo se verifica el buzón",
+    "accountCheckGoogle": "google-gmail-profile: el perfil de Gmail debe ser el buzón",
+    "accountCheckHint": "Al vincular un buzón, y tras cada renovación del token, {{productName}} lee la cuenta desde la API de Gmail y rechaza una concesión cuya cuenta no sea el buzón. Añada https://gmail.googleapis.com a los orígenes permitidos.",
+    "mailbox": {
+      "title": "Concesiones de buzón",
+      "description": "Cada buzón dedicado que una integración de correo lee mediante esta conexión debe vincularse una vez: inicie sesión en Google como el propio buzón, no como usted. La concesión se rechaza si la cuenta no es la dirección.",
+      "loadFailed": "No se pudieron cargar los buzones vinculados.",
+      "empty": "Aún no hay ningún buzón vinculado.",
+      "relink": "El proveedor rechazó esta concesión. Vuelva a vincular el buzón.",
+      "unlink": "Desvincular",
+      "address": "Dirección del buzón",
+      "link": "Vincular buzón",
+      "saveFirst": "Guarde o descarte primero sus cambios: vincular abandona esta página.",
+      "linkStartFailed": "No se pudo iniciar la vinculación del buzón.",
+      "unlinkFailed": "No se pudo desvincular el buzón.",
+      "unlinked": "{{address}} ya no está vinculado. Su integración de correo deja de leer correo hasta que se vincule de nuevo.",
+      "unlinkTitle": "¿Desvincular este buzón?",
+      "unlinkBody": "{{address}} dejará de poder leerse mediante esta conexión, y su integración de correo fallará como no conectada hasta que se vuelva a vincular.",
+      "linked": "Buzón vinculado a «{{name}}». Su integración de correo lee el correo desde el próximo sondeo."
     }
   },
   "workspaces": {
@@ -5558,7 +5936,7 @@
     "modeNote": "Modo disparador: el correo inicia turnos del agente; nunca se envía una respuesta.",
     "openTriggerWarning": "Cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo que no supera la alineación DKIM/DMARC. Añada remitentes permitidos o exija autenticación.",
     "connection": "Conexión",
-    "connectionHint": "Obligatorio. El nombre de una conexión OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) o BASIC (contraseña de aplicación) cuya lista permitida contenga imaps://<host> o imap://<host>:143.",
+    "connectionHint": "Obligatorio. El nombre de una conexión OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) o BASIC (contraseña de aplicación), o de una conexión OAUTH2_AUTHORIZATION_CODE vinculada como MAILBOX en la que esta dirección está vinculada (Google Workspace). Su lista de permitidos debe contener imaps://<host> o imap://<host>:143.",
     "address": "Dirección del buzón",
     "addressHint": "Obligatorio. Cada buzón solo puede pertenecer a una integración.",
     "host": "Host IMAP",
@@ -5641,7 +6019,8 @@
       "allowlistBroad": "Guardado, pero una entrada de la lista de permitidos admite todo un sufijo público (como *@*.co.uk) o el propio dominio de esta integración. Prefiera direcciones exactas.",
       "approvalPolicyNone": "Guardado, pero un destino cuyo agente puede actuar no tiene política de aprobación: el correo usa sus herramientas solo bajo las aprobaciones propias del agente. Considere «Aprobar cada acción».",
       "ruleCallsRefused": "Guardado. Un destino con política de aprobación tiene llamadas HTTP o MCP guiadas por reglas: un turno de correo las rechaza salvo que Herramientas de solo lectura las nombre.",
-      "readOnlyEverything": "Guardado, pero un patrón de Herramientas de solo lectura de un destino con política de aprobación coincide con todas las herramientas (como *): ninguna llamada a herramienta de un turno de correo espera la aprobación de la compuerta de correo. Nombre en su lugar las herramientas de solo lectura. Las aprobaciones de herramientas del propio agente siguen vigentes."
+      "readOnlyEverything": "Guardado, pero un patrón de Herramientas de solo lectura de un destino con política de aprobación coincide con todas las herramientas (como *): ninguna llamada a herramienta de un turno de correo espera la aprobación de la compuerta de correo. Nombre en su lugar las herramientas de solo lectura. Las aprobaciones de herramientas del propio agente siguen vigentes.",
+      "mailboxNotLinked": "Guardado, pero el buzón aún no está vinculado a su conexión de buzón dedicado, así que no se puede leer. Un administrador lo vincula en Conexiones → Concesiones de buzón."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -5694,7 +6073,9 @@
       "rejectedReplyLabel": "Respuesta si se rechaza",
       "rejectedReplyPlaceholder": "Su solicitud no fue aprobada.",
       "rejectedReplyHint": "Solo se envía en modo conversación; el modo disparador nunca responde."
-    }
+    },
+    "mailboxLinked": "Este buzón está vinculado a la conexión.",
+    "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón."
   },
   "emailSenders": {
     "loading": "Cargando las listas de remitentes…",

@@ -4,7 +4,10 @@
  */
 package ai.labs.eddi.configs.rules.mongo;
 
+import ai.labs.eddi.configs.LenientConfigWrite;
+import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
+import ai.labs.eddi.configs.rules.RuleSetSaveValidator;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleGroupConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleConfiguration;
@@ -75,6 +78,10 @@ public class RuleSetStore extends AbstractResourceStore<RuleSetConfiguration> im
      * validation, with the offending rule named. What changes is only <em>when</em>
      * the author hears about it: a 400 on save instead of a 201 followed by an
      * agent that cannot be deployed.
+     * <p>
+     * A save also refuses a <em>retired</em> condition config, which deploy only
+     * warns about — except inside {@link ExistingRuleSetWrite}, where an existing
+     * ruleset is being imported, synced or duplicated and gets deploy's treatment.
      */
     @Override
     protected void validate(RuleSetConfiguration behaviorConfiguration) {
@@ -90,9 +97,28 @@ public class RuleSetStore extends AbstractResourceStore<RuleSetConfiguration> im
         }
 
         try {
-            ruleDeserialization.deserialize(json);
+            if (ExistingRuleSetWrite.isActive()) {
+                // An import, sync or duplicate of a ruleset that exists already: a
+                // retired condition config is accepted with a WARN, as on deploy.
+                ruleDeserialization.deserialize(json, "(being imported or copied)");
+            } else {
+                // An author's save: a retired condition config is refused too.
+                ruleDeserialization.validateForSave(json);
+            }
         } catch (DeserializationException e) {
             throw new IllegalArgumentException("Invalid ruleset: " + e.getMessage(), e);
+        }
+
+        // The graph checks (dependency cycle, dangling dependency, duplicate rule names
+        // in a group) refuse an interactive save only. A stored ruleset still loads and
+        // deploys, and one that is imported, synced, upgraded or duplicated only warns:
+        // an archive that imported and ran before must still import.
+        List<String> graphProblems = RuleSetSaveValidator.findProblems(behaviorConfiguration);
+        if (!graphProblems.isEmpty()) {
+            if (!LenientConfigWrite.isActive()) {
+                throw new IllegalArgumentException(graphProblems.getFirst());
+            }
+            graphProblems.forEach(problem -> LOGGER.warn("ruleset import, sync or copy: " + sanitize(problem)));
         }
     }
 
