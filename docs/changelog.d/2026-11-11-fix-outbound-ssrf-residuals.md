@@ -14,7 +14,9 @@ Seven confirmed findings from a security review of the outbound paths.
   16 MB cap; at most 32 documents, 16 MB together, chains 16 deep, 500,000 nodes written) and inlines the referenced
   nodes, so the parser only ever sees `#/…` refs — checked before parsing. A ref that cannot be fetched refuses the
   spec. Recursion across remote documents is cut with an empty schema; textual `$id`s are dropped. The parser
-  also resolves discriminator `mapping` values (not `$ref`s): an external one is refused. As a backstop that does
+  also resolves discriminator `mapping` values (not `$ref`s): in the root spec a mapping value outside the document
+  is refused; in a referenced document an external mapping target is fetched through `OpenApiSpecFetcher` like a
+  `$ref`, its schema moved into the root's `components.schemas` and the mapping rewritten to it. As a backstop that does
   not depend on that enumeration, the parser runs with `setRemoteRefBlockList(List.of("*"))`: its
   `PermittedUrlsChecker` refuses every host from the deny list before any DNS lookup.
 - **Agent-originated requests are marked where the caller's token is released.** `${caller:token}` is released to the
@@ -58,7 +60,8 @@ Seven confirmed findings from a security review of the outbound paths.
   the stricter bound, the union of `required` and the intersection of `enum` (holder wins otherwise), because
   `OpenApiArgumentSchemas` turns a non-object `allOf` into an untyped schema; redirect aliases no longer count
   twice toward the 32-document cap.
-- **Ingestion**: `maxBytesPerPage` above 50 MB is refused on save and import only; a source stored with one runs,
+- **Ingestion**: `maxBytesPerPage` above 50 MB is refused on save; an import clamps it to the ceiling before
+  validation (see the 2026-12-04 entries below), so older archives still import; a source stored with one runs,
   clamped (`validateStored` on the run paths). Crawl redirect hops are held to the crawl scope before they are
   requested. Adjacent slashes no longer absorb a `..` in the robots/scope path.
 - **Uploaded HTML** keeps relative links and images relative again (a real relative reference only: no scheme, no
