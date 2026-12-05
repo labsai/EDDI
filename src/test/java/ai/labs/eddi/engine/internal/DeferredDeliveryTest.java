@@ -131,6 +131,7 @@ class DeferredDeliveryTest {
         var answered = delivery.deliverUnlessStored(TurnNotStored.Reason.FENCED.error(), TurnNotStored.Reason.OUTCOME_UNKNOWN.error());
 
         assertEquals("fenced", answered.errorType());
+        assertEquals(List.of(ConversationState.ERROR), delivered);
         assertFalse(delivery.beginWrite(), "a write after a fenced answer could make the answer false");
     }
 
