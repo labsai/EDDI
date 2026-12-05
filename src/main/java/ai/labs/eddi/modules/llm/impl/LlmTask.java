@@ -4182,7 +4182,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             live = !mayReask && !RescueOptions.of(task).rewritesReply() && !validationBuffering && !guardrailBuffering && !addToOutputExplicitlyFalse
                     && canRetract;
         }
-        return new LiveAnswerStream(sink, task.getId(), field, live, meterRegistry);
+        var stream = new LiveAnswerStream(sink, task.getId(), field, live, meterRegistry);
+        // addToOutput "false": postResponse decides what the user gets, and a tool
+        // round's commentary never streamed on such a task — the field opt-in streams
+        // the field only, not that prose
+        return field != null && addToOutputExplicitlyFalse ? stream.holdingProse() : stream;
     }
 
     /**

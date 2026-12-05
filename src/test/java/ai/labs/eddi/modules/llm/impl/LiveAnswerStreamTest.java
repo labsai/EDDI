@@ -11,15 +11,22 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -289,5 +296,68 @@ class LiveAnswerStreamTest {
         stream.startRound(true);
         assertEquals("DRAFT ok", stream.visibleText(reply));
         assertFalse(stream.visibleText(reply).equals(stream.visibleText("[REDACTED] {\"answer\": \"ok\"}")));
+    }
+
+    @Test
+    @DisplayName("a token admitted before a retraction reaches the client before stream_retracted, never after it")
+    void admittedTokenIsDeliveredBeforeRetraction() throws Exception {
+        var clientEntered = new CountDownLatch(1);
+        var releaseClient = new CountDownLatch(1);
+        var events = new CopyOnWriteArrayList<String>();
+        var slowSink = mock(ConversationEventSink.class);
+        when(slowSink.canRetractStreamedText()).thenReturn(true);
+        doAnswer(inv -> {
+            clientEntered.countDown();
+            releaseClient.await(5, TimeUnit.SECONDS);
+            events.add("token:" + inv.getArgument(0));
+            return null;
+        }).when(slowSink).onToken(anyString());
+        doAnswer(inv -> {
+            events.add("retracted:" + inv.getArgument(2));
+            return null;
+        }).when(slowSink).onStreamRetracted(anyString(), anyString(), anyInt());
+        var stream = new LiveAnswerStream(slowSink, "t", "answer", true, meters);
+
+        var provider = new Thread(() -> stream.liveSink().onToken("{\"answer\": \"preview\""));
+        provider.start();
+        assertTrue(clientEntered.await(5, TimeUnit.SECONDS));
+        // the token was admitted and its write is in flight: the fence does not wait
+        // for it
+        assertTrue(stream.fence());
+        var retraction = new Thread(() -> stream.retract(LiveAnswerStream.RETRACT_REPLACED, "test"));
+        retraction.start();
+        retraction.join(200);
+        assertTrue(events.isEmpty(), "stream_retracted must wait for the admitted token");
+        releaseClient.countDown();
+        provider.join(5000);
+        retraction.join(5000);
+        assertEquals(List.of("token:preview", "retracted:7"), events);
+    }
+
+    @Test
+    @DisplayName("owning: the live answer is found through a cascade's observing wrapper too")
+    void owningUnwrapsObserver() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        assertSame(stream, LiveAnswerStream.owning(stream.liveSink()));
+        assertSame(stream, LiveAnswerStream.owning(new TextObservingEventSink(stream.liveSink())));
+        assertNull(LiveAnswerStream.owning(new TextObservingEventSink(sink)));
+        assertNull(LiveAnswerStream.owning(sink));
+    }
+
+    @Test
+    @DisplayName("holdingProse (addToOutput false): a tool round's commentary stays held back, only the field streams")
+    void holdingProseKeepsCommentaryBack() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters).holdingProse();
+        stream.startRound(true); // a tool round without an API-level JSON format
+        stream.liveSink().onToken("Let me check the stock. ");
+        stream.liveSink().onToken("{\"answer\": \"In stock\"}");
+        verify(sink, never()).onToken("Let me check the stock. ");
+        verify(sink).onToken("In stock");
+        assertEquals("In stock", stream.visibleText("Let me check the stock. {\"answer\": \"In stock\"}"));
+
+        var plain = new LiveAnswerStream(sink, "t2", null, true, meters).holdingProse();
+        plain.startRound(true);
+        plain.liveSink().onToken("unchanged");
+        verify(sink).onToken("unchanged");
     }
 }

@@ -415,6 +415,28 @@ class ToolLoopStreamingChatModelTest {
     }
 
     @Test
+    @DisplayName("streamTextField, cascade path: behind the cascade's observing wrapper the failure is still judged by what the filter "
+            + "showed, so hidden JSON keeps the call retryable")
+    void observedFilteringSinkFailureBeforeFieldTextStaysRetryable() {
+        var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);
+        RuntimeException providerFailure = new RuntimeException("503 service unavailable");
+        StreamingChatModel model = new StreamingChatModel() {
+            @Override
+            public void chat(ChatRequest chatRequest, StreamingChatResponseHandler handler) {
+                handler.onPartialResponse("{\"analysis\": \"x\", \"ans");
+                handler.onError(providerFailure);
+            }
+        };
+        var observed = new TextObservingEventSink(answer.liveSink());
+        var bridge = new ToolLoopStreamingChatModel(model, observed, policy(true, null), "openai", "legacy");
+
+        var thrown = assertThrows(RuntimeException.class, () -> bridge.chat(request()));
+        assertSame(providerFailure, thrown);
+        assertTrue(RetryConfiguration.isRetryableError(thrown));
+        verify(eventSink, never()).onToken(anyString());
+    }
+
+    @Test
     @DisplayName("streamTextField: a final round answering in prose, wrapped into the field by the parser, is not shown twice")
     void proseRoundWrappedIntoFieldIsNotRepeated() {
         var answer = new LiveAnswerStream(eventSink, "t", "answer", true, null);

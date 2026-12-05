@@ -38,7 +38,10 @@ import java.util.Map;
  * </ul>
  * Thread-safety: tokens arrive on the provider's callback thread (under the
  * stream call's lock), the rest on the task's thread; every state access is
- * synchronized on this instance.
+ * synchronized on this instance. Token delivery and {@code stream_retracted}
+ * are also ordered by a delivery lock, so a retraction waits for a token
+ * already admitted (it goes to the same client, after it) while
+ * {@link #fence()} never waits on the client.
  */
 final class LiveAnswerStream {
 
@@ -72,8 +75,22 @@ final class LiveAnswerStream {
     private final boolean live;
     private final MeterRegistry meterRegistry;
     private final ConversationEventSink liveSink;
+    /**
+     * Orders what this stream writes to the client: a filtered token is delivered
+     * under it, and {@code stream_retracted} is sent under it, so a token admitted
+     * before a retraction reaches the client before that retraction, never after
+     * it. Separate from the state monitor, so {@link #fence()} and every state read
+     * never wait on a client write. Lock order: this lock, then the state monitor.
+     */
+    private final Object deliveryLock = new Object();
 
     // guarded by this
+    /**
+     * Field mode on a task with {@code addToOutput: "false"}: a tool round's
+     * interim commentary (the prose around its JSON) is held back too, as it is
+     * without a {@code streamTextField} on such a task — only the field streams.
+     */
+    private boolean proseHeld;
     private StreamTextFieldExtractor extractor;
     /** Whether the current round shows prose before its JSON. */
     private boolean roundPassesProse;
@@ -122,6 +139,18 @@ final class LiveAnswerStream {
     }
 
     /**
+     * Field mode only: holds back a tool round's interim commentary as well, so
+     * only the field's text streams — for a task with {@code addToOutput: "false"},
+     * whose output its {@code postResponse} decides and whose commentary never
+     * streamed. Call before the first round.
+     */
+    synchronized LiveAnswerStream holdingProse() {
+        proseHeld = field != null;
+        startRound(false);
+        return this;
+    }
+
+    /**
      * Whether the answer may be streamed while the model writes it. False means
      * buffered: the task emits the final answer once ({@link #emitWhole}).
      */
@@ -154,6 +183,10 @@ final class LiveAnswerStream {
      * filter showed, not by the raw text it forwarded.
      */
     static LiveAnswerStream owning(ConversationEventSink sink) {
+        if (sink instanceof TextObservingEventSink observing) {
+            // a cascade's live step observes the filtering sink it forwards to
+            return owning(observing.delegate());
+        }
         return sink instanceof FilteringSink filtering ? filtering.owner() : null;
     }
 
@@ -170,8 +203,8 @@ final class LiveAnswerStream {
      *            API-level JSON format, whose interim commentary streams today)
      */
     synchronized void startRound(boolean passLeadingProse) {
-        extractor = field != null ? new StreamTextFieldExtractor(field, passLeadingProse) : null;
-        roundPassesProse = passLeadingProse;
+        roundPassesProse = passLeadingProse && !proseHeld;
+        extractor = field != null ? new StreamTextFieldExtractor(field, roundPassesProse) : null;
         roundShown = false;
         roundText.setLength(0);
         // A field an earlier round showed (a tool round's interim text) is not this
@@ -357,6 +390,16 @@ final class LiveAnswerStream {
      * @return whether anything was retracted
      */
     boolean retract(String reason, String cause) {
+        synchronized (deliveryLock) {
+            return retractInOrder(reason, cause);
+        }
+    }
+
+    /**
+     * {@link #retract}, under the delivery lock: a token admitted before it has
+     * reached the client, and none is delivered until the event has gone out.
+     */
+    private boolean retractInOrder(String reason, String cause) {
         int chars;
         synchronized (this) {
             // A client that cannot take text back keeps what it has: the stream stays as
@@ -437,9 +480,11 @@ final class LiveAnswerStream {
 
         @Override
         public void onToken(String token) {
-            String text = filter(token);
-            if (!text.isEmpty()) {
-                sink.onToken(text);
+            synchronized (deliveryLock) {
+                String text = filter(token);
+                if (!text.isEmpty()) {
+                    sink.onToken(text);
+                }
             }
         }
 

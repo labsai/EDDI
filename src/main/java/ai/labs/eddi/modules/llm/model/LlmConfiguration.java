@@ -644,11 +644,12 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * goes through the usual parse, validation and {@code postResponse} unchanged.
          * One exception: a tool round without an API-level JSON format still streams
          * its interim commentary (the prose around its JSON), as it does without this
-         * setting — it does not suppress that prose. With it,
-         * {@code addToOutput: "false"} no longer suppresses streaming (the streamed
-         * text is a live preview the final snapshot reconciles), and the reply is never
-         * streamed as raw JSON. Requires {@code convertToObject: "true"}; not with
-         * {@code answerMode: "tool"}.
+         * setting — it does not suppress that prose — except on a task with
+         * {@code addToOutput: "false"}, where that commentary never streamed and still
+         * does not. With it, {@code addToOutput: "false"} no longer suppresses the
+         * field (the streamed text is a live preview the final snapshot reconciles),
+         * and the reply is never streamed as raw JSON. Requires
+         * {@code convertToObject: "true"}; not with {@code answerMode: "tool"}.
          * <p>
          * Kind of absence: a <b>switch</b> — null (every stored config) streams exactly
          * as before.

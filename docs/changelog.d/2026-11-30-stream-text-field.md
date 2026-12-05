@@ -205,3 +205,37 @@ and wanted the answer to appear as it is written.
 - One new reason, `replaced`, rather than stretching `fallback`; the clients
   ignore the reason and remove `chars` whatever it is.
 
+
+## 🐛 fix(llm): retraction ordering, cascade retries and held-back commentary — CodeRabbit round on da180b0 (2026-12-05)
+
+Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
+
+### What changed and why
+
+- **A preview token can no longer arrive after its `stream_retracted`.**
+  `LiveAnswerStream` delivers a filtered token and sends `stream_retracted`
+  under one delivery lock, separate from its state monitor. A token admitted
+  before a retraction reaches the client before it; `fence()` and every state
+  read still never wait on a client write.
+- **Cascade, live last step: hidden JSON keeps a transient failure
+  retryable.** The cascade wraps the live answer's filtering sink in a
+  `TextObservingEventSink`; `LiveAnswerStream.owning` now looks through that
+  wrapper, so the bridge judges a failure by what the filter showed (as on the
+  no-tools path), not by the raw JSON it forwarded.
+- **`addToOutput: "false"` with `streamTextField`: only the field streams.** A
+  tool round's interim commentary never streamed on such a task; the field
+  opt-in no longer starts streaming it (`LiveAnswerStream.holdingProse()`).
+  Tasks with `addToOutput` true keep the commentary, as before.
+- **Docs:** the REST reference's `stream_retracted` row says that any
+  `streamTextField` preview can be retracted (re-ask or not), and that a
+  replacement does not always follow — `done` is what to render.
+
+### Design decisions
+
+- Retracting waits for a token write that is already in flight, because both
+  go to the same client; fencing never does.
+- `retract` stays eligible for `judge` and `regex-filter` guardrails: the type
+  does not say whether a rule protects or polishes, `buffer` is the default,
+  and the editor warns that a retracting guardrail's preview reaches the
+  client first. The always-protective types (`pii-redaction`,
+  `prompt-injection`, `classifier`) are still refused at deploy time.
