@@ -239,3 +239,32 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   and the editor warns that a retracting guardrail's preview reaches the
   client first. The always-protective types (`pii-redaction`,
   `prompt-injection`, `classifier`) are still refused at deploy time.
+
+## 🐛 fix(llm): a live preview gives way to the `onError` fallback; a rejected one is withdrawn — CodeRabbit round on 7f862d9 (2026-12-05)
+
+Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
+
+### What changed and why
+
+- **`onError: fallback` after a live preview streamed.** A model call that
+  failed after a live answer's preview reached the client used to fail the
+  turn, as for any streamed text. A live answer only streams to a client that
+  can take it back, so both model-phase catches (live path and HITL resume)
+  now treat it like a rejected answer (`textStuckOnClient`): the fallback is
+  served and `emitFinalAnswer` retracts the preview first (`fallback`). Text
+  outside a live answer still fails the turn.
+- **A rejected preview is not left on screen.** When validation rejects a live
+  answer and no fallback absorbs it, the preview is withdrawn
+  (`stream_retracted`, reason `replaced`, cause `rejected`) before the turn
+  fails, so the client does not keep a rejected answer above the error notice.
+  A pause or a cancel leaves it as it is.
+- **Docs:** the REST reference's `replaced` reason names the rejected case;
+  `metrics.md` and the Full Metrics dashboard (and its Kubernetes copy) list
+  the `rejected` cause.
+
+### Design decisions
+
+- The cascade's last step timing out after text was shown still fails the
+  cascade (and now, under `onError: fallback`, the fallback retracts the
+  preview); it never silently returns an earlier step's answer, so no extra
+  `stream_retracted` case needs documenting there.

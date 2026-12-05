@@ -4786,7 +4786,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_llm_stream_retracted_total` — streamed reply text withdrawn with `stream_retracted`: `reason` is `retry`, `guardrail`, `fallback` or `replaced`; `cause` is the re-ask trigger, the guardrail type, or for `replaced` `parse` or `best_across_steps`.",
+          "description": "`eddi_llm_stream_retracted_total` — streamed reply text withdrawn with `stream_retracted`: `reason` is `retry`, `guardrail`, `fallback` or `replaced`; `cause` is the re-ask trigger, the guardrail type, or for `replaced` `parse`, `best_across_steps` or `rejected`.",
           "gridPos": {
             "h": 7,
             "w": 12,

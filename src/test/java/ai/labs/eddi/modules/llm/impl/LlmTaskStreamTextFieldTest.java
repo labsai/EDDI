@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -608,6 +609,72 @@ class LlmTaskStreamTextFieldTest {
             assertEquals(2, calls.get());
             assertEquals(List.of("Hello"), tokens());
             assertEquals("Hello", ((Map<?, ?>) templateData.get("taskA")).get("answer"));
+        }
+    }
+
+    @Nested
+    @DisplayName("review round 4")
+    class ReviewRound4 {
+
+        /**
+         * A memory that really holds its sink, so LlmTask's per-task observer is in the
+         * chain.
+         */
+        private void holdSink() {
+            var current = new AtomicReference<ConversationEventSink>(sink);
+            when(memory.getEventSink()).thenAnswer(inv -> current.get());
+            doAnswer(inv -> {
+                current.set(inv.getArgument(0));
+                return null;
+            }).when(memory).setEventSink(any());
+        }
+
+        @Test
+        @DisplayName("onError fallback: a provider failure after the field preview streamed retracts it and serves the fallback")
+        void providerFailureAfterPreviewServesFallback() throws Exception {
+            holdSink();
+            StreamingChatModel model = new StreamingChatModel() {
+                @Override
+                public void chat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    handler.onPartialResponse("{\"answer\": \"Hel");
+                    handler.onError(new RuntimeException("400 bad request"));
+                }
+            };
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(true, "true");
+            task.setStreamTextField("answer");
+            var onError = new LlmConfiguration.OnError();
+            onError.setAction("fallback");
+            task.setOnError(onError);
+
+            run(task);
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("Hel");
+            order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_FALLBACK, "taskA", 3);
+            order.verify(sink).onToken(anyString());
+        }
+
+        @Test
+        @DisplayName("validation error without a fallback: the rejected preview is withdrawn before the turn fails")
+        void rejectedPreviewWithdrawnBeforeFailure() throws Exception {
+            holdSink();
+            var model = new ScriptedStreamingModel(List.of("{\"answer\": \"Hel", "lo\"}"));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(model);
+            var task = task(true, "true");
+            task.setStreamTextField("answer");
+            task.setNonBlankFields(List.of("summary"));
+            var validation = new ResponseValidation();
+            validation.setEnabled(true);
+            validation.setOnSchemaMismatch("error");
+            task.setResponseValidation(validation);
+
+            assertThrows(Exception.class, () -> run(task));
+
+            InOrder order = inOrder(sink);
+            order.verify(sink).onToken("lo");
+            order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "taskA", 5);
+            assertEquals(1, meterRegistry.find(LiveAnswerStream.METER_RETRACTED).tag("cause", LiveAnswerStream.CAUSE_REJECTED).counter().count());
         }
     }
 }

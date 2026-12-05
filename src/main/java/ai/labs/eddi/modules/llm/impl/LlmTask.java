@@ -566,8 +566,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * back, for a complete answer that validation rejected afterwards. A live
      * answer ({@link LiveAnswerStream#live()}) streams only to a client that can
      * retract it, so the fallback retracts it ({@code stream_retracted}, reason
-     * {@code fallback}) instead of failing the turn. A stream that broke off is not
-     * such a case: that failure is handled where the model call fails.
+     * {@code fallback}) instead of failing the turn — for a rejected answer and for
+     * a model call that failed after its preview streamed alike.
      */
     private static boolean textStuckOnClient(TextObservingEventSink observer, LiveAnswerStream liveAnswer) {
         return !(liveAnswer != null && liveAnswer.live()) && textReachedClient(observer);
@@ -1258,8 +1258,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             }
             // Text of this phase already reached the client: SSE cannot take it back, so
             // the failure fails the turn (the streaming contract) rather than a fallback
-            // being appended to it.
-            boolean afterStreamedText = textReachedClient(textObserver);
+            // being appended to it — unless it is a live answer, which the fallback
+            // retracts first (emitFinalAnswer).
+            boolean afterStreamedText = textStuckOnClient(textObserver, liveAnswer);
             LlmFailureRecords.settle(currentStep, e, cascadeActive ? null : resolveModelNameOf(processedParams, resolvedType),
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE, failureMark);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(e)) {
@@ -1335,6 +1336,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // The model answered (and was paid) before its answer was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
                     recordFailedPhaseSpend(currentStep, validationFailure);
+                    withdrawRejectedPreview(liveAnswer, memory, validationFailure);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
@@ -2651,8 +2653,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // answer; a pause, a cancel or a refused approval is control flow and
             // propagates as before.
             countFailure(failure, resolveModelNameOf(processedParams, resolvedType));
-            // As on the live path: a failure after text reached the client fails the turn.
-            boolean afterStreamedText = textReachedClient(textObserver);
+            // As on the live path: a failure after text reached the client fails the turn,
+            // unless a live answer can be retracted for the fallback.
+            boolean afterStreamedText = textStuckOnClient(textObserver, liveAnswer);
             LlmFailureRecords.settle(currentStep, failure, resolveModelNameOf(processedParams, resolvedType),
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE,
                     Integer.MAX_VALUE);
@@ -2725,6 +2728,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // The resumed answer was paid for before it was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
                     recordFailedPhaseSpend(currentStep, validationFailure);
+                    withdrawRejectedPreview(liveAnswer, memory, validationFailure);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
@@ -4216,6 +4220,20 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         } else if (!liveAnswer.fieldMode()) {
             liveAnswer.emitWhole(text);
         }
+    }
+
+    /**
+     * A live preview of an answer that validation rejected, on a turn that now
+     * fails (no {@code onError} fallback): withdrawn ({@code stream_retracted},
+     * reason {@code replaced}, cause {@code rejected}), so the client is not left
+     * with a rejected answer and an error notice under it. A pause or a cancel
+     * leaves it as it is.
+     */
+    private static void withdrawRejectedPreview(LiveAnswerStream liveAnswer, IConversationMemory memory, Exception failure) {
+        if (liveAnswer == null || !liveAnswer.live() || memory.isCancelled() || LlmFallbackHandler.isControlFlow(failure)) {
+            return;
+        }
+        liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, LiveAnswerStream.CAUSE_REJECTED);
     }
 
     /**

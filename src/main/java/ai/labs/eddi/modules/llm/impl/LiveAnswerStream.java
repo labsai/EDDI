@@ -53,10 +53,16 @@ final class LiveAnswerStream {
     static final String RETRACT_FALLBACK = "fallback";
     /**
      * The answer that is kept is not the one the preview showed: the parsed reply's
-     * field differs from the streamed one, or a cascade returns an earlier step's
-     * answer ({@code returnBestAcrossSteps}).
+     * field differs from the streamed one, a cascade returns an earlier step's
+     * answer ({@code returnBestAcrossSteps}), or validation rejected the answer and
+     * the turn fails without one ({@link #CAUSE_REJECTED}).
      */
     static final String RETRACT_REPLACED = "replaced";
+    /**
+     * {@link #RETRACT_REPLACED}'s cause when validation rejected the answer and the
+     * turn fails without a fallback: nothing replaces the preview.
+     */
+    static final String CAUSE_REJECTED = "rejected";
 
     /** {@code eddi.llm.stream.text_field} outcomes. */
     static final String OUTCOME_STREAMED = "streamed";
