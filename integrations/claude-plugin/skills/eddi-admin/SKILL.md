@@ -163,9 +163,11 @@ resolution rate. How the status is judged is the agent's health profile:
 - `read_agent_health_profile` — preset, critical measures, thresholds, budgets, SLO and
   overrides (`stored: false` means only the preset's defaults); `list_health_presets` lists
   `support`, `sales`, `assistant`, `task`.
-- `update_agent_health_profile` — stores a profile (EDIT on the agent). Read it first and send
-  back the whole of it with your change; never loosen thresholds to make an agent look
-  healthy, only when the admin asks.
+- `update_agent_health_profile` — stores a profile (EDIT on the agent), replacing the stored one.
+  Read it first and send back what is stored with your change, leaving out every field its
+  `defaulted` list names (a `thresholds.<measure>` entry means that one threshold): those come
+  from the preset, and sending them pins today's values. Never loosen thresholds to make an
+  agent look healthy, only when the admin asks.
 
 `read_docs("agent-health")` has every measure's definition.
 

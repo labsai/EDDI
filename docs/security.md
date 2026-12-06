@@ -320,9 +320,12 @@ stay behind the catch-all. What protects it:
   token is in the page URL; it replaces the deployment-wide value instead of
   adding a second header), `X-Robots-Tag: noindex`; no cookie, no CORS of its
   own.
-- **The token is in the URL path.** EDDI scrubs it from its trace spans
-  (`HealthReportSpanScrubber`); a reverse proxy's access log is the proxy's to
-  mask — exclude `/health/reports/` or redact the segment.
+- **The token is in the URL path** — of the report, `/health/reports/<token>`,
+  and of the Manager page the link's URL names,
+  `/manage/health-report/<token>`. EDDI scrubs it from its trace spans on both
+  paths (`HealthReportSpanScrubber`); a reverse proxy's access log is the
+  proxy's to mask — exclude both `/manage/health-report/` and
+  `/health/reports/`, or redact the token segment.
 - Creation and revocation need `EDIT` on the agent and are logged and recorded
   in the audit ledger without the token. The Platform Operator cannot create
   or revoke links (its tool results are kept in conversation memory and the

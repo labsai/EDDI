@@ -884,10 +884,11 @@ const BODY_HEALTH = `Agent Health (how an agent is used and how well it works, o
   \`DELETE /agents/{agentId}/health/reports/{id}\` and
   \`DELETE /agents/{agentId}/health/reports\` (all of an agent's links), each
   needing EDIT. \`GET /agents/{agentId}/health/reports\` (EDIT) lists the live
-  ones — id, expiry, sections, period, creator — never their tokens. A link
-  shows only while its creator still holds EDIT on the agent; the status it
-  shows is judged over its own sections. You cannot create or revoke one: say
-  which call the admin makes.
+  ones — id, expiry, sections, period, creator — never their tokens. Where
+  workspaces are enforced a link shows only while its creator still holds EDIT
+  on the agent; otherwise until it expires or is revoked. Its status is judged
+  over its own sections. You cannot create or revoke one: say which call the
+  admin makes.
 - Effectiveness is judged per session: a conversation splits after its origin's
   inactivity window (24 h; e-mail 72 h; per origin in the agent's
   \`healthConfig.inactivityWindowHours\`). Inside its window a session is OPEN
@@ -1037,7 +1038,8 @@ const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
   the full pool, or raise the property.
 - You cannot acknowledge alerts, retry a delivery, send a test alert or change
   a rule: the admin does that on the Alerts page in the manager
-  (/manage/alerts).`;
+  (/manage/alerts), a HEALTH rule over REST (POST /alerts/rules,
+  PUT /alerts/rules/{ruleId}) — the editor does not offer that source yet.`;
 
 /**
  * Cost and model prices — gated on {@link grantsModelPriceReads}: the section

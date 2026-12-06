@@ -386,8 +386,8 @@ shape above; the UI should know about them.
   `{measureId: {green, red, higherIsBetter}}` — the §1 `Thresholds` shape. **Deviation:** `description` is an addition.
 - **Report links (§9).** `POST` body `{expiresInDays (1–90, default 30), sections (default all but quality), period
   ("7d" | "30d" | "90d", default "30d")}` — **deviation: `period` is an addition**. `201` answers `{id, url, path, expiresAt,
-  sections, period}` — **`path` is an addition** (`/manage/health-report/<token>`; `url` is it on `eddi.self.base-url` when
-  set, else on the request's base). `quality` without the ratings right is `403` (not 400). At most 20 live links per
+  sections, period}` — **`path` is an addition** (`/manage/health-report/<token>`; `url` is it on the request's base,
+  not on `eddi.self.base-url`, EDDI's own and often internal address). `quality` without the ratings right is `403` (not 400). At most 20 live links per
   agent (`400` beyond). §11.2 confirmed: `GET …/reports` returns a **bare array** of `{id, expiresAt, sections, period,
   createdAt, createdBy}`, live links only. `DELETE …/reports/{id}` is `204`, `404` for an unknown id. **Addition:**
   `DELETE …/reports` revokes every link of the agent (EDIT), `200 {"revoked": n}`. The 20-link cap is enforced after

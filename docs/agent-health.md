@@ -756,7 +756,7 @@ outcomes stays in the versioned `healthConfig`.
   "thresholds": { "resolutionRate": { "green": 0.7, "red": 0.4 } },
   "budgets": { "costPerResolvedUsd": 0.5 },
   "slo": { "agentTurnSuccess": 0.99, "apdexTMs": 4000, "minTurnsForBurnAlert": 50 },
-  "overrides": [ { "measure": "business", "state": "IGNORED", "reason": "CRM outage", "until": "2026-11-14" } ] }
+  "overrides": [ { "section": "business", "state": "IGNORED", "reason": "CRM outage", "until": "2026-11-14" } ] }
 ```
 
 Every field is optional and falls back to the preset:
@@ -774,8 +774,12 @@ Every field is optional and falls back to the preset:
 
 **`GET`** answers the **effective** profile — the preset with the stored profile
 laid over it — and `stored: false` when nothing is stored, so a client that
-writes back what it read keeps the meaning. **`PUT`** replaces the stored profile
-with the body as sent; a field left out falls back to the preset again.
+writes back what it read keeps today's meaning. `defaulted` names what is not
+stored but inherited: whole fields (`thresholds`, `slo.apdexTMs`, …) and, when
+only some thresholds are stored, each inherited one as `thresholds.<measure>`.
+A write-back that leaves those out stores only what was stored, so the rest
+keeps following the preset. **`PUT`** replaces the stored profile with the body
+as sent; a field left out falls back to the preset again.
 Validation reports every problem as `{path, message}` with a dotted path into the
 body — `preset`, `critical[1]`, `thresholds.resolutionRate.red`,
 `budgets.costPerResolvedUsd`, `slo.agentTurnSuccess`, `overrides[0].reason` — in
@@ -791,11 +795,12 @@ per node).
 | `support` | A chat agent that solves people's problems (the default for interactive traffic) | `agentFailureRate`, `resolutionRate` | resolution green ≥ 70 % / red ≤ 40 %; escalation ≤ 15 % / ≥ 30 %; abandonment ≤ 20 % / ≥ 35 % |
 | `sales` | An agent that converts | `agentFailureRate`, `abandonmentRate` | resolution ≥ 40 % / ≤ 15 %; escalation ≤ 25 % / ≥ 45 %; abandonment ≤ 30 % / ≥ 50 % |
 | `assistant` | Open-ended help without one goal | `agentFailureRate` | Apdex ≥ 0.8 / ≤ 0.6; resolution ≥ 60 % / ≤ 30 %; abandonment ≤ 30 % / ≥ 50 %; coverage ≥ 60 % / ≤ 30 %; escalation not banded |
-| `task` | Driven by schedules, webhooks, A2A or groups (the default when there is no interactive traffic) | `agentFailureRate` (the run failure rate) | failures ≤ 2 % / ≥ 10 %; Apdex ≥ 0.7 / ≤ 0.5; fallbacks ≤ 5 % / ≥ 20 %; no effectiveness bands — set a cost budget per run |
+| `task` | Driven by schedules, webhooks, A2A or groups (the default when all of the agent's traffic is of those kinds; an agent with no traffic at all gets `support`) | `agentFailureRate` (the run failure rate) | failures ≤ 2 % / ≥ 10 %; Apdex ≥ 0.7 / ≤ 0.5; fallbacks ≤ 5 % / ≥ 20 %; no effectiveness bands — set a cost budget per run |
 
 Shared by `support`, `sales` and `assistant`: agent-caused failures green ≤ 1 %,
-red ≥ 5 %; Apdex ≥ 0.85 / ≤ 0.7; fallbacks ≤ 2 % / ≥ 10 %; outcome coverage
-≥ 80 % / ≤ 50 %; rating score ≥ 0.7 / ≤ 0.5; thumbs up ≥ 80 % / ≤ 60 %.
+red ≥ 5 %; fallbacks ≤ 2 % / ≥ 10 %; rating score ≥ 0.7 / ≤ 0.5; thumbs up
+≥ 80 % / ≤ 60 %. Shared by `support` and `sales` only (`assistant` has its own,
+in its row above): Apdex ≥ 0.85 / ≤ 0.7; outcome coverage ≥ 80 % / ≤ 50 %.
 
 ## HEALTH alerts
 
@@ -847,8 +852,12 @@ POST /agents/{agentId}/health/reports
 - `expiresInDays` 1–90 (default 30); `sections` any of the six (default all but
   `quality`); `period` `7d`, `30d` (default) or `90d`, ending the day the link is
   read. `quality` only when the creator may read the agent's ratings. At most 20
-  live links per agent.
-- The URL is `eddi.self.base-url` when set, else the request's base, plus
+  live links per agent (checked after the insert: two creations racing for the
+  last slot may both be refused — try again).
+- The URL is the base the creating request came in on (the address the
+  creator reached EDDI at; behind a proxy, the forwarded one where
+  `quarkus.http.proxy.*` trusts it — never `eddi.self.base-url`, which is where
+  EDDI reaches itself and is often internal), plus
   `/manage/health-report/<token>` — the route the Manager will render without
   sign-in (not built yet, see above); it reads the report from
   `GET /health/reports/{token}`.
@@ -901,8 +910,11 @@ everything under `/agents` stay authenticated).
   real link's capacity: a token not found in the last 10 minutes is charged,
   **before** its database lookup, to 10 lookups a minute per client address and
   60 a minute in all — and gets the charge back when it turns out to be a live
-  link. Only a found link is charged to its own 30 reads a minute and to 300 a
-  minute for all found reports. Past any of them `429` with `Retry-After: 60`.
+  link. A found link is charged to its own 30 reads a minute and to 300 a
+  minute for all found reports — once it is found, or, for a token found in the
+  last 10 minutes, before its lookup, so a held token cannot buy unlimited
+  database lookups either (the lookup still runs, so revoking a link ends it at
+  once). Past any of them `429` with `Retry-After: 60`.
   The client address is the one Quarkus resolves: the peer, or the forwarded
   client only with `quarkus.http.proxy.proxy-address-forwarding` and the proxy in
   `quarkus.http.proxy.trusted-proxies` — a raw `X-Forwarded-For` is never read.
@@ -917,8 +929,11 @@ everything under `/agents` stay authenticated).
 - **The token is in the URL path**, so whatever logs paths sees it. EDDI's own
   traces do not: `HealthReportSpanScrubber` rewrites `url.path`, `http.target`,
   `http.route`, `url.full` and `http.url` of a span to `/health/reports/{token}`
-  as it starts. A reverse proxy's or load balancer's access log is outside EDDI —
-  exclude `/health/reports/` from it or mask the segment there.
+  as it starts, and the same for the Manager page the link's URL names,
+  `/manage/health-report/{token}` — EDDI serves that path too, so the token
+  reaches it even before the page is built. A reverse proxy's or load
+  balancer's access log is outside EDDI — exclude both `/health/reports/` and
+  `/manage/health-report/` from it, or mask the token segment there.
 - Creating and revoking links, and saving or deleting a profile, are logged
   (`[HEALTH]`) and recorded in the [audit ledger](audit-ledger.md)
   (`HEALTH_REPORT_LINK_CREATED`, `HEALTH_REPORT_LINK_REVOKED`,
