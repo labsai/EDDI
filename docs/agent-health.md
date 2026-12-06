@@ -197,12 +197,12 @@ They are recomputed, never incremented:
    agent is marked instead, with a WARN — the agent comes from the
    conversation (purge, and a pending removal's retry while the conversation
    still exists), the row (the recorder's clean-up, which also reads the day the
-   row is stored on just before deleting it) or the sweep's candidate read. A purge that can read neither the agent nor the days
-   (MongoDB only, since PostgreSQL returns the days with the delete) **keeps** the
-   rows, with a WARN. The next orphan sweep then deletes them and marks their
-   agent's days, because its candidate read names the agent. Kept rows
-   captured within `eddi.health.orphan-sweep-window` are removed by that sweep;
-   older ones expire with `eddi.health.facts-retention`. An erasure deletes the
+   row is stored on just before deleting it) or the sweep's candidate read. A
+   delete that can read neither the agent nor the days (MongoDB only, since
+   PostgreSQL returns the days with the delete) still deletes the rows, which
+   carry ids; nothing can be re-rolled then, so the daily rows keep those counts
+   until `eddi.health.daily-retention`, with a WARN. For an agent-test purge
+   those are `agent-test` daily rows, which no default report origin includes. An erasure deletes the
    user's rows the same way, but has no agent fallback: the rows of the user's
    own conversations are erased first, in the cascade's conversation step, with
    each conversation's agent known; for rows left after that whose days cannot
@@ -585,10 +585,10 @@ Turn rows are personal data about a user's use of an agent:
   conversation-retention sweep — deletes its rows and verifies that none is
   left; otherwise the delete fails and a retry finishes it. The days of the
   deleted rows are re-rolled; when they cannot be read, every retained day of
-  the conversation's agent (read before the snapshot goes) is. Unlike the
-  agent-test purge, which keeps such rows for the orphan sweep, this delete
-  removes the rows even when neither is known — the guarantee needs them gone —
-  and the daily rows then keep their counts (a WARN). A row the guard deletes
+  the conversation's agent (read before the snapshot goes) is. Like the
+  agent-test purge, this delete removes the rows even when neither is known —
+  the guarantee needs them gone — and the daily rows then keep their counts (a
+  WARN). A row the guard deletes
   again right after its write has its days re-rolled the same way.
 - **A row still queued cannot outlive the erasure or the delete — the
   [erasure guarantee](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data).**

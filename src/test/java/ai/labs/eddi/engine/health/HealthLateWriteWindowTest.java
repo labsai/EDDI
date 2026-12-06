@@ -426,11 +426,6 @@ class HealthLateWriteWindowTest {
         }
 
         @Override
-        public HealthDeletedRows deleteConversationIfDaysKnown(String conversationId) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
         public void forEachConversationAgentUpdatedSince(Instant since, int limit, BiConsumer<String, String> consumer) {
             throw new UnsupportedOperationException();
         }
