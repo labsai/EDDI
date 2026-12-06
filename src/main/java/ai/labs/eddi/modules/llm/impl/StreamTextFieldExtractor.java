@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import java.util.regex.Pattern;
+
 /**
  * Pulls the decoded value of one top-level string field out of a JSON reply
  * while the reply is still arriving — the engine of the task setting
@@ -67,7 +69,7 @@ final class StreamTextFieldExtractor {
 
     /** Where the root object's parser is, at depth 1. */
     private enum Slot {
-        KEY_EXPECTED, IN_KEY, COLON_EXPECTED, VALUE_EXPECTED, IN_VALUE, AFTER_VALUE, SKIP
+        KEY_EXPECTED, IN_KEY, COLON_EXPECTED, VALUE_EXPECTED, IN_VALUE, SCALAR, AFTER_VALUE, SKIP
     }
 
     private final String field;
@@ -140,6 +142,16 @@ final class StreamTextFieldExtractor {
     private final StringBuilder heldWhitespace = new StringBuilder();
     /** Whether the object being read has a quoted key: then it is JSON. */
     private boolean rootHasKey;
+    /**
+     * Whether the root object began in prose (pass mode, outside a fence): only
+     * then may braces that held no key be shown, and scanning returns to prose once
+     * it closes. Inside a fence it returns to {@code BEFORE_ROOT}.
+     */
+    private boolean rootInProse;
+    /** The scalar value being read (a number, true, false or null). */
+    private final StringBuilder scalar = new StringBuilder();
+    private static final int MAX_SCALAR_CHARS = 64;
+    private static final Pattern JSON_NUMBER = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
     /** Longest brace text kept for re-showing as prose. */
     private static final int MAX_HELD_BRACE_CHARS = 2_000;
 
@@ -363,6 +375,7 @@ final class StreamTextFieldExtractor {
     }
 
     private void enterRoot() {
+        rootInProse = passLeadingProse && state != State.BEFORE_ROOT;
         state = State.IN_ROOT;
         depth = 1;
         rootOpeners.setLength(0);
@@ -371,7 +384,7 @@ final class StreamTextFieldExtractor {
         inString = false;
         escape = false;
         rootHasKey = false;
-        rootRaw = passLeadingProse ? new StringBuilder("{") : null;
+        rootRaw = rootInProse ? new StringBuilder("{") : null;
     }
 
     /**
@@ -386,7 +399,7 @@ final class StreamTextFieldExtractor {
             state = State.DONE;
             return;
         }
-        if (passLeadingProse) {
+        if (rootInProse) {
             if (!rootHasKey && rootRaw != null) {
                 out.append(rootRaw);
             }
@@ -401,6 +414,10 @@ final class StreamTextFieldExtractor {
     private void inRoot(char c, StringBuilder out) {
         if (slot == Slot.SKIP) {
             skip(c, out);
+            return;
+        }
+        if (slot == Slot.SCALAR) {
+            scalar(c, out);
             return;
         }
         if (depth > 1 || slot == Slot.IN_VALUE) {
@@ -507,6 +524,11 @@ final class StreamTextFieldExtractor {
         if (Character.isWhitespace(c)) {
             return;
         }
+        if (c == ',' || c == ':' || c == ']' || c == '}') {
+            // no value at all: the object does not parse
+            invalid(c, out);
+            return;
+        }
         if (currentKeyMatches) {
             if (c == '"') {
                 state = State.TARGET;
@@ -523,14 +545,47 @@ final class StreamTextFieldExtractor {
             slot = Slot.IN_VALUE;
             depth++;
             rootOpeners.append(c);
+        } else {
+            // a scalar (number, true, false, null): read to its end and checked
+            slot = Slot.SCALAR;
+            scalar.setLength(0);
+            scalar(c, out);
+        }
+    }
+
+    /**
+     * One character of a scalar value other than the target. Where it ends, it must
+     * be a JSON number, {@code true}, {@code false} or {@code null}, else the
+     * object does not parse ({@code {"x": true false, ...}}) and is skipped.
+     */
+    private void scalar(char c, StringBuilder out) {
+        boolean ends = Character.isWhitespace(c) || c == ',' || c == '}';
+        if (!ends) {
+            if (c == '"' || c == '{' || c == '[' || c == ']' || c == ':') {
+                invalid(c, out);
+            } else if (scalar.length() <= MAX_SCALAR_CHARS) {
+                scalar.append(c);
+            }
+            return;
+        }
+        if (!validScalar()) {
+            invalid(c, out);
+        } else if (c == ',') {
+            slot = Slot.KEY_EXPECTED;
         } else if (c == '}') {
             rootClosed(out);
-        } else if (c == ',' || c == ':' || c == ']') {
-            invalid(c, out);
         } else {
-            // a scalar (number, true, false, null): skipped until , or }
-            slot = Slot.IN_VALUE;
+            slot = Slot.AFTER_VALUE;
         }
+    }
+
+    private boolean validScalar() {
+        if (scalar.length() > MAX_SCALAR_CHARS) {
+            // a very long number: not checked, as before
+            return true;
+        }
+        String token = scalar.toString();
+        return token.equals("true") || token.equals("false") || token.equals("null") || JSON_NUMBER.matcher(token).matches();
     }
 
     /**

@@ -350,14 +350,24 @@ class StreamTextFieldExtractorTest {
             assertEquals("hi", extract(List.of("{\"answer\" x : \"nested\"} {\"answer\": \"hi\"}")));
             assertEquals("I'll check {the order} now. hi",
                     feedAll(new StreamTextFieldExtractor("answer", true), List.of("I'll check {the order} now. {\"answer\": \"hi\"}")));
+            // a missing value or a bad scalar makes the object invalid, so a later one
+            // streams
+            assertEquals("ok", extract(List.of("{\"answer\":,} {\"answer\":\"ok\"}")));
+            assertEquals("hi", extract(List.of("{\"x\":true false,\"answer\":\"discard\"} {\"answer\":\"hi\"}")));
+            assertEquals("hi", extract(List.of("{\"x\": true, \"y\": -1.5e3 , \"z\": null,\"answer\": \"hi\"}")));
+            assertEquals("", extract(List.of("{\"answer\": null} {\"answer\": \"later\"}")));
             // an escape JSON does not have ends what is shown
             assertEquals("a", extract(List.of("{\"answer\": \"a\\eb\"}")));
             assertEquals("a", extract(List.of("{\"answer\": \"a\\u00zzb\"}")));
             assertEquals("it's", extract(List.of("{\"answer\": \"it\\'s\"}")));
-            String fenced = "```json\n[1]\n{\"answer\": \"hi\"}\n```";
-            for (int i = 0; i <= fenced.length(); i++) {
-                assertEquals("hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of(fenced.substring(0, i), fenced.substring(i))),
-                        "split at " + i);
+            // an object inside a fence, valid or skipped, returns to the fence, not to
+            // prose
+            for (String fenced : List.of("```json\n[1]\n{\"answer\": \"hi\"}\n```", "```json\n{\"x\": 1}\n[1]\n{\"answer\": \"hi\"}\n```",
+                    "```json\n{\"answer\" x : \"discard\"}\n[1]\n{\"answer\": \"hi\"}\n```")) {
+                for (int i = 0; i <= fenced.length(); i++) {
+                    assertEquals("hi", feedAll(new StreamTextFieldExtractor("answer", true), List.of(fenced.substring(0, i), fenced.substring(i))),
+                            fenced + " split at " + i);
+                }
             }
         }
 
@@ -367,7 +377,8 @@ class StreamTextFieldExtractorTest {
             var parser = new ModelOutputParser(new JsonSerialization(MAPPER));
             List<String> bases = List.of("{\"a\": \"x\", \"answer\": \"nested\"}", "{\"a\": [1, {\"b\": 2}], \"answer\": \"nested\"}",
                     "{\"a\": 1, \"answer\": \"nested\"}", "Here: {\"answer\": \"nested\"}", "[1] {\"answer\": \"nested\"}",
-                    "```json\n{\"answer\": \"nested\"}\n```", "{\"answer\": \"nested\", \"b\": 2}");
+                    "```json\n{\"answer\": \"nested\"}\n```", "{\"answer\": \"nested\", \"b\": 2}",
+                    "{\"a\": true, \"answer\": \"nested\"}");
             for (String base : bases) {
                 for (int at = 0; at <= base.length(); at++) {
                     for (char stray : "]}[{:,x\"\\`".toCharArray()) {
@@ -388,6 +399,12 @@ class StreamTextFieldExtractorTest {
                                     // is shown
                                     assertTrue(field.isEmpty() || field.equals(answer),
                                             reply + " pass=" + pass + " showed " + field + ", parsed " + answer);
+                                } else if (parsed instanceof Map<?, ?>) {
+                                    // the parser took an object without the field: nothing may show, unless
+                                    // the reply holds the key itself in an object the parser rejected (a
+                                    // trailing comma after it), whose preview emitFieldOf withdraws
+                                    assertTrue(field.isEmpty() || reply.contains("\"answer\""),
+                                            reply + " pass=" + pass + " showed " + field + ", parsed " + parsed);
                                 }
                                 int split = reply.length() / 2;
                                 assertEquals(shown,

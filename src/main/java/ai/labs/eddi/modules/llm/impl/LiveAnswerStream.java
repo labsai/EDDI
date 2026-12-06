@@ -137,7 +137,6 @@ final class LiveAnswerStream {
      */
     private boolean roundFieldStreamed;
     private boolean fieldShownLive;
-    private boolean fieldShownOnce;
     private boolean outcomeRecorded;
 
     /**
@@ -435,9 +434,6 @@ final class LiveAnswerStream {
             roundShown = false;
             shownChars = 0;
             roundText.setLength(0);
-            if (fieldShown) {
-                fieldShownOnce = true;
-            }
             fieldShown = false;
             roundFieldStreamed = false;
         }
@@ -455,7 +451,9 @@ final class LiveAnswerStream {
     /**
      * Field mode: counts how the field reached the client this turn, once —
      * {@code streamed} (live), {@code single_chunk} (once the reply was complete)
-     * or {@code not_found} (never: absent, not a string, or a fallback answered).
+     * or {@code not_found} (no field stands on the client: absent, not a string, a
+     * fallback answered, or a field shown earlier was retracted and nothing
+     * replaced it).
      */
     void recordFieldOutcome() {
         if (field == null || meterRegistry == null) {
@@ -467,7 +465,7 @@ final class LiveAnswerStream {
                 return;
             }
             outcomeRecorded = true;
-            outcome = fieldShownLive ? OUTCOME_STREAMED : fieldShown || fieldShownOnce ? OUTCOME_SINGLE_CHUNK : OUTCOME_NOT_FOUND;
+            outcome = fieldShownLive ? OUTCOME_STREAMED : fieldShown ? OUTCOME_SINGLE_CHUNK : OUTCOME_NOT_FOUND;
         }
         meterRegistry.counter(METER_TEXT_FIELD, "outcome", outcome).increment();
     }

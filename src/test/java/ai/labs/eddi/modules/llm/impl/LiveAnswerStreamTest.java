@@ -150,6 +150,21 @@ class LiveAnswerStreamTest {
     }
 
     @Test
+    @DisplayName("a field retracted by a re-ask whose answer has none counts as not_found, not single_chunk")
+    void retractedFieldNotReplacedIsNotFound() {
+        var stream = new LiveAnswerStream(sink, "t", "answer", true, meters);
+        stream.liveSink().onToken("{\"answer\": \"first\"}");
+        verify(sink).onToken("first");
+        assertTrue(stream.retract(LiveAnswerStream.RETRACT_RETRY, "schema_mismatch"));
+        stream.startRound(false);
+        stream.liveSink().onToken("{\"other\": \"x\"}");
+        stream.emitFieldOf(Map.of("other", "x"));
+        stream.recordFieldOutcome();
+        assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "not_found"));
+        assertEquals(0, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "single_chunk"));
+    }
+
+    @Test
     @DisplayName("retract tells the client how many UTF-16 code units this task showed, separators included")
     void retractCountsChars() {
         var stream = new LiveAnswerStream(sink, "t", null, true, meters);

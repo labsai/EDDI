@@ -435,3 +435,30 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
   task with `addToOutput: "false"`. A redaction still sends the redacted answer
   (its field, with `streamTextField`). Test:
   `LlmTaskStreamTextFieldTest.fieldRedactRetracts`.
+
+## 🐛 fix(llm): stricter field scan, honest outcome metric, credential advice — CodeRabbit round on f957f2c (2026-12-06)
+
+**Repo:** EDDI (`feat/stream-text-field`)
+
+- **`StreamTextFieldExtractor`:**
+  - A missing value (`{"answer":,}`) makes the object invalid before the
+    matching key is checked. Previously it ended extraction, so a later valid
+    object did not stream.
+  - A scalar other than the target is read to its end and checked. It must be
+    a JSON number, `true`, `false` or `null`. `{"x": true false, ...}` is
+    skipped, so its field no longer streams.
+  - A root object remembers whether it began in prose. One that began inside
+    a fence returns to the fence when it closes (valid or skipped), so a
+    following `[1]` is no longer shown as commentary.
+- **`LiveAnswerStream`:** `single_chunk` is counted only while a field stands
+  on the client. Before, a field streamed live, retracted by a re-ask, and
+  never replaced counted as `single_chunk`; it now counts as `not_found`.
+  The `fieldShownOnce` flag is gone.
+- **Docs (`langchain.md`):** the "field is user-facing" bullet now says that
+  moving a credential to another field does not protect it while the reply is
+  stored as output, and how to avoid that.
+- **Tests:**
+  - `StreamTextFieldExtractorTest`: the stray-character test now asserts that
+    an object without the field shows nothing, and it fuzzes a reply with a
+    scalar. New regression cases for each extractor fix.
+  - `LiveAnswerStreamTest.retractedFieldNotReplacedIsNotFound`.
