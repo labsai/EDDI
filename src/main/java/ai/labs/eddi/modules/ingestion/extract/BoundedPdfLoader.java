@@ -29,8 +29,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Opens a PDF the way {@link org.apache.pdfbox.Loader} does, with the one bound
- * PDFBox itself lacks: on the number of cross-reference entries it stores.
+ * Opens a PDF the way {@link org.apache.pdfbox.Loader} does, with the bounds
+ * PDFBox itself lacks: on the number of cross-reference entries it stores, and
+ * on the number of cross-reference sections it chains through {@code /Prev}.
  *
  * <p>
  * PDFBox holds every cross-reference entry it reads in a map, and nothing in
@@ -45,6 +46,12 @@ import java.util.Set;
  * the objects an object stream lists, puts into the resolved table, which the
  * replacement hands out behind the same cap. That holds whatever the file's
  * syntax, which a separate pre-scan of the cross-reference sections could not.
+ *
+ * <p>
+ * A section ({@code xref … trailer}, or a cross-reference stream, along the
+ * {@code /Prev} chain) costs a section object, its map and its trailer even
+ * when it holds no entry, so entries alone do not bound the heap: past
+ * {@link #MAX_XREF_SECTIONS} sections the parse is refused too.
  *
  * <p>
  * Object streams are counted before their header is read. PDFBox reads the
@@ -77,9 +84,10 @@ import java.util.Set;
  * declares, so the upload size limit bounds it.
  *
  * <p>
- * Every PDF EDDI reads from untrusted bytes is opened here, never with
- * {@code Loader.loadPDF}. Public because the attachment extractor in
- * {@code modules.llm.tools.impl} reads PDFs too.
+ * Every PDF EDDI reads from untrusted bytes or files is opened here, never with
+ * {@code Loader.loadPDF}: the upload path, the structure and slice readers, and
+ * {@link PdfWindowReader} for every window of a file. Public because the
+ * attachment extractor in {@code modules.llm.tools.impl} reads PDFs too.
  */
 public final class BoundedPdfLoader {
 
@@ -91,6 +99,13 @@ public final class BoundedPdfLoader {
      * extraordinarily large.
      */
     public static final long DEFAULT_MAX_XREF_ENTRIES = 500_000;
+
+    /**
+     * Cross-reference sections a document may chain through {@code /Prev}: one per
+     * incremental save, so a genuine file has a handful, and each costs heap even
+     * when it holds no entry.
+     */
+    public static final int MAX_XREF_SECTIONS = 1_000;
 
     private BoundedPdfLoader() {
     }
@@ -120,7 +135,9 @@ public final class BoundedPdfLoader {
      *            table by scanning the whole file; {@code Loader} always passes
      *            {@code true}
      * @throws UnreadableDocumentException
-     *             if the file declares more than {@code maxXrefEntries} entries
+     *             if the file declares more than {@code maxXrefEntries} entries, or
+     *             chains more than {@link #MAX_XREF_SECTIONS} cross-reference
+     *             sections
      */
     static PDDocument load(RandomAccessRead source, StreamCacheCreateFunction streamCache, long maxXrefEntries,
                            boolean lenient)
@@ -131,6 +148,11 @@ public final class BoundedPdfLoader {
         } catch (XrefLimitExceeded e) {
             closeQuietly(source, e);
             throw tooManyObjects(maxXrefEntries, e);
+        } catch (XrefSectionsExceeded e) {
+            closeQuietly(source, e);
+            throw new UnreadableDocumentException("This PDF's internal index has more than " + MAX_XREF_SECTIONS
+                    + " sections, more than one document may have. Open it in a PDF viewer, save a new copy, and "
+                    + "upload that.", e);
         } catch (IOException | RuntimeException | Error e) {
             closeQuietly(source, e);
             throw e;
@@ -304,7 +326,7 @@ public final class BoundedPdfLoader {
     }
 
     /**
-     * Counts entries; past the cap it throws instead of storing.
+     * Counts entries and sections; past either cap it throws instead of storing.
      *
      * <p>
      * It counts calls, which is at least what PDFBox stores: a key already in the
@@ -314,13 +336,23 @@ public final class BoundedPdfLoader {
      * every section through {@link #reset()} and refills it from the objects it
      * found, so the count starts again there; otherwise a file whose table broke
      * partway would be counted twice and refused where {@code Loader} repaired it.
+     * The section count is not reset by a rebuild, which adds one section.
      */
     private static final class CountingResolver extends XrefTrailerResolver {
         private final long maxEntries;
         private long entries;
+        private long sections;
 
         CountingResolver(long maxEntries) {
             this.maxEntries = maxEntries;
+        }
+
+        @Override
+        public void nextXrefObj(long startBytePos, XRefType type) {
+            if (++sections > MAX_XREF_SECTIONS) {
+                throw new XrefSectionsExceeded();
+            }
+            super.nextXrefObj(startBytePos, type);
         }
 
         @Override
@@ -411,6 +443,16 @@ public final class BoundedPdfLoader {
     private static final class XrefLimitExceeded extends RuntimeException {
         XrefLimitExceeded() {
             super("cross-reference entries over the cap", null, false, false);
+        }
+    }
+
+    /**
+     * Thrown out of PDFBox's parser past {@link #MAX_XREF_SECTIONS}; unchecked and
+     * not an {@link IllegalArgumentException}, for the same reason.
+     */
+    private static final class XrefSectionsExceeded extends RuntimeException {
+        XrefSectionsExceeded() {
+            super("cross-reference sections over the cap", null, false, false);
         }
     }
 }

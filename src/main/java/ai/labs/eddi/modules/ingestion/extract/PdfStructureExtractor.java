@@ -15,7 +15,6 @@ import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter;
 import ai.labs.eddi.modules.ingestion.extract.document.UnitBudgetFitter.Section;
 import jakarta.enterprise.context.ApplicationScoped;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -36,6 +35,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
@@ -140,9 +140,11 @@ import java.util.Set;
  * {@link #blocks(Path, DocumentUnit, BlockOptions, ExtractionLimits, PdfWindowReader.Options, int)}
  * read a file on disk through {@link PdfWindowReader}, a window of pages at a
  * time, the document opened afresh for each: the same scan, the same cut and
- * the same blocks as the array overloads, from shared code, but with the decode
- * budget and the deadline applying <b>per window</b> rather than to the whole
- * read. The raw-byte scan runs over the file through
+ * the same blocks as the array overloads, from shared code. The decode budget
+ * applies <b>per window</b>; time is bounded per window and for the whole read
+ * ({@link PdfWindowReader.Options#readDeadline()}), which the raw-byte scan,
+ * the pass that numbers the pages, every window and the outline pass all count
+ * against. The raw-byte scan runs over the file through
  * {@link PdfStreamBudgetFile}; the SHA-256 is computed as the file streams
  * through it. No byte array of the whole file is made.
  *
@@ -151,12 +153,16 @@ import java.util.Set;
  * blocks at their reading position ({@link UnitImages}): small images, rules
  * and the document's repeated images (logos) left out, captions attached, each
  * image handed to the caller's sink as it is encoded, and a placeholder where
- * one cannot be taken. {@link #imageCensus} finds the repeated images and
- * counts figures per page, without decoding; the manifest holds no image counts
- * until a caller adds them from it. Tables and audio are not counted yet.
- * Warnings never quote the document: outline titles, headings and captions are
- * data and go only into the units' titles and the blocks, cleaned of control
- * characters and cut to length.
+ * one cannot be taken. An image stream is decoded and handed to the sink once
+ * per unit, however often and in however many windows it is drawn, and the
+ * unit's images share one decode allowance
+ * ({@link ExtractionLimits#maxDecodedBytes()}) whether it is read whole or in
+ * windows. {@link #imageCensus} finds the repeated images and counts figures
+ * per page, without decoding, from an array or, window by window, from a file;
+ * the manifest holds no image counts until a caller adds them from it. Tables
+ * and audio are not counted yet. Warnings never quote the document: outline
+ * titles, headings and captions are data and go only into the units' titles and
+ * the blocks, cleaned of control characters and cut to length.
  */
 @ApplicationScoped
 public class PdfStructureExtractor {
@@ -326,9 +332,12 @@ public class PdfStructureExtractor {
      * Three kinds of pass, each its own open of the document: one numbers the
      * pages; one per window of {@code windowPages} measures its pages; one reads
      * the outline, when the cut needs it. Each runs under {@code reading}'s decode
-     * budget and deadline <b>per window</b>; {@code limits} decides what is
-     * measured and the per-stream bound of the raw-byte scan, as it does for an
-     * array, and its {@link ExtractionLimits#maxDuration()} is not used.
+     * budget <b>per window</b>, and before the earlier of its window deadline and
+     * the read deadline, which counts from the start of this call and covers the
+     * raw-byte scan too; {@code limits} decides what is measured and the per-stream
+     * bound of the raw-byte scan, as it does for an array, and its
+     * {@link ExtractionLimits#maxDuration()} is not used:
+     * {@link PdfWindowReader.Options#readDeadline()} is this read's.
      *
      * @param windowPages
      *            pages per window, at least 1
@@ -360,7 +369,9 @@ public class PdfStructureExtractor {
                     }
                     return new OutlineReader(document, pageNumbers, pageCount, window.deadline(), found).sections();
                 }));
-        return fitted(structure, rootRef, sha256(pdf), config);
+        String sha256 = sha256(pdf);
+        reader.requireBeforeReadDeadline();
+        return fitted(structure, rootRef, sha256, config);
     }
 
     /**
@@ -390,7 +401,7 @@ public class PdfStructureExtractor {
             throw new IllegalArgumentException("windowPages must be at least 1");
         }
         if (preScan) {
-            preScan(pdf, bounds, reader.options());
+            preScan(pdf, bounds, reader);
         }
         return reader.withDocument(pdf, (document, window) -> {
             int pages = numberPages(document, window.deadline()).size();
@@ -411,13 +422,25 @@ public class PdfStructureExtractor {
      *             {@link ExtractionLimits#maxUncompressedBytes()}
      */
     public static void preScan(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading) {
-        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
-        PdfStreamBudgetFile.requireWithin(pdf, bounds.maxUncompressedBytes(), scanDeadline(pdf, reading));
+        preScan(pdf, limits == null ? ExtractionLimits.defaults() : limits, new PdfWindowReader(reading));
+    }
+
+    /** The raw-byte scan as the first step of {@code reader}'s read. */
+    private static void preScan(Path pdf, ExtractionLimits bounds, PdfWindowReader reader) {
+        reader.requireBeforeReadDeadline();
+        Instant scan = scanDeadline(pdf, reader.options());
+        try {
+            PdfStreamBudgetFile.requireWithin(pdf, bounds.maxUncompressedBytes(),
+                    scan.isBefore(reader.readDeadline()) ? scan : reader.readDeadline());
+        } catch (UnreadableDocumentException e) {
+            throw reader.overrun(e);
+        }
     }
 
     /**
-     * The raw-byte scan's deadline: one window's for every
-     * {@value #SCAN_BYTES_PER_WINDOW_DEADLINE} bytes of the file, at least one.
+     * The raw-byte scan's own deadline: one window's for every
+     * {@value #SCAN_BYTES_PER_WINDOW_DEADLINE} bytes of the file, at least one. The
+     * read deadline cuts it shorter where it ends first.
      */
     private static Instant scanDeadline(Path pdf, PdfWindowReader.Options reading) {
         long size;
@@ -427,7 +450,11 @@ public class PdfStructureExtractor {
             throw new UnreadableDocumentException("This file could not be read as a PDF.", e);
         }
         long windows = Math.max(1, (size + SCAN_BYTES_PER_WINDOW_DEADLINE - 1) / SCAN_BYTES_PER_WINDOW_DEADLINE);
-        return Instant.now().plus(reading.windowDeadline().multipliedBy(windows));
+        try {
+            return PdfWindowReader.after(reading.windowDeadline().multipliedBy(windows));
+        } catch (ArithmeticException e) {
+            return Instant.MAX;
+        }
     }
 
     /**
@@ -484,8 +511,9 @@ public class PdfStructureExtractor {
     /**
      * {@link #blocks(byte[], DocumentUnit, BlockOptions, ExtractionLimits)} for a
      * file on disk, read a window of {@code windowPages} pages at a time under
-     * {@code reading}'s per-window bounds: the same blocks from the same bytes. The
-     * windows stop once the unit's character allowance is spent.
+     * {@code reading}'s per-window bounds and its read deadline, counted from the
+     * start of this call: the same blocks from the same bytes. The windows stop
+     * once the unit's character allowance is spent.
      *
      * @throws UnreadableDocumentException
      *             as the array overload does, and when a window exceeds its bounds
@@ -549,6 +577,24 @@ public class PdfStructureExtractor {
             return figuresPerPage.clone();
         }
 
+        /** Equal when every component is, the per-page counts by content. */
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ImageCensus that && truncated == that.truncated
+                    && repeatedImages.equals(that.repeatedImages) && Arrays.equals(figuresPerPage, that.figuresPerPage);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(repeatedImages, Arrays.hashCode(figuresPerPage), truncated);
+        }
+
+        @Override
+        public String toString() {
+            return "ImageCensus[repeatedImages=" + repeatedImages + ", figuresPerPage="
+                    + Arrays.toString(figuresPerPage) + ", truncated=" + truncated + "]";
+        }
+
         /** Figures on pages {@code first..last}, those beyond the array counting 0. */
         public int figures(int first, int last) {
             int count = 0;
@@ -589,6 +635,53 @@ public class PdfStructureExtractor {
             return new ImageCensus(repeated, census.figuresPerPage(pageCount, repeated),
                     collection.truncated() || looked < pageCount);
         });
+    }
+
+    /**
+     * {@link #imageCensus(byte[], ExtractionLimits)} for a file on disk, read a
+     * window of {@code windowPages} pages at a time under the same bounds as
+     * {@link #manifest(Path, String, SplitConfig, ExtractionLimits, PdfWindowReader.Options, int)}:
+     * the same census from the same bytes. The collector's caps and the census
+     * carry from window to window as plain data, and no window is opened after a
+     * cap has stopped the listing.
+     *
+     * @throws UnreadableDocumentException
+     *             as the array overload does, and when a window or the read exceeds
+     *             its bounds
+     */
+    public ImageCensus imageCensus(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading,
+                                   int windowPages) {
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        var reader = new PdfWindowReader(reading);
+        int pageCount = prepare(pdf, bounds, reader, windowPages, true);
+        int looked = Math.min(pageCount, bounds.maxParts());
+        var census = new ImageFilters.Census();
+        var listing = new Object() {
+            PdfImageCollector.Tally tally = PdfImageCollector.Tally.NONE;
+            boolean truncated;
+        };
+        for (long first = 1; first <= looked && !listing.tally.stopped(); first += windowPages) {
+            int last = (int) Math.min(looked, first + windowPages - 1);
+            reader.withWindow(pdf, (int) first, last, (document, window) -> {
+                var collection = PdfImageCollector.collect(document, window.firstPage(), window.lastPage(),
+                        ImageLimits.defaults(), window.deadline(), listing.tally);
+                listing.tally = collection.tally();
+                listing.truncated |= collection.truncated();
+                int count = 0;
+                for (PdfImageCollector.Placement placement : collection.images()) {
+                    if (++count % OBJECTS_PER_DEADLINE_CHECK == 0) {
+                        requireBefore(window.deadline());
+                    }
+                    census.add(placement);
+                }
+                // The window's document closes next: the census keeps nothing of it.
+                census.endWindow();
+                return null;
+            });
+        }
+        List<String> repeated = census.repeated(looked);
+        return new ImageCensus(repeated, census.figuresPerPage(pageCount, repeated),
+                listing.truncated || looked < pageCount);
     }
 
     /**
@@ -643,7 +736,7 @@ public class PdfStructureExtractor {
     }
 
     private static <T> T open(byte[] pdf, ExtractionLimits limits, Instant deadline, DocumentWork<T> work) {
-        try (PDDocument document = Loader.loadPDF(pdf, "", null, null,
+        try (PDDocument document = BoundedPdfLoader.load(pdf,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (document.isEncrypted()) {
                 throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
@@ -654,6 +747,9 @@ public class PdfStructureExtractor {
                 throw new UnreadableDocumentException("This PDF has no pages.");
             }
             T result = work.run(document, pageNumbers, deadline);
+            // PDFBox swallows a cap refusal raised in a few places while it reads: the
+            // result is not returned as if the file were whole.
+            BoundedPdfLoader.requireWithinCap(document);
             // The periodic checks stop work early; this one stops a read the deadline
             // (or an interrupt) overtook in its last step from returning a result.
             requireBefore(deadline);
@@ -1020,9 +1116,11 @@ public class PdfStructureExtractor {
 
     /**
      * One unit's blocks, read page by page in order — from one open document or a
-     * window at a time from several, with the same result: the character allowance
-     * and the notes carry across windows. Holds plain data only: a window's images
-     * are listed when the window is read and dropped with it ({@link UnitImages}).
+     * window at a time from several, with the same result: the character allowance,
+     * the notes and what the unit's images have taken (draws, decode allowance, the
+     * outcome of each image stream) carry across windows. Holds plain data only: a
+     * window's images are listed when the window is read and dropped with it
+     * ({@link UnitImages}).
      */
     private static final class BlockRead {
         private final DocumentUnit unit;
@@ -1050,7 +1148,11 @@ public class PdfStructureExtractor {
             this.limits = limits;
             this.last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
             this.read = unit.firstPage() - 1;
-            this.images = options.images() == null ? null : new UnitImages(options.images(), normalizer);
+            // One decode allowance for the unit's images, the whole read's, however
+            // many windows it is read in.
+            this.images = options.images() == null
+                    ? null
+                    : new UnitImages(options.images(), normalizer, limits.maxDecodedBytes());
         }
 
         /** The last page that may be read: the unit's, or the page cap's. */
