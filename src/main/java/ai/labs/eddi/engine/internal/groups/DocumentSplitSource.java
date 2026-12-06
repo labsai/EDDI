@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.internal.groups;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.AssignmentMode;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskAttachmentRef;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -157,7 +158,13 @@ public class DocumentSplitSource {
      * exactly as before the block existed.
      */
     public SplitConfig groupSplit(AgentGroupConfiguration config) {
-        return config == null || config.getDocumentSplit() == null ? null : effective(config).split();
+        var block = config == null ? null : config.getDocumentSplit();
+        // A block that neither runs nor names a split leaves the configured tasks'
+        // numbering alone.
+        if (block == null || (!Boolean.TRUE.equals(block.enabled()) && block.split() == null)) {
+            return null;
+        }
+        return effective(config).split();
     }
 
     /**
@@ -170,6 +177,16 @@ public class DocumentSplitSource {
      *             any task is filed and before any model call
      */
     public Outcome plan(GroupConversation gc, AgentGroupConfiguration config) throws GroupDiscussionException {
+        return plan(gc, config, config == null ? null : config.getProtocol());
+    }
+
+    /**
+     * As {@link #plan(GroupConversation, AgentGroupConfiguration)}, with the
+     * protocol the discussion runs under — its {@code maxCostPerDiscussion} is the
+     * effective ceiling (a nested discussion's is the tighter of its own and what
+     * its parent had left).
+     */
+    public Outcome plan(GroupConversation gc, AgentGroupConfiguration config, ProtocolConfig protocol) throws GroupDiscussionException {
         EffectiveDocumentSplit split = effective(config);
         if (!split.runs()) {
             return Outcome.OFF;
@@ -242,8 +259,8 @@ public class DocumentSplitSource {
                 : "Document split: %d chapter tasks, one per chapter.".formatted(plan.units().size()));
 
         Estimate estimate = DocumentSplitEstimator.estimate(calls, prices);
-        notes.add(estimateNote(estimate, config));
-        refuseOverCeiling(gc, config, estimate, plan.units().size());
+        notes.add(estimateNote(estimate, protocol));
+        refuseOverCeiling(gc, protocol, estimate, plan.units().size());
 
         LOGGER.infof("Document split of group conversation '%s': %d chapters, %d tasks", LogSanitizer.sanitize(gc.getId()), plan.chapters(),
                 plan.units().size());
@@ -358,8 +375,8 @@ public class DocumentSplitSource {
         return name != null ? name : "the document";
     }
 
-    private static String estimateNote(Estimate estimate, AgentGroupConfiguration config) {
-        Double ceiling = ceiling(config);
+    private static String estimateNote(Estimate estimate, ProtocolConfig protocol) {
+        Double ceiling = ceiling(protocol);
         String limit = ceiling != null ? " (protocol.maxCostPerDiscussion " + DocumentSplitEstimator.formatUsd(ceiling) + ")" : "";
         if (estimate.complete()) {
             return "Estimated cost of the chapter turns: " + estimate.formatted() + limit + ".";
@@ -368,9 +385,9 @@ public class DocumentSplitSource {
                 + "priced" + (estimate.usd() > 0 ? "; " + estimate.formatted() + " for the rest" : "") + limit + ". The run proceeds.";
     }
 
-    private static void refuseOverCeiling(GroupConversation gc, AgentGroupConfiguration config, Estimate estimate, int tasks)
+    private static void refuseOverCeiling(GroupConversation gc, ProtocolConfig protocol, Estimate estimate, int tasks)
             throws GroupDiscussionException {
-        Double ceiling = ceiling(config);
+        Double ceiling = ceiling(protocol);
         if (ceiling == null) {
             return;
         }
@@ -383,8 +400,7 @@ public class DocumentSplitSource {
     }
 
     /** The ceiling, as the engine reads it: a non-positive value is none. */
-    private static Double ceiling(AgentGroupConfiguration config) {
-        var protocol = config.getProtocol();
+    private static Double ceiling(ProtocolConfig protocol) {
         Double ceiling = protocol != null ? protocol.maxCostPerDiscussion() : null;
         return ceiling != null && ceiling > 0 && Double.isFinite(ceiling) ? ceiling : null;
     }

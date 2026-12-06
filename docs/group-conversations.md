@@ -1285,8 +1285,8 @@ task source beside `tasks`, at the top level of the group:
 
 **What `null` means.** `documentSplit` is a **switch, not a defaults block**: absent, or present with
 `enabled` other than `true`, the split does not run — no structure is read, no task filed, no estimate
-made. A present block still gives the group its own split (`split`), which the [file parts](#task-file-parts-tasksattachments)
-of its configured `tasks` are resolved under; without the block they keep the deployment's split.
+made. An enabled block, or one that sets `split`, gives the group its own split, which the [file parts](#task-file-parts-tasksattachments)
+of its configured `tasks` are resolved under; otherwise they keep the deployment's split.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -1321,11 +1321,14 @@ the full shape; they become available with the ordered merge and the unit failur
 5. **The cost is estimated before any model call.** Per chapter: its tokens, the instruction and some prompt
    around it at the assignee's input price, plus an expected 1,000 output tokens at its output price —
    priced like every model call (the task's own prices, else the price catalog). When the estimate plus what
-   the discussion already spent exceeds `protocol.maxCostPerDiscussion`, the discussion is refused before any
-   member turn, with both numbers: *"Document split refused before any model call: the 18 chapter tasks are
+   the discussion already spent exceeds `protocol.maxCostPerDiscussion` (for a nested group, the tighter of its own
+   and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
+   transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
    estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. A member whose model has no price
    makes the estimate "unknown" for it; the run proceeds and the note says so. Only the chapter turns are
-   estimated, not a synthesis or verification turn after them.
+   estimated, not a synthesis or verification turn after them; and the estimate is made at the PLAN phase, so in a
+   `CUSTOM` group, phases before it have already run. The split may file more tasks than `protocol.maxTurns`
+   leaves turns for; the tasks beyond it do not run.
 
 **HUMAN members.** A document in a personal library is refused when the group has a HUMAN member who is not
 its owner; a document in a team library is refused when the group has any HUMAN member, until team

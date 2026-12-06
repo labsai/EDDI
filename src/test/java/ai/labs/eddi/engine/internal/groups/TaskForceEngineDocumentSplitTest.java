@@ -251,6 +251,21 @@ class TaskForceEngineDocumentSplitTest {
         }
 
         @Test
+        @DisplayName("a disabled block without a split keeps the deployment's split for configured tasks")
+        void disabledBlockWithoutSplit_keepsTheDeploymentSplit() throws Exception {
+            var engine = engine(source(List.of()));
+            var config = group(new DocumentSplitConfig(false, null, null, null, null, null, null, null, null, null, null));
+            config.setTasks(List.of(new TaskDefinition("Chapter", "read", "ALL", List.of(), 0, null, List.of(new TaskAttachmentRef(0, "u1", null)),
+                    null)));
+            when(resolver.resolve(any(), any())).thenReturn(new TaskAttachmentResolver.Resolution(List.of(), null));
+
+            engine.materializeConfiguredTasks(discussion(pdf()), config, 0, planPhase());
+
+            verify(resolver).resolve(any(), any());
+            verify(resolver, never()).resolve(any(), any(), any(SplitConfig.class));
+        }
+
+        @Test
         @DisplayName("configured tasks come first, the chapter tasks after them")
         void configuredTasks_thenChapters() throws Exception {
             var engine = engine(source(DocumentSplitPlannerTest.chapters(2, 1, 10)));
@@ -310,9 +325,9 @@ class TaskForceEngineDocumentSplitTest {
             urlOnly.setUrl("https://example.org/a.pdf");
             var hosted = discussion(urlOnly);
 
-            assertTrue(engine.taskDefinitions(none, group(enabled()), 0, planPhase()).isEmpty());
-            assertTrue(engine.taskDefinitions(two, group(enabled()), 0, planPhase()).isEmpty());
-            assertTrue(engine.taskDefinitions(hosted, group(enabled()), 0, planPhase()).isEmpty());
+            assertTrue(engine.taskDefinitions(none, group(enabled()), null, 0, planPhase()).isEmpty());
+            assertTrue(engine.taskDefinitions(two, group(enabled()), null, 0, planPhase()).isEmpty());
+            assertTrue(engine.taskDefinitions(hosted, group(enabled()), null, 0, planPhase()).isEmpty());
             assertTrue(none.getTranscript().stream().anyMatch(e -> e.content() != null && e.content().contains("there is none")));
             assertTrue(two.getTranscript().stream().anyMatch(e -> e.content() != null && e.content().contains("there are 2")));
         }
@@ -327,7 +342,7 @@ class TaskForceEngineDocumentSplitTest {
             var engine = engine(source);
             var gc = discussion(pdf());
 
-            assertTrue(engine.taskDefinitions(gc, group(enabled()), 0, planPhase()).isEmpty());
+            assertTrue(engine.taskDefinitions(gc, group(enabled()), null, 0, planPhase()).isEmpty());
             assertTrue(gc.getTranscript().stream().anyMatch(e -> e.content() != null && e.content().contains("the PDF is encrypted")));
         }
 
@@ -337,9 +352,10 @@ class TaskForceEngineDocumentSplitTest {
             var engine = engine(source(DocumentSplitPlannerTest.chapters(2, 1, 10)));
             var gc = discussion(pdf());
 
-            assertTrue(engine.taskDefinitions(gc, group(null), 0, planPhase()).isEmpty());
+            assertTrue(engine.taskDefinitions(gc, group(null), null, 0, planPhase()).isEmpty());
             assertTrue(engine.taskDefinitions(gc,
-                    group(new DocumentSplitConfig(false, null, null, null, null, null, null, null, null, null, null)), 0, planPhase()).isEmpty());
+                    group(new DocumentSplitConfig(false, null, null, null, null, null, null, null, null, null, null)), null, 0, planPhase())
+                    .isEmpty());
             assertNull(manifestSplit.get());
             assertTrue(gc.getTranscript().isEmpty());
         }
@@ -350,7 +366,7 @@ class TaskForceEngineDocumentSplitTest {
             var engine = engine(null);
             var gc = discussion(pdf());
 
-            assertTrue(engine.taskDefinitions(gc, group(enabled()), 0, planPhase()).isEmpty());
+            assertTrue(engine.taskDefinitions(gc, group(enabled()), null, 0, planPhase()).isEmpty());
             assertTrue(gc.getTranscript().stream().anyMatch(e -> e.content() != null && e.content().contains("no document service")));
         }
     }
@@ -387,8 +403,34 @@ class TaskForceEngineDocumentSplitTest {
             var gc = discussion(pdf());
             gc.setTotalCost(0.99);
 
-            var e = assertThrows(GroupDiscussionException.class, () -> engine.taskDefinitions(gc, config, 0, planPhase()));
+            var e = assertThrows(GroupDiscussionException.class, () -> engine.taskDefinitions(gc, config, config.getProtocol(), 0, planPhase()));
             assertTrue(e.getMessage().contains("already spent"), e.getMessage());
+        }
+
+        @Test
+        @DisplayName("the ceiling is the protocol the discussion runs under (a nested leg's tighter one), not only the stored config's")
+        void effectiveProtocolCeiling_isUsed() {
+            var config = group(enabled());
+            var engine = engine(source(DocumentSplitPlannerTest.chapters(5, 4, 10_000), null, expensive));
+            var gc = discussion(pdf());
+
+            var e = assertThrows(GroupDiscussionException.class, () -> engine.taskDefinitions(gc, config, protocol(0.05), 0, planPhase()));
+
+            assertTrue(e.getMessage().contains("$0.05"), e.getMessage());
+        }
+
+        @Test
+        @DisplayName("a refusal is written to the transcript as an ERROR entry")
+        void refusal_isInTheTranscript() {
+            var config = group(enabled());
+            config.setProtocol(protocol(0.05));
+            var engine = engine(source(DocumentSplitPlannerTest.chapters(5, 4, 10_000), null, expensive));
+            var gc = discussion(pdf());
+
+            assertThrows(GroupDiscussionException.class, () -> plan(engine, gc, config));
+
+            assertTrue(gc.getTranscript().stream().anyMatch(e -> e.type() == TranscriptEntryType.ERROR && e.errorReason() != null
+                    && e.errorReason().startsWith("Document split refused before any model call")), gc.getTranscript().toString());
         }
 
         @Test

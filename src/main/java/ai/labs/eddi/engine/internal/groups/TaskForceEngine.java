@@ -320,7 +320,7 @@ public class TaskForceEngine {
         // split is planned first: a refusal (over the cost ceiling, a HUMAN member
         // outside the file's owner) ends the discussion before any task is filed and
         // before any model call.
-        List<TaskDefinition> definitions = taskDefinitions(gc, config, phaseIdx, phase);
+        List<TaskDefinition> definitions = taskDefinitions(gc, config, protocol, phaseIdx, phase);
         boolean preConfigured = !definitions.isEmpty();
 
         if (preConfigured) {
@@ -450,7 +450,7 @@ public class TaskForceEngine {
             // documentSplit) but no PLAN phase: only PLAN used to turn config.tasks into
             // the task list, so the configured work silently never ran. Materialize it
             // here — the same code path PLAN uses for pre-configured tasks.
-            List<TaskDefinition> definitions = taskDefinitions(gc, config, phaseIdx, phase);
+            List<TaskDefinition> definitions = taskDefinitions(gc, config, protocol, phaseIdx, phase);
             if (!definitions.isEmpty()) {
                 LOGGER.infof("EXECUTE phase '%s' runs without a preceding PLAN — materializing the %d configured tasks", phase.name(),
                         definitions.size());
@@ -798,7 +798,8 @@ public class TaskForceEngine {
      * @throws GroupDiscussionException
      *             when the split refuses the run — before any task is filed
      */
-    List<TaskDefinition> taskDefinitions(GroupConversation gc, AgentGroupConfiguration config, int phaseIdx, DiscussionPhase phase)
+    List<TaskDefinition> taskDefinitions(GroupConversation gc, AgentGroupConfiguration config, ProtocolConfig protocol, int phaseIdx,
+                                         DiscussionPhase phase)
             throws GroupDiscussionException {
         List<TaskDefinition> definitions = new ArrayList<>();
         if (config.getTasks() != null) {
@@ -806,7 +807,16 @@ public class TaskForceEngine {
         }
         DocumentSplitSource.Outcome split;
         if (documentSplitSource != null) {
-            split = documentSplitSource.plan(gc, config);
+            try {
+                split = documentSplitSource.plan(gc, config, protocol);
+            } catch (GroupDiscussionException refused) {
+                // The refusal ends the discussion; the transcript says why.
+                synchronized (gc.getTranscript()) {
+                    gc.getTranscript().add(new TranscriptEntry("system", "System", null, phaseIdx, phase.name(), TranscriptEntryType.ERROR,
+                            Instant.now(), refused.getMessage(), null));
+                }
+                throw refused;
+            }
         } else if (splitEnabled(config)) {
             split = DocumentSplitSource.Outcome.note("Document split did not run: no document service is available.");
         } else {
