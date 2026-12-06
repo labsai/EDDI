@@ -2364,6 +2364,65 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void resetConversation_ofACheckBackRelabelledAsAgentTarget_isStillRefused() throws Exception {
+        // A genuine agent-target booking records no booked conversation; one that
+        // does was relabelled by an old edit and still points at the user's chat.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbr");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbr")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbr").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackWhoseRunFailedWithoutReachingTheUsersConversation_detachesItAndLeavesTheChat() throws Exception {
+        // The booked chat outgrew the document limit: the failed run never reached it,
+        // so the reset may detach the check-back (its retry goes to a conversation of
+        // its own) — but the user's chat is not the schedule's to end.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbf");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.FAILED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbf")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(false);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cbf").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cbf", "user-chat", FireStatus.FAILED, null);
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackWhoseFailedRunMayStillLandInTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.FAILED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbl")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(true);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbl").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
     void resetConversation_ofAnAgentTargetCheckBackSwitchedToPersistent_resetsTheConversationItsFireCreated() throws Exception {
         // Booked with target 'agent' (no booked conversation), then edited to
         // persistent: the conversation it points at is one its own fire created.

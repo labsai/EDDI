@@ -1579,15 +1579,12 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (stored.getPersistentConversationId() == null || stored.getPersistentConversationId().isBlank()) {
                 return Response.ok().build();
             }
-            // A check-back booked into a conversation continues the user's own chat; it
+            // A check-back booked into a conversation continues the user's own chat: it
             // has no conversation of its own to reset, and detaching it would send the
-            // check-back into a fresh conversation the user never sees.
-            if (FollowUpTools.continuesBookersConversation(stored)) {
-                return Response.status(Response.Status.CONFLICT)
-                        .entity("This schedule is an agent check-back that continues the conversation it was booked in; that "
-                                + "conversation is not the schedule's to reset. Delete the check-back instead.")
-                        .build();
-            }
+            // check-back into a fresh conversation the user never sees. The one exception
+            // is the recovery the reset exists for, below: a failed run whose turn
+            // cannot reach that chat any more.
+            boolean usersConversation = FollowUpTools.continuesBookersConversation(stored);
             // Not while an occurrence may still land in the old conversation: a fire in
             // flight, or a pending retry whose turn is running there or already stored
             // there. Its retry would go to a new conversation, where the occurrence's
@@ -1599,13 +1596,23 @@ public class RestScheduleStore implements IRestScheduleStore {
                     || (status == ScheduleConfiguration.FireStatus.FAILED && fireExecutor.occurrenceMayStillLandIn(stored))) {
                 return resetRefused();
             }
+            if (usersConversation && status != ScheduleConfiguration.FireStatus.FAILED) {
+                return Response.status(Response.Status.CONFLICT)
+                        .entity("This schedule is an agent check-back that continues the conversation it was booked in; that "
+                                + "conversation is not the schedule's to reset. It can be detached only after a run failed "
+                                + "without reaching it; otherwise delete the check-back instead.")
+                        .build();
+            }
             // Detach first: the next fire must not meet the old conversation whatever
             // happens to it. Conditional on what was just read and judged, so a fire that
             // claimed the row or recorded another conversation since is not cut off.
             if (!scheduleStore.clearPersistentConversation(scheduleId, stored.getPersistentConversationId(), status, stored.getFireId())) {
                 return resetRefused();
             }
-            fireExecutor.endPersistentConversation(stored);
+            // A detached check-back leaves the user's chat as it is: only the pointer goes.
+            if (!usersConversation) {
+                fireExecutor.endPersistentConversation(stored);
+            }
             return Response.ok().build();
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);

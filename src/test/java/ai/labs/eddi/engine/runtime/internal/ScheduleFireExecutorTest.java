@@ -2793,6 +2793,20 @@ class ScheduleFireExecutorTest {
         assertTrue(executor.endPersistentConversation(checkBack));
     }
 
+    @Test
+    void endPersistentConversation_checkBackRelabelledAsAgentTarget_stillSparesItsBookedConversation() throws Exception {
+        // An agent-target label next to a recorded booked conversation is not a
+        // genuine agent booking: the conversation it points at is the user's.
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-5", "user-chat");
+        checkBack.getMetadata().put("followupTarget", "agent");
+
+        assertFalse(executor.endPersistentConversation(checkBack));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
+    }
+
     private static ScheduleConfiguration makeCronSchedule(String id, String strategy) {
         var s = new ScheduleConfiguration();
         s.setId(id);

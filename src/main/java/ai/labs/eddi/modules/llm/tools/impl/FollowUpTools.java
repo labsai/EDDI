@@ -81,23 +81,27 @@ public class FollowUpTools {
      * conversation. A check-back whose recorded conversation is unknown counts as
      * booked into it (fail safe); one the fire path has since moved to a
      * conversation of its own (a rollover) does not, and neither does one booked
-     * with target {@value #TARGET_AGENT}: it was booked into no conversation, so
-     * any conversation it points at is one its own fire created (an update cannot
-     * set {@code persistentConversationId}, and a create clears it).
+     * with target {@value #TARGET_AGENT} and no booked conversation: it was booked
+     * into no conversation, so any conversation it points at is one its own fire
+     * created (an update cannot set {@code persistentConversationId}, and a create
+     * clears it). The target alone is not trusted when a booked conversation is
+     * recorded: a genuine {@value #TARGET_AGENT} booking never records one, so such
+     * a row (relabelled by an edit made before the markers were carried over) is
+     * judged by its booked conversation like any other.
      */
     public static boolean continuesBookersConversation(ScheduleConfiguration schedule) {
         if (schedule == null || schedule.getMetadata() == null
                 || !METADATA_TYPE_VALUE.equals(schedule.getMetadata().get(METADATA_TYPE_KEY))) {
             return false;
         }
-        if (TARGET_AGENT.equals(schedule.getMetadata().get(METADATA_TARGET))) {
+        Object booked = schedule.getMetadata().get(METADATA_CONVERSATION);
+        if (booked == null && TARGET_AGENT.equals(schedule.getMetadata().get(METADATA_TARGET))) {
             return false;
         }
         String current = schedule.getPersistentConversationId();
         if (current == null || current.isBlank()) {
             return false;
         }
-        Object booked = schedule.getMetadata().get(METADATA_CONVERSATION);
         return booked == null || current.equals(String.valueOf(booked));
     }
 

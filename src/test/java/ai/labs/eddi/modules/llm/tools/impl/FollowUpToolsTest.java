@@ -132,6 +132,21 @@ class FollowUpToolsTest {
     }
 
     @Test
+    void aRowRelabelledAsAgentTarget_whileItStillRecordsItsBookedConversation_stillSparesThatConversation() throws Exception {
+        // A genuine agent-target booking never records a booked conversation, so a
+        // row with both was relabelled by an edit made before the markers were
+        // carried over: the booked conversation decides, not the label.
+        assertTrue(parse(tools().scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        ScheduleConfiguration relabelled = stored.get(0);
+        relabelled.getMetadata().put(FollowUpTools.METADATA_TARGET, FollowUpTools.TARGET_AGENT);
+        assertTrue(FollowUpTools.continuesBookersConversation(relabelled));
+
+        // Moved off the booked conversation (a rollover), it is the schedule's own.
+        relabelled.setPersistentConversationId("fire-created");
+        assertFalse(FollowUpTools.continuesBookersConversation(relabelled));
+    }
+
+    @Test
     void inAGroupDiscussionOnlyTheAgentTargetIsOffered() throws Exception {
         assertFalse(parse(tools(null, true).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
         assertTrue(parse(tools(null, true).scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
