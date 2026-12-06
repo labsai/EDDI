@@ -1885,7 +1885,7 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), and four image keys ([Images in a document's parts](#images-in-a-documents-parts)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, and four image keys ([Images in a document's parts](#images-in-a-documents-parts)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1927,10 +1927,15 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
+| `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
-With `structure: ON_DEMAND`, and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+
+### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
+
+A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
 
 ### Handing files to a delegated agent
 
@@ -1967,7 +1972,7 @@ A PDF can also be handed on in part: `book.pdf#u3` (a chapter) or `book.pdf#p4-9
 
 ### Images in a document's parts
 
-With `images.mode: "EMBEDDED"`, a part of a PDF read as ordered blocks — text and figures in reading order — carries the images the PDF embeds, each at its position on the page and with its caption. **Nothing reads a part as blocks yet in this version**: the blocks reach a model with the ordered-blocks form of a later release. The keys can be set now, and the images an agent takes are stored as described below.
+With `images.mode: "EMBEDDED"`, a part of a PDF read as ordered blocks — text and figures in reading order — carries the images the PDF embeds, each at its position on the page and with its caption. The blocks reach a model in the text-and-figures form ([How a part of a PDF reaches the model](#how-a-part-of-a-pdf-reaches-the-model-unitform-auto_expand)), and `extractDocumentImages` takes them as files.
 
 ```json
 "documents": {
