@@ -1020,7 +1020,7 @@ eddi_guardrail_judge_duration_seconds       # Timer: one `judge` guardrail evalu
 `eddi_guardrail_triggered_total` counts findings, not evaluations: a guardrail that
 passes the text records nothing. Unknown guardrail types are skipped before they are
 counted, so `type` only ever carries a registered guardrail. See
-[Input and Output Guardrails](langchain.md#input-and-output-guardrails).
+[Input and Output Guardrails](guardrails.md).
 
 ### Conversation Rating Metrics
 
