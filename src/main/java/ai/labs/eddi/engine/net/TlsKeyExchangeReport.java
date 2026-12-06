@@ -84,7 +84,9 @@ public class TlsKeyExchangeReport {
         List<String> groups = parameters.getNamedGroups() == null ? List.of() : Arrays.asList(parameters.getNamedGroups());
         List<String> protocols = parameters.getProtocols() == null ? List.of() : Arrays.asList(parameters.getProtocols());
         List<String> hybrid = hybridGroups(groups);
-        hybridAvailable.set(hybrid.isEmpty() ? 0 : 1);
+        // Hybrid key exchange exists only in TLS 1.3: a default context that does not
+        // offer it cannot use a hybrid group, whatever the group list says.
+        hybridAvailable.set(hybrid.isEmpty() || !protocols.contains("TLSv1.3") ? 0 : 1);
 
         String configured = System.getProperty(NAMED_GROUPS_PROPERTY);
         String source = configured == null || configured.isBlank() ? "JDK default" : NAMED_GROUPS_PROPERTY + "=" + configured;

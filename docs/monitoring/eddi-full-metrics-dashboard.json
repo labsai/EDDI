@@ -13219,7 +13219,7 @@
               "sort": "desc"
             }
           },
-          "description": "Passing DKIM signatures on inbound mail by the algorithm EDDI checked and the published key's size (bucketed; 256 is Ed25519). Shows how much authenticated mail rests on ed25519-sha256 or on RSA keys of 1024-2047 bits, the classes docs/cryptography.md flags. Counted, never refused."
+          "description": "Passing DKIM signatures on inbound mail by the algorithm EDDI checked and the published key's size (bucketed; 256 is Ed25519). Shows how much mail with a cryptographically passing signature rests on ed25519-sha256 or on RSA keys of 1024-2047 bits, the classes docs/cryptography.md flags. Counted, never refused."
         },
         {
           "id": 280,

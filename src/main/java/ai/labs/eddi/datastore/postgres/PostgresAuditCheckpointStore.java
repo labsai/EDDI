@@ -17,7 +17,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -86,10 +85,14 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
         if (schemaInitialized) {
             return;
         }
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_CHECKPOINTS);
-            stmt.execute(CREATE_LEAVES);
-            stmt.execute(CREATE_LEAF_ENTRY_INDEX);
+        try {
+            // Coordinated across replicas: a bare CREATE TABLE IF NOT EXISTS races on a
+            // fresh database.
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresAuditCheckpointStore", stmt -> {
+                stmt.execute(CREATE_CHECKPOINTS);
+                stmt.execute(CREATE_LEAVES);
+                stmt.execute(CREATE_LEAF_ENTRY_INDEX);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to initialize the audit checkpoint tables", e);
@@ -98,7 +101,7 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public Optional<AuditCheckpoint> latest() {
-        List<AuditCheckpoint> found = query("SELECT " + COLUMNS + " FROM audit_checkpoints ORDER BY number DESC LIMIT 1");
+        List<AuditCheckpoint> found = query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE number >= 0 ORDER BY number DESC LIMIT 1");
         return found.stream().findFirst();
     }
 
@@ -116,7 +119,7 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
 
     @Override
     public List<AuditCheckpoint> range(long fromNumber, int limit) {
-        return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE number >= ? ORDER BY number ASC LIMIT ?", fromNumber,
+        return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE number >= ? AND number >= 0 ORDER BY number ASC LIMIT ?", fromNumber,
                 (long) Math.max(1, limit));
     }
 

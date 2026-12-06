@@ -109,6 +109,10 @@ public class AuditCheckpointKeys {
      *             if the vault is unavailable or the stored key is unusable
      */
     public CheckpointKey signingKey(int version) {
+        // Signing needs the vault whether or not the key is cached: a warm node must
+        // fail a run while the vault is down, exactly as a cold one does. The cache
+        // only saves decoding.
+        provider();
         Optional<CheckpointKey> existing = existingKey(version);
         if (existing.isPresent()) {
             return existing.get();

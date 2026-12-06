@@ -57,6 +57,12 @@ class ImageTlsGroupsIT extends ContainerBaseIT {
                 .extract().asString();
         Matcher sample = GAUGE_SAMPLE.matcher(scrape);
         assertTrue(sample.find(), "no eddi_tls_hybrid_kex_available sample in the scrape");
-        assertEquals(1.0, Double.parseDouble(sample.group(1)), "the image offers no hybrid post-quantum TLS group");
+        double value;
+        try {
+            value = Double.parseDouble(sample.group(1));
+        } catch (NumberFormatException e) {
+            throw new AssertionError("eddi_tls_hybrid_kex_available is not a number: " + sample.group(1), e);
+        }
+        assertEquals(1.0, value, "the image offers no hybrid post-quantum TLS group");
     }
 }

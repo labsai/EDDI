@@ -1144,6 +1144,28 @@ class AuditCheckpointServiceTest {
         }
 
         /**
+         * A real erasure reseals the row with a new HMAC, so an erasure-shaped row that
+         * names an original HMAC and carries none of its own was rewritten by someone
+         * without the key. It must not pass as an erasure.
+         */
+        @Test
+        void anErasureShapedRowWithNoHmac_isALedgerFailure() {
+            turn(USER, 0);
+            AuditLedgerTestFactory.flush(ledgerService);
+            service.run(null);
+            AuditEntry row = ledger.rows().getFirst();
+            ledger.tamper(row.withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, Map.of("originalHmac", row.hmac())), null, null, null)
+                    .withHmac(null));
+
+            Result result = verifyOnly();
+
+            assertEquals(1, result.redactedEntries(), "the marker leads back to the leaf");
+            assertEquals(Status.LEDGER_CHECK_FAILED, result.status());
+            assertEquals(1, result.ledgerFailedEntries());
+            assertEquals(List.of(row.id()), result.ledgerFailedEntryIds());
+        }
+
+        /**
          * The leaf binds the HMAC, not the content. Content rewritten under the
          * untouched HMAC and signature leaves every leaf intact.
          */

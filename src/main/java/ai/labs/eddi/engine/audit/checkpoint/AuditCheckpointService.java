@@ -578,11 +578,13 @@ public class AuditCheckpointService {
                 status = Status.CHAIN_BROKEN;
             }
         }
-        // The leaves are checked against the root whatever the verdict so far: they
-        // decide whether the entries can be checked at all.
-        List<AuditCheckpointLeaf> leaves = readLeaves(checkpoint);
-        String rootProblem = checkRoot(checkpoint, leaves);
-        if (rootProblem == null) {
+        // The leaves are checked against the root whatever the verdict of the chain
+        // so far: they decide whether the entries can be checked at all. Not when the
+        // signature failed: then the leaf count is not authenticated, and reading as
+        // many leaves as a forged row claims would be work its author chose.
+        List<AuditCheckpointLeaf> leaves = signature == null ? readLeaves(checkpoint) : List.of();
+        String rootProblem = signature == null ? checkRoot(checkpoint, leaves) : null;
+        if (signature == null && rootProblem == null) {
             checkEntries(leaves, entries);
             // The signed leaves are all there. A leaf row beside them, at a position the
             // checkpoint does not sign, is bound by nothing and was not written by EDDI.
@@ -679,7 +681,7 @@ public class AuditCheckpointService {
     private List<AuditCheckpointLeaf> readLeaves(AuditCheckpoint checkpoint) {
         List<AuditCheckpointLeaf> leaves = new ArrayList<>();
         // One more than signed is enough to see that there are too many.
-        long wanted = checkpoint.leafCount() + 1;
+        int wanted = (int) Math.min(checkpoint.leafCount() + 1L, Integer.MAX_VALUE);
         while (leaves.size() < wanted) {
             List<AuditCheckpointLeaf> page = checkpointStore.leaves(checkpoint.id(), leaves.size(), PAGE);
             leaves.addAll(page);
@@ -765,7 +767,13 @@ public class AuditCheckpointService {
                     // A changed row is reported as changed. One that still matches its leaf
                     // and fails here is the case the leaf cannot see: the leaf binds the
                     // HMAC, and only the ledger's key binds the HMAC to the content.
-                    if (match != LeafMatch.CHANGED && LEDGER_FAILURES.contains(verdict)) {
+                    // A redaction names the HMAC the row had, and a real erasure reseals the
+                    // row with a new one: an erasure-shaped row with no HMAC of its own is a
+                    // rewritten row, not an unsigned one (unless it was unsigned when it was
+                    // covered).
+                    String original = match == LeafMatch.REDACTED ? originalHmacOf(entry) : null;
+                    boolean forgedErasure = verdict == AuditVerificationStatus.UNSIGNED && original != null && !original.isBlank();
+                    if (match != LeafMatch.CHANGED && (forgedErasure || LEDGER_FAILURES.contains(verdict))) {
                         check.ledgerFailed++;
                         EntryCheck.sample(check.ledgerFailedIds, leaf.entryId());
                     }

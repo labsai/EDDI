@@ -585,6 +585,13 @@ public class RestScheduleStore implements IRestScheduleStore {
                 }
                 resourceAccessGuard.requireAccess(groupId.toString(), AccessLevel.EDIT, "group");
             }
+            if (AuditCheckpointSchedules.isCheckpoint(schedule != null ? schedule.getMetadata() : null) && !resourceAccessGuard.isAdmin()) {
+                // A fire runs a deployment-wide checkpoint, which POST /auditstore/checkpoints
+                // reserves to eddi-admin. With workspace restrictions off the owner and
+                // manage checks below pass for an unowned system row, so an editor would
+                // otherwise reach that operation through here.
+                return Response.status(Response.Status.FORBIDDEN).entity("Firing the audit checkpoint schedule requires eddi-admin.").build();
+            }
 
             if (isHitlSchedule(schedule)) {
                 LOGGER.warnf("Refused manual fire of HITL timeout schedule %s (name=%s) — "

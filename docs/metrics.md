@@ -942,8 +942,7 @@ record lookups than `eddi.email.dns.max-lookups-per-message` allows, and the loo
 `ed25519-sha256` (`key_bits="256"`) or with RSA keys of 1024 to 2047 bits, the classes [Cryptography](cryptography.md)
 flags. It counts each signature whose key was read, so a key that was never found or could not be parsed is absent.
 RSA keys EDDI refuses for their size are counted too, as `outcome="fail"`: below 1024 bits in `key_bits="<1024"`, and
-above 8192 bits (or with an oversized exponent) in `key_bits="4096+"`. Filter on `outcome="pass"` to see what mail is
-actually authenticated with; the `fail` series also holds forged and tampered mail. The algorithm tag is EDDI's name for
+above 8192 bits (or with an oversized exponent) in `key_bits="4096+"`. Filter on `outcome="pass"` to see which algorithms and key sizes the cryptographically passing signatures use (the counter says nothing about DMARC alignment: a valid signature on an unaligned domain is counted `pass` here and classified `pass_unaligned` elsewhere); the `fail` series also holds forged and tampered mail. The algorithm tag is EDDI's name for
 what it checked, never the sender's `a=` text. EDDI refuses neither `ed25519-sha256` nor RSA of 1024 bits or more: the
 counter is for deciding, not enforcing.
 

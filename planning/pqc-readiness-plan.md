@@ -145,7 +145,7 @@ This is the roadmap's item 3. A periodic checkpoint signs a Merkle root over pub
 **Why it moved up.** It does two jobs, and the advisory raises the second:
 
 1. An auditor can verify the ledger offline, which the symmetric HMAC does not allow.
-2. It is the only way to keep Ed25519 agent signatures meaningful after a break (PQ-5d, "Its limit"). A checkpoint made *before* the break, under a key the attacker cannot forge, proves which entries and which agent signatures existed at that time. Every checkpoint that does not exist when the break is announced is evidence lost for good.
+2. It is the only way to keep Ed25519 agent signatures meaningful after a break (PQ-5d, "Its limit"). A checkpoint made *before* the break, under a key the attacker cannot forge, proves which entries and which agent signatures existed at that time. Every checkpoint that does not exist when the break is announced is evidence lost for good. The date a checkpoint carries is the signing node's clock, which an attacker who controls that node can set back: treat a checkpoint as proof that signatures predate the break only together with an independently dated export or publication of its root.
 
 So a **minimal** checkpoint ships early: one deployment-level ML-DSA key, a scheduled root over new entries, the root stored and exposed for export. It does not depend on PQ-5. It needs ML-DSA in the inventory and a vault-held deployment key, not agent keys, so it can land **before** the large PQ-5 PR, and by its own argument it should. Publishing roots outside the deployment (an operator-chosen sink, a transparency log) and offline verification tooling come later. If the minimal checkpoint is not built, PQ-2 must state that historical agent signatures are written off once Ed25519 is broken.
 
@@ -175,7 +175,7 @@ Not tracked by any test. A checklist for the people who run deployments:
 |---|---|
 | A practical classical attack on Ed25519 is published or confirmed | Ship PQ-5g immediately. Report Ed25519 agent signatures not covered by a PQ-6 checkpoint as unverifiable, and those covered by one as legacy algorithm. Tell operators to rotate and **supersede**, and to revoke only keys they believe were actually forged with |
 | Same for P-256 or X25519 | Make the strict `jdk.tls.namedGroups` profile the image default (after the §3.2 compatibility check). Consider refusing P-256 S/MIME certificates and `ed25519-sha256` DKIM signatures by default. Restrict the OIDC allow-list to ≥ 3072-bit RSA or ES384 by default |
-| A base-image update drops `X25519MLKEM768` from the defaults, or Red Hat stops carrying the backport | The PQ-3.6 image test fails; hold the bump, or set `jdk.tls.namedGroups` explicitly with the hybrid group first |
+| A base-image update drops `X25519MLKEM768` from the defaults, or Red Hat stops carrying the backport | The PQ-3.6 image test fails; hold the bump, or move to a JDK that implements the group (setting `jdk.tls.namedGroups` cannot restore it: the JDK drops names it does not know) |
 | Follow-up guidance (NSA, CISA, or the announced follow-up post) changes the picture | Re-read §1 and re-order §4 |
 
 ## 6. Open decisions

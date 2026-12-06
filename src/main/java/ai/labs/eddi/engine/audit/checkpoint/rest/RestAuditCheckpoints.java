@@ -40,6 +40,11 @@ import java.util.Optional;
 public class RestAuditCheckpoints implements IRestAuditCheckpoints {
 
     static final int DEFAULT_LIST_LIMIT = 50;
+    /**
+     * The highest key version looked for beyond the configured one (a rollback
+     * leaves the later ones in the vault).
+     */
+    static final int MAX_KEY_VERSION_SCAN = 50;
     static final int MAX_LIST_LIMIT = 500;
     static final int DEFAULT_LEAF_LIMIT = 1_000;
     static final int MAX_LEAF_LIMIT = 10_000;
@@ -103,10 +108,16 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
     private List<PublicKeyView> publicKeys(boolean createCurrent) {
         List<PublicKeyView> result = new ArrayList<>();
         int current = settings.keyVersion();
-        for (int version = 1; version <= current; version++) {
+        // Past the current version too: after a rollback to a lower key-version the
+        // vault still holds the higher ones, and their checkpoints need those keys.
+        // Versions are consecutive from 1, so the first gap above the current one ends
+        // it.
+        for (int version = 1; version <= Math.max(current, MAX_KEY_VERSION_SCAN); version++) {
             Optional<CheckpointKey> key = version == current && createCurrent ? Optional.of(service.signingKey()) : keys.existingKey(version);
             if (key.isPresent()) {
                 result.add(view(key.get(), version == current));
+            } else if (version > current) {
+                break;
             }
         }
         return result;
