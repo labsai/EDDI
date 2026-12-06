@@ -43,11 +43,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -152,6 +154,19 @@ class ConversationHitlServiceCancelTest {
         // pause could own is written here.
         verify(store, never()).compareAndSetState(anyString(), any(), any());
         verify(conversationService, never()).signalRemoteInFlight(anyString());
+    }
+
+    @Test
+    @DisplayName("a turn-bound cancel whose withdrawal failed is not confirmed: the flag is raised, and the failure reaches the caller")
+    void turnBoundCancelWithAFailedWithdrawalIsNotConfirmed() throws Exception {
+        IConversationMemory running = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+        doReturn(ConversationContinuations.WITHDRAWAL_FAILED).when(conversationService).disarmContinuations(ID);
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> service.cancelLocalTurn(ID, running, "client"));
+
+        verify(running).setCancelled(true);
+        assertSame(running, inFlight.get(ID), "the turn stays registered: it unwinds on its own");
     }
 
     @Test

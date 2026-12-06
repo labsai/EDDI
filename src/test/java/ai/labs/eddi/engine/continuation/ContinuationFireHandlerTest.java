@@ -698,7 +698,7 @@ class ContinuationFireHandlerTest {
             continuations.recoveryEnabled = true;
             handler = new ContinuationFireHandler(conversationService, memoryStore, continuations);
             // By default the newer decision's row does not exist: it was never armed.
-            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(scheduleStore).readSchedule(newerRow);
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(scheduleStore).readScheduleFromPrimary(newerRow);
         }
 
         private Map<String, Object> armedFor(int number, String decisionId) {
@@ -721,7 +721,7 @@ class ContinuationFireHandlerTest {
             row.setId(newerRow);
             row.setEnabled(enabled);
             row.setDisabledReason(disabledReason);
-            doReturn(row).when(scheduleStore).readSchedule(newerRow);
+            doReturn(row).when(scheduleStore).readScheduleFromPrimary(newerRow);
         }
 
         private double deferred() {
@@ -777,8 +777,30 @@ class ContinuationFireHandlerTest {
         }
 
         @Test
-        @DisplayName("past the bound, a newer decision whose row exists retires A")
-        void pastTheBoundAnArmedNewerDecisionRetires() throws Exception {
+        @DisplayName("past the bound, an enabled row whose record is not marked does not retire A: the recovery that enabled it "
+                + "can still take it back")
+        void pastTheBoundAnUnconfirmedRowDefers() throws Exception {
+            // A recovery enabled B's row and has not marked B's record yet.
+            newerRow(true, null);
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "A is not retired on an unconfirmed row");
+
+            // An ordinary turn took B's record before the recovery's mark, so the
+            // recovery deleted B's row again: A is what carries the job on.
+            doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doThrow(new IResourceStore.ResourceNotFoundException("deleted")).when(scheduleStore).readScheduleFromPrimary(newerRow);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+        }
+
+        @Test
+        @DisplayName("past the bound with the sweep off, a newer decision whose row is enabled retires A: nothing takes it back")
+        void pastTheBoundAnArmedNewerDecisionRetiresWithTheSweepOff() throws Exception {
+            continuations.recoveryEnabled = false;
             newerRow(true, null);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
 
@@ -861,7 +883,7 @@ class ContinuationFireHandlerTest {
         @Test
         @DisplayName("a schedule store that cannot answer fails the fire rather than guessing")
         void unreadableRowFails() throws Exception {
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).readSchedule(newerRow);
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).readScheduleFromPrimary(newerRow);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
 
             assertEquals(FireStatus.FAILED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());

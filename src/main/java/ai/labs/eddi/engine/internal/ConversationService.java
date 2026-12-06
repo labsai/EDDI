@@ -743,6 +743,8 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         ProcessingTurn startTurn = null;
+        String registeredInFlight = null;
+        IConversationMemory registeredMemory = null;
         try {
             // GDPR Art. 18 — processing restriction check
             userId = conversationSetup.computeAnonymousUserIdIfEmpty(userId, context.get(USER_ID));
@@ -836,6 +838,16 @@ public class ConversationService implements IConversationService, UserErasurePar
             // Stored without its deferred long-term writes: those run once the
             // descriptor exists, since a failed descriptor discards the conversation.
             var conversationId = conversationStepRunner.storeOnly(conversationMemory, environment, true);
+            // In flight from the moment the conversation has an id until its continuation
+            // is armed, as every later turn is: a cancel (or an end, or an erasure) that
+            // reaches the conversation in between — its descriptor makes it listable —
+            // raises this turn's flag, and armIfDecided then arms nothing. Without it the
+            // cancel found no turn to signal, withdrew the stored decision and reported
+            // CANCELLED, and this arm inserted the schedule right after.
+            if (inFlightConversations.putIfAbsent(conversationId, conversationMemory) == null) {
+                registeredInFlight = conversationId;
+                registeredMemory = conversationMemory;
+            }
             cacheConversationState(conversationId, conversationMemory.getConversationState());
             if (conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 counterHitlPause.increment();
@@ -872,6 +884,9 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new ResourceStoreException(e.getLocalizedMessage(), e);
         } finally {
+            if (registeredInFlight != null) {
+                inFlightConversations.remove(registeredInFlight, registeredMemory);
+            }
             releaseTurn(startTurn);
             recordMetrics(timerConversationStart, counterConversationStart, startTime);
         }

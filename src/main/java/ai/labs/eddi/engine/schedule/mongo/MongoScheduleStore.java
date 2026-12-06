@@ -226,8 +226,24 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public ScheduleConfiguration readSchedule(String scheduleId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readSchedule(scheduleCollection, scheduleId);
+    }
+
+    /**
+     * Through {@link #schedulePrimaryReadCollection}: the client reads the nearest
+     * member, and a lagging secondary would answer "missing" for a row the primary
+     * already holds.
+     */
+    @Override
+    public ScheduleConfiguration readScheduleFromPrimary(String scheduleId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readSchedule(schedulePrimaryReadCollection, scheduleId);
+    }
+
+    private ScheduleConfiguration readSchedule(MongoCollection<Document> collection, String scheduleId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         try {
-            Document doc = scheduleCollection.find(eq(ID, scheduleId)).first();
+            Document doc = collection.find(eq(ID, scheduleId)).first();
             if (doc == null) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
             }

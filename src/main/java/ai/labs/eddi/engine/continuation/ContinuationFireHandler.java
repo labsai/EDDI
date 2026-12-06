@@ -79,8 +79,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * counted — while the newer decision is not confirmed armed yet
  * ({@link ConversationContinuations#supersession}): if a later turn retires it
  * unarmed, this older one still carries the job on. Bounded by the decision's
- * age; past it the fire is retired, or runs when the newer decision was never
- * armed.
+ * age; past it the fire runs when the newer decision was never armed, and is
+ * retired on an armed one — except, with the recovery sweep on, on an enabled
+ * row whose record is not marked handled yet, which a recovery may still take
+ * back: that keeps the fire deferred.
  * <p>
  * The turn runs with no caller identity, like every scheduled turn:
  * {@code ${caller:token}} fails closed in it.
@@ -239,8 +241,9 @@ public class ContinuationFireHandler {
         // Not dropped and not run: the newer decision may still be lost, and then this
         // one is what carries the job on (see ConversationContinuations#supersession).
         continuations.defer(conversationId, number);
-        return Result.deferred("continuation " + number + "'s decision was replaced by a newer turn's that is not armed yet; looked at again in "
-                + ConversationContinuations.DEFER_INTERVAL);
+        return Result
+                .deferred("continuation " + number + "'s decision was replaced by a newer turn's that is not confirmed armed yet; looked at again in "
+                        + ConversationContinuations.DEFER_INTERVAL);
     }
 
     /**

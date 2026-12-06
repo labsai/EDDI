@@ -209,7 +209,33 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 }
                 pendingContinuationIndexReady = true;
             } finally {
-                advisoryLock(conn, "SELECT pg_advisory_unlock(?, 0)");
+                releaseIndexLock(conn);
+            }
+        }
+    }
+
+    /**
+     * Releases the build's session lock. An unlock that fails (or finds the lock
+     * not held) must not hand the session back to the pool still holding it: every
+     * later build on another session would then fail to take the lock, and the
+     * sweep stay without its index until that pooled session ended. So the physical
+     * connection is discarded instead ({@link Connection#abort}), which ends the
+     * session and its lock. Never throws, so a build's own failure stays the
+     * exception the caller sees.
+     */
+    private static void releaseIndexLock(Connection conn) {
+        boolean released;
+        try {
+            released = advisoryLock(conn, "SELECT pg_advisory_unlock(?, 0)");
+        } catch (SQLException | RuntimeException e) {
+            LOGGER.warnf("Could not release the build lock of %s (%s); discarding its connection", PENDING_CONTINUATION_INDEX, e.getMessage());
+            released = false;
+        }
+        if (!released) {
+            try {
+                conn.abort(Runnable::run);
+            } catch (SQLException | RuntimeException e) {
+                LOGGER.warnf("Discarding the connection that built %s failed: %s", PENDING_CONTINUATION_INDEX, e.getMessage());
             }
         }
     }

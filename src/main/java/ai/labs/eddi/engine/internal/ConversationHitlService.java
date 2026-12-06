@@ -222,12 +222,18 @@ class ConversationHitlService {
      *
      * @return {@link IConversationService.CancelOutcome#NOTHING_TO_CANCEL} once the
      *         turn no longer runs here
+     * @throws ResourceStoreException
+     *             when the withdrawal failed: the flag is raised, but a decision
+     *             the turn already stored may still be armed by the recovery sweep,
+     *             so the cancel is not confirmed — as on the other cancel paths
      */
-    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) {
+    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy)
+            throws ResourceStoreException {
         if (turn == null || conversationId == null) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
         var acted = new AtomicBoolean();
+        var withdrawalFailed = new AtomicBoolean();
         // The identity check, the flag and the withdrawal run under the map's lock for
         // this conversation: while they do, the turn cannot be unregistered and no
         // later
@@ -238,8 +244,11 @@ class ConversationHitlService {
         inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
             if (inFlightMemory == turn) {
                 inFlightMemory.setCancelled(true);
-                if (!inFlightMemory.isLeaseLost()) {
-                    conversationService.disarmContinuations(id);
+                if (!inFlightMemory.isLeaseLost()
+                        && conversationService.disarmContinuations(id) == ConversationContinuations.WITHDRAWAL_FAILED) {
+                    // Thrown once the map's lock is released: a checked exception cannot
+                    // leave the lambda.
+                    withdrawalFailed.set(true);
                 }
                 acted.set(true);
             }
@@ -247,6 +256,9 @@ class ConversationHitlService {
         });
         if (!acted.get()) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
+        if (withdrawalFailed.get()) {
+            throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
         }
         LOGGER.infof("Signalled in-flight cancellation of conversation %s (%s)", sanitize(conversationId), cancelledBy);
         return IConversationService.CancelOutcome.CANCELLED;

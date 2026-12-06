@@ -50,6 +50,19 @@ public interface IScheduleStore {
     ScheduleConfiguration readSchedule(String scheduleId) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #readSchedule}, answered by the copy every write lands on first, so a
+     * row written or changed a moment ago is seen as it is now. For a decision that
+     * reads a missing row as "gone" or a stale reason as "withdrawn": a MongoDB
+     * client that reads the nearest member could otherwise be answered by a
+     * secondary that has not seen the insert yet. A store with one copy
+     * (PostgreSQL) answers it like {@link #readSchedule}.
+     */
+    default ScheduleConfiguration readScheduleFromPrimary(String scheduleId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readSchedule(scheduleId);
+    }
+
+    /**
      * Replace the editable configuration of a schedule.
      * <p>
      * Writes neither {@code enabled} nor the fire lifecycle ({@code fireStatus},

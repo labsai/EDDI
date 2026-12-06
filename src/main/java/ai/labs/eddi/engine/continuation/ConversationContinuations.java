@@ -869,7 +869,7 @@ public class ConversationContinuations {
         }
         ScheduleConfiguration row;
         try {
-            row = scheduleStore.readSchedule(scheduleId);
+            row = scheduleStore.readScheduleFromPrimary(scheduleId);
         } catch (IResourceStore.ResourceNotFoundException e) {
             return Boolean.FALSE;
         }
@@ -1232,9 +1232,12 @@ public class ConversationContinuations {
      * {@link IScheduleStore#createScheduleIfAbsent}: when the original arm or
      * another node already wrote it, nothing is written.</li>
      * <li>The record is read again. When it no longer names this decision (a
-     * cancel, an end or a newer turn removed or replaced it), the row is never
-     * enabled: it is deleted, and a delete that fails leaves a row that cannot
-     * fire.</li>
+     * cancel, an end or a newer turn removed or replaced it), or the conversation
+     * is no longer READY, the row is never enabled: it is withdrawn and deleted
+     * while it is still {@link #DISABLED_ARMING} — a row the turn's own arm enabled
+     * meanwhile is armed and stays — and a delete that fails leaves a row that
+     * cannot fire. A conversation that left READY also loses the record, as in step
+     * 1.</li>
      * <li>The row is enabled, from {@link #DISABLED_ARMING} only
      * ({@link IScheduleStore#transitionDisabledSchedule}). A cancel takes the row
      * of the decision it withdraws, and every other row still
@@ -1304,17 +1307,24 @@ public class ConversationContinuations {
         // the record later finds the row and fences it.
         schedule.setEnabled(false);
         schedule.setDisabledReason(DISABLED_ARMING);
-        boolean written = scheduleStore.createScheduleIfAbsent(schedule);
+        scheduleStore.createScheduleIfAbsent(schedule);
         PendingContinuationCandidate current = memoryStore.readPendingContinuation(conversationId);
         if (!namesDecision(current, number, decisionId)) {
             // Withdrawn or superseded before this recovery could arm it: the row stays
             // disabled, so a failed delete leaves nothing that can fire.
-            if (written) {
-                deleteQuietly(schedule.getId());
-            }
+            withdrawUnenabled(schedule.getId());
             LOGGER.infof("Recovered continuation %d of conversation %s not armed: the conversation moved on meanwhile", number,
                     sanitize(conversationId));
             return Recovery.SUPERSEDED;
+        }
+        if (current.state() != ConversationState.READY) {
+            // Left READY since the sweep read it (a turn that timed out, a pause): not
+            // revived, as in step 1.
+            withdrawUnenabled(schedule.getId());
+            memoryStore.clearPendingContinuation(conversationId, number, decisionId);
+            LOGGER.infof("Pending continuation %d of conversation %s dropped: the conversation is %s", number, sanitize(conversationId),
+                    current.state());
+            return Recovery.NOT_READY;
         }
         // Enabled only from DISABLED_ARMING: a cancel that fenced the row since
         // (DISABLED_WITHDRAWN) or deleted it wins. A row that was there already is
@@ -1383,11 +1393,19 @@ public class ConversationContinuations {
      * the next fire finds no newer decision and runs, as it did before the fence;
      * if the newer decision's own fire runs first, the older one is a
      * {@code duplicate} of the same number.</li>
-     * <li>Past the bound, {@link Supersession#RETIRE} when the newer decision's row
-     * exists and is not a recovery's unfinished {@link #DISABLED_ARMING} row (it
-     * was armed, so it carries the job), else {@link Supersession#RUN}: the newer
-     * decision was never armed, and the older one runs as it would have before the
-     * fence.</li>
+     * <li>Past the bound, {@link Supersession#RUN} when the newer decision has no
+     * row, or only a recovery's unfinished {@link #DISABLED_ARMING} row: it was
+     * never armed, and the older one runs as it would have before the fence.
+     * Otherwise the row was armed. With the sweep off nothing takes an armed row
+     * back but a cancel, so it carries the job: {@link Supersession#RETIRE}. With
+     * the sweep on, an enabled row whose record is not marked handled still
+     * {@link Supersession#DEFER}s, at any age: the recovery that enabled it may be
+     * between its enable and its mark, and deletes the row when a turn takes the
+     * record in that moment — retiring the older one on it would leave neither.
+     * That wait ends when the sweep marks the record (its next pass marks any
+     * record whose row exists), when the newer row fires (the older one is then a
+     * {@code duplicate}), when the recovery takes the row back (the older one then
+     * runs), or with a cancel.</li>
      * </ul>
      * Nothing is written. A record without a number, which cannot name a row, is
      * retired as before.
@@ -1408,7 +1426,12 @@ public class ConversationContinuations {
             return Supersession.DEFER;
         }
         boolean armed = row != null && (row.isEnabled() || !DISABLED_ARMING.equals(row.getDisabledReason()));
-        return armed ? Supersession.RETIRE : Supersession.RUN;
+        if (!armed) {
+            return Supersession.RUN;
+        }
+        // Unmarked (decidedAt is still set): an enabled row is not proof of a finished
+        // arm while a recovery may still take it back.
+        return recoveryEnabled && row.isEnabled() ? Supersession.DEFER : Supersession.RETIRE;
     }
 
     /**
@@ -1427,16 +1450,19 @@ public class ConversationContinuations {
     /** The row with this id, or {@code null} when there is none. */
     private ScheduleConfiguration readRow(String scheduleId) throws IResourceStore.ResourceStoreException {
         try {
-            return scheduleStore.readSchedule(scheduleId);
+            return scheduleStore.readScheduleFromPrimary(scheduleId);
         } catch (IResourceStore.ResourceNotFoundException e) {
             return null;
         }
     }
 
-    /** Count and log a fire deferred behind a newer, unarmed decision. */
+    /**
+     * Count and log a fire deferred behind a newer decision not yet confirmed
+     * armed.
+     */
     void defer(String conversationId, int number) {
         meterRegistry.counter(METRIC_DEFERRED).increment();
-        LOGGER.infof("Continuation %d of conversation %s deferred by %s: a newer turn's decision is not armed yet", number,
+        LOGGER.infof("Continuation %d of conversation %s deferred by %s: a newer turn's decision is not confirmed armed yet", number,
                 sanitize(conversationId), DEFER_INTERVAL);
     }
 
@@ -1470,9 +1496,28 @@ public class ConversationContinuations {
      */
     private boolean withdrawnOrGone(String scheduleId) throws Exception {
         try {
-            return DISABLED_WITHDRAWN.equals(scheduleStore.readSchedule(scheduleId).getDisabledReason());
+            return DISABLED_WITHDRAWN.equals(scheduleStore.readScheduleFromPrimary(scheduleId).getDisabledReason());
         } catch (IResourceStore.ResourceNotFoundException e) {
             return true;
+        }
+    }
+
+    /**
+     * Takes back a row this recovery wrote and must not enable: moved from
+     * {@link #DISABLED_ARMING} to {@link #DISABLED_WITHDRAWN}, then deleted — only
+     * when that move went through, in one conditional write. The turn's own arm may
+     * have enabled the row meanwhile ({@link #armExistingRow}, while the record
+     * still named the decision); that row is armed and stays, as an armed
+     * continuation does when a later turn takes the record. A failure only leaves a
+     * row that cannot fire.
+     */
+    private void withdrawUnenabled(String scheduleId) {
+        try {
+            if (scheduleStore.transitionDisabledSchedule(scheduleId, DISABLED_ARMING, DISABLED_WITHDRAWN)) {
+                deleteQuietly(scheduleId);
+            }
+        } catch (Exception e) {
+            LOGGER.debugf("Could not withdraw the disabled continuation schedule %s: %s", sanitize(scheduleId), e.toString());
         }
     }
 

@@ -664,6 +664,35 @@ class MongoScheduleStoreTest {
     }
 
     @Test
+    @DisplayName("readScheduleFromPrimary — a row a lagging replica has not seen yet is not reported missing")
+    void readScheduleFromPrimary_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+
+        // The secondary has not seen the row another node just enabled; the primary
+        // has.
+        FindIterable<Document> stale = mock(FindIterable.class);
+        FindIterable<Document> current = mock(FindIterable.class);
+        when(stale.first()).thenReturn(null);
+        when(current.first()).thenReturn(new Document("_id", "continuation-row"));
+        when(nearestView.find(any(Bson.class))).thenReturn(stale);
+        when(primaryView.find(any(Bson.class))).thenReturn(current);
+        var decoded = new ScheduleConfiguration();
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(decoded);
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertSame(decoded, replicaSetStore.readScheduleFromPrimary("continuation-row"));
+        verify(nearestView, never()).find(any(Bson.class));
+        // readSchedule itself keeps the nearest member.
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> replicaSetStore.readSchedule("continuation-row"));
+    }
+
+    @Test
     @DisplayName("readSchedulesByName — a row that cannot be decoded is skipped, its readable siblings are returned")
     void readSchedulesByName_skipsAnUndecodableRow() throws Exception {
         Document broken = new Document("_id", "broken-row");

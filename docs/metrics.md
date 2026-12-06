@@ -446,7 +446,7 @@ eddi_continuation_scheduled_total           # Continuations armed after a commit
 eddi_continuation_run_total                 # Continuation turns that ran
 eddi_continuation_refused_total             # Continuations ignored or stopped; tag: reason
 eddi_continuation_recovered_total           # Decided continuations the recovery sweep armed after a crash
-eddi_continuation_deferred_total            # Fires deferred behind a newer decision not armed yet
+eddi_continuation_deferred_total            # Fires deferred behind a newer decision not yet confirmed armed
 ```
 
 `reason` is one of `disabled` (the agent sets no `maxContinuations`), `limit`,
@@ -476,10 +476,12 @@ zero; a steady rate means nodes are dying mid-turn or the schedule store is
 failing writes.
 
 `deferred` counts fires of an older decision that waited because a newer turn's decision
-was not armed yet; each is retried 30 seconds later, and the wait is bounded (see
+was not yet confirmed armed: the recovery sweep had not marked its record handled. The newer
+schedule may already be enabled. Each fire is retried 30 seconds later (see
 [Long jobs → When a continuation does not run](long-jobs.md#when-a-continuation-does-not-run)).
-A few around crashes are expected; a steady rate with no `recovered` beside it means decisions
-are being stored but not armed.
+A few around crashes are expected. A steady rate with no `recovered` beside it does not prove
+decisions went unarmed: it can also mean newer decisions are waiting for the sweep to confirm
+them, so check the sweep (its WARN logs, `eddi.continuation.recovery.enabled`) first.
 
 ### Agent Test Metrics
 

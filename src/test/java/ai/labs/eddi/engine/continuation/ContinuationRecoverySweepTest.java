@@ -15,12 +15,14 @@ import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,6 +37,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -62,8 +65,43 @@ class ContinuationRecoverySweepTest {
     }
 
     private static PendingContinuationCandidate candidate(String conversationId) {
+        return candidate(conversationId, 0L);
+    }
+
+    private static PendingContinuationCandidate candidate(String conversationId, long decidedAt) {
         return new PendingContinuationCandidate(conversationId, "agent", "user", ConversationState.READY,
-                new PendingContinuation(1, 3, "", null, 0L));
+                new PendingContinuation(1, 3, "", null, decidedAt));
+    }
+
+    /** A clock the test moves. */
+    private static Clock movable(AtomicReference<Instant> now) {
+        return new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+    }
+
+    /**
+     * A store whose index holds {@code index}, oldest first, and answers a read the
+     * way both stores do: the oldest records up to the limit.
+     */
+    private void indexHolds(List<PendingContinuationCandidate> index) throws Exception {
+        doAnswer(invocation -> {
+            int limit = invocation.getArgument(1);
+            return List.copyOf(index.subList(0, Math.min(limit, index.size())));
+        }).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
     }
 
     @Test
@@ -98,22 +136,7 @@ class ContinuationRecoverySweepTest {
     @DisplayName("a candidate that keeps failing is held back, so it cannot starve the records behind it")
     void failingCandidateDoesNotStarveTheRest() throws Exception {
         var now = new AtomicReference<>(NOW);
-        Clock clock = new Clock() {
-            @Override
-            public ZoneOffset getZone() {
-                return ZoneOffset.UTC;
-            }
-
-            @Override
-            public Clock withZone(ZoneId zone) {
-                return this;
-            }
-
-            @Override
-            public Instant instant() {
-                return now.get();
-            }
-        };
+        Clock clock = movable(now);
         var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, clock);
         var poisoned = candidate("poisoned");
         var next = candidate("next");
@@ -126,6 +149,8 @@ class ContinuationRecoverySweepTest {
         assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the next pass reads past it and recovers the one behind");
         verify(continuations, times(1)).recover(poisoned);
 
+        // The one behind is marked handled and leaves the index.
+        doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
         now.set(NOW.plus(ContinuationRecoverySweep.FAILURE_BACKOFF).plusSeconds(1));
         oneAtATime.sweep();
         verify(continuations, times(2)).recover(poisoned);
@@ -135,22 +160,7 @@ class ContinuationRecoverySweepTest {
     @DisplayName("the backoff runs from the failure, not from the start of a slow pass")
     void backoffStartsAtTheFailure() throws Exception {
         var now = new AtomicReference<>(NOW);
-        Clock clock = new Clock() {
-            @Override
-            public ZoneOffset getZone() {
-                return ZoneOffset.UTC;
-            }
-
-            @Override
-            public Clock withZone(ZoneId zone) {
-                return this;
-            }
-
-            @Override
-            public Instant instant() {
-                return now.get();
-            }
-        };
+        Clock clock = movable(now);
         var slow = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, clock);
         var poisoned = candidate("poisoned");
         doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
@@ -163,6 +173,95 @@ class ContinuationRecoverySweepTest {
         slow.sweep();
         slow.sweep(); // right after: still inside the backoff that began at the failure
         verify(continuations, times(1)).recover(poisoned);
+    }
+
+    @Test
+    @DisplayName("a sweep interval longer than the backoff does not hand every pass back to the failing head")
+    void intervalLongerThanTheBackoff() throws Exception {
+        var now = new AtomicReference<>(NOW);
+        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
+        var poisoned = candidate("poisoned", 1L);
+        var healthy = candidate("healthy", 2L);
+        var index = new ArrayList<>(List.of(poisoned, healthy));
+        indexHolds(index);
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(poisoned);
+        doAnswer(invocation -> {
+            index.remove(healthy);
+            return Recovery.RECOVERED;
+        }).when(continuations).recover(healthy);
+
+        oneAtATime.sweep();
+        // Fifteen minutes on: the poisoned head's backoff is long over.
+        now.set(NOW.plus(Duration.ofMinutes(15)));
+        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the record behind gets the slot");
+        verify(continuations, times(1)).recover(poisoned);
+
+        now.set(NOW.plus(Duration.ofMinutes(30)));
+        oneAtATime.sweep();
+        verify(continuations, times(2)).recover(poisoned);
+    }
+
+    @Test
+    @DisplayName("two failing records taking turns do not starve a healthy one behind them")
+    void twoFailingRecordsTakingTurns() throws Exception {
+        var now = new AtomicReference<>(NOW);
+        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
+        var a = candidate("a", 1L);
+        var b = candidate("b", 2L);
+        var healthy = candidate("healthy", 3L);
+        var index = new ArrayList<>(List.of(a, b, healthy));
+        indexHolds(index);
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(a);
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(b);
+        doAnswer(invocation -> {
+            index.remove(healthy);
+            return Recovery.RECOVERED;
+        }).when(continuations).recover(healthy);
+
+        // Every six minutes, under the ten-minute backoff.
+        for (int pass = 0; pass < 4; pass++) {
+            now.set(NOW.plus(Duration.ofMinutes(6L * pass)));
+            oneAtATime.sweep();
+        }
+
+        verify(continuations).recover(healthy);
+    }
+
+    @Test
+    @DisplayName("a failure whose record left the index is forgotten, so it does not widen every read")
+    void departedFailureIsForgotten() throws Exception {
+        var now = new AtomicReference<>(NOW);
+        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
+        var withdrawn = candidate("withdrawn", 1L);
+        var index = new ArrayList<>(List.of(withdrawn));
+        indexHolds(index);
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(withdrawn);
+
+        oneAtATime.sweep();
+        index.remove(withdrawn); // a cancel removed the record
+        oneAtATime.sweep();
+        oneAtATime.sweep();
+
+        // The second read came back short, so the third reads one batch again.
+        InOrder order = inOrder(memoryStore);
+        order.verify(memoryStore).findPendingContinuations(anyLong(), eq(1));
+        order.verify(memoryStore).findPendingContinuations(anyLong(), eq(2));
+        order.verify(memoryStore).findPendingContinuations(anyLong(), eq(1));
+    }
+
+    @Test
+    @DisplayName("a batch size near Integer.MAX_VALUE does not wrap the read limit once a candidate is held back")
+    void largeBatchDoesNotOverflowTheReadLimit() throws Exception {
+        var huge = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), Integer.MAX_VALUE,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        var poisoned = candidate("poisoned");
+        doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(poisoned);
+
+        huge.sweep();
+        huge.sweep();
+
+        verify(memoryStore, times(2)).findPendingContinuations(anyLong(), eq(Integer.MAX_VALUE));
     }
 
     @Test

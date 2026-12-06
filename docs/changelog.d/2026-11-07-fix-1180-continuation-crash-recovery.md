@@ -219,6 +219,59 @@ and paused conversations stop A; an unreadable row fails the fire; the bound fol
 config); `SchedulePollerServiceTest.poll_deferredContinuation_isReArmedShortly_neverRetried`.
 Docs: [`long-jobs.md`](../long-jobs.md), [`metrics.md`](../metrics.md).
 
+### Review follow-up after merging main (2026-12-06)
+
+The full CodeRabbit review on `a2154117b4`:
+
+- **Supersession past the bound.** With the sweep on, an enabled row of a newer decision whose
+  record is not marked handled no longer retires the older fire: it keeps deferring at any age. A
+  recovery may be between its enable and its mark, and deletes the row when an ordinary turn takes
+  the record in that moment; retiring the older one on that row left neither schedule. The wait
+  ends when the sweep marks the record (its next pass), when the newer row fires (the older one is
+  then a `duplicate`), when the recovery deletes it (the older one then runs), or with a cancel. With
+  the sweep off nothing takes an armed row back but a cancel, so the old rule stays. The default
+  bound is 3 minutes (60 s grace plus two 60 s passes); the docs said 4.
+- **Recovery fairness.** A failed candidate is remembered past its backoff, until it recovers or
+  leaves the index, and never takes a slot from a candidate not tried yet; after its backoff it is
+  retried only with the slots the untried ones leave, the longest waiting first. Before, a sweep
+  interval longer than the backoff, or two failing records taking turns, starved the records behind
+  them at `batch-size=1`. A remembered failure the read shows gone is forgotten. The read limit is
+  computed in `long` and saturates, so a huge `batch-size` cannot wrap negative.
+- **Recovery re-checks READY** on its re-read: a conversation that left READY since the sweep's read
+  is not revived, and loses the record as in the first check.
+- **Recovery withdraws only its own disabled row.** A row the sweep wrote, but must not enable, is
+  moved from `continuation-arming` to `continuation-withdrawn` and deleted only if that conditional
+  write went through. A row the turn's own arm enabled meanwhile is armed and is kept when a later
+  turn takes the record. Before, an earlier successful insert was taken as ownership and the enabled
+  row was deleted.
+- **Primary reads of the schedule.** `IScheduleStore.readScheduleFromPrimary` (MongoDB reads the
+  primary; PostgreSQL answers like `readSchedule`) backs every "withdrawn or gone" decision:
+  `recover`, `supersession` and the arm's existing-row check. A lagging secondary could report a row
+  another worker had just enabled as missing.
+- **The start turn is in flight** from its store until its continuation is armed, so a cancel (or an
+  end, or an erasure) that reaches a conversation whose descriptor exists raises its flag and
+  `armIfDecided` arms nothing. Before, the cancel withdrew the stored decision and answered
+  `CANCELLED`, and the start turn's arm inserted the schedule right after.
+- **A disconnect cancel whose withdrawal failed** (`cancelLocalTurn`) throws
+  `ResourceStoreException` like the other cancel paths, and the disconnect worker logs it, instead of
+  answering `CANCELLED`.
+- **The PostgreSQL index build** discards its connection (`Connection.abort`) when the advisory
+  unlock fails or finds no lock, instead of returning a session that still holds the lock to the
+  pool, and the build's own error stays the one that propagates.
+- **Docs**: `long-jobs.md` (the bound and the past-the-bound rule), `metrics.md` and both dashboards
+  (`deferred` means "not yet confirmed armed", and a steady rate does not prove decisions went
+  unarmed).
+
+Tests: `ContinuationRecoverySweepTest` (`intervalLongerThanTheBackoff`,
+`twoFailingRecordsTakingTurns`, `departedFailureIsForgotten`, `largeBatchDoesNotOverflowTheReadLimit`),
+`ConversationContinuationsTest.Recover` (`rowTheTurnArmedMeanwhileIsKept`,
+`leftReadyBeforeTheEnable`), `ContinuationFireHandlerTest.Deferred`
+(`pastTheBoundAnUnconfirmedRowDefers`, `pastTheBoundAnArmedNewerDecisionRetiresWithTheSweepOff`),
+`MongoScheduleStoreTest.readScheduleFromPrimary_readsThePrimary`,
+`ConversationHitlServiceCancelTest.turnBoundCancelWithAFailedWithdrawalIsNotConfirmed`,
+`ConversationServiceHealthStartTest.startTurnIsCancellableUntilItsArm` and three
+`PostgresConversationMemoryStoreUnitTest.indexBuild_*` tests.
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
@@ -249,6 +302,8 @@ Docs: [`long-jobs.md`](../long-jobs.md), [`metrics.md`](../metrics.md).
 [`ConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryStore.java),
 [`PostgresConversationMemoryStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresConversationMemoryStore.java),
 [`MongoScheduleStore.java`](../../src/main/java/ai/labs/eddi/engine/schedule/mongo/MongoScheduleStore.java),
+[`IScheduleStore.java`](../../src/main/java/ai/labs/eddi/engine/schedule/IScheduleStore.java),
+[`ConversationService.java`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationService.java),
 [`PostgresScheduleStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresScheduleStore.java),
 [`long-jobs.md`](../long-jobs.md),
 [`metrics.md`](../metrics.md)
