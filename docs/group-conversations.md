@@ -926,10 +926,15 @@ member answering, is a `FAILED` turn of its GROUP member — not an answer.
 Each GROUP-member turn runs a fresh child discussion, which is **closed** as soon
 as its answer has been read: its member conversations end and the agents its
 members created are cleaned up under its `lifecyclePolicy`, as for any closed
-discussion. A child stays readable, but it cannot be driven on its own —
-`continue` and `followup` on a discussion with `depth > 0` are refused with
-`409 Conflict` over REST, and refused by the MCP tools too; if the discussion
-cannot be read to check its depth, the request fails rather than running. A child is held to its parent's budget only while the parent runs
+discussion. Its shared artifacts are deleted with it, as on any close: what the
+parent keeps is the child's answer text, and the child's transcript stays as the
+trace. A child stays readable, but it cannot be driven on its own — `continue`
+and `followup` on a discussion with `depth > 0` are refused with `409 Conflict`
+by the plain REST endpoints, and refused by the MCP tools too. The streaming
+`continue/stream` endpoint has already opened its SSE stream when it checks, so
+it answers `200` and ends the stream with a single `group_error` event carrying
+the same refusal text. If the discussion cannot be read to check its depth, the
+request fails rather than running. A child is held to its parent's budget only while the parent runs
 it (the team budget admits and charges the root discussion), so a continuation of
 the child would have spent outside it. Continue the parent instead.
 
