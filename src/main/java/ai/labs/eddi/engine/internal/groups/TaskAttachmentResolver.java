@@ -28,10 +28,10 @@ import java.util.function.Supplier;
  * result holds that file's storage reference and the authoritative
  * {@code pages}, with the {@code unit} and the split hash they came from. A
  * unit becomes pages here, through {@link DocumentStructureService#resolve} —
- * the only place a unit label becomes pages — under the group's split. The
- * group has no split setting yet (WP 3.2 adds {@code documentSplit.split}), so
- * that is the deployment's default split; the member renders by the pages
- * whatever its own agent's split configuration is.
+ * the only place a unit label becomes pages — under the group's split: its
+ * {@code documentSplit.split} (WP 3.2) when the group has that block, else the
+ * deployment's default split. The member renders by the pages whatever its own
+ * agent's split configuration is.
  * <p>
  * Every refusal fails the task, with a reason that names no storage reference:
  * an index past the last attachment, a file that is not stored (a hosted URL,
@@ -109,6 +109,18 @@ public class TaskAttachmentResolver {
      *            the task's refs; {@code null} or empty yields no selectors
      */
     public Resolution resolve(GroupConversation gc, List<TaskAttachmentRef> refs) {
+        return resolve(gc, refs, null);
+    }
+
+    /**
+     * As {@link #resolve(GroupConversation, List)}, with units resolved under
+     * {@code groupSplit}.
+     *
+     * @param groupSplit
+     *            the group's split ({@code documentSplit.split}); {@code null} for
+     *            the deployment's default split
+     */
+    public Resolution resolve(GroupConversation gc, List<TaskAttachmentRef> refs, SplitConfig groupSplit) {
         if (refs == null || refs.isEmpty()) {
             return new Resolution(List.of(), null);
         }
@@ -143,7 +155,7 @@ public class TaskAttachmentResolver {
                 return unavailable(refs);
             }
             try {
-                selectors.add(resolveOne(service, gc.getId(), attachment.getStorageRef(), ref));
+                selectors.add(resolveOne(service, gc.getId(), attachment.getStorageRef(), ref, groupSplit));
             } catch (SelectorException e) {
                 // The message is model-safe: it names no reference and quotes nothing
                 // from the document.
@@ -159,8 +171,9 @@ public class TaskAttachmentResolver {
         return new Resolution(selectors, null);
     }
 
-    private static AttachmentSelector resolveOne(DocumentStructureService service, String gcId, String storageRef, TaskAttachmentRef ref) {
-        SplitConfig split = service.deploymentSplit();
+    private static AttachmentSelector resolveOne(DocumentStructureService service, String gcId, String storageRef, TaskAttachmentRef ref,
+                                                 SplitConfig groupSplit) {
+        SplitConfig split = groupSplit != null ? groupSplit : service.deploymentSplit();
         String unit = blankToNull(ref.unit());
         String pages = blankToNull(ref.pages());
         if (unit != null && pages != null) {
