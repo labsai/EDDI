@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -74,8 +76,8 @@ class ConnectionResolverSmimeSigningTest {
         secretResolver = mock(SecretResolver.class);
         globals = mock(GlobalVariableResolver.class);
         when(globals.resolveValue(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
-        when(secretResolver.resolveValue("${vault:smime-cert}")).thenReturn(RESOLVED_MATERIAL);
-        when(secretResolver.resolveValue("${vault:smime-password}")).thenReturn("fixturefixture");
+        when(secretResolver.resolveValue(eq("${vault:smime-cert}"), any())).thenReturn(RESOLVED_MATERIAL);
+        when(secretResolver.resolveValue(eq("${vault:smime-password}"), any())).thenReturn("fixturefixture");
         resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secretResolver, globals), mock(CallerIdentityContext.class),
                 new SimpleMeterRegistry(), mock(AccessTokenSupplier.class), true);
     }
@@ -166,7 +168,7 @@ class ConnectionResolverSmimeSigningTest {
         @DisplayName("the email transport's path resolves the certificate and password from the vault")
         void transportResolves() {
             register(smime());
-            var material = resolver.resolveSmimeSigning("${connection:cert}", RELAY);
+            var material = resolver.resolveSmimeSigning("${connection:cert}", RELAY, SecretAccess.outsideAgentGrants("test"));
             assertEquals(RESOLVED_MATERIAL, material.certificate());
             assertEquals("fixturefixture", material.password());
             assertTrue(!material.toString().contains("fixture"), "no material in toString");
@@ -177,26 +179,30 @@ class ConnectionResolverSmimeSigningTest {
         void otherRelay() {
             register(smime());
             var e = assertThrows(ConnectionException.class,
-                    () -> resolver.resolveSmimeSigning("${connection:cert}", URI.create("smtps://smtp.evil.example")));
+                    () -> resolver.resolveSmimeSigning("${connection:cert}", URI.create("smtps://smtp.evil.example"),
+                            SecretAccess.outsideAgentGrants("test")));
             assertEquals(ConnectionException.Reason.TARGET_NOT_ALLOWED, e.getReason());
-            verify(secretResolver, never()).resolveValue(anyString());
+            verify(secretResolver, never()).resolveValue(anyString(), any());
         }
 
         @Test
         @DisplayName("never as an HTTP header: resolve() refuses")
         void notAHeader() {
             register(smime());
-            var e = assertThrows(ConnectionException.class, () -> resolver.resolve("${connection:cert}", RELAY, null));
+            var e = assertThrows(ConnectionException.class,
+                    () -> resolver.resolve("${connection:cert}", RELAY, null, SecretAccess.outsideAgentGrants("test")));
             assertEquals(ConnectionException.Reason.UNSUPPORTED_PLACEMENT, e.getReason());
-            verify(secretResolver, never()).resolveValue(anyString());
+            verify(secretResolver, never()).resolveValue(anyString(), any());
         }
 
         @Test
         @DisplayName("never as a mail login or an XOAUTH2 token")
         void notALogin() {
             register(smime());
-            assertThrows(ConnectionException.class, () -> resolver.resolveBasicLogin("${connection:cert}", RELAY));
-            assertThrows(ConnectionException.class, () -> resolver.resolveAccessToken("${connection:cert}", RELAY, null));
+            assertThrows(ConnectionException.class,
+                    () -> resolver.resolveBasicLogin("${connection:cert}", RELAY, SecretAccess.outsideAgentGrants("test")));
+            assertThrows(ConnectionException.class,
+                    () -> resolver.resolveAccessToken("${connection:cert}", RELAY, null, SecretAccess.outsideAgentGrants("test")));
             assertThrows(ConnectionException.class, () -> resolver.requireMailLoginTarget("${connection:cert}", RELAY));
         }
 
@@ -206,7 +212,8 @@ class ConnectionResolverSmimeSigningTest {
             var connection = smime();
             connection.setAuthType(AuthType.BASIC);
             register(connection);
-            var e = assertThrows(ConnectionException.class, () -> resolver.resolveSmimeSigning("${connection:cert}", RELAY));
+            var e = assertThrows(ConnectionException.class,
+                    () -> resolver.resolveSmimeSigning("${connection:cert}", RELAY, SecretAccess.outsideAgentGrants("test")));
             assertEquals(ConnectionException.Reason.UNSUPPORTED_PLACEMENT, e.getReason());
         }
 
@@ -217,7 +224,7 @@ class ConnectionResolverSmimeSigningTest {
             connection.getSmimeSigning().setPassword(null);
             register(connection);
             assertDoesNotThrow(() -> resolver.requireSmimeSigningTarget("${connection:cert}", RELAY));
-            verify(secretResolver, never()).resolveValue(anyString());
+            verify(secretResolver, never()).resolveValue(anyString(), any());
             assertNull(connection.getSmimeSigning().getPassword());
         }
     }

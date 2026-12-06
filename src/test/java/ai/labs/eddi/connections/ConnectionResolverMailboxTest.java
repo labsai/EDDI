@@ -13,6 +13,7 @@ import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -48,6 +49,7 @@ class ConnectionResolverMailboxTest {
     private static final URI IMAP = URI.create("imaps://imap.gmail.com");
     private static final URI GMAIL_API = URI.create("https://gmail.googleapis.com/gmail/v1/users/me/messages");
     private static final String REFERENCE = "${connection:gws-mailbox}";
+    private static final SecretAccess MAILBOX_ACCESS = SecretAccess.outsideAgentGrants("test");
 
     private ConnectionRegistry registry;
     private AccessTokenSupplier accessTokenSupplier;
@@ -120,28 +122,32 @@ class ConnectionResolverMailboxTest {
         @DisplayName("resolve — an httpcall / MCP / A2A / ingestion header")
         void resolveHeader() {
             register(mailboxConnection(Binding.MAILBOX));
-            assertRefusedAsMailbox(assertThrows(ConnectionException.class, () -> resolver().resolve(REFERENCE, GMAIL_API, "alice")));
+            assertRefusedAsMailbox(assertThrows(ConnectionException.class,
+                    () -> resolver().resolve(REFERENCE, GMAIL_API, "alice", SecretAccess.outsideAgentGrants("test"))));
         }
 
         @Test
         @DisplayName("resolveAccessToken — the bare token the system mailer and other XOAUTH2 users take")
         void resolveAccessToken() {
             register(mailboxConnection(Binding.MAILBOX));
-            assertRefusedAsMailbox(assertThrows(ConnectionException.class, () -> resolver().resolveAccessToken(REFERENCE, IMAP, null)));
+            assertRefusedAsMailbox(assertThrows(ConnectionException.class,
+                    () -> resolver().resolveAccessToken(REFERENCE, IMAP, null, SecretAccess.outsideAgentGrants("test"))));
         }
 
         @Test
         @DisplayName("resolveBasicLogin — a username/password mail login")
         void resolveBasicLogin() {
             register(mailboxConnection(Binding.MAILBOX));
-            assertRefusedAsMailbox(assertThrows(ConnectionException.class, () -> resolver().resolveBasicLogin(REFERENCE, IMAP)));
+            assertRefusedAsMailbox(assertThrows(ConnectionException.class,
+                    () -> resolver().resolveBasicLogin(REFERENCE, IMAP, SecretAccess.outsideAgentGrants("test"))));
         }
 
         @Test
         @DisplayName("resolveForDiscovery — refused loudly, not withheld into an empty tool list")
         void resolveForDiscovery() {
             register(mailboxConnection(Binding.MAILBOX));
-            assertRefusedAsMailbox(assertThrows(ConnectionException.class, () -> resolver().resolveForDiscovery(REFERENCE, GMAIL_API)));
+            assertRefusedAsMailbox(assertThrows(ConnectionException.class,
+                    () -> resolver().resolveForDiscovery(REFERENCE, GMAIL_API, SecretAccess.outsideAgentGrants("test"))));
         }
     }
 
@@ -154,7 +160,7 @@ class ConnectionResolverMailboxTest {
         void resolvesTheMailboxGrant() {
             register(mailboxConnection(Binding.MAILBOX));
 
-            assertEquals("ya29.mailbox", resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "Support@Company.example"));
+            assertEquals("ya29.mailbox", resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "Support@Company.example", MAILBOX_ACCESS));
             verify(accessTokenSupplier).accessToken(any(), eq("mailbox:support@company.example"));
         }
 
@@ -164,7 +170,7 @@ class ConnectionResolverMailboxTest {
             register(mailboxConnection(Binding.PER_USER));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.UNSUPPORTED_PLACEMENT, refused.getReason());
             verifyNoInteractions(accessTokenSupplier);
         }
@@ -175,7 +181,8 @@ class ConnectionResolverMailboxTest {
             register(mailboxConnection(Binding.MAILBOX));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, URI.create("imaps://imap.evil.example"), "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, URI.create("imaps://imap.evil.example"), "support@company.example",
+                            MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.TARGET_NOT_ALLOWED, refused.getReason());
             verifyNoInteractions(accessTokenSupplier);
         }
@@ -188,7 +195,7 @@ class ConnectionResolverMailboxTest {
                     .thenThrow(new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "REFRESH_FAILED"));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.NOT_CONNECTED, refused.getReason());
             assertTrue(refused.getMessage().contains("mailbox-grants/authorize"), refused.getMessage());
         }
@@ -201,7 +208,7 @@ class ConnectionResolverMailboxTest {
                     .thenThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "blip"));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason());
         }
 
@@ -211,7 +218,7 @@ class ConnectionResolverMailboxTest {
             register(mailboxConnection(Binding.MAILBOX));
 
             ConnectionException refused = assertThrows(ConnectionException.class,
-                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "not an address"));
+                    () -> resolver().resolveMailboxAccessToken(REFERENCE, IMAP, "not an address", MAILBOX_ACCESS));
             assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, refused.getReason());
             verifyNoInteractions(accessTokenSupplier);
         }

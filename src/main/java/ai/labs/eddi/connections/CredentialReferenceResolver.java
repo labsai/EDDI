@@ -6,6 +6,7 @@ package ai.labs.eddi.connections;
 
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -84,8 +85,8 @@ public class CredentialReferenceResolver {
      *             value: sending one produces a provider rejection that looks like
      *             a revoked grant.
      */
-    public String resolveRequired(String template, String connectionName, String what) {
-        return resolveRequired(template, connectionName, what, null);
+    public String resolveRequired(String template, String connectionName, String what, SecretAccess access) {
+        return resolveRequired(template, connectionName, what, null, access);
     }
 
     /**
@@ -103,11 +104,16 @@ public class CredentialReferenceResolver {
      * @param destination
      *            the request's target, or {@code null} when the value is not sent
      *            anywhere this caller knows
+     * @param access
+     *            on whose behalf the vault references are resolved; see
+     *            {@link SecretAccess}
      * @throws ConnectionException
      *             with {@code TARGET_NOT_ALLOWED} when a secret's
-     *             {@code allowedHosts} does not admit {@code destination}
+     *             {@code allowedHosts} does not admit {@code destination}, and with
+     *             {@code SECRET_NOT_GRANTED} when its grant does not admit
+     *             {@code access}
      */
-    public String resolveRequired(String template, String connectionName, String what, URI destination) {
+    public String resolveRequired(String template, String connectionName, String what, URI destination, SecretAccess access) {
         String expanded = globalVariableResolver.resolveValue(template);
         if (template != null && !template.equals(expanded) && !ConnectionConfiguration.isAcceptableValueTemplate(expanded)) {
             // A ${vars:} in a header template may stand for a vault reference or for
@@ -123,7 +129,13 @@ public class CredentialReferenceResolver {
                             + "the variable hold the ${vault:…} reference.");
         }
         requireDestinationAllowed(expanded, destination, connectionName, what);
-        String resolved = secretResolver.resolveValue(expanded);
+        String resolved;
+        try {
+            resolved = secretResolver.resolveValue(expanded, access);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new ConnectionException(reasonOf(e),
+                    "The " + what + " for connection '" + connectionName + "': " + e.getMessage(), e);
+        }
         if (resolved == null || resolved.isBlank()) {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' resolved to an empty value. Check that the referenced vault key "
@@ -164,16 +176,117 @@ public class CredentialReferenceResolver {
      * {@link #resolveVaultBacked(String, String, String, URI)} for a destination
      * given as text.
      */
-    public String resolveVaultBackedFor(String template, String destination, String connectionName, String what) {
-        return resolveVaultBacked(template, connectionName, what, destination == null ? null : URI.create(destination));
+    public String resolveVaultBackedFor(String template, String destination, String connectionName, String what, SecretAccess access) {
+        return resolveVaultBacked(template, connectionName, what, destination == null ? null : URI.create(destination), access);
     }
 
     /**
      * {@link #resolveRequired(String, String, String, URI)} for a destination given
      * as text.
      */
-    public String resolveRequiredFor(String template, String destination, String connectionName, String what) {
-        return resolveRequired(template, connectionName, what, destination == null ? null : URI.create(destination));
+    public String resolveRequiredFor(String template, String destination, String connectionName, String what, SecretAccess access) {
+        return resolveRequired(template, connectionName, what, destination == null ? null : URI.create(destination), access);
+    }
+
+    /**
+     * Refuses {@code access} when a vault secret {@code template} names (after
+     * {@code ${vars:…}} expansion) has a grant that does not admit it, without
+     * decrypting anything.
+     * <p>
+     * For a caller that holds a credential derived from the secret in a cache of
+     * its own: an OAuth access token minted with a client secret is handed out from
+     * the grant store without the client secret ever being resolved again, so the
+     * agent grant has to be read before that lookup. See
+     * {@link SecretResolver#requireGranted}.
+     *
+     * @throws ConnectionException
+     *             with {@code SECRET_NOT_GRANTED}
+     */
+    public void requireGranted(String template, SecretAccess access, String connectionName, String what) {
+        if (template == null || template.isBlank()) {
+            return;
+        }
+        String expanded = globalVariableResolver.resolveValue(template);
+        String effective = expanded == null ? template : expanded;
+        if (access != null && access.checksGrant() && GlobalVariableResolver.containsReference(effective)) {
+            // A ${vars:…} the expansion left in place (a deleted variable) names no
+            // secret, so a grant check over it would pass while a token minted from the
+            // credential the variable used to hold is still in the grant store (#1179).
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "The " + what + " for connection '"
+                    + connectionName + "' names a global variable that does not resolve, so its vault grant cannot be checked. "
+                    + "Restore the variable or point the connection at a ${vault:…} reference.");
+        }
+        try {
+            secretResolver.requireGranted(VaultHostAllowlist.referencesIn(List.of(effective)), access,
+                    "the " + what + " of connection '" + connectionName + "'");
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new ConnectionException(reasonOf(e), e.getMessage(), e);
+        }
+    }
+
+    /**
+     * {@link #requireGranted} for a field that must be exactly one vault reference
+     * when it is used ({@link #resolveVaultBacked}): an OAuth client secret or
+     * private key, which mints tokens that are then served from the grant store.
+     * <p>
+     * A token is handed out from that store without the credential being resolved
+     * again, so the grant check before it is all that stands between the token and
+     * an agent. Over a credential that names no secret — a {@code ${vars:…}} an
+     * editor changed to a literal, or a field emptied — that check would pass
+     * vacuously, and a token minted while the credential still named a secret the
+     * agent is not granted would be served. A mint would refuse such a credential;
+     * so is the token minted from its predecessor (#1179).
+     *
+     * @throws ConnectionException
+     *             {@code INVALID_CONFIGURATION} when, for an access the grant
+     *             governs, the field does not expand to one vault reference;
+     *             otherwise as {@link #requireGranted}
+     */
+    public void requireGrantedVaultBacked(String template, SecretAccess access, String connectionName, String what) {
+        if (access != null && access.checksGrant()) {
+            String expanded = expandVariables(template);
+            if (expanded == null || expanded.isBlank()) {
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "The " + what + " for connection '"
+                        + connectionName + "' is empty, so its vault grant cannot be checked and no token minted from it is handed out. "
+                        + "Re-save the connection with a ${vault:…} reference.");
+            }
+            if (!GlobalVariableResolver.containsReference(expanded) && !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+                // A leftover ${vars:…} is refused by requireGranted below, with its own
+                // message.
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                        "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded)
+                                + " Its vault grant cannot be checked, so no token minted from it is handed out.");
+            }
+        }
+        requireGranted(template, access, connectionName, what);
+    }
+
+    /**
+     * {@code template} with its {@code ${vars:…}} expanded, as the grant check and
+     * the resolution read it; references only, nothing is decrypted. {@code null}
+     * stays {@code null}.
+     */
+    public String expandVariables(String template) {
+        if (template == null || template.isBlank()) {
+            return template;
+        }
+        String expanded = globalVariableResolver.resolveValue(template);
+        return expanded == null ? template : expanded;
+    }
+
+    /**
+     * A secret that does not exist is a configuration error (400), not a grant
+     * refusal (403): an administrator widening a grant cannot fix it.
+     */
+    private static ConnectionException.Reason reasonOf(SecretResolver.SecretNotGrantedException e) {
+        if (e instanceof SecretResolver.SecretMissingException) {
+            return ConnectionException.Reason.INVALID_CONFIGURATION;
+        }
+        // A secret being changed is no refusal: retried, it is checked against the new
+        // grant (503, not 403).
+        return e instanceof SecretResolver.SecretChangingException
+                ? ConnectionException.Reason.SECRET_CHANGING
+                : ConnectionException.Reason.SECRET_NOT_GRANTED;
     }
 
     /**
@@ -225,8 +338,8 @@ public class CredentialReferenceResolver {
      *             with {@code INVALID_CONFIGURATION} when the field, after
      *             {@code ${vars:…}} expansion, is not exactly one vault reference
      */
-    public String resolveVaultBacked(String template, String connectionName, String what) {
-        return resolveVaultBacked(template, connectionName, what, null);
+    public String resolveVaultBacked(String template, String connectionName, String what, SecretAccess access) {
+        return resolveVaultBacked(template, connectionName, what, null, access);
     }
 
     /**
@@ -234,7 +347,7 @@ public class CredentialReferenceResolver {
      * sent to {@code destination}; see
      * {@link #resolveRequired(String, String, String, URI)}.
      */
-    public String resolveVaultBacked(String template, String connectionName, String what, URI destination) {
+    public String resolveVaultBacked(String template, String connectionName, String what, URI destination, SecretAccess access) {
         if (template == null || template.isBlank()) {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' is empty. Re-save the connection with a ${vault:…} reference.");
@@ -244,7 +357,7 @@ public class CredentialReferenceResolver {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded));
         }
-        return resolveRequired(expanded, connectionName, what, destination);
+        return resolveRequired(expanded, connectionName, what, destination, access);
     }
 
     /**
