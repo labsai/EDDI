@@ -19,6 +19,7 @@ import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
+import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
 import ai.labs.eddi.modules.llm.impl.RescueOptions;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfigValidator;
 import ai.labs.eddi.modules.llm.model.DocumentsConfigValidator;
@@ -30,6 +31,7 @@ import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
 import ai.labs.eddi.modules.llm.tools.ToolDisplayConfigValidator;
 import ai.labs.eddi.modules.llm.tools.guardrail.ToolCallGuardrailConfigValidator;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaConfigValidator;
+import ai.labs.eddi.modules.llm.model.ToolContextConfigValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -65,6 +67,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
     @Override
     public IResourceStore.IResourceId create(LlmConfiguration content) throws IResourceStore.ResourceStoreException {
         validateTaskToolApprovals(content);
+        LlmConfigSaveValidator.validate(content);
         return super.create(content);
     }
 
@@ -73,6 +76,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
     public Integer update(String id, Integer version, LlmConfiguration content)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         validateTaskToolApprovals(content);
+        LlmConfigSaveValidator.validate(content);
         return super.update(id, version, content);
     }
 
@@ -107,6 +111,7 @@ public class LlmStore extends AbstractResourceStore<LlmConfiguration> implements
                 HandoffConfigValidator.validateTask(task.getTeamHandoff(), "langchain.task[" + i + "].teamHandoff");
                 AgentOpsConfigValidator.validate(task.getAgentOps(), "langchain.task[" + i + "].agentOps");
                 DocumentsConfigValidator.validate(task.getDocuments(), "langchain.task[" + i + "].documents");
+                ToolContextConfigValidator.validate(task.getToolContext(), task.getMaxContextTokens(), "langchain.task[" + i + "].toolContext");
                 SecretScopeValidation.validate(task.getPreRequest(), "langchain.task[" + i + "].preRequest");
                 SecretScopeValidation.validate(task.getPostResponse(), "langchain.task[" + i + "].postResponse");
                 ToolRateLimiter.validateLimits(task.getDefaultRateLimit(), task.getToolRateLimits(), "langchain.task[" + i + "]");

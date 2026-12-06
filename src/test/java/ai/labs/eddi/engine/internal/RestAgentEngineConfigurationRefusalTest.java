@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.hitl.HitlAccessGuard;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
+import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -163,6 +164,33 @@ class RestAgentEngineConfigurationRefusalTest {
         assertEquals(false, body.get("retryable"));
         String message = (String) body.get("message");
         assertFalse(message.contains("jdbc") || message.contains("infinite"), message);
+    }
+
+    @Test
+    @DisplayName("a greeting the size guard refuses: 507 conversation_too_large naming the limit, not a 500")
+    void greetingOverTheSizeLimitIs507() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new ConversationTooLargeException("conv-1", 20_000_000L, 14_680_064L));
+
+        Response response = start();
+
+        assertEquals(507, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        @SuppressWarnings("unchecked")
+        var body = (Map<String, Object>) response.getEntity();
+        assertEquals(RestAgentEngine.CONVERSATION_TOO_LARGE, body.get("error"));
+        assertEquals(14_680_064L, body.get("limitBytes"));
+        assertEquals(false, body.get("retryable"));
+        assertTrue(((String) body.get("message")).contains("eddi.conversations.max-document-bytes"));
+    }
+
+    @Test
+    @DisplayName("the size refusal is found when wrapped in another store exception")
+    void wrappedSizeRefusalIs507() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new ResourceStoreException("start failed", new ConversationTooLargeException("conv-1", 2L, 1L)));
+
+        assertEquals(507, start().getStatus());
     }
 
     @Test
