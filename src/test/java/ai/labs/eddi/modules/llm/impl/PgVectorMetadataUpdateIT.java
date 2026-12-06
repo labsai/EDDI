@@ -95,7 +95,11 @@ class PgVectorMetadataUpdateIT {
     @DisplayName("rewrites the matching chunks' title and URL in place")
     void updatesInPlace(String layout, String columnType) throws SQLException {
         String id = "v1".equals(layout) ? "65f0aa11bb22cc33dd44ef01" : "65f0aa11bb22cc33dd44ef02";
-        EmbeddingStore<TextSegment> store = factory.getOrCreate(id, kb(layout));
+        // The write lookup, as ingestion takes it: the store it returns, the wrapper
+        // the factory puts around every pgvector store, must offer the update itself,
+        // or a renamed document is embedded again. (The read lookup reads a table
+        // that does not exist yet as empty and creates none.)
+        EmbeddingStore<TextSegment> store = factory.getOrCreateForIngestion(id, kb(layout));
         var updates = assertInstanceOf(SegmentMetadataUpdates.class, store);
         assertEquals(columnType, metadataType("eddi_kbid_" + id));
         chunk(store, "doc-a", "Old", new float[]{1f, 0f, 0f});

@@ -123,6 +123,17 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   `GoogleDriveSourceConnector` only (`CryptoInventoryTest.CONFINED`).
 - Code-quality: the impossible `@throws` tags are prose, `SourceConnectionAccess` throws directly,
   and the test stubs no longer have unused lambda parameters.
+- **pgvector citation refresh works through the factory's wrapper.** Since #1489 every pgvector
+  store the factory returns is a `TableMissingTolerantStore`, which did not implement
+  `SegmentMetadataUpdates`, so on pgvector every renamed document was embedded again while previews
+  reported an in-place update. The wrapper now passes `updateMetadata` through to the
+  `EddiPgVectorEmbeddingStore` it wraps; a store without the capability gets
+  `UnsupportedFeatureException` (the caller re-embeds), and a table dropped underneath evicts the
+  cached store and fails, so the old citation stays until the next run rather than being re-embedded
+  into a table that is gone. `AbsentTableStore` (the read lookup's empty stand-in) is unchanged:
+  ingestion takes its store with the write lookup, which never returns it. `PgVectorMetadataUpdateIT`
+  now takes the store as ingestion does (`getOrCreateForIngestion`) and asserts the capability on
+  what the factory returns, not on the raw store class.
 
 ### Not done
 

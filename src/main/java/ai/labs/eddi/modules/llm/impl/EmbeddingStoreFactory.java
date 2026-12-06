@@ -550,8 +550,9 @@ public class EmbeddingStoreFactory {
      * writes nothing, and building a pgvector store on a cache miss creates its
      * missing indexes, which can block the table's writers. The answer matches the
      * classes {@link #build} returns — {@link CappedInMemoryEmbeddingStore} and
-     * {@link EddiPgVectorEmbeddingStore} implement the interface, the other stores
-     * do not; {@code EmbeddingStoreFactoryInMemoryTest} pins the two lists
+     * {@link EddiPgVectorEmbeddingStore} implement the interface (the latter
+     * through the {@link TableMissingTolerantStore} it is wrapped in), the other
+     * stores do not; {@code EmbeddingStoreFactoryInMemoryTest} pins the two lists
      * together.
      */
     public boolean updatesMetadataInPlace(RagConfiguration config) {
@@ -1472,8 +1473,14 @@ public class EmbeddingStoreFactory {
      * another node, say — reads as empty, as an absent table does, instead of
      * surfacing "relation does not exist"; the cached store is evicted so the next
      * write rebuilds it (and recreates the table).
+     *
+     * <p>
+     * Every pgvector store the factory hands out is this wrapper, so it passes
+     * {@link SegmentMetadataUpdates} through to the store it wraps: ingestion asks
+     * the store it gets for the capability, and a wrapper without it would make
+     * every renamed document on pgvector be embedded again.
      */
-    static final class TableMissingTolerantStore implements EmbeddingStore<TextSegment> {
+    static final class TableMissingTolerantStore implements EmbeddingStore<TextSegment>, SegmentMetadataUpdates {
 
         private static final String UNDEFINED_TABLE = "42P01";
 
@@ -1557,6 +1564,21 @@ public class EmbeddingStoreFactory {
                 tableIsGone(e);
                 throw e;
             }
+        }
+
+        /**
+         * The wrapped store's in-place metadata update. A store without one is refused
+         * as the interface specifies, which the caller answers by embedding again. A
+         * table dropped underneath evicts the cached store and fails like a write:
+         * reporting nothing changed instead would have the caller re-embed into a table
+         * that is gone, where a failure keeps the old citation until the next run.
+         */
+        @Override
+        public int updateMetadata(Map<String, String> match, Map<String, String> values) {
+            if (!(delegate instanceof SegmentMetadataUpdates updates)) {
+                throw new UnsupportedFeatureException("This vector store cannot update chunk metadata in place");
+            }
+            return write(() -> updates.updateMetadata(match, values));
         }
 
         @Override
