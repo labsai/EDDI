@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
 import org.junit.jupiter.api.DisplayName;
@@ -14,11 +15,13 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -185,6 +188,41 @@ class DocumentSettingsDefaultsTest {
         var expected = new LibraryStoreSupport.Limits(50, 2_147_483_648L, 365, 1000);
         assertEquals(expected, DocumentSettings.none().libraryLimits());
         assertEquals(expected, new DocumentSettings().libraryLimits(), "no property set in the test configuration");
+    }
+
+    // --- WP-5a.2 ---
+
+    @Test
+    @DisplayName("library tools: self-asserted ids refused, all scopes offered, 3 changes and 5 opens per turn")
+    void libraryTools() {
+        for (DocumentSettings settings : List.of(DocumentSettings.none(), new DocumentSettings())) {
+            assertFalse(settings.libraryAllowSelfAsserted());
+            assertEquals(List.of("self", "global", "team"), settings.libraryAllowedScopes());
+            assertEquals(3, settings.libraryMaxChangesPerTurn());
+            assertEquals(5, settings.libraryMaxOpensPerTurn());
+        }
+    }
+
+    @Test
+    @DisplayName("library tools: the properties are read; a bad cap falls back to its default")
+    void libraryToolsProperties() {
+        System.setProperty(LibraryIdentity.ALLOW_SELF_ASSERTED, "TRUE");
+        System.setProperty(DocumentSettings.LIBRARY_ALLOWED_SCOPES, " Self ,  ");
+        System.setProperty(DocumentSettings.LIBRARY_MAX_CHANGES_PER_TURN, "1");
+        System.setProperty(DocumentSettings.LIBRARY_MAX_OPENS_PER_TURN, "lots");
+        try {
+            var settings = new DocumentSettings();
+            assertTrue(settings.libraryAllowSelfAsserted());
+            assertEquals(List.of("self"), settings.libraryAllowedScopes());
+            assertEquals(1, settings.libraryMaxChangesPerTurn());
+            assertEquals(5, settings.libraryMaxOpensPerTurn());
+            assertFalse(DocumentSettings.none().libraryAllowSelfAsserted(), "explicit settings keep the defaults");
+        } finally {
+            System.clearProperty(LibraryIdentity.ALLOW_SELF_ASSERTED);
+            System.clearProperty(DocumentSettings.LIBRARY_ALLOWED_SCOPES);
+            System.clearProperty(DocumentSettings.LIBRARY_MAX_CHANGES_PER_TURN);
+            System.clearProperty(DocumentSettings.LIBRARY_MAX_OPENS_PER_TURN);
+        }
     }
 
     // --- WP-4.3a ---

@@ -1885,7 +1885,7 @@ The LLM task supports advanced pre-request and post-response processing for fine
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), and four image keys ([Images in a document's parts](#images-in-a-documents-parts)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF` or `ON_DEMAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), four image keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1927,10 +1927,15 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
 | `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
+| `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
 With `structure: ON_DEMAND`, and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+
+### The personal library (`library.enabled`)
+
+With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
 
 ### Handing files to a delegated agent
 

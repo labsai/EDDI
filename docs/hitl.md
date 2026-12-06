@@ -431,6 +431,8 @@ Patterns are matched by `ToolApprovalPatterns` / `ToolApprovalGate`:
 - **Case-sensitive.** Patterns match tool names exactly; `Delete_*` does not match `delete_account`. An endpoint path is matched as the httpcall config declares it, so its case must match too; the method half is normalised to lower case.
 - Patterns may not start or end with `:`, and are capped at 256 characters.
 
+**Example — removing documents from the user's library.** The library tools are built-in (source `builtin`), so `"requireApproval": ["removeFromLibrary"]` — or `builtin:removeFromLibrary` — pauses every `removeFromLibrary` call for a human, while `listLibraryDocuments` and `openLibraryDocument` run ungated. A removal only hides a document; no tool ever deletes one for good ([Document Handover → The personal library](document-handover.md#the-personal-library)). Add `saveToLibrary` to the list to have saves approved too.
+
 ### Precedence
 
 | Rule | Behavior |
