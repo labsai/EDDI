@@ -110,7 +110,7 @@ class McpConnectionCredentialTest {
         resolutionPrincipalContext = new ResolutionPrincipalContext();
 
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
-        lenient().when(secretResolver.resolveValue(anyString()))
+        lenient().when(secretResolver.resolveValue(anyString(), any()))
                 .thenAnswer(i -> i.<String>getArgument(0).replace("${vault:mcp-token}", "live-token"));
 
         connectionResolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secretResolver, globalVariableResolver),
