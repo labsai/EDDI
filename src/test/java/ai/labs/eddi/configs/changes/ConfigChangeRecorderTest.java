@@ -54,7 +54,7 @@ class ConfigChangeRecorderTest {
                 new ConfigChange(null, "ai.labs.agent", "6740832a2b0f614abcaee7a1", 3, ChangeKind.UPDATE, Instant.parse("2026-12-06T10:00:00.123Z"),
                         "alice", ChangeOrigin.API, "manager", null, "Tighter prompt", "cs-7", 2, 1, true),
                 row.getValue());
-        assertEquals(1.0, meters.counter("config_changes.recorded").count());
+        assertEquals(1.0, meters.counter("eddi.config.changes.recorded").count());
     }
 
     @Test
@@ -65,7 +65,7 @@ class ConfigChangeRecorderTest {
         verify(store).append(row.capture());
         assertEquals(ChangeOrigin.SYSTEM, row.getValue().origin());
         assertEquals(ChangeContext.SYSTEM_ACTOR, row.getValue().actor());
-        assertEquals(1.0, meters.counter("config_changes.unbound").count());
+        assertEquals(1.0, meters.counter("eddi.config.changes.unbound").count());
     }
 
     @Test
@@ -96,7 +96,7 @@ class ConfigChangeRecorderTest {
 
         assertDoesNotThrow(() -> recorder.record(ChangeKind.UPDATE, AGENT_V3, 2));
         assertDoesNotThrow(() -> recorder.record(ChangeKind.DELETE_PERMANENT, "ai.labs.agent", "x", null, null));
-        assertEquals(2.0, meters.counter("config_changes.append_failures").count());
+        assertEquals(2.0, meters.counter("eddi.config.changes.append_failures").count());
     }
 
     @Test

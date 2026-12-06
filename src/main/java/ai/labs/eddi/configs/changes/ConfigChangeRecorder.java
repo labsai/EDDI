@@ -25,13 +25,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * Called by {@code DocumentDescriptorStore} after a write succeeded, never
  * before: a refused write leaves no row, and the admin-action ledger keeps the
  * attempt. A failure to append is logged and counted
- * ({@code config_changes.append_failures}) and never fails the request, because
- * the resource is already written.
+ * ({@code eddi.config.changes.append_failures}) and never fails the request,
+ * because the resource is already written.
  * <p>
  * A write with no {@link ChangeContext} bound or attached is recorded as
  * {@link ChangeOrigin#SYSTEM} by {@code system} and counted in
- * {@code config_changes.unbound}: a non-zero count means a writer path that
- * binds no context.
+ * {@code eddi.config.changes.unbound}: a non-zero count means a writer path
+ * that binds no context.
  */
 @ApplicationScoped
 public class ConfigChangeRecorder {
@@ -56,9 +56,9 @@ public class ConfigChangeRecorder {
         this.store = store;
         this.context = context;
         this.clock = clock;
-        this.unbound = meterRegistry.counter("config_changes.unbound");
-        this.appendFailures = meterRegistry.counter("config_changes.append_failures");
-        this.recorded = meterRegistry.counter("config_changes.recorded");
+        this.unbound = meterRegistry.counter("eddi.config.changes.unbound");
+        this.appendFailures = meterRegistry.counter("eddi.config.changes.append_failures");
+        this.recorded = meterRegistry.counter("eddi.config.changes.recorded");
     }
 
     /**

@@ -544,7 +544,9 @@ public class RestOrphanAdmin implements IRestOrphanAdmin {
             return;
         }
         try {
-            documentDescriptorStore.deleteAllDescriptor(resourceId.getId(), ChangeKind.DELETE_PERMANENT);
+            // NONE: the permanent delete through the REST facade just before this
+            // (RestVersionInfo) recorded it; removing the descriptor is its cleanup.
+            documentDescriptorStore.deleteAllDescriptor(resourceId.getId(), ChangeKind.NONE);
         } catch (Exception e) {
             log.warnf("Purged resource %s but could not remove its descriptor; it will be re-reported as an orphan: %s", resourceId.getId(),
                     e.getMessage());

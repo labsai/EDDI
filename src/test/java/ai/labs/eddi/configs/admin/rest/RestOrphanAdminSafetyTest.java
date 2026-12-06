@@ -412,7 +412,7 @@ class RestOrphanAdminSafetyTest {
 
             assertEquals(1, report.getDeletedCount());
             verify(resourceClientLibrary).deleteResource(orphan, true);
-            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.DELETE_PERMANENT);
+            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.NONE);
         }
 
         @Test
@@ -430,7 +430,7 @@ class RestOrphanAdminSafetyTest {
 
             restOrphanAdmin.purgeOrphans(true);
 
-            verify(documentDescriptorStore).deleteAllDescriptor(workflowId, ChangeKind.DELETE_PERMANENT);
+            verify(documentDescriptorStore).deleteAllDescriptor(workflowId, ChangeKind.NONE);
         }
 
         /**
@@ -1268,7 +1268,7 @@ class RestOrphanAdminSafetyTest {
             verify(workflowStore).getWorkflowDescriptorsContainingResource(atLiveVersion.toString(), true);
             verify(resourceClientLibrary).deleteResource(atLiveVersion, true);
             verify(resourceClientLibrary, never()).deleteResource(eq(unversioned), anyBoolean());
-            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.DELETE_PERMANENT);
+            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.NONE);
         }
 
         /**
@@ -1316,7 +1316,7 @@ class RestOrphanAdminSafetyTest {
             when(resourceClientLibrary.getCurrentResourceId(ruleSetUri)).thenReturn(resourceId(ruleSetId, 1));
             when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean())).thenReturn(List.of());
             doThrow(new IllegalStateException("descriptor store down"))
-                    .when(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.DELETE_PERMANENT);
+                    .when(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.NONE);
 
             OrphanReport report = restOrphanAdmin.purgeOrphans(false);
 

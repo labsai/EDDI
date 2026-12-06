@@ -13,36 +13,47 @@ A new configuration version used to say nothing about who made it or why. Phase 
 - **Notes:** `X-EDDI-Change-Note` (percent-encoded), with `eddi.config-changes.note.mode` = `off` / `optional` (default) / `required` and `note.max-length` (280). In `required` mode a configuration write without a note answers `400` before anything is written. A note that is too long or looks like a credential is refused, never truncated or stored.
 - **Ledger link:** the admin-action records of configuration writes gain `resultUri` and `changesetId` in `input`. No new canonical-form version is needed; [audit-ledger.md](../audit-ledger.md#administrative-actions) is updated.
 - **CORS** allows `x-eddi-client`, `x-eddi-change-note`, `x-eddi-changeset` and `x-eddi-restored-from`. `x-eddi-client` was already sent by the Manager but was missing from the list.
-- **Metrics:** `config_changes.recorded`, `config_changes.unbound` (a write with no context: a writer path to fix) and `config_changes.append_failures`. A failed append never fails the write.
+- **Metrics:** `eddi.config.changes.recorded`, `eddi.config.changes.unbound` (a write with no context: a writer path to fix) and `eddi.config.changes.append_failures`. A failed append never fails the write. They are charted in the Full Metrics Reference (`Tenancy, Quotas & Audit`), listed in [metrics.md](../metrics.md), and the two properties are in [configuration-reference.md](../configuration-reference.md).
 
 ### Verified
 
-- **Unit tests:** 1,132 tests in the 43 classes touched, all passing. The import, formatting, documentation and changelog guards included.
+- **Unit tests:** 1,665 tests in 73 classes, 0 failures. That is every test class this branch touches plus the full guard list in [`ship-pr`](../../.claude/skills/ship-pr/SKILL.md), with `SanitizedLogSinksTest`, `CryptoInventoryTest`, `ConfigurationReferenceCoverageTest` and `MetricsDashboardCoverageTest`. The whole unit suite was not run locally.
+- **Store ITs:** `MongoConfigChangeStoreIT` and `PostgresConfigChangeStoreIT` run the shared contract (append, paged history, `forVersions`, `latestFor`) against real databases. 10 tests, 0 failures.
 - **Mutation-checked:**
   - removing the signature check
   - dropping the update's recording
   - recording a repeated delete twice
   - adopting an unsigned header
 
-  Each makes its test class fail.
+  Each makes its test class fail. A unit test also shows that the new ledger fields are signed: rewriting `resultUri` breaks the entry's HMAC.
 - **Live, on MongoDB and PostgreSQL**, with authentication off and `note.mode=required`:
-  - REST create, update, rename, sharing, duplicate, soft and permanent delete
+  - REST create, update, PATCH, rename, sharing, duplicate, soft and permanent delete
   - a forged context header
-  - the required-note refusal and the credential refusal
+  - the required-note and credential refusals
   - a cascade (two rows sharing the request's note and changeset)
   - an MCP `update_resource` through the loopback
-  - a ZIP import
+  - a ZIP import and a merge re-import
   - a sync in each direction between the two instances, create and update
+  - an orphan purge
+  - the ledger records' `resultUri` and `changesetId`
 
-  Each produced exactly one row with the expected kind and origin, and `config_changes.unbound` stayed 0. 44 of 44 checks passed on each store. The run found two bugs, both fixed:
+  Every path produced exactly one row with the expected kind, origin and actor, no resource version had the same kind recorded twice, and `eddi_config_changes_unbound_total` stayed 0. 54 of 54 checks passed on each store. The run found three bugs, all fixed:
   - an anonymous MCP caller was attributed to `system`
   - a sync's creates were labelled `IMPORT`
+  - an orphan purge recorded its delete twice
 
 ### Not covered yet
 
 - **Dynamic agents** (`create_sub_agent`) and the teardown tool are covered by unit tests, not by a live run: they need a model that calls the tool.
 - **Actor attribution with real authentication** (an OIDC principal through the loopback) was not run live. With authentication off, every actor is `anonymous`.
-- **Partial cascades** are not checked live.
+- **Not exercised live:**
+  - a partial cascade
+  - an import that fails and rolls back (`ROLLBACK` rows)
+  - a sync that has to catch up a lagging descriptor
+
+  The kinds those paths record were chosen by reading the code and are pinned by unit tests.
+- **`required` mode:** the Manager and the Platform Operator send no note before phase 3, so `required` mode refuses their saves.
+- **GDPR:** principals and notes are not yet covered by GDPR erasure or export. The docs say so.
 
 ### What's next
 

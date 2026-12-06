@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import ai.labs.eddi.configs.changes.rest.ConfigChangeRequestFilter;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
 import jakarta.ws.rs.core.HttpHeaders;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeContext;
@@ -141,9 +143,13 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             if (!isAdministrative(path) && !adminOnly(resourceMethod)) {
                 return;
             }
+            // The changeset links a record to its change-log rows, so only a write that
+            // has rows carries it: one to a configuration collection, an import or a sync.
             ChangeContext change = changeContext == null ? null : changeContext.current();
+            boolean configurationChange = change != null && (ConfigChangeRequestFilter.isConfigWrite(path)
+                    || change.origin() == ChangeOrigin.IMPORT || change.origin() == ChangeOrigin.SYNC);
             recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus(),
-                    response.getHeaderString(HttpHeaders.LOCATION), change == null ? null : change.changesetId());
+                    response.getHeaderString(HttpHeaders.LOCATION), configurationChange ? change.changesetId() : null);
         } catch (Exception e) {
             // Recording an action must never change its outcome. The recorder never
             // throws; this guards the request-side lookups above.

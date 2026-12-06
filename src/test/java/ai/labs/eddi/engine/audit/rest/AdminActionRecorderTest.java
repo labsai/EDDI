@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -15,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +100,21 @@ class AdminActionRecorderTest {
         assertNull(AdminActionRecorder.configUri(null));
         assertEquals("eddi://ai.labs.agent/agentstore/agents/a1?version=2",
                 AdminActionRecorder.configUri("eddi://ai.labs.agent/agentstore/agents/a1?version=2"));
+    }
+
+    @Test
+    @DisplayName("the change-log links are signed: rewriting resultUri breaks the entry's HMAC")
+    void theChangeLogLinksAreSigned() {
+        byte[] key = new byte[32];
+        AuditEntry entry = AuditHmac.withStorablePrecision(AdminActionRecorder.buildEntry("PUT", "/llmstore/llms/abc123", "RestLlmStore#updateLlm",
+                200, "admin-ann", "eddi://ai.labs.llm/llmstore/llms/abc123?version=5", "cs-1"));
+        AuditEntry signed = entry.withHmac(AuditHmac.computeHmac(entry, key));
+        assertTrue(AuditHmac.verifyHmac(signed, key));
+
+        var rewritten = new LinkedHashMap<>(signed.input());
+        rewritten.put("resultUri", "eddi://ai.labs.llm/llmstore/llms/abc123?version=4");
+        AuditEntry tampered = signed.withPayload(rewritten, signed.output(), signed.llmDetail(), signed.toolCalls());
+        assertFalse(AuditHmac.verifyHmac(tampered, key));
     }
 
     @Test

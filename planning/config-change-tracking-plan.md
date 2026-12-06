@@ -88,7 +88,7 @@ It holds actor, origin, client, via, note, changesetId and an optional `restored
 | MCP | One interceptor next to `McpAuditInterceptor` (same binding style as `@McpAudited`), not code in each tool: origin `MCP`, `via` = tool name, note from the tool's `changeNote` argument |
 | Worker threads | Whoever schedules the work captures the context and binds it around the execution: the conversation coordinator for dynamic agents, `ScheduleFireExecutor` for scheduled syncs |
 | Import, sync, migrations | Import and sync run on their own request, so the request filter sets origin `IMPORT` or `SYNC` from the endpoint path (`/backup/import`, `/backup/import/sync…`), with `via` = `zip import` or `sync from host:port`. Migrations bind `SYSTEM` with their name as `via` |
-| No context bound | The recorder writes origin `SYSTEM`, actor `system`, and increments a `config_changes.unbound` counter. A non-zero counter means a writer path the plan missed |
+| No context bound | The recorder writes origin `SYSTEM`, actor `system`, and increments a `eddi.config.changes.unbound` counter. A non-zero counter means a writer path the plan missed |
 
 ### 5.2 Loopback forwarding
 
@@ -111,7 +111,7 @@ This is what makes `origin` server-established. Without the signature, any exter
 
 ## 6. Writing the row, and making it impossible to forget
 
-- **One recorder.** `ConfigChangeRecorder.record(kind, resourceUri, extras)` reads the bound context and appends a row. A failure to append is logged with ids, counted (`config_changes.append_failures`) and **never fails the request**: the resource is already written, and the ledger remains the backstop.
+- **One recorder.** `ConfigChangeRecorder.record(kind, resourceUri, extras)` reads the bound context and appends a row. A failure to append is logged with ids, counted (`eddi.config.changes.append_failures`) and **never fails the request**: the resource is already written, and the ledger remains the backstop.
 - **The compiler enforces coverage.** Every `IDocumentDescriptorStore` mutation gains a required `ChangeKind` parameter: `createDescriptor`, `updateDescriptor`, `setDescriptor`, `deleteDescriptor` and `deleteAllDescriptor`. The single implementation (`configs/descriptors/mongo/DocumentDescriptorStore`, which serves both backends) calls the recorder with the **resource** version parsed from `descriptor.resource`. Every existing caller then fails to compile until it says what kind of change it makes, so the list cannot be incomplete. The reviewed list, for the record:
   - `DocumentDescriptorFilter`
   - `RestAgentStore`, `RestAgentGroupStore`, `RestChannelIntegrationStore`, `RestConnectionStore`
@@ -238,8 +238,8 @@ Each phase is its own PR. Phase 1 lands only once its data is proven on both bac
 
 ## 16. Risks
 
-- **A path that records nothing.** The compile-time `ChangeKind` covers descriptor writers. The `config_changes.unbound` counter and the phase 1 live matrix cover context binding. A writer that touches resources without descriptors is the remaining hole; §6 fixes the three known ones.
+- **A path that records nothing.** The compile-time `ChangeKind` covers descriptor writers. The `eddi.config.changes.unbound` counter and the phase 1 live matrix cover context binding. A writer that touches resources without descriptors is the remaining hole; §6 fixes the three known ones.
 - **The per-process signing key.** If a future change routes the loopback to another replica, forwarded contexts fail verification and degrade to `API`. That is safe but mislabelled. A test pins the loopback to the local listener.
 - **Rolling upgrades.** Writes handled by old replicas during a rollout produce no rows. The docs say so.
 - **Notes as an injection channel.** Notes are scrubbed for whole-value credentials, capped, never templated, rendered as text, and labelled untrusted wherever a model reads them. A note can still mislead a human; it is labelled as the author's claim.
-- **Recording failure.** It never fails the user's write, so a broken store loses rows silently except for the counter and the log. Alert on `config_changes.append_failures`.
+- **Recording failure.** It never fails the user's write, so a broken store loses rows silently except for the counter and the log. Alert on `eddi.config.changes.append_failures`.

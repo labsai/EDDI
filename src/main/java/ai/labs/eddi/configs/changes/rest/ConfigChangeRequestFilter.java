@@ -88,7 +88,9 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
             return;
         }
         String path = request.getUriInfo().getPath();
-        Boolean compatible = isAgentWrite(path) ? Boolean.valueOf(request.getUriInfo().getQueryParameters().getFirst("compatible")) : null;
+        // Only an agent save carries the flag; a delete or a duplicate has none.
+        boolean agentSave = isAgentWrite(path) && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method));
+        Boolean compatible = agentSave ? Boolean.valueOf(request.getUriInfo().getQueryParameters().getFirst("compatible")) : null;
 
         var forwarded = codec.decode(request.getHeaderString(ChangeContextCodec.HEADER));
         if (forwarded.isPresent()) {
@@ -200,7 +202,7 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         }
     }
 
-    static boolean isConfigWrite(String path) {
+    public static boolean isConfigWrite(String path) {
         String p = normalize(path);
         for (String collection : CONFIG_COLLECTIONS) {
             if (p.equals(collection) || p.startsWith(collection + "/")) {

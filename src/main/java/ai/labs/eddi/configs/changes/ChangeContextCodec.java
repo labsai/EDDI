@@ -22,6 +22,8 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.Optional;
 
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
 /**
  * Signs and verifies the {@code X-EDDI-Change-Context} header that carries a
  * {@link ChangeContext} across the internal loopback.
@@ -129,7 +131,8 @@ public class ChangeContextCodec {
                     text(json, "note"), text(json, "changeset"), json.hasNonNull("restoredFrom") ? json.get("restoredFrom").asInt() : null,
                     null));
         } catch (IllegalArgumentException | IOException e) {
-            LOGGER.debugf("Ignoring a malformed change context: %s", e.getMessage());
+            // The header is caller-supplied, so the parser's message can quote it.
+            LOGGER.debugf("Ignoring a malformed change context: %s", sanitize(e.getMessage()));
             return Optional.empty();
         }
     }

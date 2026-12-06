@@ -52,7 +52,9 @@ eddi.config-changes.note.mode=optional
 eddi.config-changes.note.max-length=280
 ```
 
-With `required`, a `POST`, `PUT`, `PATCH` or `DELETE` on a configuration collection (agents, workflows and their extensions, snippets, groups, channel integrations, connections) without a note answers `400` before anything is written. Imports, syncs, agents and EDDI's own writes are never asked. The mode applies to the whole deployment. MCP tools pass a note in a later release; until then, `required` applies to REST writes only.
+With `required`, every `POST`, `PUT`, `PATCH` or `DELETE` under a configuration collection (agents, workflows and their extensions, snippets, groups, channel integrations, connections) without a note answers `400` before anything is written. That includes the writes below a resource: an agent's cascade, key rotation and duplicate. A group's workspace, outcomes, lessons and budget are not configuration and are not asked. Imports, syncs, agents and EDDI's own writes are never asked. The mode applies to the whole deployment.
+
+> **Not yet usable with the Manager.** The Manager and the Platform Operator send no note until a later release, so in `required` mode their saves are refused. MCP tools take a note in a later release too; until then their writes are not asked. Use `required` today only where configuration is written by your own scripts.
 
 ## Where the origin comes from
 
@@ -71,15 +73,15 @@ MCP tools, the cascade, dynamic agents and the setup tools write by calling EDDI
 | `teardown_agent`, a group's ephemeral cleanup | `AGENT` / `SYSTEM` | `system` |
 | A startup migration | `SYSTEM`, `via` = migration name | `system` |
 
-A write that runs with no context at all is recorded as `SYSTEM` by `system` and counted in the `config_changes_unbound_total` metric. A non-zero value means a writer path that sets no context. Please report it.
+A write that runs with no context at all is recorded as `SYSTEM` by `system` and counted in the `eddi_config_changes_unbound_total` metric. A non-zero value means a writer path that sets no context. Please report it.
 
 ## Metrics
 
 | Metric | Meaning |
 | --- | --- |
-| `config_changes_recorded_total` | Rows written |
-| `config_changes_unbound_total` | Rows written with no context in effect |
-| `config_changes_append_failures_total` | Rows that could not be written. The configuration write itself still succeeded, so alert on this |
+| `eddi_config_changes_recorded_total` | Rows written |
+| `eddi_config_changes_unbound_total` | Rows written with no context in effect |
+| `eddi_config_changes_append_failures_total` | Rows that could not be written. The configuration write itself still succeeded, so alert on this |
 
 ## Relation to the audit ledger
 
@@ -89,4 +91,5 @@ The [audit ledger](audit-ledger.md#administrative-actions) records every adminis
 
 - **Old versions show nothing.** Versions written before this release have no rows, and none are reconstructed.
 - **Rolling upgrades.** Writes handled by a replica still on an older release during a rollout produce no rows.
+- **Personal data.** A row holds the actor's principal and the note the author wrote. GDPR erasure and data export do not cover these rows yet; that follows in a later release. Until then, an erasure leaves the subject's principal and notes in the change log.
 - **A note is the author's claim.** It is shown as written. It can be wrong or misleading.
