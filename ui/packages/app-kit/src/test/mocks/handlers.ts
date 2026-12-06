@@ -137,7 +137,7 @@ const WORKFLOWS_MOCK = [
 
 /**
  * Renames and pins (`PATCH /conversationstore/conversations/{id}`) layered over
- * `CONVERSATIONS_MOCK`, so the fixture itself never changes; `src/test/setup.ts`
+ * `conversationsMock()`, so the fixture itself never changes; `src/test/setup.ts`
  * clears them after every test.
  */
 const CONVERSATION_PATCHES = new Map<string, Record<string, unknown>>();
@@ -148,7 +148,17 @@ export function resetConversationPatches(): void {
   CONVERSATION_PATCHES.clear();
 }
 
-const CONVERSATIONS_MOCK = [
+/**
+ * The conversation descriptors, dated relative to the moment of the request.
+ *
+ * A function, not a constant: built once when this module loaded, the
+ * timestamps came from the real clock even in a test that pins it with
+ * `vi.setSystemTime`. The Workforce sidebar groups chats by calendar day, and
+ * conv3's `lastModifiedOn` (ten minutes ago) fell on the previous day whenever
+ * the suite ran in the first ten minutes after midnight. Built per request,
+ * the descriptors follow a faked clock just as the component reading them does.
+ */
+const conversationsMock = () => [
   {
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv1",
     name: "", description: "",
@@ -1675,7 +1685,7 @@ export const handlers = [
     const conversationId = url.searchParams.get("conversationId");
     const conversationState = url.searchParams.get("conversationState");
     // What the owner renamed or pinned (PATCH below) since the last reset.
-    let result = CONVERSATIONS_MOCK.flatMap((c) => {
+    let result = conversationsMock().flatMap((c) => {
       const patch = CONVERSATION_PATCHES.get(c.resource.slice(c.resource.lastIndexOf("/") + 1));
       if (patch?.[DELETED]) return [];
       return [{ ...c, ...patch }];
@@ -1707,7 +1717,7 @@ export const handlers = [
     const q = (url.searchParams.get("q") ?? "").replace(/\s+/g, " ").trim();
     if (!q || q.length > 100) return HttpResponse.json({ error: "Invalid q" }, { status: 400 });
     const needle = q.toLowerCase();
-    const result = CONVERSATIONS_MOCK.flatMap((c) => {
+    const result = conversationsMock().flatMap((c) => {
       const patch = CONVERSATION_PATCHES.get(c.resource.slice(c.resource.lastIndexOf("/") + 1));
       if (patch?.[DELETED]) return [];
       const entry = { ...c, ...patch } as typeof c & { title?: string };
@@ -1812,7 +1822,7 @@ export const handlers = [
       return HttpResponse.json({ error: "Invalid title" }, { status: 400 });
     }
     const id = String(params.id);
-    const entry = CONVERSATIONS_MOCK.find((c) => c.resource.endsWith(`/${id}`));
+    const entry = conversationsMock().find((c) => c.resource.endsWith(`/${id}`));
     if (!entry) return HttpResponse.json({ error: "Not found" }, { status: 404 });
     const patch = { ...CONVERSATION_PATCHES.get(id) };
     if (title !== undefined) {
