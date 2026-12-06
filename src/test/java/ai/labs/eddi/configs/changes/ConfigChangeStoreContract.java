@@ -85,6 +85,22 @@ public interface ConfigChangeStoreContract {
         assertTrue(store.latestFor(List.of()).isEmpty());
     }
 
+    /**
+     * The ledger signs a keyed digest of the note as the request carried it, so the
+     * store must hand back exactly the string it was given: any normalisation would
+     * make every recorded note fail its check.
+     */
+    @Test
+    default void aNoteReadsBackByteForByte() {
+        String note = "Ünïcode ✓ — 'quotes' \"double\" \\ trailing space ";
+        ConfigChange row = new ConfigChange(null, "ai.labs.agent", "n1", 1, ChangeKind.UPDATE, T0, "alice", ChangeOrigin.API, null, null, note,
+                "cs-n", null, null, null);
+
+        changeStore().append(row);
+
+        assertEquals(note, changeStore().history("n1", 0, 1).get(0).note());
+    }
+
     @Test
     default void aRowWithoutOptionalFieldsReadsBack() {
         ConfigChange bare = new ConfigChange(null, null, "bare", null, ChangeKind.DELETE_PERMANENT, T0, "system", ChangeOrigin.SYSTEM, null, null,

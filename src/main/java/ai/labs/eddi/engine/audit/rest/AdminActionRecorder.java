@@ -34,12 +34,15 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * calls through it too, so an erasure has an actor on record whichever surface
  * it came through.
  * <p>
- * Never the request body and never the query string. A value that names a
- * person is replaced by the ledger's keyed pseudonym for them, so erasing user
- * X does not leave X in an immutable record. Records carry no conversation, so
- * they take no chain position; they are HMAC-signed like every other entry,
- * retrieved by agent-less queries such as the GDPR export of the actor, and
- * kept — pseudonymised, not redacted — when the actor is erased.
+ * Never the request body, never the query string and never a change note (a
+ * configuration write carries a keyed digest of its note instead, see
+ * {@link #record(String, String, Map, String, int, String, String, String)}). A
+ * value that names a person is replaced by the ledger's keyed pseudonym for
+ * them, so erasing user X does not leave X in an immutable record. Records
+ * carry no conversation, so they take no chain position; they are HMAC-signed
+ * like every other entry, retrieved by agent-less queries such as the GDPR
+ * export of the actor, and kept — pseudonymised, not redacted — when the actor
+ * is erased.
  * <p>
  * Recording never throws: an action's outcome must not depend on whether it
  * could be written down. Switched by {@code eddi.audit.admin-actions.enabled}
@@ -104,8 +107,22 @@ public class AdminActionRecorder {
      */
     public void record(String method, String path, Map<String, List<String>> pathParameters, String resource, int status, String resultUri,
                        String changesetId) {
+        record(method, path, pathParameters, resource, status, resultUri, changesetId, null);
+    }
+
+    /**
+     * Like {@link #record(String, String, Map, String, int, String, String)}, also
+     * signing the change note the request's change-log rows carry: the record holds
+     * {@code noteDigest}, the ledger's keyed digest of the note bound to
+     * {@code changesetId} ({@link AuditLedgerService#noteDigest}), never the note.
+     * An edited note in the change log then no longer matches a signed record.
+     * Nothing is added without a changeset, without a note, or when the ledger does
+     * not sign.
+     */
+    public void record(String method, String path, Map<String, List<String>> pathParameters, String resource, int status, String resultUri,
+                       String changesetId, String note) {
         submit(method, resource, status, auditLedger -> pseudonymise(auditLedger, path, pathParameters), configUri(resultUri),
-                changesetId);
+                changesetId, note);
     }
 
     /**
@@ -148,6 +165,18 @@ public class AdminActionRecorder {
      * out.
      */
     public void recordToolCall(String tool, String subjectUserId, List<String> targets, String resource, int status) {
+        recordToolCall(tool, subjectUserId, targets, resource, status, null, null);
+    }
+
+    /**
+     * Like {@link #recordToolCall(String, String, List, String, int)}, linking the
+     * record to the configuration change log the way a REST record is linked: the
+     * tool call's {@code changesetId}, which every configuration version it wrote
+     * carries (there are none when it wrote no configuration), and the keyed
+     * {@code noteDigest} of its change note, if it had one.
+     */
+    public void recordToolCall(String tool, String subjectUserId, List<String> targets, String resource, int status, String changesetId,
+                               String note) {
         StringBuilder targetPath = new StringBuilder();
         for (String target : targets == null ? List.<String>of() : targets) {
             if (target != null && !target.isBlank()) {
@@ -155,7 +184,8 @@ public class AdminActionRecorder {
             }
         }
         submit(MCP_METHOD, resource, status, auditLedger -> "/mcp/" + tool + targetPath
-                + (subjectUserId == null || subjectUserId.isBlank() ? "" : "/" + auditLedger.pseudonymOf(subjectUserId)), null, null);
+                + (subjectUserId == null || subjectUserId.isBlank() ? "" : "/" + auditLedger.pseudonymOf(subjectUserId)), null, changesetId,
+                note);
     }
 
     static String pathSegment(String id) {
@@ -166,7 +196,7 @@ public class AdminActionRecorder {
     }
 
     private void submit(String method, String resource, int status, Function<AuditLedgerService, String> recordedPath, String resultUri,
-                        String changesetId) {
+                        String changesetId, String note) {
         if (!enabled) {
             return;
         }
@@ -178,7 +208,10 @@ public class AdminActionRecorder {
             if (!auditLedger.isEnabled()) {
                 return;
             }
-            auditLedger.submit(buildEntry(method, recordedPath.apply(auditLedger), resource, status, actor(), resultUri, changesetId));
+            // The digest binds the note to its changeset; a note with no changeset has
+            // no change-log rows to be checked against.
+            String noteDigest = changesetId == null ? null : auditLedger.noteDigest(note, changesetId);
+            auditLedger.submit(buildEntry(method, recordedPath.apply(auditLedger), resource, status, actor(), resultUri, changesetId, noteDigest));
         } catch (Exception e) {
             // Recording an action must never change its outcome. Neither the path
             // (it can hold the raw id this record pseudonymises) nor the caller's
@@ -264,12 +297,17 @@ public class AdminActionRecorder {
     }
 
     /**
-     * The two links are added only when present, so a record without them is the
-     * same entry it always was. The canonical form sorts {@code input}'s keys, so
-     * adding keys needs no new canonical-form version and old entries still verify.
+     * The links are added only when present, so a record without them is the same
+     * entry it always was. The canonical form sorts {@code input}'s keys, so adding
+     * keys needs no new canonical-form version and old entries still verify.
      */
     static AuditEntry buildEntry(String method, String recordedPath, String resource, int status, String actor, String resultUri,
                                  String changesetId) {
+        return buildEntry(method, recordedPath, resource, status, actor, resultUri, changesetId, null);
+    }
+
+    static AuditEntry buildEntry(String method, String recordedPath, String resource, int status, String actor, String resultUri,
+                                 String changesetId, String noteDigest) {
         var input = new LinkedHashMap<String, Object>();
         input.put("method", method);
         input.put("path", recordedPath);
@@ -279,6 +317,9 @@ public class AdminActionRecorder {
         }
         if (changesetId != null) {
             input.put("changesetId", changesetId);
+        }
+        if (noteDigest != null) {
+            input.put("noteDigest", noteDigest);
         }
         Map<String, Object> output = Map.of("status", status);
         return new AuditEntry(UUID.randomUUID().toString(), null, null, null, actor, null, 0, AuditLedgerService.ADMIN_ACTION_TASK_ID, TASK_TYPE,

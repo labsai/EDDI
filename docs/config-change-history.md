@@ -85,7 +85,9 @@ A write that runs with no context at all is recorded as `SYSTEM` by `system` and
 
 ## Relation to the audit ledger
 
-The [audit ledger](audit-ledger.md#administrative-actions) records every administrative request, refusals included, and is tamper-evident. It never holds a body or a note. The change history records what was written, with the reason, in a shape that can be listed per resource. A ledger record of a configuration write names the version it produced (`resultUri`) and the same `changesetId` as its change-history rows.
+The [audit ledger](audit-ledger.md#administrative-actions) records every administrative request, refusals included, and is tamper-evident. It never holds a body or the text of a note. The change history records what was written, with the reason, in a shape that can be listed per resource. A ledger record of a configuration write names the version it produced (`resultUri`) and the same `changesetId` as its change-history rows.
+
+The rows themselves are not signed, but their reason is: when the ledger has a signing key, the record also carries `noteDigest`, a keyed HMAC of the note bound to the changeset, which the record's own HMAC covers. A note edited in the database then no longer matches the signed record, while the text can still be erased from the change history. Without a signing key no digest is recorded. See [Administrative actions](audit-ledger.md#administrative-actions).
 
 ## Limits
 

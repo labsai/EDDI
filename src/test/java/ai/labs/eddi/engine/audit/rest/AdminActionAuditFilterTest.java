@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.internal.RestAgentEngine;
@@ -137,6 +140,32 @@ class AdminActionAuditFilterTest {
         assertEquals(200, entry.output().get("status"));
         assertNull(entry.conversationId(), "no conversation, so no chain position");
         verify(request, never()).getEntityStream();
+    }
+
+    @Test
+    @DisplayName("a configuration write links its changeset and signs the digest of its note; another administrative write does neither")
+    void aConfigurationWriteSignsItsNote() {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        when(changes.current()).thenReturn(new ChangeContext("admin-ann", ChangeOrigin.API, null, null, "why", "cs-1", null, null));
+        filter.changeContext = changes;
+        when(ledger.noteDigest("why", "cs-1")).thenReturn("v1:key:digest");
+        when(request.getMethod()).thenReturn("PUT");
+        when(response.getStatus()).thenReturn(200);
+
+        when(uriInfo.getPath()).thenReturn("/llmstore/llms/abc123");
+        filter.filter(request, response);
+        AuditEntry configWrite = recorded();
+        assertEquals("cs-1", configWrite.input().get("changesetId"));
+        assertEquals("v1:key:digest", configWrite.input().get("noteDigest"));
+        assertFalse(configWrite.input().containsValue("why"), "the note itself is never recorded");
+
+        clearInvocations(ledger);
+        when(uriInfo.getPath()).thenReturn("/groupstore/groups/g1/budget");
+        filter.filter(request, response);
+        AuditEntry other = recorded();
+        assertFalse(other.input().containsKey("changesetId"));
+        assertFalse(other.input().containsKey("noteDigest"));
+        verify(ledger, never()).noteDigest(any(), any());
     }
 
     @Test
