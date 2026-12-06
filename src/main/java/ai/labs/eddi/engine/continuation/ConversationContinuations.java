@@ -1405,7 +1405,8 @@ public class ConversationContinuations {
      * That wait ends when the sweep marks the record (its next pass marks any
      * record whose row exists), when the newer row fires (the older one is then a
      * {@code duplicate}), when the recovery takes the row back (the older one then
-     * runs), or with a cancel.</li>
+     * runs), when the poller dead-letters the newer row (retired: it was armed), or
+     * with a cancel.</li>
      * </ul>
      * Nothing is written. A record without a number, which cannot name a row, is
      * retired as before.
@@ -1430,8 +1431,11 @@ public class ConversationContinuations {
             return Supersession.RUN;
         }
         // Unmarked (decidedAt is still set): an enabled row is not proof of a finished
-        // arm while a recovery may still take it back.
-        return recoveryEnabled && row.isEnabled() ? Supersession.DEFER : Supersession.RETIRE;
+        // arm while a recovery may still take it back. One the poller dead-lettered is
+        // past that: it was armed and will not fire again, so it no longer keeps the
+        // older one waiting (it would otherwise re-fire every DEFER_INTERVAL for good).
+        boolean stillFireable = row.isEnabled() && row.getFireStatus() != ScheduleConfiguration.FireStatus.DEAD_LETTERED;
+        return recoveryEnabled && stillFireable ? Supersession.DEFER : Supersession.RETIRE;
     }
 
     /**

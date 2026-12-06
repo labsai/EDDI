@@ -228,7 +228,8 @@ The full CodeRabbit review on `a2154117b4`:
   recovery may be between its enable and its mark, and deletes the row when an ordinary turn takes
   the record in that moment; retiring the older one on that row left neither schedule. The wait
   ends when the sweep marks the record (its next pass), when the newer row fires (the older one is
-  then a `duplicate`), when the recovery deletes it (the older one then runs), or with a cancel. With
+  then a `duplicate`), when the recovery deletes it (the older one then runs), when the poller
+  dead-letters the newer row (retired), or with a cancel. With
   the sweep off nothing takes an armed row back but a cancel, so the old rule stays. The default
   bound is 3 minutes (60 s grace plus two 60 s passes); the docs said 4.
 - **Recovery fairness.** A failed candidate is remembered past its backoff, until it recovers or
@@ -266,7 +267,8 @@ Tests: `ContinuationRecoverySweepTest` (`intervalLongerThanTheBackoff`,
 `twoFailingRecordsTakingTurns`, `departedFailureIsForgotten`, `largeBatchDoesNotOverflowTheReadLimit`),
 `ConversationContinuationsTest.Recover` (`rowTheTurnArmedMeanwhileIsKept`,
 `leftReadyBeforeTheEnable`), `ContinuationFireHandlerTest.Deferred`
-(`pastTheBoundAnUnconfirmedRowDefers`, `pastTheBoundAnArmedNewerDecisionRetiresWithTheSweepOff`),
+(`pastTheBoundAnUnconfirmedRowDefers`, `pastTheBoundADeadLetteredNewerRowRetires`,
+`pastTheBoundAnArmedNewerDecisionRetiresWithTheSweepOff`),
 `MongoScheduleStoreTest.readScheduleFromPrimary_readsThePrimary`,
 `ConversationHitlServiceCancelTest.turnBoundCancelWithAFailedWithdrawalIsNotConfirmed`,
 `ConversationServiceHealthStartTest.startTurnIsCancellableUntilItsArm` and three

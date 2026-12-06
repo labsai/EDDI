@@ -798,6 +798,21 @@ class ContinuationFireHandlerTest {
         }
 
         @Test
+        @DisplayName("past the bound, a newer row the poller dead-lettered retires A rather than keeping it waiting for good")
+        void pastTheBoundADeadLetteredNewerRowRetires() throws Exception {
+            var row = new ScheduleConfiguration();
+            row.setId(newerRow);
+            row.setEnabled(true);
+            row.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
+            doReturn(row).when(scheduleStore).readScheduleFromPrimary(newerRow);
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            assertEquals(0.0, deferred());
+        }
+
+        @Test
         @DisplayName("past the bound with the sweep off, a newer decision whose row is enabled retires A: nothing takes it back")
         void pastTheBoundAnArmedNewerDecisionRetiresWithTheSweepOff() throws Exception {
             continuations.recoveryEnabled = false;
