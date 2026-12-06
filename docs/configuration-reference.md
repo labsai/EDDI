@@ -694,6 +694,8 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.slack.hitl.notify.sweep-interval` | `60s` | How often each instance replaces the buttons of tracked approval cards whose pause ended elsewhere (Manager, REST, MCP, timeout, cancel) |
 | `eddi.slack.max-body-bytes` | `1048576` | Largest body, in bytes, the Slack webhooks (`POST /integrations/slack/events`, `/interactive`) accept (413 above). A declared length over it is refused before the body is read; otherwise at most this much is read, before the signature is checked. Slack's own payloads are a few KB |
 | `eddi.webhook.max-body-bytes` | `262144` | Largest body, in bytes, the signed inbound webhook endpoint (`POST /integrations/webhook/{integrationId}`) reads before answering 413. The cap is applied to the raw bytes before the signature is checked, so it also bounds what an unauthenticated caller can make EDDI buffer |
+| `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
+| `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead; the agent may still finish the turn |
 
 ### Email
 

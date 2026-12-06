@@ -8,6 +8,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
@@ -38,6 +39,7 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -155,7 +157,48 @@ public class RestConnectionStore implements IRestConnectionStore {
         Response response = restVersionInfo.update(id, version, connectionConfiguration);
         connectionRegistry.invalidate();
         deleteGrantsLinkedDuringTheUpdate(current, connectionConfiguration);
+        deleteGrantsOfAChangedServiceIdentity(current, connectionConfiguration);
         return response;
+    }
+
+    /**
+     * A {@code SERVICE} connection keeps the token it minted as a grant and reuses
+     * it until it expires. When its OAuth identity changes (client id, token
+     * endpoint, scopes or audience) that token is the old identity's: kept, every
+     * call would go out as the old app until it expired, while a channel that
+     * proves the new identity would believe it is sending as the new one. The
+     * grants are deleted, so the next call mints for the identity now configured.
+     * An edit that leaves the identity alone keeps a valid token.
+     * <p>
+     * A failure is logged, not propagated: the update did land (see
+     * {@link #deleteGrantsLinkedDuringTheUpdate}).
+     */
+    void deleteGrantsOfAChangedServiceIdentity(ConnectionConfiguration previous, ConnectionConfiguration updated) {
+        if (previous == null || updated == null || previous.getBinding() != Binding.SERVICE || updated.getBinding() != Binding.SERVICE
+                || previous.getAuthType() != updated.getAuthType() || sameOAuthIdentity(previous.getOauth(), updated.getOauth())) {
+            return;
+        }
+        String tenant = ConnectionConfiguration.effectiveTenant(previous);
+        try {
+            int deleted = grantStore.deleteByConnection(tenant, previous.getName());
+            if (deleted > 0) {
+                LOGGER.infof("Connection '%s' changed its OAuth client, token endpoint, scopes, audience or key; deleted %d stored token(s) of the "
+                        + "old identity", sanitize(previous.getName()), deleted);
+            }
+        } catch (Exception e) {
+            LOGGER.errorf("Connection '%s' changed its OAuth identity, but the tokens stored for the old one could not be deleted (%s); "
+                    + "calls may use them until they expire.", sanitize(previous.getName()), e.getClass().getSimpleName());
+        }
+    }
+
+    static boolean sameOAuthIdentity(OAuthConfig a, OAuthConfig b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return Objects.equals(a.getClientId(), b.getClientId()) && Objects.equals(a.getTokenUrl(), b.getTokenUrl())
+                && Objects.equals(a.getScopes(), b.getScopes()) && Objects.equals(a.getAudience(), b.getAudience())
+                // A JWT-bearer service account is named by its key, not by a client id.
+                && Objects.equals(a.getPrivateKey(), b.getPrivateKey()) && Objects.equals(a.getPrivateKeyId(), b.getPrivateKeyId());
     }
 
     /**
