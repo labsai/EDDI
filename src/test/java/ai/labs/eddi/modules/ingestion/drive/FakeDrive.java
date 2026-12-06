@@ -84,6 +84,11 @@ public final class FakeDrive implements DriveTransport {
         return this;
     }
 
+    /** A stored file with the real digest of {@code bytes}. */
+    public FakeDrive file(String id, String name, String mimeType, String parent, byte[] bytes) {
+        return file(id, name, mimeType, parent, bytes, GoogleDriveSourceConnector.md5Hex(bytes));
+    }
+
     public FakeDrive file(String id, String name, String mimeType, String parent, byte[] bytes, String md5) {
         items.put(id, new Item(id, name, mimeType, parent, (long) bytes.length, md5, 3L, null, null, false));
         contents.put(id, bytes);
@@ -251,7 +256,12 @@ public final class FakeDrive implements DriveTransport {
             return error(400, "invalidQuery", "Invalid Value");
         }
         List<Item> children = new ArrayList<>();
-        if (driveVisible) {
+        String listed = parent.group(1);
+        // Scoped to the drive: a folder in someone's My Drive lists nothing. And a
+        // folder the account cannot list children of lists nothing either.
+        boolean listable = !outsideSharedDrives.contains(listed) && !unlistable.contains(listed)
+                && !revokedAfterListing.contains(listed);
+        if (driveVisible && listable) {
             for (Item item : items.values()) {
                 if (parent.group(1).equals(item.parent()) && !item.trashed()) {
                     children.add(item);

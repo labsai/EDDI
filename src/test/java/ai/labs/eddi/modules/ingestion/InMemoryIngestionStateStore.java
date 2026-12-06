@@ -227,7 +227,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         documents.put(key(sourceId, documentId), new DocumentState(sourceId, documentId, contentHash, etag,
                 lastModified, existing.firstIngestedAt(), existing.lastIngestedAt(), existing.lastRunId(),
-                existing.missedRuns(), existing.tombstoned()));
+                existing.missedRuns(), existing.tombstoned(), existing.citationHash()));
     }
 
     @Override

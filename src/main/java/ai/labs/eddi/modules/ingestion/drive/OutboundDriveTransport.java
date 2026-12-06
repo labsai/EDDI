@@ -43,6 +43,14 @@ public class OutboundDriveTransport implements DriveTransport {
      */
     private static final Duration BODY_READ_BUDGET = HOP_TIMEOUT.multipliedBy(4);
 
+    /**
+     * What an error answer may always bring, whatever the file cap: Drive's JSON
+     * error with the {@code reason} that tells a rate limit from a refused grant. A
+     * source with a small {@code maxFileBytes} would otherwise read a 403
+     * {@code rateLimitExceeded} as an access failure and not retry it.
+     */
+    static final long ERROR_BODY_BYTES = 64L * 1024;
+
     private final OutboundHttp http;
 
     @Inject
@@ -61,7 +69,8 @@ public class OutboundDriveTransport implements DriveTransport {
         // is too long is still an error, classified by its status and retried when
         // that says so.
         try {
-            OutboundResponse<InputStream> response = http.send(request, BodyMode.stream(maxBytes, BODY_READ_BUDGET));
+            OutboundResponse<InputStream> response = http.send(request,
+                    BodyMode.stream(Math.max(maxBytes, ERROR_BODY_BYTES), BODY_READ_BUDGET));
             int status = response.status();
             boolean success = status >= 200 && status < 300;
             InputStream body = response.body();
@@ -71,7 +80,12 @@ public class OutboundDriveTransport implements DriveTransport {
                     return DriveResponse.ofTooLarge(status);
                 }
                 try {
-                    return new DriveResponse(status, response.headers(), body.readAllBytes(), false);
+                    byte[] bytes = body.readAllBytes();
+                    if (success && bytes.length > maxBytes) {
+                        // Read under the error allowance, which can be larger than the cap.
+                        return DriveResponse.ofTooLarge(status);
+                    }
+                    return new DriveResponse(status, response.headers(), bytes, false);
                 } catch (BodyTooLargeException e) {
                     return success
                             ? DriveResponse.ofTooLarge(status)

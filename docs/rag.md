@@ -1296,8 +1296,8 @@ the connection's account can read into it, so naming a connection is using it, a
 **USE on the connection** — the rule a connection-backed channel integration applies to its
 `platformConfig.connection`. It is checked when the knowledge base is created, updated or imported
 (`400`, or `403` on import), when an upgrade or sync creates it (that resource fails, the rest of the
-run goes on), when it is duplicated (`400`), and again when a caller runs or previews the source, or
-fires its schedule by hand (`403`), for the version that run would use. A merge that updates an existing
+run goes on), when it is duplicated (`400`), and again when a caller runs or previews the source,
+re-embeds the knowledge base, or fires its schedule by hand (`403`), for the version that run would use. A merge that updates an existing
 knowledge base also needs USE on the connections its current version names, since rolling a failed
 import back writes that version again. A connection that does not exist gets the same answer as one the
 caller may not use. Administrators, and every caller where workspaces are not enforced, pass.
@@ -1338,9 +1338,19 @@ document names. Revoking the service account's access to the drive stops the rea
    left out is unset: that would switch `enabled` off, clear `publicBaseUrl` (account linking), and a
    shorter `credentialEndpointAllowlist` would stop existing OAuth connections resolving.
 
+   The `GET` answers each setting as `{value, source, property}`; the `PUT` takes plain values. So
+   convert, rather than send the answer back: keep what is stored or pinned (a pinned value sent back
+   unchanged is accepted), leave a setting still on its default unset, and add the token endpoint to
+   the allowlist. If the allowlist itself is pinned, the `PUT` is refused with `409`: change the
+   property that pins it instead.
+
    ```bash
-   curl "$EDDI/connectionstore/settings" > settings.json
-   # add "https://oauth2.googleapis.com" to credentialEndpointAllowlist, keep every other field
+   curl -s "$EDDI/connectionstore/settings" | jq '
+     def keep(s): if s.source == "DEFAULT" then null else s.value end;
+     { enabled: keep(.enabled),
+       publicBaseUrl: keep(.publicBaseUrl),
+       credentialEndpointAllowlist: (((.credentialEndpointAllowlist.value // []) + ["https://oauth2.googleapis.com"]) | unique),
+       allowPlaintextRemoteOrigins: keep(.allowPlaintextRemoteOrigins) }' > settings.json
    curl -X PUT "$EDDI/connectionstore/settings" -H 'Content-Type: application/json' -d @settings.json
    ```
 7. Create the [`OAUTH2_JWT_BEARER` connection](connections.md#a-service-account-that-signs-instead-of-sending-a-secret).

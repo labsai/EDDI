@@ -81,16 +81,54 @@ final class DriveApi {
 
     static final Sleeper THREAD_SLEEPER = duration -> Thread.sleep(duration.toMillis());
 
+    /**
+     * How long Drive asked the whole run to wait. A rate limit answered to one
+     * request applies to the next as well: without this, a file that gave up on a
+     * long {@code Retry-After} is followed at once by the next file's request, and
+     * a large listing keeps calling Drive through the cooldown it was given. Shared
+     * by every {@code DriveApi} of one run; see {@link GoogleDriveSourceConnector}.
+     */
+    interface Cooldown {
+
+        /** Until when no request may start, or null. */
+        Instant until();
+
+        /**
+         * Drive asked to wait until {@code until}; a later instant already held wins.
+         */
+        void extend(Instant until);
+
+        /** No shared cooldown: each request is on its own. */
+        Cooldown NONE = new Cooldown() {
+            @Override
+            public Instant until() {
+                return null;
+            }
+
+            @Override
+            public void extend(Instant until) {
+                // Nothing is shared.
+            }
+        };
+    }
+
     private final DriveTransport transport;
     private final SourceContext context;
     private final String connection;
     private final Instant deadline;
     private final Sleeper sleeper;
     private final Supplier<Instant> clock;
+    private final Cooldown cooldown;
     private int requests;
 
     DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
             Supplier<Instant> clock) {
+        this(transport, context, deadline, sleeper, clock, Cooldown.NONE);
+    }
+
+    DriveApi(DriveTransport transport, SourceContext context, Instant deadline, Sleeper sleeper,
+            Supplier<Instant> clock, Cooldown cooldown) {
+        this.cooldown = cooldown == null ? Cooldown.NONE : cooldown;
         this.transport = transport;
         this.context = context;
         GoogleDriveSource drive = context.source().getGoogleDrive();
@@ -170,12 +208,20 @@ final class DriveApi {
             throw new SourceException(new SourceError.Transient("The run's time budget is spent; the Google Drive "
                     + "API was not called"));
         }
+        awaitCooldown();
         for (int attempt = 0;; attempt++) {
             SourceException failure;
             try {
                 // Resolved per request: the allowlist is checked against this URL, and
                 // the grant cache decides whether the token needs renewing.
                 ResolvedCredential credential = context.credentials().resolve(connection, uri);
+                if (!clock.get().isBefore(deadline)) {
+                    // Resolving may have refreshed a token and taken the rest of the
+                    // budget: a request started now would run on the transport's own
+                    // timeout, past the run's.
+                    throw new SourceException(new SourceError.Transient("The run's time budget was spent while "
+                            + "authorising; the Google Drive API was not called"));
+                }
                 requests++;
                 DriveResponse response = transport.get(uri, credential, maxBytes);
                 if (response.tooLarge() || (response.status() >= 200 && response.status() < 300)) {
@@ -189,18 +235,18 @@ final class DriveApi {
             boolean retryable = error.kind() == SourceError.Kind.THROTTLED
                     || error.kind() == SourceError.Kind.TRANSIENT;
             if (!retryable || attempt >= MAX_RETRIES) {
-                throw failure;
+                throw givingUp(failure);
             }
             Duration hinted = error.retryAfter().filter(hint -> !hint.isNegative()).orElse(null);
             if (hinted != null && hinted.compareTo(MAX_BACKOFF) > 0) {
                 // The provider asked for longer than this run will wait: retrying
                 // sooner only hears the same answer.
-                throw failure;
+                throw givingUp(failure);
             }
             Duration wait = backoff(error, attempt);
             if (clock.get().plus(wait).isAfter(deadline)) {
                 // Waiting would outlive the run; the next run starts fresh.
-                throw failure;
+                throw givingUp(failure);
             }
             try {
                 sleeper.sleep(wait);
@@ -213,6 +259,49 @@ final class DriveApi {
                 throw failure;
             }
         }
+    }
+
+    /**
+     * Waits out a cooldown an earlier request of the run was given, as a retry
+     * would: only as long as a retry may wait, and never past the deadline. A
+     * longer cooldown fails the request unsent, as throttled — discovery then stops
+     * with partial coverage, and a fetch is recorded as unreachable.
+     */
+    private void awaitCooldown() throws SourceException {
+        Instant until = cooldown.until();
+        Instant now = clock.get();
+        if (until == null || !until.isAfter(now)) {
+            return;
+        }
+        Duration remaining = Duration.between(now, until);
+        if (remaining.compareTo(MAX_BACKOFF) > 0 || until.isAfter(deadline)) {
+            throw new SourceException(new SourceError.Throttled("Google Drive asked this run to wait until " + until
+                    + "; the request was not sent", remaining));
+        }
+        try {
+            sleeper.sleep(remaining);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SourceException(new SourceError.Transient("Interrupted while waiting on Google Drive's rate "
+                    + "limit"), e);
+        }
+        if (!clock.get().isBefore(deadline)) {
+            throw new SourceException(new SourceError.Transient("The run's time budget was spent waiting on Google "
+                    + "Drive's rate limit; the Google Drive API was not called"));
+        }
+    }
+
+    /**
+     * The failure a request ends with, after it records a {@code Retry-After} it
+     * could not wait out, so the run's next request does not start inside it.
+     */
+    private SourceException givingUp(SourceException failure) {
+        SourceError error = failure.error();
+        if (error.kind() == SourceError.Kind.THROTTLED) {
+            error.retryAfter().filter(hint -> !hint.isNegative() && !hint.isZero())
+                    .ifPresent(hint -> cooldown.extend(clock.get().plus(hint)));
+        }
+        return failure;
     }
 
     private static Duration backoff(SourceError error, int attempt) {

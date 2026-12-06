@@ -1483,6 +1483,21 @@ public class IngestionPipeline {
             values.put(METADATA_TITLE, chunkTitle);
             values.put(METADATA_URL, url);
             values.put(METADATA_CITATION, current);
+            // The content version is cleared before the chunks change and put back only
+            // once the state records their new citation. Chunks rewritten and a citation
+            // write that then fails would leave the row vouching for the old title: were
+            // the source to return to it, the row would match and the chunks keep the
+            // new one for good. Cleared, the row makes the next run embed the document
+            // afresh instead.
+            try {
+                stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+            } catch (RuntimeException e) {
+                // Nothing changed yet: the next run tries again.
+                LOGGER.warnf(e, "Could not prepare the citation update of document '%s' of source '%s'; it keeps "
+                        + "its previous title until the next run", LogSanitizer.sanitize(documentId),
+                        LogSanitizer.sanitize(source.getName()));
+                return CitationCheck.PENDING;
+            }
             int updated;
             try {
                 // Conditional on the fingerprint this run read: the ownership check above
@@ -1491,6 +1506,7 @@ public class IngestionPipeline {
                 updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
                         documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
+                restoreContentVersion(documentId, known);
                 return CitationCheck.REEMBED;
             } catch (RuntimeException e) {
                 // The old citation stays until the next run, which tries again: the new
@@ -1498,6 +1514,7 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not update the citation of document '%s' of source '%s'; it keeps its "
                         + "previous title until the next run", LogSanitizer.sanitize(documentId),
                         LogSanitizer.sanitize(source.getName()));
+                restoreContentVersion(documentId, known);
                 return CitationCheck.PENDING;
             }
             if (updated == 0) {
@@ -1505,9 +1522,12 @@ public class IngestionPipeline {
                 // re-cited or replaced them meanwhile. Embedding again is correct for the
                 // first and, for the second, fenced like every write of a run that no
                 // longer owns its source.
+                restoreContentVersion(documentId, known);
                 return CitationCheck.REEMBED;
             }
+            // A failure here leaves the content version cleared: the next run embeds again.
             stateStore.recordCitation(sourceKey, documentId, runId, current);
+            restoreContentVersion(documentId, known);
             LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
                     updated, LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
             return CitationCheck.UPDATED;

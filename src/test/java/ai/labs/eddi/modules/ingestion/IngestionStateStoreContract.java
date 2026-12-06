@@ -1002,6 +1002,7 @@ public interface IngestionStateStoreContract {
     default void contentVersionIsReplacedAndFenced() {
         String run = openRun(SOURCE);
         store().recordIngested(SOURCE, DOC, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT", run);
+        store().recordCitation(SOURCE, DOC, run, "cite-1");
         DocumentState before = store().lookup(SOURCE, DOC).orElseThrow();
 
         store().recordContentVersion(SOURCE, DOC, run, null, null, null);
@@ -1013,11 +1014,13 @@ public interface IngestionStateStoreContract {
         assertFalse(cleared.tombstoned());
         assertEquals(before.missedRuns(), cleared.missedRuns());
         assertEquals(before.lastRunId(), cleared.lastRunId());
+        assertEquals("cite-1", cleared.citationHash(), "the citation describes the chunks, not the content version");
 
         store().recordContentVersion(SOURCE, DOC, run, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT");
         DocumentState restored = store().lookup(SOURCE, DOC).orElseThrow();
         assertFalse(restored.hasChanged("hash-1"));
         assertEquals("\"v1\"", restored.etag());
+        assertEquals("cite-1", restored.citationHash());
 
         store().recordContentVersion(SOURCE, DOC, "a-run-that-does-not-own-it", null, null, null);
         assertEquals("hash-1", store().lookup(SOURCE, DOC).orElseThrow().contentHash(), "fenced: a stale run writes nothing");

@@ -12,6 +12,7 @@ import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
+import ai.labs.eddi.modules.ingestion.KnowledgeBaseReembedService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
@@ -49,6 +50,7 @@ class RestRagIngestionSourceConnectionTest {
     private static final String FORBIDDEN_ID = "c0ffee000000000000000002";
 
     private RagSourceIngestionService sourceIngestionService;
+    private KnowledgeBaseReembedService reembedService;
     private RestRagIngestion rest;
 
     @BeforeEach
@@ -64,6 +66,10 @@ class RestRagIngestionSourceConnectionTest {
         when(connectionStore.idOfName(ConnectionReference.DEFAULT_TENANT, FORBIDDEN)).thenReturn(FORBIDDEN_ID);
         doThrow(new ForbiddenException("Access denied")).when(accessGuard).requireUseAccess(FORBIDDEN_ID, "connection");
         rest.sourceConnectionAccess = new SourceConnectionAccess(connectionStore, accessGuard);
+        reembedService = mock(KnowledgeBaseReembedService.class);
+        rest.reembedService = reembedService;
+        when(reembedService.reembed(anyString(), any())).thenReturn(
+                new KnowledgeBaseReembedService.Result(null, List.of(), List.of()));
 
         // Version 1 is the one saved last, on a connection the caller may use;
         // version 2 names another.
@@ -101,6 +107,24 @@ class RestRagIngestionSourceConnectionTest {
         assertThrows(ForbiddenException.class, () -> rest.runSource(KB_ID, SOURCE_ID, 2));
 
         verify(sourceIngestionService, never()).runAsync(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a re-embed of a knowledge base whose source names a connection the caller may not use is a 403, "
+            + "and nothing is removed")
+    void reembedOnForbiddenConnectionIsRefused() {
+        assertThrows(ForbiddenException.class, () -> rest.reembed(KB_ID, 2));
+
+        verify(reembedService, never()).reembed(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a re-embed on a connection the caller may use goes ahead")
+    void reembedOnUsableConnection() {
+        Response response = rest.reembed(KB_ID, 1);
+
+        assertEquals(Response.Status.ACCEPTED.getStatusCode(), response.getStatus());
+        verify(reembedService).reembed(anyString(), any());
     }
 
     @Test

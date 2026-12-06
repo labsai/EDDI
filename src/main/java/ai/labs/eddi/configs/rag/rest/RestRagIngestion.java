@@ -986,6 +986,11 @@ public class RestRagIngestion implements IRestRagIngestion {
         if (notLatest != null) {
             return notLatest;
         }
+        // A re-embed runs every enabled source, each with its connection's account,
+        // on behalf of this caller: USE on those connections, as for a run.
+        if (sourceConnectionAccess != null) {
+            sourceConnectionAccess.requireMayUseAll(resolved.knowledgeBase());
+        }
         KnowledgeBaseReembedService.Result result;
         try {
             result = reembedService.reembed(ragConfigId, resolved.knowledgeBase());

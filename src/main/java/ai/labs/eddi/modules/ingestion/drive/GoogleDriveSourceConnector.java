@@ -40,6 +40,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,9 +52,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The {@code googleDrive} source: a Google Shared Drive, or folders of one,
@@ -86,13 +89,15 @@ import java.util.regex.Pattern;
  * ({@code drives.get}, {@code files.get}) before the listing counts as
  * coverage, and the run fails if access is gone. Any other folder that lists
  * empty is asked about once more ({@code files.get}); if it cannot be confirmed
- * as listable and inside the drive, the run is partial and deletes nothing.
+ * as listable and inside the drive, the run is partial and deletes nothing. If
+ * it can, it is listed again, and only that second listing says it is empty.
  *
  * <h2>Change detection</h2>
  * <ul>
  * <li>A stored file's version is its {@code md5Checksum} (its
- * {@code headRevisionId} where Drive has no checksum), known from the listing:
- * an unchanged file is not downloaded.</li>
+ * {@code headRevisionId} where Drive has no checksum), known from the listing,
+ * tagged with the stored-file formats {@code mimeTypes} lets in: an unchanged
+ * file under an unchanged filter is not downloaded.</li>
  * <li>A Google Doc, Sheet or Slides file has no checksum. Its {@code version}
  * is kept as the document's validator: an equal version is reported unchanged
  * without exporting. A different version is exported, and the hash of the
@@ -116,6 +121,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     /** A stored file's version token: Drive's MD5 of its bytes, in hex. */
     private static final String MD5_PREFIX = "md5:";
 
+    /**
+     * Separates a stored file's version from the format filter it was read under
+     * ({@link #formatTag}).
+     */
+    private static final char FORMATS_SEPARATOR = '#';
+
     /** How long a fetch may spend waiting on Drive's rate limit. */
     private static final Duration FETCH_RETRY_WINDOW = Duration.ofMinutes(2);
 
@@ -134,6 +145,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
     /** Replaced in tests. */
     Supplier<Instant> clock = Instant::now;
+
+    /**
+     * The cooldown Drive gave each running run, keyed by source and run: every
+     * request of a run waits it out or is not sent ({@link DriveApi.Cooldown}). An
+     * entry outlives its run only until it expires, and expired entries are dropped
+     * whenever one is written, so the map holds at most the runs Drive is
+     * throttling right now.
+     */
+    private final Map<String, Instant> cooldowns = new ConcurrentHashMap<>();
 
     @Inject
     public GoogleDriveSourceConnector(DriveTransport transport, DocumentExtractors extractors) {
@@ -220,6 +240,26 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 }
                 if (!folder.root() && folder.listable() && pageToken == null && page.files().isEmpty()) {
                     String unconfirmed = unconfirmedEmptyFolder(api, drive, folder);
+                    if (unconfirmed == null) {
+                        // Confirmed listable now, but the empty answer came before the
+                        // check: access lost during the listing and back by the check
+                        // would pass. Only a listing made after the confirmation counts —
+                        // and one that finds files is read like any other.
+                        try {
+                            page = api.listChildren(drive.getSharedDriveId(), folder.id(), null);
+                        } catch (SourceException e) {
+                            if (e.error().kind() == SourceError.Kind.AUTH) {
+                                throw e;
+                            }
+                            context.reportFailure(null, folder.label(), e.error());
+                            unconfirmed = "a folder of the drive could not be listed: " + e.error().reason();
+                            page = new Page(List.of(), null, false);
+                        }
+                        if (page.incompleteSearch()) {
+                            complete = false;
+                            incompleteReason = "Google Drive reported an incomplete listing";
+                        }
+                    }
                     if (unconfirmed != null) {
                         complete = false;
                         incompleteReason = unconfirmed;
@@ -364,12 +404,32 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * A {@code rev:} token (a file Drive keeps no checksum for) cannot be derived
      * from bytes and is kept as listed: the window it leaves needs an edit between
      * listing and download, then a revert before the next run.
+     *
+     * <p>
+     * The format filter the listing tagged the token with ({@link #formatTag}) is
+     * carried over unchanged: it describes the source, not the bytes.
      */
     static String downloadedVersion(String listedToken, byte[] downloaded) {
         if (listedToken == null || !listedToken.startsWith(MD5_PREFIX)) {
             return listedToken;
         }
-        return MD5_PREFIX + md5Hex(downloaded);
+        int tag = listedToken.indexOf(FORMATS_SEPARATOR);
+        return MD5_PREFIX + md5Hex(downloaded) + (tag < 0 ? "" : listedToken.substring(tag));
+    }
+
+    /**
+     * The stored-file formats {@code googleDrive.mimeTypes} lets in, as a tag for a
+     * stored file's version token. Which formats are read decides what a download
+     * is allowed to turn out to be: a file listed as {@code text/plain} whose bytes
+     * are a PDF is indexed while {@code pdf} is enabled and skipped once it is not
+     * ({@link #fetch}). That check runs only on a download, and an unchanged
+     * checksum skips the download — so without the filter in the token, removing
+     * {@code pdf} would leave that file indexed until its bytes changed. With it, a
+     * changed filter reads every stored file once more and then rests again.
+     */
+    static String formatTag(Set<String> formats) {
+        return Arrays.stream(DriveFormat.values()).filter(format -> !format.isNative())
+                .map(DriveFormat::key).filter(formats::contains).sorted().collect(Collectors.joining(","));
     }
 
     static String md5Hex(byte[] bytes) {
@@ -646,7 +706,24 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     }
 
     private DriveApi api(SourceContext context, Instant deadline) {
-        return new DriveApi(transport, context, deadline, sleeper, clock);
+        return new DriveApi(transport, context, deadline, sleeper, clock, cooldown(context));
+    }
+
+    private DriveApi.Cooldown cooldown(SourceContext context) {
+        String key = context.sourceKey() + '|' + context.runId();
+        return new DriveApi.Cooldown() {
+            @Override
+            public Instant until() {
+                return cooldowns.get(key);
+            }
+
+            @Override
+            public void extend(Instant until) {
+                Instant now = clock.get();
+                cooldowns.values().removeIf(held -> !held.isAfter(now));
+                cooldowns.merge(key, until, (held, asked) -> asked.isAfter(held) ? asked : held);
+            }
+        };
     }
 
     private static GoogleDriveSource drive(SourceContext context) {
@@ -723,6 +800,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         private final DiscoveryContext context;
         private final GoogleDriveSource drive;
         private final Set<String> formats;
+        private final String formatTag;
         private final List<String> excluded;
         private final Partition partition;
         private final Set<String> seenFiles = new HashSet<>();
@@ -741,6 +819,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             this.context = context;
             this.drive = drive;
             this.formats = drive.formatsOrDefault();
+            this.formatTag = formatTag(formats);
             this.excluded = drive.getExcludeNamePatterns().stream().map(p -> p.toLowerCase(Locale.ROOT)).toList();
             this.partition = context.partition();
         }
@@ -828,17 +907,22 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             } else {
                 // With its citation: a file renamed without a byte change keeps its
                 // checksum and is not downloaded, and only the listing knows its new name.
-                context.accept(WorkItem.upsert(file.id(), storedVersion(file), partition, hints,
+                context.accept(WorkItem.upsert(file.id(), storedVersion(file, formatTag), partition, hints,
                         citationOf(file.id(), hints)));
             }
             return true;
         }
 
-        private static String storedVersion(DriveFile file) {
+        private static String storedVersion(DriveFile file, String formatTag) {
+            String version;
             if (file.md5Checksum() != null) {
-                return MD5_PREFIX + file.md5Checksum();
+                version = MD5_PREFIX + file.md5Checksum();
+            } else if (file.headRevisionId() != null) {
+                version = "rev:" + file.headRevisionId();
+            } else {
+                return null;
             }
-            return file.headRevisionId() != null ? "rev:" + file.headRevisionId() : null;
+            return version + FORMATS_SEPARATOR + formatTag;
         }
 
         private static Map<String, String> hints(DriveFile file, String name, String path, long maxBytes) {

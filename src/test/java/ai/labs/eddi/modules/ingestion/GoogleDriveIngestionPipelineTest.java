@@ -14,6 +14,8 @@ import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.drive.FakeDrive;
 import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.DocumentTextExtractor;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -26,6 +28,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -78,7 +81,8 @@ class GoogleDriveIngestionPipelineTest {
         var connector = new GoogleDriveSourceConnector(drive,
                 new DocumentExtractors(List.of(new PlainTextExtractor())));
         pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
-                new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory,
+                new DocumentExtractors(List.of(new PlainTextExtractor(), new StubPdfExtractor())), modelFactory,
+                storeFactory,
                 new SimpleMeterRegistry());
         pipeline.sourceCredentials = (name, url) -> new ResolvedCredential("Authorization", "Bearer fixture-token");
 
@@ -97,6 +101,22 @@ class GoogleDriveIngestionPipelineTest {
         drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.")
                 .nativeFile("d1", "Leave policy", FakeDrive.DOC, DRIVE, 4,
                         Map.of("text/markdown", utf8("# Leave\n\nTwenty-five days a year.")));
+    }
+
+    /**
+     * Reads any PDF as one fixed line: these tests are about which files are read,
+     * not how.
+     */
+    private static final class StubPdfExtractor implements DocumentTextExtractor {
+        @Override
+        public boolean supports(String mimeType) {
+            return "application/pdf".equals(mimeType);
+        }
+
+        @Override
+        public String extract(byte[] content, ExtractionLimits limits) {
+            return "A scanned page.";
+        }
     }
 
     private static byte[] utf8(String text) {
@@ -140,10 +160,13 @@ class GoogleDriveIngestionPipelineTest {
                 Map.of("text/markdown", utf8("# Leave\n\nTwenty-five days a year.")));
         int exports = drive.countRequests("/export");
 
+        int embeddings = embedCalls();
+
         IngestionReport bumped = run(Mode.INGEST);
         assertEquals(exports + 1, drive.countRequests("/export"));
         assertEquals(0, bumped.documentsIngested());
         assertEquals(segments, embeddingStore.segments().size());
+        assertEquals(embeddings, embedCalls(), "the embedding model was not called");
 
         assertEquals("Leave policy (renamed)", titleOf("d1"), "the rename reached the citation");
 
@@ -159,13 +182,59 @@ class GoogleDriveIngestionPipelineTest {
         int segments = embeddingStore.segments().size();
         int downloads = drive.countRequests("alt=media");
         drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        int embeddings = embedCalls();
 
         IngestionReport renamed = run(Mode.INGEST);
 
         assertEquals(0, renamed.documentsIngested());
         assertEquals(downloads, drive.countRequests("alt=media"), "the checksum still says unchanged");
         assertEquals(segments, embeddingStore.segments().size());
+        assertEquals(embeddings, embedCalls(), "the embedding model was not called");
         assertEquals("travel-policy.txt", titleOf("f1"));
+    }
+
+    private int embedCalls() {
+        return (int) Mockito.mockingDetails(model).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("embedAll")).count();
+    }
+
+    @Test
+    @DisplayName("a rename whose citation is written to the chunks but not to the state is not believed when renamed back")
+    void citationStateWriteFailureIsRecoveredOnARenameBack() {
+        run(Mode.INGEST);
+        drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        stateStore.failCitations = true;
+
+        run(Mode.INGEST);
+        assertEquals("travel-policy.txt", titleOf("f1"), "the chunks were rewritten");
+        stateStore.failCitations = false;
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+
+        run(Mode.INGEST);
+
+        assertEquals("notes.txt", titleOf("f1"), "the state still vouched for the old title, so the chunks kept the new one");
+    }
+
+    @Test
+    @DisplayName("a file indexed because its bytes were a format the source read is read again when that format is dropped")
+    void droppingAFormatRechecksFilesWithAnUnchangedChecksum() {
+        byte[] pdf = "%PDF-1.4\n%\u0000\u0001binary\n".getBytes(StandardCharsets.ISO_8859_1);
+        drive.file("p1", "scan.txt", "text/plain", DRIVE, pdf);
+        source.getGoogleDrive().setMimeTypes(List.of("text", "pdf", "google-docs"));
+        run(Mode.INGEST);
+        assertFalse(embeddingStore.segmentsOf("p1").isEmpty(), "indexed as a PDF");
+        int downloads = drive.countRequests("alt=media");
+
+        source.getGoogleDrive().setMimeTypes(List.of("text", "google-docs"));
+        run(Mode.INGEST);
+
+        assertEquals(downloads + 2, drive.countRequests("alt=media"),
+                "both stored files are read once under the new filter, though their checksums did not change");
+        assertTrue(embeddingStore.segmentsOf("p1").isEmpty(), "the PDF is no longer indexed");
+
+        run(Mode.INGEST);
+        assertEquals(downloads + 2 + 1, drive.countRequests("alt=media"),
+                "then only the skipped file, which records no version, is read again");
     }
 
     @Test
@@ -253,6 +322,16 @@ class GoogleDriveIngestionPipelineTest {
     /** A state store whose "looked at, not missing" marks can be made to fail. */
     private static final class MarkFailingStateStore extends InMemoryIngestionStateStore {
         boolean failMarks;
+        boolean failCitations;
+
+        @Override
+        public synchronized void recordCitation(String sourceId, String documentId, String runId,
+                                                String citationHash) {
+            if (failCitations) {
+                throw new IllegalStateException("state store is unwell");
+            }
+            super.recordCitation(sourceId, documentId, runId, citationHash);
+        }
 
         @Override
         public synchronized void recordUnreachable(String sourceId, String documentId, String runId) {

@@ -55,6 +55,36 @@ class OutboundDriveTransportTest {
     }
 
     @Test
+    @DisplayName("an error body longer than a small file cap still carries its reason: a 403 rate limit is retried, not an access failure")
+    void errorReasonSurvivesASmallFileCap() throws Exception {
+        byte[] rateLimited = ("{\"error\":{\"code\":403,\"message\":\"User Rate Limit Exceeded\",\"errors\":"
+                + "[{\"domain\":\"usageLimits\",\"reason\":\"userRateLimitExceeded\",\"message\":\"User Rate Limit "
+                + "Exceeded\"}]}}").getBytes(StandardCharsets.UTF_8);
+        ScriptedEngine engine = new ScriptedEngine().respond(403, Map.of(), rateLimited);
+
+        DriveResponse response = get(engine);
+
+        assertTrue(rateLimited.length > CAP);
+        assertEquals(403, response.status());
+        assertArrayEquals(rateLimited, response.body());
+        assertEquals(SourceError.Kind.THROTTLED, DriveApi.classify(response).error().kind());
+    }
+
+    @Test
+    @DisplayName("an error body over its own allowance keeps its status, without the body")
+    void errorBodyOverItsAllowanceKeepsItsStatus() throws Exception {
+        ScriptedEngine engine = new ScriptedEngine().respond(403, Map.of(),
+                bytes((int) OutboundDriveTransport.ERROR_BODY_BYTES + 1));
+
+        DriveResponse response = get(engine);
+
+        assertEquals(403, response.status());
+        assertFalse(response.tooLarge());
+        assertEquals(0, response.body().length);
+        assertEquals(SourceError.Kind.AUTH, DriveApi.classify(response).error().kind());
+    }
+
+    @Test
     @DisplayName("a successful answer over the cap is a size skip with its own status")
     void oversizedSuccessIsTooLarge() throws Exception {
         ScriptedEngine engine = new ScriptedEngine().respond(200, Map.of(), bytes(CAP + 1));

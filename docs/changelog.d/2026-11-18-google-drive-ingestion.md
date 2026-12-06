@@ -134,6 +134,29 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   ingestion takes its store with the write lookup, which never returns it. `PgVectorMetadataUpdateIT`
   now takes the store as ingestion does (`getOrCreateForIngestion`) and asserts the capability on
   what the factory returns, not on the raw store class.
+- **Review of 2026-12-06 (after merging `main`, operator revision 91).**
+  - A stored file's version token carries the stored formats `mimeTypes` lets in
+    (`md5:<hash>#pdf,text`), and the download keeps the tag. A file listed as `text/plain` whose
+    bytes are a PDF was indexed while `pdf` was on and, with its checksum unchanged, never downloaded
+    again once `pdf` was dropped, so the detected-format check never ran and it stayed indexed. A
+    changed filter now reads every stored file once.
+  - A `Retry-After` a request could not wait out is held for the rest of the run
+    (`DriveApi.Cooldown`, per source and run): the next request waits it out when a retry could (at
+    most 30 s, within the deadline) and is otherwise not sent, so discovery stops with partial
+    coverage and later files are recorded unreachable instead of each calling Drive again.
+  - The deadline is checked again after the credential resolves, so a slow token refresh cannot start
+    a request past it.
+  - An error answer may bring 64 KB of body whatever `maxFileBytes` is, so a small cap no longer
+    hides the `reason` that tells a 403 rate limit (retried) from a refused grant.
+  - An empty subfolder is listed again after its access check, and only that listing counts.
+  - An in-place citation update clears the document's content version first and restores it only
+    after the new citation is recorded, so a failed state write makes the next run embed it again
+    instead of leaving the chunks on a title the row no longer vouches for.
+  - Re-embedding a knowledge base needs USE on the connections its sources name, as a run does
+    (`403`).
+  - `rag.md`'s settings step converts the `GET /connectionstore/settings` answer before the `PUT`.
+  - The operator prompt points at `rag.md` for the Drive setup checklist instead of repeating it,
+    which keeps the merged `read_write` prompt within its 125,000-character budget.
 
 ### Not done
 
