@@ -462,3 +462,9 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
     an object without the field shows nothing, and it fuzzes a reply with a
     scalar. New regression cases for each extractor fix.
   - `LiveAnswerStreamTest.retractedFieldNotReplacedIsNotFound`.
+
+## 📝 docs(llm): an empty final output leaves the streamed field standing (2026-12-06)
+
+- **Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+- **What changed:** `docs/langchain.md` (`streamTextField`, the `addToOutput: "false"` bullet) now says that the clients replace a streamed bubble only with non-empty final text. A turn whose `addToOutput: "false"` task stores no output text therefore keeps the streamed field as its reply in a streaming client, while the stored conversation has none; build the output from the field to keep both the same.
+- **Decision:** documented rather than retracted server-side. `LlmTask` cannot know whether a later task (an output template reading `{properties.…}`) will publish the text, so retracting at the end of the task would make the common configuration flicker. Treating an empty `done` as "clear the bubble" in the clients would also change turns that never used this option. Answers CodeRabbit's architecture note in review 6207100952.
