@@ -330,7 +330,10 @@ queued on other nodes the order is the order in which the nodes obtain that leas
 An agent check-back booked into its own conversation (`schedule_followup` with the default
 target `conversation`, metadata `followupType: agent_followup`) points at the user's chat,
 which it continues but did not create. Deleting such a check-back never ends that
-conversation, and `reset-conversation` refuses it with `409`.
+conversation, and `reset-conversation` refuses it with `409`. A `PUT` whose body brings its own
+`metadata` keeps the stored check-back markers — `followupType`, `bookedByAgentId`,
+`conversationId` and the email origin taint `turnOrigin` — whatever the body says about them: an
+edit can neither drop the taint of a check-back a mail-started turn booked nor add one.
 
 ### Who Can See and Manage a Schedule
 

@@ -93,6 +93,13 @@ public class FollowUpTools {
      * delete or reset may end the conversation, and the conversation id an update
      * cannot change ({@code persistentConversationId} is carried over) must not
      * lose the marker that says whose it is.
+     * <p>
+     * The origin taint ({@link TurnOrigin#CONTEXT_KEY}) is carried the same way:
+     * the stored value is kept and a value the body brings is ignored. A booking
+     * made by a mail-started turn stays tainted when it fires, so an edit must not
+     * clear it (that would launder the fire past the escalation guard), and a
+     * check-back booked by an untainted turn does not take one from an edit either:
+     * only the booking turn decides it.
      */
     public static void carryCheckBackMarkers(ScheduleConfiguration stored, ScheduleConfiguration updated) {
         Map<String, Object> storedMetadata = stored != null ? stored.getMetadata() : null;
@@ -100,7 +107,7 @@ public class FollowUpTools {
             return;
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
-        for (String key : List.of(METADATA_TYPE_KEY, METADATA_BOOKED_BY, METADATA_CONVERSATION)) {
+        for (String key : List.of(METADATA_TYPE_KEY, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY)) {
             if (storedMetadata.containsKey(key)) {
                 metadata.put(key, storedMetadata.get(key));
             } else {

@@ -935,8 +935,11 @@ public class RestScheduleStore implements IRestScheduleStore {
      * schedule into a plain chat schedule that messaged the agent instead of
      * crawling or consolidating. A body that names the field still sets it —
      * {@code "metadata": null} and {@code {}} both clear it — and only absence
-     * means "keep". {@code tenantId} has no such marker: null (or absent) keeps the
-     * stored tenant, because a PUT is not how a schedule changes tenant.
+     * means "keep" — except for an agent check-back, whose markers (its origin
+     * taint included) always come from the stored row
+     * ({@code FollowUpTools.carryCheckBackMarkers}). {@code tenantId} has no such
+     * marker: null (or absent) keeps the stored tenant, because a PUT is not how a
+     * schedule changes tenant.
      * <p>
      * {@code stored} is null only when the schedule is genuinely absent, in which
      * case there is nothing to carry over and the store's own update is about to
