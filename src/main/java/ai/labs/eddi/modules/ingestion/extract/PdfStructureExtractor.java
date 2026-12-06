@@ -1046,9 +1046,11 @@ public class PdfStructureExtractor {
 
     /**
      * One unit's blocks, read page by page in order — from one open document or a
-     * window at a time from several, with the same result: the character allowance
-     * and the notes carry across windows. Holds plain data only: a window's images
-     * are listed when the window is read and dropped with it ({@link UnitImages}).
+     * window at a time from several, with the same result: the character allowance,
+     * the notes and what the unit's images have taken (draws, decode allowance, the
+     * outcome of each image stream) carry across windows. Holds plain data only: a
+     * window's images are listed when the window is read and dropped with it
+     * ({@link UnitImages}).
      */
     private static final class BlockRead {
         private final DocumentUnit unit;
@@ -1076,7 +1078,11 @@ public class PdfStructureExtractor {
             this.limits = limits;
             this.last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
             this.read = unit.firstPage() - 1;
-            this.images = options.images() == null ? null : new UnitImages(options.images(), normalizer);
+            // One decode allowance for the unit's images, the whole read's, however
+            // many windows it is read in.
+            this.images = options.images() == null
+                    ? null
+                    : new UnitImages(options.images(), normalizer, limits.maxDecodedBytes());
         }
 
         /** The last page that may be read: the unit's, or the page cap's. */
