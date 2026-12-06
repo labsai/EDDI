@@ -173,7 +173,9 @@ check, worked in one batch.
 - **Merges:** `origin/main` merged a fifth and a sixth time. `main` took operator revisions 89
   and 90, so this branch is at 91. The Discord block of the operator prompt was cut to the
   symptoms and points to the "discord" page, because the merged prompt was 820 characters over
-  its cost budget.
+  its cost budget. A seventh merge brought the email sender-list MCP tools: the tool lists
+  are the union (124 tools), `main` is at operator revision 91 and this branch at 92, and the
+  Discord block lost the MCP tool name (the operator calls REST) to fit the budget again.
 
 ### Answered without a change
 
