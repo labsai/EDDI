@@ -53,6 +53,7 @@ import {
 import {
   conversationReducer,
   initialConversationState,
+  streamingIndex,
   type AgentConversationState,
   type ConversationAction,
   type ConversationMessage,
@@ -252,11 +253,22 @@ export interface TurnAttachment {
 }
 
 /**
- * Per-turn mutable bookkeeping for the SSE loop. `tokenCount` is what
- * distinguishes a genuinely empty answer from a turn the server dropped.
+ * Per-turn mutable bookkeeping for the SSE loop. `tokensReceived` is what
+ * distinguishes a turn the server accepted from one it dropped; `tokenCount`
+ * is whether text of the reply is still on screen.
  */
 interface TurnContext {
+  /**
+   * Tokens that reached the reply and are still shown: reset when a
+   * `stream_retracted` empties the bubble, so `done` rebuilds the reply.
+   */
   tokenCount: number;
+  /**
+   * Tokens received this turn, never reset: proof the server accepted and ran
+   * the turn, even when a `stream_retracted` took all of its text back. Used
+   * to decide connection recovery and whether the user's message was consumed.
+   */
+  tokensReceived: number;
   /**
    * The conversation state as it was when this turn was sent. Required to tell
    * a turn that PAUSED (accepted, then gated) from one the server DROPPED
@@ -336,6 +348,7 @@ function isOffline(): boolean {
 function newTurn(stateBeforeSend: ConversationState | null, userMessageId: string | null = null): TurnContext {
   return {
     tokenCount: 0,
+    tokensReceived: 0,
     stateBeforeSend,
     userMessageId,
     announcedPause: false,
@@ -801,7 +814,7 @@ export class AgentConversation {
     const lastOutput = outputs?.length ? outputs[outputs.length - 1] : undefined;
     const outputText = this.textsOf(lastOutput).join("\n\n");
     const outputImages = extractOutputImages(lastOutput?.output);
-    const skipped = isSkippedTurn(snapshot, turn.tokenCount, turn.stateBeforeSend);
+    const skipped = isSkippedTurn(snapshot, turn.tokensReceived, turn.stateBeforeSend);
     // Why the turn failed on the server, shown with whatever it said (a host's
     // copy; the Chat UI has none). Never for a skipped turn: its payload is the
     // previous step's.
@@ -921,6 +934,7 @@ export class AgentConversation {
     switch (event.type) {
       case "token":
         turn.tokenCount += 1;
+        turn.tokensReceived += 1;
         dispatch({ type: "SET_THINKING", value: false });
         // Text is flowing, so whichever model won the cascade is answering.
         dispatch({ type: "SET_ESCALATING", value: false });
@@ -967,6 +981,25 @@ export class AgentConversation {
         dispatch({ type: "SET_ACTIVE_TOOL", tool: null });
         if (turn.tokenCount === 0) dispatch({ type: "SET_THINKING", value: true });
         return false;
+
+      // EDDI 6.7: `{reason, taskId, chars}` — the text one LLM task streamed for
+      // this reply is no longer its answer (re-ask, guardrail rewrite or block,
+      // fallback). Remove those `chars` UTF-16 code units from the bubble's end
+      // (all of it when absent): an earlier task's text stays. The replacement
+      // arrives as tokens, and `done` stays authoritative. A bubble left empty
+      // counts as token-less again, so `done` rebuilds it if no token follows.
+      case "stream_retracted": {
+        dispatch({ type: "CLEAR_LAST_AGENT_TEXT", chars: parseRetractedChars(event.data) });
+        // The bubble the reducer trimmed. Still holding an earlier task's text, the
+        // reply is not waiting: only an emptied one is token-less and "thinking".
+        const messages = this.state.messages;
+        const idx = streamingIndex(messages);
+        if (idx === -1 || messages[idx]?.content === "") {
+          turn.tokenCount = 0;
+          dispatch({ type: "SET_THINKING", value: true });
+        }
+        return false;
+      }
 
       // Step starts are pure observability — task_start already raised the
       // thinking indicator, guarded on tokenCount so it cannot come back after
@@ -1025,8 +1058,8 @@ export class AgentConversation {
         const reason = typeof frame?.reason === "string" ? frame.reason : null;
         const retryable = typeof frame?.retryable === "boolean" ? frame.retryable : null;
         const cls: TurnFailureClass =
-          code === null ? "failed" : classifyTurnFailure({ status: null, code, partial: turn.tokenCount > 0, reason });
-        const unconsumed = turn.tokenCount === 0 && isRefusal(cls);
+          code === null ? "failed" : classifyTurnFailure({ status: null, code, partial: turn.tokensReceived > 0, reason });
+        const unconsumed = turn.tokensReceived === 0 && isRefusal(cls);
         if (this.options.presentFailure) {
           // The host shows it, once the stream has ended (it may want a read).
           turn.failure = {
@@ -1035,7 +1068,7 @@ export class AgentConversation {
             status: null,
             code,
             message,
-            partial: turn.tokenCount > 0,
+            partial: turn.tokensReceived > 0,
             payload: frame,
             retryable,
             reason,
@@ -1455,6 +1488,9 @@ export class AgentConversation {
     // With NOTHING of the reply it is the same case, and the worse one: the
     // stream ended empty, so the turn may have run, may still run, or never
     // started. That was a silent end; it is now a turn of unknown outcome.
+    // What counts is the reply still on screen (`tokenCount`): a stream whose
+    // text was all retracted leaves nothing to pass for the answer, so it is
+    // that case too — while `tokensReceived` still marks the message consumed.
     if (
       !streamDone &&
       !stopped() &&
@@ -1628,7 +1664,7 @@ export class AgentConversation {
     const t = this.t;
     const transport = this.transport;
     const status = statusOf(err);
-    const partial = turn.tokenCount > 0;
+    const partial = turn.tokensReceived > 0;
     // The error body's code decides only where it is mapped (ended, paused, not
     // stored); any other code leaves the status to classify, as before.
     const body = errorBodyOf(err);
@@ -2198,5 +2234,15 @@ export class AgentConversation {
   async retryStart(): Promise<void> {
     this.reset();
     await this.open(false);
+  }
+}
+
+/** `chars` of a `stream_retracted` payload, or undefined when absent or unreadable. */
+function parseRetractedChars(data: string): number | undefined {
+  try {
+    const parsed = JSON.parse(data) as Record<string, unknown>;
+    return typeof parsed.chars === "number" && Number.isFinite(parsed.chars) && parsed.chars >= 0 ? parsed.chars : undefined;
+  } catch {
+    return undefined;
   }
 }
