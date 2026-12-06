@@ -35,6 +35,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
@@ -152,12 +153,16 @@ import java.util.Set;
  * blocks at their reading position ({@link UnitImages}): small images, rules
  * and the document's repeated images (logos) left out, captions attached, each
  * image handed to the caller's sink as it is encoded, and a placeholder where
- * one cannot be taken. {@link #imageCensus} finds the repeated images and
- * counts figures per page, without decoding; the manifest holds no image counts
- * until a caller adds them from it. Tables and audio are not counted yet.
- * Warnings never quote the document: outline titles, headings and captions are
- * data and go only into the units' titles and the blocks, cleaned of control
- * characters and cut to length.
+ * one cannot be taken. An image stream is decoded and handed to the sink once
+ * per unit, however often and in however many windows it is drawn, and the
+ * unit's images share one decode allowance
+ * ({@link ExtractionLimits#maxDecodedBytes()}) whether it is read whole or in
+ * windows. {@link #imageCensus} finds the repeated images and counts figures
+ * per page, without decoding, from an array or, window by window, from a file;
+ * the manifest holds no image counts until a caller adds them from it. Tables
+ * and audio are not counted yet. Warnings never quote the document: outline
+ * titles, headings and captions are data and go only into the units' titles and
+ * the blocks, cleaned of control characters and cut to length.
  */
 @ApplicationScoped
 public class PdfStructureExtractor {
@@ -572,6 +577,24 @@ public class PdfStructureExtractor {
             return figuresPerPage.clone();
         }
 
+        /** Equal when every component is, the per-page counts by content. */
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ImageCensus that && truncated == that.truncated
+                    && repeatedImages.equals(that.repeatedImages) && Arrays.equals(figuresPerPage, that.figuresPerPage);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(repeatedImages, Arrays.hashCode(figuresPerPage), truncated);
+        }
+
+        @Override
+        public String toString() {
+            return "ImageCensus[repeatedImages=" + repeatedImages + ", figuresPerPage="
+                    + Arrays.toString(figuresPerPage) + ", truncated=" + truncated + "]";
+        }
+
         /** Figures on pages {@code first..last}, those beyond the array counting 0. */
         public int figures(int first, int last) {
             int count = 0;
@@ -612,6 +635,53 @@ public class PdfStructureExtractor {
             return new ImageCensus(repeated, census.figuresPerPage(pageCount, repeated),
                     collection.truncated() || looked < pageCount);
         });
+    }
+
+    /**
+     * {@link #imageCensus(byte[], ExtractionLimits)} for a file on disk, read a
+     * window of {@code windowPages} pages at a time under the same bounds as
+     * {@link #manifest(Path, String, SplitConfig, ExtractionLimits, PdfWindowReader.Options, int)}:
+     * the same census from the same bytes. The collector's caps and the census
+     * carry from window to window as plain data, and no window is opened after a
+     * cap has stopped the listing.
+     *
+     * @throws UnreadableDocumentException
+     *             as the array overload does, and when a window or the read exceeds
+     *             its bounds
+     */
+    public ImageCensus imageCensus(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading,
+                                   int windowPages) {
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        var reader = new PdfWindowReader(reading);
+        int pageCount = prepare(pdf, bounds, reader, windowPages, true);
+        int looked = Math.min(pageCount, bounds.maxParts());
+        var census = new ImageFilters.Census();
+        var listing = new Object() {
+            PdfImageCollector.Tally tally = PdfImageCollector.Tally.NONE;
+            boolean truncated;
+        };
+        for (long first = 1; first <= looked && !listing.tally.stopped(); first += windowPages) {
+            int last = (int) Math.min(looked, first + windowPages - 1);
+            reader.withWindow(pdf, (int) first, last, (document, window) -> {
+                var collection = PdfImageCollector.collect(document, window.firstPage(), window.lastPage(),
+                        ImageLimits.defaults(), window.deadline(), listing.tally);
+                listing.tally = collection.tally();
+                listing.truncated |= collection.truncated();
+                int count = 0;
+                for (PdfImageCollector.Placement placement : collection.images()) {
+                    if (++count % OBJECTS_PER_DEADLINE_CHECK == 0) {
+                        requireBefore(window.deadline());
+                    }
+                    census.add(placement);
+                }
+                // The window's document closes next: the census keeps nothing of it.
+                census.endWindow();
+                return null;
+            });
+        }
+        List<String> repeated = census.repeated(looked);
+        return new ImageCensus(repeated, census.figuresPerPage(pageCount, repeated),
+                listing.truncated || looked < pageCount);
     }
 
     /**
