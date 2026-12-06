@@ -224,3 +224,13 @@ docs: [`security.md`](../security.md), [`hitl-oversight.md`](../hitl-oversight.m
   merge's rollback, writing back a document stored above the ceiling, was refused and left the
   archive's version in place. The clamped values are the ones the source already ran with; new input
   above the ceiling is still refused.
+- **2026-12-06 review of `26c9a15dd2`** (after the merge of `main`): `security.md` qualifies two
+  `$ref` statements. The union of `properties` in a sibling merge stops at either side's
+  `additionalProperties` (a property only the other side declares is dropped where it is `false`, and
+  refuses the spec if required), and a literal `$ref` in an inline spec is kept only when it is internal
+  or an absolute `http(s)` URL, since the editor's own document is checked over every object before
+  bundling. A knowledge base an upgrade creates (`UpgradeExecutor.createExtension`) has a
+  `maxBytesPerPage` above the 50 MiB ceiling lowered to it, as the import and the upgrade's update path
+  already did. A page cut at the per-page cap whose prefix converts to nothing no longer withdraws its
+  earlier chunks under `visibleTextOnly`: the visible text may lie past the cut, so it is skipped and
+  keeps reconciliation's grace period, like any empty conversion.

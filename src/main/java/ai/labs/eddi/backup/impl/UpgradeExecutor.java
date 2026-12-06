@@ -1085,6 +1085,9 @@ public class UpgradeExecutor {
                 // could keep the legacy "name" layout and name another knowledge base's
                 // collection, whose search then runs without an isolation filter.
                 applyStorageRulesToNewRag(rag);
+                // The ceiling the import and the update path apply: stored unchanged, a
+                // source from before it would keep a value its next save refuses.
+                RestImportService.clampImportedPageCaps(rag);
             }
             outcome.addFindings(saveFindings(content));
             // The REST stores refuse a document carrying the read-redaction marker; this

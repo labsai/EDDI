@@ -2270,9 +2270,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * A source's {@code maxBytesPerPage} above the ceiling
      * {@link RagConfiguration#validate()} now enforces is lowered to it, the value
      * the source already crawls with, rather than failing the import: an archive
-     * from an earlier release cannot be edited first.
+     * from an earlier release cannot be edited first. Also applied to a knowledge
+     * base an upgrade creates ({@code UpgradeExecutor.createExtension}).
      */
-    private static void clampImportedPageCaps(RagConfiguration config) {
+    static void clampImportedPageCaps(RagConfiguration config) {
         if (config.getSources() == null) {
             return;
         }

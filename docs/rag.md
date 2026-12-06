@@ -1132,6 +1132,8 @@ entirely converts to nothing: with `visibleTextOnly` on, that run removes its ea
 it, rather than waiting `tombstoneAfterMissedRuns` runs. An uploaded file that converts to nothing is removed
 the same way with the setting off, because the file is the whole of its evidence. With the setting off, a
 crawled page that converts to nothing (an error page, say) keeps its chunks until reconciliation removes it.
+So does a page cut at `maxBytesPerPage` before any visible text, with the setting on: its text may lie past
+the cut.
 
 #### Limits, and why each one is there
 

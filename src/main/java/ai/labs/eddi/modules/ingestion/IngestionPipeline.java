@@ -1462,6 +1462,15 @@ public class IngestionPipeline {
          * of the text.
          */
         private void acceptDocument(SourceDocument document, String markdown) {
+            if (document.truncated() && markdown.isBlank()) {
+                // Cut at the page size cap with nothing visible before the cut: the text
+                // may lie past it, so this is not evidence the page is all hidden. Skipped
+                // without withdrawing its earlier chunks; reconciliation's grace period
+                // applies, as for any page that converts to nothing.
+                skipped++;
+                reportProgress(false);
+                return;
+            }
             String changeKey = document.versionToken() != null
                     ? document.versionToken()
                     : ContentHashes.sha256(markdown);
