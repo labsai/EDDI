@@ -202,8 +202,36 @@ class RestChannelIntegrationStoreEmailTest {
 
         sut.updateChannel(ID, 1, config);
 
-        verify(support).validateAgainstDeployment(config, ID);
+        verify(support).validateAgainstDeployment(config, ID, null);
         verify(support).afterSave(ID, config);
+    }
+
+    @Test
+    @DisplayName("update hands the stored version it replaces to the deployment checks, so unchanged targets are not re-inspected")
+    void updateEmailPassesStoredVersion() throws Exception {
+        var stored = email(Map.of());
+        when(channelStore.read(ID, 1)).thenReturn(stored);
+        var config = email(Map.of());
+        when(channelStore.update(eq(ID), eq(1), any())).thenReturn(2);
+
+        sut.updateChannel(ID, 1, config);
+
+        verify(support).validateAgainstDeployment(config, ID, stored);
+    }
+
+    @Test
+    @DisplayName("an update turning another channel type into email inspects every target: none of them received mail before")
+    void updateFromOtherChannelTypeInspectsAllTargets() throws Exception {
+        var stored = email(Map.of());
+        stored.setChannelType("slack");
+        stored.setPlatformConfig(new HashMap<>(Map.of("channelId", "C1")));
+        when(channelStore.read(ID, 1)).thenReturn(stored);
+        var config = email(Map.of());
+        when(channelStore.update(eq(ID), eq(1), any())).thenReturn(2);
+
+        sut.updateChannel(ID, 1, config);
+
+        verify(support).validateAgainstDeployment(config, ID, null);
     }
 
     @Test

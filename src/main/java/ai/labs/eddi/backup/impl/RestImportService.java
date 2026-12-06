@@ -2253,6 +2253,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             return;
         }
         clampImportedChunking(config);
+        clampImportedPageCaps(config);
         // Retrieval settings out of range are brought into it, and what an interactive
         // save would now refuse (an unknown store type, a host with a port, a blank
         // name …) is kept and said at WARN: the archive cannot be edited first. Done
@@ -2293,9 +2294,31 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         Integer size = config.getChunkSize();
         Integer overlap = config.getChunkOverlap();
         if (config.clampChunkSettings()) {
-            LOGGER.warnf("Imported knowledge base '%s': chunkSize %s / chunkOverlap %s are outside the accepted range "
+            LOGGER.warnf("Knowledge base '%s': chunkSize %s / chunkOverlap %s are outside the accepted range "
                     + "and were adjusted to %d / %d", LogSanitizer.sanitize(config.getName()), size, overlap,
                     config.chunkSizeOrDefault(), config.chunkOverlapOrDefault());
+        }
+    }
+
+    /**
+     * A source's {@code maxBytesPerPage} above the ceiling
+     * {@link RagConfiguration#validate()} now enforces is lowered to it, the value
+     * the source already crawls with, rather than failing the import: an archive
+     * from an earlier release cannot be edited first. Also applied to a knowledge
+     * base an upgrade creates ({@code UpgradeExecutor.createExtension}).
+     */
+    static void clampImportedPageCaps(RagConfiguration config) {
+        if (config.getSources() == null) {
+            return;
+        }
+        for (var source : config.getSources()) {
+            var settings = source == null ? null : source.getSettings();
+            Long before = settings == null ? null : settings.getMaxBytesPerPage();
+            if (settings != null && settings.clampMaxBytesPerPage()) {
+                LOGGER.warnf("Knowledge base '%s', source '%s': maxBytesPerPage %d is above the ceiling and was set to %d",
+                        LogSanitizer.sanitize(config.getName()), LogSanitizer.sanitize(source.getName()), before,
+                        settings.getMaxBytesPerPage());
+            }
         }
     }
 
@@ -2337,14 +2360,34 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // refused switch back to "name"). Absent, the update keeps the stored value.
         if (config != null) {
             config.setStoreNamespace(null);
-            // Before the REST update, whose validate() would refuse them.
+        }
+        // The clamps run inside the write, so they cover the rollback compensation as
+        // well as the update: see updateRagClamped.
+        return updateTracked(IRagStore.class, IRestRagStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> updateRagClamped(store, id, version, document), transaction);
+    }
+
+    /**
+     * {@link RestRagStore#updateOlderConfig} with an earlier release's out-of-range
+     * chunk settings and {@code maxBytesPerPage} brought into range first, because
+     * the REST update validates the document as new input and would refuse them.
+     * Every knowledge-base write of an import or an upgrade goes through here: the
+     * merge update and the upgrade carry an archive's values, and a failed merge's
+     * compensation writes back the stored document, which may have been saved above
+     * the ceiling before it existed. Refused, that restore failed and the archive's
+     * version stayed in place. The clamped values are the ones the source already
+     * runs with ({@code maxBytesPerPageOrDefault}, {@code chunkSizeOrDefault}), so
+     * nothing changes in what it does; new input through the REST store is still
+     * refused above the ceiling.
+     */
+    static Response updateRagClamped(IRestRagStore store, String id, Integer version, RagConfiguration config) {
+        if (config != null) {
             clampImportedChunking(config);
+            clampImportedPageCaps(config);
         }
         // The lenient update where the store offers it: the interactive one refuses
-        // what
-        // older versions accepted, and the archive cannot be edited first.
-        RestUpdate<RagConfiguration> update = (id, version, document) -> RestRagStore.updateOlderConfig(store, id, version, document);
-        return updateTracked(IRagStore.class, IRestRagStore.resourceURI, localId, localVersion, config, update, transaction);
+        // what older versions accepted, and the archive cannot be edited first.
+        return RestRagStore.updateOlderConfig(store, id, version, config);
     }
 
     /**

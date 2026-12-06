@@ -157,6 +157,9 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   - `rag.md`'s settings step converts the `GET /connectionstore/settings` answer before the `PUT`.
   - The operator prompt points at `rag.md` for the Drive setup checklist instead of repeating it,
     which keeps the merged `read_write` prompt within its 125,000-character budget.
+- **Merge of `main` on 2026-12-06 (#1393, #1498, #1590, #1395, #1607), operator revision 94.**
+  `UpgradeExecutor`'s knowledge-base create keeps both checks: `main`'s `maxBytesPerPage` clamp, then
+  this PR's USE check on the source connections.
 
 ### Not done
 
