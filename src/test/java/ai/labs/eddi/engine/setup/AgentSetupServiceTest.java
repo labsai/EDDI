@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.setup;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
@@ -43,6 +44,7 @@ import jakarta.ws.rs.core.Response;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -823,6 +825,7 @@ class AgentSetupServiceTest {
         private IRestWorkflowStore workflowStore;
         private IRestAgentStore agentStore;
         private IRestDocumentDescriptorStore descriptorStore;
+        private IRestAgentAdministration wiredAdmin;
         private AgentSetupService wiredService;
 
         private Response located(String location) {
@@ -868,8 +871,8 @@ class AgentSetupServiceTest {
             var agent = located("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=1");
             when(agentStore.createAgent(any())).thenReturn(agent);
 
-            wiredService = new AgentSetupService(factory, mock(IRestAgentAdministration.class), mock(ISecretProvider.class),
-                    "http://localhost:11434");
+            wiredAdmin = mock(IRestAgentAdministration.class);
+            wiredService = new AgentSetupService(factory, wiredAdmin, mock(ISecretProvider.class), "http://localhost:11434");
         }
 
         /** Full path: an intro message adds the output set, one URL an MCP config. */
@@ -936,11 +939,83 @@ class AgentSetupServiceTest {
             private final AgentConfiguration.DynamicOrigin origin = new AgentConfiguration.DynamicOrigin("parent", "conv-1", "gc-1",
                     "user-1");
             private IAgentStore inProcessStore;
+            private IDocumentDescriptorStore inProcessDescriptors;
 
             @BeforeEach
-            void inProcessStore() {
+            void inProcessStore() throws Exception {
                 inProcessStore = mock(IAgentStore.class);
                 wiredService.agentStore = inProcessStore;
+                when(inProcessStore.stampDynamicOrigin(AGENT_ID, 1, origin)).thenReturn(2);
+                inProcessDescriptors = mock(IDocumentDescriptorStore.class);
+                wiredService.documentDescriptorStore = inProcessDescriptors;
+                var descriptor = new DocumentDescriptor();
+                descriptor.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=1"));
+                when(inProcessDescriptors.readDescriptor(AGENT_ID, 1)).thenReturn(descriptor);
+            }
+
+            private SetupAgentRequest deployingRequest() {
+                return new SetupAgentRequest(AGENT_NAME, "You are helpful.", "ollama", "llama3", null, null, "Hello!", null, null, null, null,
+                        "https://mcp.example.com/mcp", true, null, null, null);
+            }
+
+            /**
+             * The stamp writes version 2. A PUT that read version 1 is then refused, but
+             * only if everything after the stamp works on version 2: the deploy, the
+             * rollback receipt and the descriptor the listings and version 0 read.
+             */
+            @Test
+            @DisplayName("the marked version is the one deployed, recorded for rollback and described")
+            void markedVersionIsDeployedRecordedAndDescribed() throws Exception {
+                SetupResult result = wiredService.setupAgent(deployingRequest(), origin);
+
+                verify(wiredAdmin).deployAgent(any(), eq(AGENT_ID), eq(2), anyBoolean(), anyBoolean());
+                verify(wiredAdmin, never()).deployAgent(any(), eq(AGENT_ID), eq(1), anyBoolean(), anyBoolean());
+                assertEquals("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=2", result.resources().get("agentLocation"));
+                var moved = ArgumentCaptor.forClass(DocumentDescriptor.class);
+                verify(inProcessDescriptors).updateDescriptor(eq(AGENT_ID), eq(1), moved.capture());
+                assertEquals(URI.create("eddi://ai.labs.agent/agentstore/agents/" + AGENT_ID + "?version=2"), moved.getValue().getResource());
+                assertNotNull(moved.getValue().getLastModifiedOn());
+            }
+
+            @Test
+            @DisplayName("a failure after the stamp rolls back the marked version, not the replaced one")
+            void failureAfterStampDeletesMarkedVersion() throws Exception {
+                when(inProcessDescriptors.updateDescriptor(eq(AGENT_ID), eq(1), any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+                assertThrows(AgentSetupService.AgentSetupException.class, () -> wiredService.setupAgent(fullRequest(), origin));
+
+                verify(agentStore).deleteAgent(AGENT_ID, 2, true, false);
+                verify(agentStore, never()).deleteAgent(AGENT_ID, 1, true, false);
+                verify(parserStore).deleteParser(PARSER_ID, 1, true);
+            }
+
+            @Test
+            @DisplayName("without an in-process descriptor store the setup fails and rolls back")
+            void missingDescriptorStoreFails() {
+                wiredService.documentDescriptorStore = null;
+
+                assertThrows(AgentSetupService.AgentSetupException.class, () -> wiredService.setupAgent(fullRequest(), origin));
+
+                verify(agentStore).deleteAgent(AGENT_ID, 1, true, false);
+            }
+
+            /**
+             * A delete that committed but answered with an error leaves no agent to
+             * protect, so the dependencies and the vaulted secret are removed after all.
+             */
+            @Test
+            @DisplayName("an agent delete that failed but left no agent carries the rollback on")
+            void goneAgentLetsRollbackContinue() throws Exception {
+                doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(inProcessStore).stampDynamicOrigin(AGENT_ID, 1,
+                        origin);
+                when(agentStore.deleteAgent(AGENT_ID, 1, true, false)).thenThrow(new RuntimeException("response lost"));
+                when(inProcessStore.getNewestVersionIncludingDeleted(AGENT_ID))
+                        .thenThrow(new IResourceStore.ResourceNotFoundException("no version left"));
+
+                assertThrows(AgentSetupService.AgentSetupException.class, () -> wiredService.setupAgent(fullRequest(), origin));
+
+                verify(workflowStore).deleteWorkflow(WORKFLOW_ID, 1, true, false);
+                verify(parserStore).deleteParser(PARSER_ID, 1, true);
             }
 
             @Test
@@ -980,6 +1055,7 @@ class AgentSetupServiceTest {
                 doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(inProcessStore).stampDynamicOrigin(AGENT_ID, 1,
                         origin);
                 when(agentStore.deleteAgent(AGENT_ID, 1, true, false)).thenThrow(new RuntimeException("stale: agent is at version 2"));
+                when(inProcessStore.getNewestVersionIncludingDeleted(AGENT_ID)).thenReturn(2);
 
                 assertThrows(AgentSetupService.AgentSetupException.class, () -> wiredService.setupAgent(fullRequest(), origin));
 

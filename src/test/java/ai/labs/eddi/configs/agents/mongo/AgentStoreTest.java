@@ -94,8 +94,10 @@ class AgentStoreTest {
     }
 
     /**
-     * create_sub_agent's provenance is recorded in place on the version it created:
-     * an update would write version + 1 and leave the deployed version unmarked.
+     * create_sub_agent's provenance is recorded as the next version, guarded on the
+     * created one still being current: an in-place stamp left that version current,
+     * so a PUT that read it before the stamp passed its version check and erased
+     * the marker.
      */
     @Nested
     @DisplayName("stampDynamicOrigin")
@@ -103,57 +105,64 @@ class AgentStoreTest {
 
         private static final String ID = "aabbccdd11223344eeff5566";
 
+        private IResourceStorage<AgentConfiguration> primary;
+
         @SuppressWarnings("unchecked")
-        private IResourceStorage.IResource<AgentConfiguration> storedVersion(AgentConfiguration config) throws Exception {
-            IResourceStorage.IResource<AgentConfiguration> resource = mock(IResourceStorage.IResource.class);
-            when(resource.getData()).thenReturn(config);
-            IResourceStorage<AgentConfiguration> primary = mock(IResourceStorage.class);
-            doReturn(resource).when(primary).read(ID, 1);
+        @BeforeEach
+        void primaryView() {
+            primary = mock(IResourceStorage.class);
             doReturn(primary).when(resourceStorage).primaryReads();
-            return resource;
         }
 
         @SuppressWarnings("unchecked")
+        private void storedVersion(AgentConfiguration config) throws Exception {
+            IResourceStorage.IResource<AgentConfiguration> resource = mock(IResourceStorage.IResource.class);
+            when(resource.getId()).thenReturn(ID);
+            when(resource.getVersion()).thenReturn(1);
+            when(resource.getData()).thenReturn(config);
+            doReturn(resource).when(primary).read(ID, 1);
+        }
+
         @Test
         @DisplayName("a version that is not current is not found rather than written")
         void missingVersionIsNotFound() throws Exception {
-            IResourceStorage<AgentConfiguration> primary = mock(IResourceStorage.class);
-            doReturn(primary).when(resourceStorage).primaryReads();
-
             assertThrows(IResourceStore.ResourceNotFoundException.class,
                     () -> agentStore.stampDynamicOrigin(ID, 1, new AgentConfiguration.DynamicOrigin("p", "c", null, "u")));
-            verify(resourceStorage, never()).storeIfCurrentVersion(any(), anyInt());
+            verify(primary, never()).storeHistoryAndUpdate(any(), any(), anyInt());
+            verify(primary, never()).storeIfCurrentVersion(any(), anyInt());
         }
 
         @SuppressWarnings("unchecked")
         @Test
-        @DisplayName("replaces the same version, guarded on it still being current, with the marker set")
-        void stampsTheSameVersionInPlace() throws Exception {
+        @DisplayName("writes the marked configuration as version + 1 on the primary, guarded on the created version")
+        void stampsTheNextVersion() throws Exception {
             var config = new AgentConfiguration();
             config.setWorkflows(new ArrayList<>());
+            config.setCompatibilityGeneration(1);
             storedVersion(config);
-            IResourceStorage.IResource<AgentConfiguration> replacement = mock(IResourceStorage.IResource.class);
+            IResourceStorage.IResource<AgentConfiguration> successor = mock(IResourceStorage.IResource.class);
             var written = ArgumentCaptor.forClass(AgentConfiguration.class);
-            doReturn(replacement).when(resourceStorage).newResource(eq(ID), eq(1), written.capture());
+            doReturn(successor).when(primary).newResource(eq(ID), eq(2), written.capture());
             var origin = new AgentConfiguration.DynamicOrigin("parent", "conv-1", null, "user-1");
 
-            agentStore.stampDynamicOrigin(ID, 1, origin);
+            Integer marked = agentStore.stampDynamicOrigin(ID, 1, origin);
 
+            assertEquals(2, marked);
             assertSame(origin, written.getValue().getDynamicOrigin());
-            verify(resourceStorage).storeIfCurrentVersion(replacement, 1);
-            verify(resourceStorage, never()).store(any(IResourceStorage.IResource.class));
+            assertEquals(1, written.getValue().getCompatibilityGeneration(), "the stamp is not a breaking change");
+            verify(primary).storeHistoryAndUpdate(any(), eq(successor), eq(1));
+            verify(primary, never()).storeIfCurrentVersion(any(), eq(1));
+            verify(resourceStorage, never()).storeHistoryAndUpdate(any(), any(), anyInt());
         }
 
-        @SuppressWarnings("unchecked")
         @Test
         @DisplayName("a version no longer current is refused, not overwritten")
         void refusesAReplacedVersion() throws Exception {
             var config = new AgentConfiguration();
             config.setWorkflows(new ArrayList<>());
             storedVersion(config);
-            doReturn(mock(IResourceStorage.IResource.class)).when(resourceStorage).newResource(eq(ID), eq(1), any());
-            doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(resourceStorage)
-                    .storeIfCurrentVersion(any(), eq(1));
+            doThrow(new IResourceStore.ResourceModifiedException("replaced")).when(primary)
+                    .storeHistoryAndUpdate(any(), any(), eq(1));
 
             assertThrows(IResourceStore.ResourceModifiedException.class,
                     () -> agentStore.stampDynamicOrigin(ID, 1, new AgentConfiguration.DynamicOrigin("p", "c", null, "u")));

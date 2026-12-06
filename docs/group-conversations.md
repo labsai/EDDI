@@ -1338,16 +1338,26 @@ agents that have keys instead.
 - `teardown_agent` undeploys (and optionally deletes) only an agent that is both
   in the conversation's created list **and** carries a `dynamicOrigin` in its own
   configuration naming the calling conversation or its discussion.
-  `create_sub_agent` stamps that marker on the agent's first version; an agent a
+  `create_sub_agent` stamps that marker on the version it deploys; an agent a
   person built has none, so it can never be torn down by a tool. Only the engine
   writes the marker: `POST /agentstore/agents` drops it from every body (a marker
   naming someone else's conversation would put the agent in that user's sub-agent
   cap and that conversation's cleanup), an agent update (`PUT`, a merge import, an
   upgrade) keeps the stored value whatever the body says, and a duplicate or a ZIP
   import that creates a new agent drops it. `create_sub_agent` creates its agent
-  through that same endpoint and then records the marker in-process, in place on
-  the version it created and before deploying it; if that fails, the agent and
-  everything set up with it are rolled back.
+  through that same endpoint and then records the marker in-process as the next
+  version (so a sub-agent starts at version 2), which is the one it deploys. A
+  `PUT` that read the unmarked version 1 is then refused as modified rather than
+  erasing the marker.
+- If the marker cannot be recorded, or a later setup step fails, the setup rolls
+  back **on a best-effort basis**. It deletes the agent first. If that delete is
+  refused and the agent still exists (typically because someone saved a newer
+  version in the meantime), the rollback stops there: the agent, its workflow,
+  its extension documents and a vaulted API key created for it are all kept,
+  because the surviving agent may still reference them. Such an agent may carry
+  no marker. The log says `Rollback for '<name>' kept the dependent documents and
+  the vaulted secret`; review those resources and remove them by hand. A crash
+  between the create and the stamp is not recovered either.
 - End-of-discussion cleanup applies the same marker: it deletes only agents whose
   `dynamicOrigin` names this discussion, leaves agents marked for another one
   alone, and only **undeploys** — never deletes — an agent with no marker (one

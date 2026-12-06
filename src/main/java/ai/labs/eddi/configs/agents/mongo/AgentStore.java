@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.mongo.WorkflowStore;
 import ai.labs.eddi.datastore.AbstractResourceStore;
+import ai.labs.eddi.datastore.HistorizedResourceStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
@@ -82,31 +83,47 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
     }
 
     /**
-     * A same-version replace guarded on {@code version} still being current, so the
-     * marker lands on exactly the version {@code create_sub_agent} created and
-     * deploys — {@link #update} would write version + 1 and leave the deployed
-     * version unmarked.
+     * A versioned update from the primary: the marker lands on a new version, the
+     * successor of {@code version}, guarded on {@code version} still being current.
+     * <p>
+     * Not a rewrite of {@code version} in place. A PUT that read {@code version}
+     * before the stamp carries the unmarked value it read (engine-owned fields are
+     * copied from the stored version); an in-place stamp left {@code version}
+     * current, so that PUT's version check still passed and its successor erased
+     * the marker. Here the version moves on, and that PUT is refused as modified.
+     * <p>
+     * Not through {@link #update} either: that reads from the nearest member, which
+     * right after the create may not have the agent yet, and its generation rule
+     * would make this an incompatible change. The stored configuration is written
+     * back unchanged except for the marker, so its generation is kept.
+     * <p>
+     * The {@link HistorizedResourceStore} over the primary view is built per call,
+     * so its per-id locks do not serialise the stamp against a same-node permanent
+     * delete; the storage's version-checked write decides between them.
      */
     @Override
-    public void stampDynamicOrigin(String id, Integer version, AgentConfiguration.DynamicOrigin dynamicOrigin)
+    public Integer stampDynamicOrigin(String id, Integer version, AgentConfiguration.DynamicOrigin dynamicOrigin)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         RuntimeUtilities.checkNotNull(id, "id");
         RuntimeUtilities.checkNotNull(version, "version");
         RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
+        // From the primary: this runs right after the create, and a lagging nearest
+        // member would answer "not found" and fail the setup. The update below reads
+        // through the same view and archives the version it read.
+        IResourceStorage<AgentConfiguration> primary = resourceStorage.primaryReads();
+        IResourceStorage.IResource<AgentConfiguration> current = primary.read(id, version);
+        if (current == null) {
+            throw new IResourceStore.ResourceNotFoundException(
+                    String.format("Agent version not current, cannot record its dynamicOrigin (id=%s, version=%s)", id, version));
+        }
+        AgentConfiguration stored;
         try {
-            // From the primary: this runs right after the create, and a lagging
-            // nearest member would answer "not found" and fail the setup.
-            IResourceStorage.IResource<AgentConfiguration> current = resourceStorage.primaryReads().read(id, version);
-            if (current == null) {
-                throw new IResourceStore.ResourceNotFoundException(
-                        String.format("Agent version not current, cannot record its dynamicOrigin (id=%s, version=%s)", id, version));
-            }
-            AgentConfiguration stored = current.getData();
-            stored.setDynamicOrigin(dynamicOrigin);
-            resourceStorage.storeIfCurrentVersion(resourceStorage.newResource(id, version, stored), version);
+            stored = current.getData();
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException("Failed to record the agent's dynamicOrigin: " + e.getMessage(), e);
         }
+        stored.setDynamicOrigin(dynamicOrigin);
+        return new HistorizedResourceStore<>(primary).update(id, version, stored);
     }
 
     /** A breaking change: every new version is one unless declared compatible. */
