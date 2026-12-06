@@ -2780,6 +2780,19 @@ class ScheduleFireExecutorTest {
         assertTrue(executor.endPersistentConversation(checkBack));
     }
 
+    @Test
+    void endPersistentConversation_endsTheConversationOfAnAgentTargetCheckBackSwitchedToPersistent() throws Exception {
+        // Booked with target 'agent': no booked conversation, so the one it points at
+        // was created by its own fire after an edit switched it to persistent.
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-4", "fire-created");
+        checkBack.getMetadata().remove("conversationId");
+        checkBack.getMetadata().put("followupTarget", "agent");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
     private static ScheduleConfiguration makeCronSchedule(String id, String strategy) {
         var s = new ScheduleConfiguration();
         s.setId(id);

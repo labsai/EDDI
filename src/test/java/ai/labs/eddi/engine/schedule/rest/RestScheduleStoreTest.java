@@ -2364,6 +2364,69 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void resetConversation_ofAnAgentTargetCheckBackSwitchedToPersistent_resetsTheConversationItsFireCreated() throws Exception {
+        // Booked with target 'agent' (no booked conversation), then edited to
+        // persistent: the conversation it points at is one its own fire created.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cba");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("fire-created");
+        stored.setFireId("r-cba_last-claim");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent", "bookedByAgentId", "agent-1")));
+        when(scheduleStore.readSchedule("r-cba")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cba").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cba", "fire-created", stored.getFireStatus(), "r-cba_last-claim");
+        verify(fireExecutor).endPersistentConversation(stored);
+    }
+
+    @Test
+    void update_ofAConversationTargetCheckBack_cannotRelabelItAsAgentTarget() throws Exception {
+        // The marker that lets a reset through must not be forgeable by an edit:
+        // relabelled, the user's chat would be reset and ended.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbt");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cbt")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbt");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent")));
+
+        assertEquals(200, rest.updateSchedule("u-cbt", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbt"), written.capture());
+        assertEquals("conversation", written.getValue().getMetadata().get("followupTarget"));
+        assertEquals("user-chat", written.getValue().getMetadata().get("conversationId"));
+    }
+
+    @Test
+    void update_ofALegacyCheckBackWithoutATarget_cannotAddOne() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cbl")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbl");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupTarget", "agent")));
+
+        assertEquals(200, rest.updateSchedule("u-cbl", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbl"), written.capture());
+        assertFalse(written.getValue().getMetadata().containsKey("followupTarget"));
+    }
+
+    @Test
     void update_ofACheckBack_keepsItsMarkers_soALaterDeleteStillSparesTheUsersConversation() throws Exception {
         asEditor("editor-1");
         var stored = makeCronSchedule("u-cb");

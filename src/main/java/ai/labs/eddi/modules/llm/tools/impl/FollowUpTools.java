@@ -64,6 +64,14 @@ public class FollowUpTools {
     public static final String METADATA_TYPE_VALUE = "agent_followup";
     static final String METADATA_BOOKED_BY = "bookedByAgentId";
     static final String METADATA_CONVERSATION = "conversationId";
+    /**
+     * {@code metadata.followupTarget}: the target the check-back was booked with,
+     * {@value #TARGET_CONVERSATION} or {@value #TARGET_AGENT}. Written by the
+     * booking and carried over by every update, like the other markers.
+     */
+    static final String METADATA_TARGET = "followupTarget";
+    static final String TARGET_CONVERSATION = "conversation";
+    static final String TARGET_AGENT = "agent";
     static final String NAME_PREFIX = "agent-followup-";
 
     /**
@@ -72,11 +80,17 @@ public class FollowUpTools {
      * but does not own. Deleting or resetting such a schedule must never end that
      * conversation. A check-back whose recorded conversation is unknown counts as
      * booked into it (fail safe); one the fire path has since moved to a
-     * conversation of its own (a rollover) does not.
+     * conversation of its own (a rollover) does not, and neither does one booked
+     * with target {@value #TARGET_AGENT}: it was booked into no conversation, so
+     * any conversation it points at is one its own fire created (an update cannot
+     * set {@code persistentConversationId}, and a create clears it).
      */
     public static boolean continuesBookersConversation(ScheduleConfiguration schedule) {
         if (schedule == null || schedule.getMetadata() == null
                 || !METADATA_TYPE_VALUE.equals(schedule.getMetadata().get(METADATA_TYPE_KEY))) {
+            return false;
+        }
+        if (TARGET_AGENT.equals(schedule.getMetadata().get(METADATA_TARGET))) {
             return false;
         }
         String current = schedule.getPersistentConversationId();
@@ -107,7 +121,7 @@ public class FollowUpTools {
             return;
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
-        for (String key : List.of(METADATA_TYPE_KEY, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY)) {
+        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY)) {
             if (storedMetadata.containsKey(key)) {
                 metadata.put(key, storedMetadata.get(key));
             } else {
@@ -231,6 +245,7 @@ public class FollowUpTools {
             } else {
                 schedule.setConversationStrategy("new");
             }
+            metadata.put(METADATA_TARGET, ownConversation ? TARGET_CONVERSATION : TARGET_AGENT);
             schedule.setMetadata(metadata);
             String id = scheduleStore.createSchedule(schedule);
             written = true;
