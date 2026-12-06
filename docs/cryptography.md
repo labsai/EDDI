@@ -1,6 +1,6 @@
 # Cryptography and Post-Quantum Readiness
 
-> **Status:** Inventory current as of 2026-11-06. Guarded by `CryptoInventoryTest`.
+> **Status:** Inventory current as of 2026-12-06. Guarded by `CryptoInventoryTest`.
 
 This page lists every cryptographic algorithm EDDI uses, what each one protects, and how exposed it is to a future quantum computer. It also describes what EDDI is doing about that exposure.
 
@@ -175,7 +175,7 @@ EDDI's post-quantum work is aimed at these outcomes:
 
 1. **A maintained inventory.** This page, together with `CryptoInventoryTest`.
 2. **Crypto-agile agent signing.** Agent keys will be able to use ML-DSA. A key that is replaced can be **superseded** rather than revoked, so what it signed honestly stays verifiable. A *minimum algorithm* policy stops an attacker who can forge Ed25519 from downgrading a migrated agent: live inter-agent traffic below the floor is refused, while `/auditstore/verify` reports older audit signatures below it as a legacy algorithm rather than as invalid, so raising the floor does not turn an honest ledger red. Ed25519 stays the default for new keys for now; that default is revisited if the [classical weakness](#threat-model) is confirmed (`planning/pqc-readiness-plan.md`).
-3. **Audit checkpoints signed with a post-quantum key.** Periodic checkpoints will sign a Merkle root of publicly recomputable digests of the entries, agent signatures included, with a post-quantum key. An auditor can then check the ledger offline with a public key pinned out of band, which the symmetric HMAC alone does not allow. They are also the step that preserves evidence: a checkpoint made before Ed25519 is broken proves which entries and agent signatures existed at that time, so every checkpoint that does not exist when a break is announced is evidence lost.
+3. **Audit checkpoints signed with a post-quantum key.** A first version is done and off by default ([Audit Ledger → Checkpoints](audit-ledger.md#checkpoints)); publishing the roots outside the deployment is still open. Periodic checkpoints sign a Merkle root of publicly recomputable digests of the entries, agent signatures included, with a post-quantum key. Once roots are published, an auditor can check the ledger offline with a public key pinned out of band, which the symmetric HMAC alone does not allow. They are also the step that preserves evidence: a checkpoint made before Ed25519 is broken proves which entries and agent signatures existed at that time, so every checkpoint that does not exist when a break is announced is evidence lost.
 4. **TLS visibility.** Done: EDDI logs its TLS named groups at startup, warns when no hybrid post-quantum group is offered, and exports `eddi_tls_hybrid_kex_available` ([TLS key exchange](#tls-key-exchange)).
 
 The ledger's HMAC canonical forms are frozen and will not change as part of this work. Existing configurations and stored data will keep verifying exactly as before.
