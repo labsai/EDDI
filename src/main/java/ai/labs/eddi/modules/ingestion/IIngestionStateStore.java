@@ -249,6 +249,26 @@ public interface IIngestionStateStore {
     void markTombstoned(String sourceId, List<String> documentIds);
 
     /**
+     * Replaces what one document was last embedded as — its content hash and its
+     * validators — and nothing else: not the timestamps, the miss counter or the
+     * tombstone. {@code null}s make the next run embed the document again, whatever
+     * it then offers.
+     *
+     * <p>
+     * For a document whose vectors are about to be removed. Written before the
+     * removal, so a removal that succeeds and a {@link #markTombstoned} that then
+     * fails cannot leave a live row whose hash still vouches for vectors that are
+     * gone: the document's old text coming back would be reported "unchanged" and
+     * never embedded again.
+     *
+     * <p>
+     * Fenced on {@code runId}, and ignored for a document with no row — both are
+     * no-ops, like {@link #recordUnreachable}.
+     */
+    void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                              String lastModified);
+
+    /**
      * Forgets what every document of a source was last embedded as — its content
      * hash and its validators — so the next run embeds each one again. Nothing else
      * changes: not ownership, not the miss counter, not the tombstone.

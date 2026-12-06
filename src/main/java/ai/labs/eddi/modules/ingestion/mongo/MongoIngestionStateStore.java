@@ -296,6 +296,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public void recordContentVersion(String sourceId, String documentId, String runId, String contentHash, String etag,
+                                     String lastModified) {
+        translating("record a document's content version",
+                () -> documents.updateOne(ownedDocument(sourceId, documentId, runId),
+                        Updates.combine(
+                                Updates.set(FIELD_CONTENT_HASH, contentHash),
+                                Updates.set(FIELD_ETAG, etag),
+                                Updates.set(FIELD_LAST_MODIFIED, lastModified)),
+                        new UpdateOptions().upsert(false)));
+    }
+
+    @Override
     public void invalidateContent(String sourceId) {
         translating("invalidate a source's content", () -> documents.updateMany(
                 Filters.eq(FIELD_SOURCE_ID, sourceId),

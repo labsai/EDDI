@@ -589,6 +589,26 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a claim past its deadline is taken over, and its holder's late release leaves the new claim held")
+    default void expiredClaimIsTakenOverAndItsLateReleaseIsFenced() {
+        // What a knowledge base's re-embed claim relies on (VectorSpaceGuard
+        // claimReembed / releaseReembed): exclusive while its lease runs, taken over
+        // once it has passed, and a holder that wakes up after the takeover cannot
+        // release the claim of the re-embed that took over.
+        String key = "vector-space:reembed:kb-1";
+        String stalled = store().startRun(key, Instant.now().minusSeconds(1)).orElseThrow();
+        assertTrue(store().startRun(key, Instant.now().plusSeconds(1800)).isEmpty(), "exclusive until reaped");
+
+        assertEquals(1, store().reapStaleRuns(key, Instant.now().minusSeconds(1800)));
+        String takenOver = store().startRun(key, Instant.now().plusSeconds(1800)).orElseThrow();
+        closeRun(stalled, key, IngestionRun.Status.MAINTENANCE);
+
+        assertEquals(takenOver, store().activeRun(key).orElseThrow().runId());
+        assertTrue(store().startRun(key, Instant.now().plusSeconds(1800)).isEmpty());
+        assertTrue(store().activeRun(SOURCE).isEmpty(), "a source's slot is not the knowledge base's");
+    }
+
+    @Test
     @DisplayName("a healthy run is not reaped")
     default void healthyRunSurvivesReaping() {
         openRun(SOURCE);
@@ -975,6 +995,35 @@ public interface IngestionStateStoreContract {
         store().recordIngested(SOURCE, DOC, "hash-1", null, null, owner);
         assertFalse(store().lookup(SOURCE, DOC).orElseThrow().hasChanged("hash-1"),
                 "embedding it again settles it");
+    }
+
+    @Test
+    @DisplayName("a document's content version is replaced alone, fenced on the run, and can be put back")
+    default void contentVersionIsReplacedAndFenced() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT", run);
+        DocumentState before = store().lookup(SOURCE, DOC).orElseThrow();
+
+        store().recordContentVersion(SOURCE, DOC, run, null, null, null);
+
+        DocumentState cleared = store().lookup(SOURCE, DOC).orElseThrow();
+        assertTrue(cleared.hasChanged("hash-1"), "the next run must embed the document again");
+        assertNull(cleared.etag(), "a conditional request would earn a 304 and skip it");
+        assertNull(cleared.lastModified());
+        assertFalse(cleared.tombstoned());
+        assertEquals(before.missedRuns(), cleared.missedRuns());
+        assertEquals(before.lastRunId(), cleared.lastRunId());
+
+        store().recordContentVersion(SOURCE, DOC, run, "hash-1", "\"v1\"", "Mon, 01 Jan 2024 00:00:00 GMT");
+        DocumentState restored = store().lookup(SOURCE, DOC).orElseThrow();
+        assertFalse(restored.hasChanged("hash-1"));
+        assertEquals("\"v1\"", restored.etag());
+
+        store().recordContentVersion(SOURCE, DOC, "a-run-that-does-not-own-it", null, null, null);
+        assertEquals("hash-1", store().lookup(SOURCE, DOC).orElseThrow().contentHash(), "fenced: a stale run writes nothing");
+
+        store().recordContentVersion(SOURCE, "https://example.com/never-seen", run, null, null, null);
+        assertTrue(store().lookup(SOURCE, "https://example.com/never-seen").isEmpty(), "no row is created");
     }
 
     // === store fingerprint ===

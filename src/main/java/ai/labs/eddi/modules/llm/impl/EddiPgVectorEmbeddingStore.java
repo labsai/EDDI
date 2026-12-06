@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.data.embedding.Embedding;
@@ -57,7 +58,7 @@ final class EddiPgVectorEmbeddingStore extends PgVectorEmbeddingStore implements
 
     @Override
     protected Connection getConnection() throws SQLException {
-        Connection connection = super.getConnection();
+        Connection connection = PostgresSanitizingDataSource.wrap(super.getConnection());
         Integer ef = efSearch;
         if (ef != null) {
             try (Statement statement = connection.createStatement()) {

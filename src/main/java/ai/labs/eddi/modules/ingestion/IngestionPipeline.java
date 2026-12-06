@@ -27,12 +27,16 @@ import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
 import ai.labs.eddi.modules.ingestion.crawl.WebSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.UploadSourceConnector;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
+import ai.labs.eddi.modules.rag.OperatorFailureException;
+import ai.labs.eddi.modules.rag.RagFailures;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
 import ai.labs.eddi.modules.llm.impl.SegmentMetadataUpdates;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -169,6 +173,15 @@ public class IngestionPipeline {
      */
     @Inject
     SourceCredentials sourceCredentials = SourceCredentials.NONE;
+
+    /**
+     * Refuses a run into a vector space other than the one the store holds, and
+     * checks the size of the first embedding. Field-injected so the constructors
+     * keep their shape; null for a pipeline assembled by hand, which then skips the
+     * check.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
 
     /**
      * The pipeline with the two built-in connectors, for callers that assemble it
@@ -335,6 +348,7 @@ public class IngestionPipeline {
         // page are each enough.
         try {
             reconcileStoreFingerprint(mode, ragConfigId, knowledgeBase, knowledgeBaseId, source, sourceKey, collector);
+            reconcileExtractionPolicy(mode, knowledgeBaseId, source, sourceKey, collector);
             if (mode == Mode.INGEST) {
                 markForSweepIfFresh(source, sourceKey, runId);
             }
@@ -364,7 +378,9 @@ public class IngestionPipeline {
         } catch (Throwable t) {
             LOGGER.errorf(t, "Ingestion failed for source '%s'", LogSanitizer.sanitize(source.getName()));
             try {
-                IngestionReport report = collector.toReport(null, describe(t), startedAt, null);
+                // What the caller reads in the run history: no driver text or SQL. The
+                // log line above has the whole failure.
+                IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt, null);
                 finish(mode, runId, sourceKey, report, IngestionRun.Status.FAILED, trigger);
                 if (t instanceof Error error) {
                     // Recorded, then rethrown: an Error says the JVM is in trouble and
@@ -431,6 +447,14 @@ public class IngestionPipeline {
             // store the run writes to. A later lookup could return a newer, empty store
             // if the knowledge base were dropped or remodelled meanwhile, and every
             // document would then pass as "unchanged" against the old store's state.
+            if (vectorSpaceGuard != null) {
+                // Before the store is built (which may create its table) and before
+                // anything is embedded: the run fails with the reason, instead of
+                // writing vectors of another model next to the old ones. Read from the
+                // store, not this node's cache: once per run. A knowledge base with no
+                // record gets one only after its first embedding came back (below).
+                vectorSpaceGuard.requireCompatibleBeforeEmbedding(ragConfigId, knowledgeBase);
+            }
             collector.store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, knowledgeBase);
             current = EmbeddingStoreFactory.fingerprintOf(collector.store);
         } else {
@@ -453,6 +477,56 @@ public class IngestionPipeline {
                 recorded == null ? "an unrecorded" : "a different");
         stateStore.invalidateContent(sourceKey);
         stateStore.recordStoreFingerprint(sourceKey, current);
+    }
+
+    /**
+     * What every source's text was extracted under before the policy was recorded:
+     * hidden text included, the only behaviour there was.
+     */
+    static final String LEGACY_EXTRACTION_POLICY = "visibleTextOnly=false";
+
+    /** The state-store key of a source's recorded extraction policy. */
+    static String extractionPolicyKey(String sourceKey) {
+        return "extraction-policy:" + sourceKey;
+    }
+
+    /**
+     * Makes sure the content hashes this run is about to trust were made under the
+     * extraction policy it applies now.
+     *
+     * <p>
+     * A hash is taken from the bytes (an upload) or answered by a validator (a
+     * 304), before anything is extracted, so a document whose bytes did not change
+     * is skipped whatever the policy now says: text extracted with
+     * {@code visibleTextOnly} off stayed retrievable after it was turned on, and
+     * uploads indexed before it became their default kept their hidden text. So the
+     * effective policy is recorded per source, and when it differs from the
+     * recorded one every document is extracted and embedded again. A source with
+     * none recorded was extracted under {@link #LEGACY_EXTRACTION_POLICY}: an
+     * upload (on by default) is re-extracted once, a web source that leaves it off
+     * is not.
+     *
+     * <p>
+     * Invalidated first, recorded second, as for the store fingerprint. A preview
+     * writes nothing.
+     */
+    private void reconcileExtractionPolicy(Mode mode, String knowledgeBaseId, IngestionSource source, String sourceKey,
+                                           Collector collector) {
+        String current = "visibleTextOnly=" + source.settings().visibleTextOnlyOrDefault(source.isUpload());
+        String key = extractionPolicyKey(sourceKey);
+        String recorded = stateStore.storeFingerprint(key).orElse(LEGACY_EXTRACTION_POLICY);
+        if (current.equals(recorded)) {
+            return;
+        }
+        collector.reembedAll = true;
+        if (mode != Mode.INGEST) {
+            return;
+        }
+        LOGGER.infof("Source '%s' of knowledge base '%s' was extracted with %s and is now extracted with %s; every document is "
+                + "extracted and embedded again", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(knowledgeBaseId),
+                LogSanitizer.sanitize(recorded), current);
+        stateStore.invalidateContent(sourceKey);
+        stateStore.recordStoreFingerprint(key, current);
     }
 
     /**
@@ -867,14 +941,15 @@ public class IngestionPipeline {
             if (partitions.size() != 1) {
                 // Several partitions need a cursor each and a coverage per partition,
                 // which arrive with the work queue. Refused rather than half-run.
-                throw new IllegalStateException("Source type '" + connector.type() + "' lists "
+                throw new OperatorFailureException("Source type '" + connector.type() + "' lists "
                         + partitions.size() + " partitions; this version runs exactly one per source");
             }
             Partition partition = partitions.get(0);
             connector.verifyAccess(context, partition);
             result = connector.discover(new Discovery(connector, context, partition, deadline, collector));
         } catch (SourceException e) {
-            throw new IllegalStateException(e.getMessage(), e);
+            // A connector's own words about its own failure.
+            throw new OperatorFailureException(e.getMessage(), e);
         }
         if (result.nextCursor() != null) {
             // Nothing persists cursors yet, so the next run lists in full — the safe
@@ -1146,6 +1221,8 @@ public class IngestionPipeline {
          * no document may be judged unchanged — see {@link #reconcileStoreFingerprint}.
          */
         private boolean reembedAll;
+        /** Whether the first embedding of this run was checked against the store. */
+        private boolean dimensionChecked;
         /**
          * Why the in-memory store refused this run's writes, once it has; the run stops
          * there rather than failing every remaining document the same way.
@@ -1532,7 +1609,12 @@ public class IngestionPipeline {
         private void onPage(SourceDocument document, Content.HtmlPage page) {
             seen++;
             try {
-                String markdown = converter.convert(page.html(), document.citationUrl(),
+                // Off unless the source asks: a page hides accordions and tabs that script
+                // reveals, which a knowledge base wants — see IngestionSettings.
+                String html = source.settings().visibleTextOnlyOrDefault(false)
+                        ? HtmlDocumentExtractor.withoutHiddenElements(page.html())
+                        : page.html();
+                String markdown = converter.convert(html, document.citationUrl(),
                         source.settings().maxContentLengthOrDefault());
                 logIfTruncated(document);
                 acceptDocument(document, markdown);
@@ -1598,7 +1680,8 @@ public class IngestionPipeline {
         private ExtractionLimits extractionLimits() {
             if (extractionLimits == null) {
                 extractionLimits = ExtractionLimits.defaults()
-                        .withMaxCharacters(source.settings().maxContentLengthOrDefault());
+                        .withMaxCharacters(source.settings().maxContentLengthOrDefault())
+                        .withVisibleTextOnly(source.settings().visibleTextOnlyOrDefault(source.isUpload()));
             }
             return extractionLimits;
         }
@@ -1675,8 +1758,11 @@ public class IngestionPipeline {
 
         private void recordDocumentFailure(String documentId, RuntimeException e) {
             // Either refusal ends the run: no later document could be stored either.
-            if ((e instanceof InMemoryStoreFullException || e instanceof InMemoryStoreRetiredException) && storeRefused == null) {
-                storeRefused = e.getMessage();
+            if ((e instanceof InMemoryStoreFullException || e instanceof InMemoryStoreRetiredException
+                    || RagFailures.endsRun(e)) && storeRefused == null) {
+                // A refused vector space, rejected credentials and an unknown model fail
+                // every later document the same way, and each attempt is a provider call.
+                storeRefused = RagFailures.clientMessage(e);
                 LOGGER.errorf("Ingestion of source '%s' stopped: %s", LogSanitizer.sanitize(source.getName()),
                         LogSanitizer.sanitize(storeRefused));
             }
@@ -1724,6 +1810,7 @@ public class IngestionPipeline {
                 // A page of pure navigation converts to nothing; storing an empty
                 // document would only pollute retrieval.
                 skipped++;
+                withdrawBlanked(documentId);
                 return;
             }
 
@@ -1788,6 +1875,80 @@ public class IngestionPipeline {
                 budgetExhausted = true;
                 LOGGER.warnf("Ingestion of source '%s' stopped at its segment budget (%d)",
                         LogSanitizer.sanitize(source.getName()), segments);
+            }
+        }
+
+        /**
+         * A document this source ingested before whose text now converts to nothing —
+         * every word of it hidden, with {@code visibleTextOnly} on. Its earlier chunks,
+         * hidden text and all, would stay retrievable until reconciliation tombstoned
+         * it after {@code tombstoneAfterMissedRuns} complete runs. They are removed now
+         * and the document tombstoned, vectors first, as for a deleted document. A
+         * removal that fails leaves the row live and the run inconclusive, so the next
+         * run tries again.
+         * <p>
+         * The row's hash and validators are cleared <em>before</em> the removal. A
+         * removal that succeeds followed by a tombstone write that fails would
+         * otherwise leave a live row whose hash vouches for vectors that are gone, and
+         * the page's old text coming back would be reported unchanged (or earn a 304)
+         * and never be embedded again. Cleared, the row makes the next run either
+         * withdraw the document again or embed its text afresh.
+         * <p>
+         * Only under {@code visibleTextOnly}, the setting that withholds text on
+         * purpose. Otherwise an empty conversion — an error page, a page whose content
+         * script draws — keeps the grace period of {@code tombstoneAfterMissedRuns}.
+         */
+        private void withdrawBlanked(String documentId) {
+            if (mode != Mode.INGEST || !source.settings().visibleTextOnlyOrDefault(source.isUpload())) {
+                return;
+            }
+            var existing = stateStore.lookup(sourceKey, documentId);
+            if (existing.isEmpty() || existing.get().tombstoned()) {
+                return;
+            }
+            if (!stillOwnsRun(true)) {
+                ownershipUnverified(documentId, true);
+                return;
+            }
+            var known = existing.get();
+            try {
+                stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+            } catch (RuntimeException e) {
+                // Nothing removed: the row still describes the chunks that are there.
+                inconclusive++;
+                LOGGER.warnf(e, "Could not withdraw a document of source '%s' that now has no text; the next run tries again",
+                        LogSanitizer.sanitize(source.getName()));
+                return;
+            }
+            try {
+                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+            } catch (UnsupportedFeatureException e) {
+                // Reported, as for a replacement: on such a store the chunks stay, so the
+                // row goes back to describing them. Left cleared, the same text coming
+                // back would be embedded next to the chunks that are still there.
+                replaceUnsupported = true;
+                restoreContentVersion(documentId, known);
+                return;
+            } catch (RuntimeException e) {
+                inconclusive++;
+                LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; the next run tries "
+                        + "again", LogSanitizer.sanitize(source.getName()));
+                return;
+            }
+            stateStore.markTombstoned(sourceKey, List.of(documentId));
+            tombstoned++;
+        }
+
+        private void restoreContentVersion(String documentId, DocumentState known) {
+            try {
+                stateStore.recordContentVersion(sourceKey, documentId, runId, known.contentHash(), known.etag(),
+                        known.lastModified());
+            } catch (RuntimeException e) {
+                // The document is embedded again when its text returns: duplicates on a
+                // store that cannot delete, which replaceUnsupported already reports.
+                LOGGER.debugf(e, "Could not restore the content version of document %s",
+                        LogSanitizer.sanitize(documentId));
             }
         }
 
@@ -1900,6 +2061,23 @@ public class IngestionPipeline {
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
             var embeddings = model().embedAll(textSegments).content();
+            if (!dimensionChecked && vectorSpaceGuard != null && !embeddings.isEmpty()) {
+                // The size is only known now. Checked before anything is written, so a
+                // model of another size is refused with a message instead of a driver
+                // error from the first INSERT.
+                // The model is recorded here, for a knowledge base with none: an
+                // embedding came back, so a failure before this point leaves no record
+                // that would refuse a corrected model. Its size is checked before that,
+                // recording nothing, so an embedding of the wrong size does not leave a
+                // model recorded either.
+                vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), false);
+                // The space the model that made these vectors was built in, not the
+                // configuration resolved again now: a ${vars:...} changed meanwhile
+                // must not be recorded over vectors of the model it used to name.
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, knowledgeBase, embeddingModelFactory.spaceOf(model()));
+                vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, embeddings.get(0).dimension(), true);
+                dimensionChecked = true;
+            }
             // Ownership is asked again after the provider answers. An embedding call
             // can stall past the claim's deadline; meanwhile the run is reaped and
             // the file deleted, vectors and all. Publishing now would make that

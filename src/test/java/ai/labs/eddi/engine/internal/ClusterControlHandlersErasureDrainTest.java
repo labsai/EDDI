@@ -28,6 +28,8 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.anyString;
 
 @DisplayName("Cluster control — the erasure drain barrier on a peer node")
 class ClusterControlHandlersErasureDrainTest {
@@ -138,5 +140,31 @@ class ClusterControlHandlersErasureDrainTest {
     void conversationDeleteBarrier() {
         when(guard.drainReply()).thenReturn(Map.of("drained", true));
         assertEquals(Map.of("drained", true), handler(IClusterRpc.ERASURE_DRAIN).apply(Map.of("conversationId", "c1")));
+    }
+
+    @Test
+    @DisplayName("gdpr-stop: the stored form of the id is noted before the stop waits for the running flush")
+    void storedFormIsNotedBeforeTheStop() {
+        when(guard.drainReply()).thenReturn(Map.of("drained", true));
+
+        Map<String, Object> reply = handler(IClusterRpc.GDPR_STOP).apply(Map.of("userIdHash", "hash", "storedUserIdHash", "stored-hash",
+                GdprComplianceService.TOMBSTONED, true, GdprComplianceService.STOP_STEPS, List.of("logBuffer")));
+
+        assertFalse(reply.containsKey("error"), String.valueOf(reply));
+        InOrder order = inOrder(participant, guard);
+        order.verify(participant).noteStoredUserIdHash("stored-hash");
+        order.verify(participant).stopInFlightWorkByHash("hash");
+        order.verify(guard).drainReply();
+    }
+
+    @Test
+    @DisplayName("gdpr-stop: without a stored form nothing extra is noted")
+    void noStoredFormNoNote() {
+        when(guard.drainReply()).thenReturn(Map.of("drained", true));
+
+        handler(IClusterRpc.GDPR_STOP)
+                .apply(Map.of("userIdHash", "hash", GdprComplianceService.TOMBSTONED, true, GdprComplianceService.STOP_STEPS, List.of("logBuffer")));
+
+        verify(participant, never()).noteStoredUserIdHash(anyString());
     }
 }
