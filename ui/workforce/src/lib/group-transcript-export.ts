@@ -1,7 +1,8 @@
 import type { GroupConversation, TranscriptEntry } from "@eddi/app-kit/lib/api/groups";
 import { entryTypeInfo } from "@eddi/app-kit/lib/api/groups";
 import { hasDisplayableDecision } from "@eddi/app-kit/lib/group-config";
-import { describeDecision } from "@eddi/conversation/team";
+import { describeDecision, outcomeReasonText, turnOutcomeLabel, verdictTitle } from "@eddi/conversation/team";
+import { discussionVerdict, entryTurnOutcome, isUnansweredEntry } from "@eddi/core/groups";
 import {
   entryBodyToMarkdown,
   interpolateFallback,
@@ -68,6 +69,14 @@ export function generateMarkdown(
   lines.push(
     `**${t("groups.export.status", "Status")}:** ${t(`groups.state.${conversation.state}`, conversation.state)}`,
   );
+  // A COMPLETED discussion is not necessarily an answered one: say how the
+  // latest round ended when it did not simply answer.
+  const verdict = discussionVerdict(conversation.outcome, conversation.outcomeReason);
+  if (verdict && verdict.kind !== "answered" && conversation.state !== "REJECTED") {
+    const title = verdictTitle(t, verdict, conversation.state === "COMPLETED");
+    const reason = outcomeReasonText(t, verdict.reason);
+    lines.push(`**${t("groups.export.outcome", "Outcome")}:** ${[title, reason].filter(Boolean).join(" — ")}`);
+  }
   if (conversation.originalQuestion) {
     lines.push(``);
     lines.push(`> **${t("groups.export.question", "Question")}:** ${conversation.originalQuestion}`);
@@ -98,13 +107,16 @@ export function generateMarkdown(
       lines.push(``);
       lines.push(entryMarkdown(entry, t, conversation.memberDisplayNames));
       lines.push(``);
-    } else if (entry.type === "ERROR") {
-      const body = entryMarkdown(entry, t, conversation.memberDisplayNames);
-      lines.push(`### ⚠️ ${entry.speakerDisplayName} (${t("groups.export.error", "Error")})`);
-      if (entry.errorReason) lines.push(`> ${entry.errorReason}`);
-      if (body) lines.push(body);
-      lines.push(``);
-    } else if (entry.type !== "SKIPPED") {
+    } else if (isUnansweredEntry(entry)) {
+      // A turn that did not answer said nothing: how it ended and why, no body.
+      const outcome = entryTurnOutcome(entry);
+      if (outcome !== "SKIPPED") {
+        const label = turnOutcomeLabel(t, outcome) ?? t("groups.export.error", "Error");
+        lines.push(`### ⚠️ ${entry.speakerDisplayName} (${label})`);
+        if (entry.errorReason) lines.push(`> ${entry.errorReason}`);
+        lines.push(``);
+      }
+    } else {
       // The entry type as its label, not the wire enum — the same reasoning as
       // the state above.
       const typeLabel = t(`groups.entryType.${entry.type}`, entryTypeInfo(entry.type).label);

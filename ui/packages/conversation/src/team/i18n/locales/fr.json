@@ -197,6 +197,32 @@
       "olderVersion": "Ceci est une version antérieure (v{{shown}}). La version actuelle est la v{{current}}.",
       "showCurrent": "Afficher la version actuelle",
       "historyTrimmed": "Les versions antérieures à la v{{oldest}} ne sont plus conservées."
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "Répondu, mais écourté",
+        "noAnswer": "Pas de réponse",
+        "roundFailed": "Ce tour a échoué",
+        "failed": "La discussion a échoué"
+      },
+      "continuable": "Un tour précédent a répondu ; vous pouvez poursuivre la discussion.",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "Aucun membre n’a répondu.",
+        "NO_DECISION": "Le vote ou le verdict s’est terminé sans décision, et aucune synthèse n’a suivi.",
+        "SYNTHESIS_FAILED": "Le tour de synthèse a échoué : il n’y a pas de réponse finale.",
+        "SYNTHESIS_NOT_RUN": "La phase de synthèse n’a jamais été exécutée : il n’y a pas de réponse finale.",
+        "TURN_LIMIT_REACHED": "La limite de tours a mis fin à la discussion prématurément.",
+        "COST_CEILING_REACHED": "Le plafond de coût a mis fin à la discussion prématurément.",
+        "DISCUSSION_ERROR": "La discussion s’est arrêtée sur une erreur.",
+        "REJECTED_BY_HUMAN": "Un relecteur a rejeté le résultat.",
+        "APPROVAL_TIMED_OUT": "L’approbation a expiré et le résultat a été rejeté.",
+        "NO_PROGRESS": "Les approbations de tâches n’ont pas progressé : la discussion a été terminée."
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "Ignoré",
+      "FAILED": "Échec",
+      "TIMED_OUT": "Délai dépassé"
     }
   },
   "taskBoard": {

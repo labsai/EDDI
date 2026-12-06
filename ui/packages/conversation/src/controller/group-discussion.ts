@@ -21,6 +21,8 @@ import type {
   SpeakerStartPayload,
   SpeakerCompletePayload,
   SpeakerCompleteOutcome,
+  TurnOutcome,
+  DiscussionOutcome,
   PhaseCompletePayload,
   GroupCompletePayload,
   TaskPlanCreatedPayload,
@@ -212,6 +214,23 @@ export interface GroupStreamState {
    * restarts at 0 each round — needs this to avoid merging rounds.
    */
   roundStartIndex: number;
+  /**
+   * How the latest round ended (`group_complete.outcome`) and why. `null` while a
+   * round runs, and from a backend that predates the field — then `state` alone
+   * says how it ended. A `COMPLETED` round with `NO_ANSWER` or `FAILED` is not a
+   * success, and must not be shown as one. Optional, like any field a stream
+   * state created before it existed may lack: read it as `?? null`.
+   */
+  outcome?: DiscussionOutcome | null;
+  outcomeReason?: string | null;
+  /**
+   * Stop was accepted (HTTP 202) while the discussion was running: the server
+   * stops it before its next member or engine turn, and this stream still
+   * receives how it ended (the released turns' `speaker_complete`, then
+   * `cancelled` or `group_complete`). Cleared by every terminal path. Unlike
+   * `cancelRequested`, nothing is left to send.
+   */
+  stopping?: boolean;
 }
 
 
@@ -247,6 +266,9 @@ const initialState: GroupStreamState = {
   cancelRequested: false,
   cancelError: null,
   roundStartIndex: 0,
+  outcome: null,
+  outcomeReason: null,
+  stopping: false,
 };
 
 /** A clean state with its own collection instances (the shared `initialState`
@@ -281,11 +303,28 @@ export const freshGroupStreamState = freshState;
  * - `alreadyEnded` — the server answered 409: the discussion reached a terminal
  *   state on its own before the cancel landed. Nothing is running any more, so
  *   this is not an error; the persisted document says how it ended.
+ *   Also a 200 whose body names a state other than CANCELLED: the discussion
+ *   finished (COMPLETED, FAILED) before the cancel landed.
+ * - `stopping` — the server accepted the Stop (HTTP 202) while the discussion
+ *   was running: it stops before its next member or engine turn. Not cancelled
+ *   yet; a live stream stays open and receives how it ended, otherwise the
+ *   persisted document will say so.
  * - `pending` — the backend has not named the conversation yet; the cancel is
  *   sent as soon as `group_start` arrives.
  * - `nothingToCancel` — no stream for this group.
  */
-export type CancelOutcome = "cancelled" | "alreadyEnded" | "pending" | "nothingToCancel";
+export type CancelOutcome = "cancelled" | "alreadyEnded" | "stopping" | "pending" | "nothingToCancel";
+
+/**
+ * What the cancel endpoint answered, as a transport reports it: the HTTP status
+ * and the body (the conversation, or a `{state}` receipt). A transport that
+ * returns anything else — an older binding — is read as a plain success, which
+ * is what the controller assumed before the endpoint told the two apart.
+ */
+export interface GroupCancelAnswer {
+  status: number;
+  data?: { state?: GroupConversationState | null; outcome?: unknown; outcomeReason?: string | null } | null;
+}
 
 /**
  * Where a resumed or continued stream picks up from.
@@ -380,11 +419,12 @@ export function persistedHasCaughtUp(
  */
 function settleTerminal(
   s: GroupStreamState,
-): Pick<GroupStreamState, "activeSpeakers" | "transcript" | "memberToolCalls"> {
+): Pick<GroupStreamState, "activeSpeakers" | "transcript" | "memberToolCalls" | "stopping"> {
   return {
     activeSpeakers: new Set(),
     transcript: closePlaceholders(s.transcript),
     memberToolCalls: new Map(),
+    stopping: false,
   };
 }
 
@@ -411,8 +451,11 @@ export interface GroupTransport<A = unknown> {
   continueRound(groupId: string, gcId: string, question: string, signal: AbortSignal): AsyncIterable<GroupSSEEvent>;
   /** Decide a paused discussion and stream what the decision resumes. */
   approve(groupId: string, gcId: string, request: A, signal: AbortSignal): AsyncIterable<GroupSSEEvent>;
-  /** Cancel a discussion on the server. */
-  cancel(groupId: string, gcId: string): Promise<unknown>;
+  /**
+   * Cancel a discussion on the server. Resolve with a {@link GroupCancelAnswer}
+   * so the controller can tell "stopping" (202) from "ended" (200 + state).
+   */
+  cancel(groupId: string, gcId: string): Promise<GroupCancelAnswer | unknown>;
   /** Whether a failed cancel means the discussion had already ended on its own (HTTP 409). */
   isAlreadyEnded(error: unknown): boolean;
 }
@@ -546,6 +589,9 @@ export class GroupDiscussion<A = unknown> {
       hitlResume: null,
       humanInputRequest: null,
       error: null,
+      outcome: null,
+      outcomeReason: null,
+      stopping: false,
       startedAt: (s.conversationId === gcId ? s.startedAt : null) ?? new Date().toISOString(),
       activeSpeakers: new Set(),
     }));
@@ -570,6 +616,9 @@ export class GroupDiscussion<A = unknown> {
       connected: false,
       cancelRequested: false,
       cancelError: null,
+      outcome: null,
+      outcomeReason: null,
+      stopping: false,
       startedAt: (s.conversationId === gcId ? s.startedAt : null) ?? new Date().toISOString(),
       // Keep transcript (appended by the round_start handler), but reset
       // per-round derived fields so stale data doesn't leak into the UI.
@@ -601,7 +650,7 @@ export class GroupDiscussion<A = unknown> {
   abort(): void {
     this.abortController?.abort();
     this.abortController = null;
-    this.update((s) => ({ ...s, isStreaming: false }));
+    this.update((s) => ({ ...s, isStreaming: false, stopping: false }));
   }
 
   /**
@@ -698,8 +747,24 @@ export class GroupDiscussion<A = unknown> {
    */
   private async cancelAndClose(gcId: string): Promise<CancelOutcome> {
     let outcome: CancelOutcome = "cancelled";
+    let ended: GroupCancelAnswer["data"] = null;
     try {
-      await this.transport.cancel(this.groupId, gcId);
+      const answer = readCancelAnswer(await this.transport.cancel(this.groupId, gcId));
+      if (answer?.status === 202) {
+        // Signalled, not stopped: the run ends before its next turn and the live
+        // stream (if this is it) carries the released turns and the terminal
+        // event. Closing it now would lose both, and claiming CANCELLED would be
+        // premature — it may still finish first.
+        this.update((s) =>
+          s.conversationId === gcId ? { ...s, cancelRequested: false, stopping: s.isStreaming } : s,
+        );
+        return "stopping";
+      }
+      const state = answer?.data?.state;
+      if (state && state !== "CANCELLED") {
+        outcome = "alreadyEnded";
+        ended = answer!.data;
+      }
     } catch (e) {
       if (!this.transport.isAlreadyEnded(e)) {
         this.update((s) => (s.conversationId === gcId ? { ...s, cancelRequested: false } : s));
@@ -725,6 +790,14 @@ export class GroupDiscussion<A = unknown> {
         interrupted: false,
         ...(outcome === "cancelled"
           ? { state: "CANCELLED" as GroupConversationState, cancelInfo: { reason: undefined, cancelledBy: undefined } }
+          : {}),
+        // It finished before the cancel landed, and the answer says how.
+        ...(ended?.state
+          ? {
+              state: ended.state,
+              outcome: knownDiscussionOutcome(ended.outcome),
+              outcomeReason: ended.outcomeReason ?? null,
+            }
           : {}),
       };
     });
@@ -769,8 +842,9 @@ export class GroupDiscussion<A = unknown> {
         const current = this.store.get();
         if (current?.cancelRequested && current.conversationId && this.abortController === abort) {
           try {
-            await this.cancelAndClose(current.conversationId);
-            return;
+            // A 202 ("stopping") leaves the stream open: keep reading it for the
+            // released turns and the terminal event.
+            if ((await this.cancelAndClose(current.conversationId)) !== "stopping") return;
           } catch (e) {
             // The Stop failed, the discussion did not: keep following it, and
             // report the refusal as a failed Stop rather than as `error`, which
@@ -805,10 +879,12 @@ export class GroupDiscussion<A = unknown> {
     // that may still be going. Placeholders stay open — those members may well
     // still be answering — and consumers switch to the persisted conversation.
     if (!sawTerminal && !abort.signal.aborted) {
-      setState((s) => (s.isStreaming ? { ...s, isStreaming: false, cancelRequested: false, interrupted: true } : s));
+      setState((s) =>
+        s.isStreaming ? { ...s, isStreaming: false, cancelRequested: false, stopping: false, interrupted: true } : s,
+      );
     }
     // Safety-net for every other exit.
-    setState((s) => (s.isStreaming ? { ...s, isStreaming: false } : s));
+    setState((s) => (s.isStreaming || s.stopping ? { ...s, isStreaming: false, stopping: false } : s));
 
     // Unregister once finished. The controller field is the supersession source
     // of truth, so leaving a dead controller behind would have swapController
@@ -988,6 +1064,17 @@ export function applyGroupStreamEvent(
           const content = outcome ? null : (payload.response ?? payload.content ?? null);
           const closedType: TranscriptEntryType | null =
             outcome === "ERROR" ? "ERROR" : outcome || content === null ? "SKIPPED" : null;
+          // The entry's own outcome, as the persisted transcript will carry it, so
+          // a timed-out turn reads as timed out (not merely skipped) until the
+          // stored document replaces the live one.
+          const turnOutcome: TurnOutcome =
+            outcome === "TIMEOUT"
+              ? "TIMED_OUT"
+              : outcome === "ERROR"
+                ? "FAILED"
+                : outcome === "SKIPPED" || content === null
+                  ? "SKIPPED"
+                  : "ANSWERED";
 
           // Replace the placeholder entry with the real content
           const transcript = [...s.transcript];
@@ -1010,6 +1097,7 @@ export function applyGroupStreamEvent(
               timestamp: new Date().toISOString(),
               errorReason: prev.errorReason,
               targetAgentId: prev.targetAgentId,
+              outcome: turnOutcome,
             };
           } else {
             // No placeholder found — append directly
@@ -1023,6 +1111,7 @@ export function applyGroupStreamEvent(
               timestamp: new Date().toISOString(),
               errorReason: null,
               targetAgentId: null,
+              outcome: turnOutcome,
             });
           }
 
@@ -1211,6 +1300,8 @@ export function applyGroupStreamEvent(
           cancelRequested: false,
           state: payload.state ?? "COMPLETED",
           synthesizedAnswer: payload.synthesizedAnswer,
+          outcome: knownDiscussionOutcome(payload.outcome),
+          outcomeReason: payload.outcomeReason ?? null,
         }));
       } catch (e) {
         console.warn('[SSE] Failed to parse group_complete event:', e);
@@ -1378,6 +1469,7 @@ export function applyGroupStreamEvent(
               ...prev,
               type: "SKIPPED" as TranscriptEntryType,
               errorReason: payload.reason,
+              outcome: "SKIPPED",
             };
           }
           return {
@@ -1493,6 +1585,20 @@ function withoutToolCall(calls: Map<string, string> | undefined, agentId: string
  */
 function noContentOutcome(outcome: unknown): SpeakerCompleteOutcome | null {
   return outcome === "TIMEOUT" || outcome === "SKIPPED" || outcome === "ERROR" ? outcome : null;
+}
+
+/** The transport's cancel result as a {@link GroupCancelAnswer}, or null for an older transport's bare success. */
+function readCancelAnswer(result: unknown): GroupCancelAnswer | null {
+  if (!result || typeof result !== "object") return null;
+  const status = (result as { status?: unknown }).status;
+  if (typeof status !== "number") return null;
+  const data = (result as { data?: unknown }).data;
+  return { status, data: data && typeof data === "object" ? (data as GroupCancelAnswer["data"]) : null };
+}
+
+/** A discussion outcome this build knows, or null (absent, or a value a newer backend adds). */
+function knownDiscussionOutcome(outcome: unknown): DiscussionOutcome | null {
+  return outcome === "ANSWERED" || outcome === "NO_ANSWER" || outcome === "FAILED" ? outcome : null;
 }
 
 /** Map phase type to the TranscriptEntryType used in entries */

@@ -9,7 +9,8 @@ import type { DecisionRecord, TaskDefinition, TranscriptEntry, TranscriptEntryTy
 import { entryTypeInfo } from "@eddi/app-kit/lib/api/groups";
 import type { ConvergenceProgress } from "@eddi/app-kit/hooks/use-group-discussion-stream";
 import { isAgentFailurePlaceholder, parseTranscriptContent } from "@eddi/conversation/team";
-import { AgentFailedNotice } from "@eddi/conversation/team";
+import { AgentFailedNotice, DiscussionOutcomeNotice, turnOutcomeLabel } from "@eddi/conversation/team";
+import { entryTurnOutcome } from "@eddi/core/groups";
 import { ConversationMarkdown } from "@eddi/conversation/i18next";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -55,6 +56,15 @@ interface BoardTranscriptProps {
   follow?: boolean;
   /** An accessible name for the transcript; given, it is a `log` region. */
   label?: string;
+  /**
+   * How the latest round ended (`outcome` / `outcomeReason`, stored or from
+   * `group_complete`) and the discussion's state. A finished round that did not
+   * simply answer gets a notice in words, so a COMPLETED discussion without an
+   * answer never reads as a success.
+   */
+  outcome?: string | null;
+  outcomeReason?: string | null;
+  state?: string | null;
 
   className?: string;
 }
@@ -398,15 +408,13 @@ function NoticeCard({
   delay: number;
 }) {
   const { t } = useTranslation();
-  // An error row can carry both what the member said and why it failed (the
-  // stored history usually does); show both rather than dropping the message.
-  const said = parseTranscriptContent(entry.content ?? "").trim();
+  // A turn that did not answer said nothing: its content is never shown (the
+  // backend sends none), only how it ended and the stored reason.
+  const label = tone === "error" ? turnOutcomeLabel(t, entryTurnOutcome(entry)) : null;
   const text =
     tone === "abstained"
       ? t("groups.abstainedBody", "Declined to add anything new this round.")
-      : said && entry.errorReason && said !== entry.errorReason
-        ? `${said} (${entry.errorReason})`
-        : entry.errorReason || said || t("common.error", "Error");
+      : [label, entry.errorReason].filter(Boolean).join(" — ") || t("common.error", "Error");
 
   return (
     <div
@@ -511,6 +519,9 @@ function BoardTranscript({
   sessionId,
   follow = true,
   label,
+  outcome,
+  outcomeReason,
+  state,
   className,
 }: BoardTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -595,6 +606,23 @@ function BoardTranscript({
           />
         ) : null;
 
+        // How the turn ended decides before the type: a timed-out OPINION turn is
+        // still `type: "OPINION"`, with no content and its reason in errorReason.
+        // An open live placeholder has no outcome yet and reads as answered.
+        const turnOutcome = entry.type === "QUESTION" ? "ANSWERED" : entryTurnOutcome(entry);
+        if (turnOutcome !== "ANSWERED") {
+          return (
+            <div key={`u-${idx}`} data-outcome={turnOutcome}>
+              {phaseHeader}
+              {turnOutcome === "SKIPPED" ? (
+                <SkippedCard displayName={entry.speakerDisplayName} reason={entry.errorReason} delay={delay} />
+              ) : (
+                <NoticeCard entry={entry} tone="error" delay={delay} />
+              )}
+            </div>
+          );
+        }
+
         switch (entry.type) {
           case "QUESTION":
             return (
@@ -676,6 +704,8 @@ function BoardTranscript({
           <SynthesisCard content={synthesizedAnswer} delay={Math.min(transcript.length * 60, 600)} />
         </>
       )}
+
+      {!isLive && <DiscussionOutcomeNotice state={state} outcome={outcome} outcomeReason={outcomeReason} />}
 
       {isLive && <LiveRow />}
     </div>

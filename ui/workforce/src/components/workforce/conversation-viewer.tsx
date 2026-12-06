@@ -265,6 +265,9 @@ function ConversationViewer({
             sessionId={conversationId}
             synthesizedAnswer={conversation.synthesizedAnswer}
             decision={conversation.decision}
+            outcome={conversation.outcome}
+            outcomeReason={conversation.outcomeReason}
+            state={conversation.state}
             memberDisplayNames={conversation.memberDisplayNames}
             preConfiguredTasks={preConfiguredTasks}
             follow={false}

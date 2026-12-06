@@ -1,6 +1,7 @@
-import { api } from "../api-client";
+import { api, type ApiResponse } from "../api-client";
 import { seg } from "./path-segment";
 import type { ApprovalContextView, HitlGranularity, HitlTimeoutPolicy } from "@eddi/core";
+import type { GroupConversation } from "@eddi/core/groups";
 
 // In @eddi/core because a stored group discussion carries them too.
 export type { ApprovalContextItem, ApprovalContextView, HitlGranularity, HitlTimeoutPolicy } from "@eddi/core";
@@ -544,11 +545,40 @@ export function listAllGroupPendingApprovals(
   );
 }
 
-/** Cancel a group discussion.
- *  POST /groups/{groupId}/conversations/{gcId}/cancel */
+/**
+ * Cancel a group discussion. POST /groups/{groupId}/conversations/{gcId}/cancel
+ *
+ * Resolves with the status, because the endpoint answers two different things
+ * with a 2xx: **202** while a running discussion is stopping (the body is the
+ * still-running conversation — not cancelled yet), and **200** once it is no
+ * longer running, with its final state in the body (`CANCELLED`, or `COMPLETED`
+ * / `FAILED` when it finished before the cancel landed; an approver gets only a
+ * `{state}` receipt). A 409 (already terminal) is thrown as usual.
+ */
 export function cancelGroupDiscussion(
   groupId: string,
   gcId: string,
-): Promise<void> {
-  return api.post(`/groups/${seg(groupId)}/conversations/${seg(gcId)}/cancel`);
+): Promise<ApiResponse<GroupCancelBody | undefined>> {
+  return api.postWithResponse<GroupCancelBody | undefined>(
+    `/groups/${seg(groupId)}/conversations/${seg(gcId)}/cancel`,
+  );
 }
+
+/**
+ * What a cancel answer means for the person who pressed Stop:
+ * - `stopping` — 202: the running discussion stops before its next turn;
+ * - `cancelled` — 200 with state CANCELLED (or no body, from an older backend);
+ * - `ended` — 200 with another state: it finished before the cancel landed, so
+ *   saying "cancelled" would be false.
+ */
+export function groupCancelResult(
+  answer: Pick<ApiResponse<GroupCancelBody | undefined>, "status" | "data"> | null | undefined,
+): "stopping" | "cancelled" | "ended" {
+  if (answer?.status === 202) return "stopping";
+  const state = answer?.data?.state;
+  return state && state !== "CANCELLED" ? "ended" : "cancelled";
+}
+
+/** The cancel endpoint's body: the conversation, or a `{state}` receipt. */
+export type GroupCancelBody = Pick<GroupConversation, "state"> &
+  Partial<Pick<GroupConversation, "id" | "outcome" | "outcomeReason">>;

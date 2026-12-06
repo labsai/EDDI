@@ -54,6 +54,7 @@ import { useWorkforceHandoffs } from "@eddi/app-kit/lib/workforce-handoffs";
 import { readInitialTeamQuestion, type InitialTeamQuestion } from "@/lib/workforce-team-start";
 import { linkTeamHandoffWhenNamed } from "@/lib/team-handoff-link";
 import { HandoffTargetMarker } from "@/components/workforce/handoff-marker";
+import { isUnansweredOutcome } from "@eddi/core/groups";
 
 // The artifacts side panel loads when it is first opened (T2.6).
 const ArtifactsDrawer = lazy(() =>
@@ -349,6 +350,13 @@ function WorkforceBoard() {
     ? streamState.decision
     : selectedConversation?.decision ?? null;
 
+  // How the latest round ended — a COMPLETED round without an answer is not a
+  // success. Null while it runs and from an older backend.
+  const displayOutcome = viewingStream ? (streamState.outcome ?? null) : (selectedConversation?.outcome ?? null);
+  const displayOutcomeReason = viewingStream
+    ? (streamState.outcomeReason ?? null)
+    : (selectedConversation?.outcomeReason ?? null);
+
   const members = groupConfig?.members ?? [];
   // For a live stream's planned tasks, which name their assignee by agent id
   // before any conversation document exists to map it.
@@ -428,7 +436,11 @@ function WorkforceBoard() {
     if (state === "AWAITING_APPROVAL") return t("groups.inputDisabledApproval", "Awaiting approval…");
     if (state === "AWAITING_HUMAN_INPUT") return t("groups.inputDisabledHumanTurn", "Awaiting a member's turn…");
     if (state === "IN_PROGRESS" || state === "SYNTHESIZING") return t("groups.inputDisabledInProgress", "Discussion in progress…");
-    if (state === "COMPLETED") return t("groups.inputDisabledCompleted", "Discussion completed");
+    if (state === "COMPLETED") {
+      return isUnansweredOutcome(selectedConversation.outcome)
+        ? t("groups.inputDisabledNoAnswer", "Discussion ended without an answer")
+        : t("groups.inputDisabledCompleted", "Discussion completed");
+    }
     return undefined;
   }, [isStreaming, selectedConvId, selectedConversation, t]);
 
@@ -642,12 +654,19 @@ function WorkforceBoard() {
    * stream while still saying new answers would appear, and "+ New" could start
    * a second run beside it. Returns whether the discussion is no longer running.
    */
-  const stopDiscussion = useCallback(async (targetId: string | undefined): Promise<boolean> => {
+  const stopDiscussion = useCallback(async (targetId: string | undefined): Promise<boolean | "stopping"> => {
     setIsStopping(true);
     try {
       const outcome = await cancelStream(targetId);
       if (outcome === "cancelled") {
         toast.success(t("hitl.discussionCancelled", "Discussion cancelled"));
+      } else if (outcome === "stopping") {
+        // 202: the server stops it before its next turn. Not cancelled yet — it
+        // may still finish first — so the stream (or the stored document) says
+        // how it ended.
+        toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends before its next turn"));
+        if (boardId) queryClient.invalidateQueries({ queryKey: [...GROUP_CONVERSATIONS_KEY, boardId] });
+        return "stopping";
       } else if (outcome === "alreadyEnded") {
         // A 409 also means the cancel lost a state race on a paused discussion
         // (an approval, resume or timeout landed first). The stored state says
@@ -723,7 +742,12 @@ function WorkforceBoard() {
     if (currentBoardRef.current !== askedOn) return;
     setConfirmStop(null);
     if (kind !== "new") return;
-    if (stopped) startFresh();
+    if (stopped === "stopping") {
+      // Still running until its next turn: a live stream is left to deliver how
+      // it ended, and the new discussion starts once it has.
+      if (isStreaming && askedOn) setNewAfterCancel(askedOn);
+      else startFresh();
+    } else if (stopped) startFresh();
     else if (pendingBefore && askedOn) setNewAfterCancel(askedOn);
   }, [confirmStop, boardId, stopDiscussion, startFresh, streamState.conversationId, isStreaming]);
 
@@ -732,10 +756,10 @@ function WorkforceBoard() {
   // start. A cancel that failed leaves the stream running and drops the intent
   // — the discussion was not stopped, so nothing should be cleared.
   useEffect(() => {
-    if (!newAfterCancel || newAfterCancel !== boardId || streamState.cancelRequested) return;
+    if (!newAfterCancel || newAfterCancel !== boardId || streamState.cancelRequested || streamState.stopping) return;
     setNewAfterCancel(null);
     if (!streamState.isStreaming) startFresh();
-  }, [newAfterCancel, boardId, streamState.cancelRequested, streamState.isStreaming, startFresh]);
+  }, [newAfterCancel, boardId, streamState.cancelRequested, streamState.stopping, streamState.isStreaming, startFresh]);
 
   // ─── Lifecycle mutations ──────────────────────────────────────
   const invalidateConversations = useCallback(() => {
@@ -956,12 +980,12 @@ function WorkforceBoard() {
               variant="ghost"
               size="sm"
               onClick={() => setConfirmStop({ kind: "stop", targetId: stopTargetId })}
-              disabled={isStopping || (streamingCurrentView && streamState.cancelRequested)}
+              disabled={isStopping || (streamingCurrentView && (streamState.cancelRequested || streamState.stopping))}
               className="text-destructive gap-1"
               data-testid="board-stop-btn"
             >
               <StopIcon />
-              {isStopping || (streamingCurrentView && streamState.cancelRequested)
+              {isStopping || (streamingCurrentView && (streamState.cancelRequested || streamState.stopping))
                 ? t("Workforce.board.stopping", "Stopping…")
                 : t("Workforce.board.stop", "Stop")}
             </Button>
@@ -1165,6 +1189,9 @@ function WorkforceBoard() {
                   boardId={boardId}
                   synthesizedAnswer={displaySynthesis}
                   isLive={isOngoing}
+                  outcome={displayOutcome}
+                  outcomeReason={displayOutcomeReason}
+                  state={viewingStream ? streamState.state : selectedConversation?.state}
                   className="flex-1 min-h-0 ps-4 pe-4 pt-4 pb-4"
                   // Debate verdict / vote tally / agreement, with minority report.
                   decision={displayDecision}

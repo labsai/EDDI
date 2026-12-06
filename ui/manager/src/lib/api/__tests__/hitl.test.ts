@@ -9,6 +9,7 @@ import {
   getGroupApprovalStatus,
   listAllGroupPendingApprovals,
   cancelGroupDiscussion,
+  groupCancelResult,
   TOOL_SOURCES,
   MAX_NOTE_LENGTH,
   MAX_TOOL_CALL_NOTE_LENGTH,
@@ -25,6 +26,7 @@ vi.mock("@eddi/app-kit/lib/api-client", () => ({
   api: {
     get: vi.fn(),
     post: vi.fn(),
+    postWithResponse: vi.fn(),
     put: vi.fn(),
     delete: vi.fn(),
     getAuthHeader: vi.fn().mockReturnValue({}),
@@ -240,14 +242,27 @@ describe("HITL API", () => {
       const groupId = "grp-1";
       const gcId = "gc-300";
 
-      vi.mocked(api.post).mockResolvedValue(undefined);
+      const answer = { status: 202, data: { state: "IN_PROGRESS" as const }, headers: new Headers() };
+      vi.mocked(api.postWithResponse).mockResolvedValue(answer);
 
-      await cancelGroupDiscussion(groupId, gcId);
+      // The status is kept: 202 (stopping) and 200 (ended) mean different things.
+      await expect(cancelGroupDiscussion(groupId, gcId)).resolves.toBe(answer);
 
-      expect(api.post).toHaveBeenCalledTimes(1);
-      expect(api.post).toHaveBeenCalledWith(
+      expect(api.postWithResponse).toHaveBeenCalledTimes(1);
+      expect(api.postWithResponse).toHaveBeenCalledWith(
         `/groups/${groupId}/conversations/${gcId}/cancel`
       );
+    });
+  });
+
+  describe("groupCancelResult", () => {
+    it("tells stopping (202) from cancelled and from finished-first (200 + state)", () => {
+      expect(groupCancelResult({ status: 202, data: { state: "IN_PROGRESS" } })).toBe("stopping");
+      expect(groupCancelResult({ status: 200, data: { state: "CANCELLED" } })).toBe("cancelled");
+      expect(groupCancelResult({ status: 200, data: { state: "COMPLETED" } })).toBe("ended");
+      expect(groupCancelResult({ status: 200, data: { state: "FAILED" } })).toBe("ended");
+      // An older backend answered 200 without a body.
+      expect(groupCancelResult({ status: 200, data: undefined })).toBe("cancelled");
     });
   });
 

@@ -146,6 +146,68 @@ describe("WorkforceBoard — lifecycle", () => {
     expect(useGroupStreamStore.getState().streams.grp1?.state).toBe("CANCELLED");
   });
 
+  it("a Stop answered 202 keeps following the run as stopping until the stream says how it ended", async () => {
+    let push: ((type: string, data: unknown) => void) | undefined;
+    server.use(
+      http.post("*/groups/:groupId/conversations/stream", () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(frame("group_start", { groupConversationId: "gc-live", question: "Ship it?" }));
+            controller.enqueue(
+              frame("phase_start", { phaseIndex: 0, phaseName: "Initial Opinions", phaseType: "OPINION" }),
+            );
+            controller.enqueue(
+              frame("speaker_start", {
+                agentId: "agent1",
+                displayName: "Support Agent",
+                phaseIndex: 0,
+                phaseName: "Initial Opinions",
+              }),
+            );
+            push = (type, data) => {
+              controller.enqueue(frame(type, data));
+              if (type === "cancelled") controller.close();
+            };
+          },
+        });
+        return new HttpResponse(body, { headers: { "Content-Type": "text/event-stream" } });
+      }),
+      // Signalled while running: the discussion stops before its next turn.
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: "IN_PROGRESS" }), { status: 202 }),
+      ),
+      http.get("*/groups/:groupId/conversations/:gcId", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: "IN_PROGRESS" })),
+      ),
+    );
+    renderPage("/workforce/grp1?version=1", <WorkforceBoard />, "/workforce/:boardId");
+    await startDiscussion();
+
+    await userEvent.click(await screen.findByTestId("board-stop-btn"));
+    await userEvent.click(await screen.findByRole("button", { name: /cancel discussion/i }));
+
+    // Not cancelled yet, and the stream is still followed.
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.stopping).toBe(true));
+    expect(useGroupStreamStore.getState().streams.grp1).toMatchObject({ state: "IN_PROGRESS", isStreaming: true });
+    expect(screen.getByTestId("board-stop-btn")).toBeDisabled();
+    expect(screen.getByTestId("board-stop-btn")).toHaveTextContent("Stopping…");
+
+    // The released turn closes, then the run reports that it was cancelled.
+    act(() => {
+      push!("speaker_complete", {
+        agentId: "agent1",
+        displayName: "Support Agent",
+        response: null,
+        phaseIndex: 0,
+        phaseName: "Initial Opinions",
+        outcome: "SKIPPED",
+      });
+      push!("cancelled", { reason: "user", cancelledBy: "admin" });
+    });
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.state).toBe("CANCELLED"));
+    expect(useGroupStreamStore.getState().streams.grp1).toMatchObject({ isStreaming: false, stopping: false });
+  });
+
   it("'+ New' during a running discussion stops it first, after asking", async () => {
     openDiscussionStream();
     const cancelled: string[] = [];

@@ -787,7 +787,10 @@
     "reloadPage": "पेज रीलोड करें",
     "deleteMembersKeptOpenConversations": "ये सदस्य एजेंट रखे गए क्योंकि इनकी सक्रिय बातचीत चल रही हैं: {{names}}।",
     "deleteGroupDeletedState": "समूह हटा दिया गया।",
-    "deleteGroupKeptState": "समूह रखा गया।"
+    "deleteGroupKeptState": "समूह रखा गया।",
+    "inputDisabledNoAnswer": "चर्चा बिना उत्तर के समाप्त हुई",
+    "stateNoAnswer": "कोई उत्तर नहीं",
+    "stateRoundFailed": "दौर विफल"
   },
   "taskBoard": {
     "failed": "विफल",
@@ -893,7 +896,9 @@
     "slackNotifyIntegration": "Slack इंटीग्रेशन का नाम",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "बंद होने पर डिप्लॉयमेंट का डिफ़ॉल्ट इंटीग्रेशन (eddi.slack.hitl.notify.default-integration) लागू होता है; वह न हो तो केवल Slack संदेश से शुरू हुए विराम को कार्ड मिलता है, उसी इंटीग्रेशन से जिससे वह आया।",
-    "slackNotifyHint": "बताया गया Slack चैनल इंटीग्रेशन वही अनुमोदन कार्ड पोस्ट करता है जो Slack से शुरू हुए विराम को मिलता है — शेड्यूल किए गए रन, टीम कैडेंस, वेबहुक, REST और MCP के लिए भी। चैनल (hitlApprovalChannel), बटन कौन दबा सकता है (hitlApproverUserIds) और अनुमोदन संदर्भ दिखेगा या नहीं, यह उसी इंटीग्रेशन की सेटिंग तय करती है। अनुरोध पर कहीं और निर्णय होने पर कार्ड अपडेट हो जाता है। बंद होने पर डिप्लॉयमेंट का डिफ़ॉल्ट इंटीग्रेशन (eddi.slack.hitl.notify.default-integration) लागू होता है; वह न हो तो केवल Slack संदेश से शुरू हुए विराम को कार्ड मिलता है, उसी इंटीग्रेशन से जिससे वह आया।"
+    "slackNotifyHint": "बताया गया Slack चैनल इंटीग्रेशन वही अनुमोदन कार्ड पोस्ट करता है जो Slack से शुरू हुए विराम को मिलता है — शेड्यूल किए गए रन, टीम कैडेंस, वेबहुक, REST और MCP के लिए भी। चैनल (hitlApprovalChannel), बटन कौन दबा सकता है (hitlApproverUserIds) और अनुमोदन संदर्भ दिखेगा या नहीं, यह उसी इंटीग्रेशन की सेटिंग तय करती है। अनुरोध पर कहीं और निर्णय होने पर कार्ड अपडेट हो जाता है। बंद होने पर डिप्लॉयमेंट का डिफ़ॉल्ट इंटीग्रेशन (eddi.slack.hitl.notify.default-integration) लागू होता है; वह न हो तो केवल Slack संदेश से शुरू हुए विराम को कार्ड मिलता है, उसी इंटीग्रेशन से जिससे वह आया।",
+    "discussionStopping": "चर्चा रोकी जा रही है — यह अपनी अगली बारी से पहले समाप्त हो जाएगी",
+    "discussionAlreadyEnded": "चर्चा पहले ही समाप्त हो चुकी थी"
   },
   "chatDrawer": {
     "timeout": "Deploy टाइम-आउट हो गया"
