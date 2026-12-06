@@ -260,8 +260,18 @@ They are recomputed, never incremented:
    is dropped from the queue without recomputing: its turns are gone, and the
    daily rows it already has are kept.
 
-The rollup is idempotent: recomputing a day from the same turn rows writes the
-same rows, so a retried pass or a duplicated schedule does no harm. The
+The rollup is idempotent for passes that run one after another: recomputing a
+day from unchanged turn rows writes the same rows, so a retried pass does no
+harm. Overlapping passes are not fenced: the daily-row replacement carries no
+version check, so a rollup of a day that stalls past the schedule's lease (the
+poller's fire timeout, a wedged store call) and finishes after a newer rollup of
+the same day overwrites that day's rows with what it read earlier. The newer
+rollup has already cleared the dirty entry, so the day keeps the older counts
+until a later turn marks it again. On MongoDB a day's replacement is also not
+atomic — each version and origin row is written on its own before the obsolete
+ones are removed — so a reader can see a day half replaced while a pass runs,
+and until a later pass when it fails midway (the day stays queued); PostgreSQL
+replaces a day in one transaction. The
 schedule is server-managed like `alerts-maintenance`: it cannot be created,
 changed or deleted over REST or MCP (`SYSTEM_SCHEDULE`), only fired, and the
 name `health-rollup` (and the `healthType` metadata key) is reserved — a user
@@ -441,8 +451,10 @@ both.
   the previous period's count **scaled to that exposure**, so a window read at
   09:00 is compared with 37.5 % of a baseline day, not a whole one, and does not
   show a "significant" drop every morning. Rates are unaffected.
-- **`delta`** is `value − baseline` in the measure's unit (percentage points for
-  rates); the portfolio's `sessionsDelta` is relative to the exposure-scaled
+- **`delta`** is `value − baseline` in the measure's unit. Rates are fractions
+  on the wire (`0.12` is 12 %), and so are their deltas: a rate going from
+  `0.10` to `0.12` has `delta: 0.02`, which is **2 percentage points** —
+  multiply by 100 to show points. The portfolio's `sessionsDelta` is relative to the exposure-scaled
   baseline (−0.08 = −8 %).
 
 ### Checks
@@ -460,9 +472,13 @@ X red?" or "why did X get worse?".
 1. Read the report (`GET /agents/{agentId}/health`, `period` 7d, 30d or 90d, or
    `from`/`to`; optionally `version` and `origin`). Name the `RED` and `AMBER`
    measures and the `significant` changes in the wrong direction, each with its
-   `value`, `baseline` and `n`. A `GREY` band means too little data: say so and
-   quote the `hint` rather than reading anything into the value.
-2. Read `/health/series` for those measures, grouped by `version` or `origin`.
+   `value`, `baseline` and `n`. A `GREY` band is not a verdict, and has two
+   causes: a measure of `kind` `INFORMATIONAL` (such as `platformFailureRate`
+   or `turnDurationP95`) has no thresholds and is always `GREY`, whatever its
+   `n` — read its `value`, `delta` and `significant` as usual; a scored measure
+   is `GREY` when it has no value or `n` is below its minimum sample — the
+   `hint` says which: say so rather than reading anything into the value.
+2. Read `/agents/{agentId}/health/series` for those measures, grouped by `version` or `origin`.
    A step change right after one of the period's change markers points at that
    change: a deployment, a global-variable or snippet change, a version's first
    turn.
@@ -474,7 +490,7 @@ X red?" or "why did X get worse?".
    portfolio, agents needing attention first) only corroborate that; they do
    not prove it.
 4. For a new version, compare it with the previous one:
-   `/health/compare?from=7&to=8`.
+   `/agents/{agentId}/health/compare?from=7&to=8`.
 
 `dataThrough` says how far the numbers are complete. A null `status` and null
 effectiveness measures are expected until health profiles and outcomes exist:

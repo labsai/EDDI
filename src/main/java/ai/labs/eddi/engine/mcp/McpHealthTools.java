@@ -69,7 +69,8 @@ public class McpHealthTools {
             + "failures, Apdex response time, p95 duration, fallback rate), efficiency (cost per session, tokens per turn), adoption "
             + "(sessions, engaged sessions, distinct and returning users), quality (ratings — restricted unless you may read ratings) and "
             + "the golden-suite check. Each measure has its value, sample size n, interval, the previous period's value, the delta, "
-            + "whether the change is significant, and a band (GREEN/AMBER/RED, GREY for too little data). Effectiveness measures are "
+            + "whether the change is significant, and a band (GREEN/AMBER/RED; GREY for an informational measure, which has no thresholds, or for a scored "
+            + "measure without enough data, which carries a hint). Effectiveness measures are "
             + "null until conversation outcomes are recorded. Use it to answer 'is agent X healthy' or 'why did X get worse'.")
     public String readAgentHealth(@ToolArg(description = "Agent id (required)") String agentId,
                                   @ToolArg(description = "7d, 30d or 90d (default 30d)", required = false) String period,

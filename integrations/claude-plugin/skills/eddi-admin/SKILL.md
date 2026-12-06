@@ -139,8 +139,12 @@ than sampling conversations:
 - `read_agent_health` — one agent over a period (7d, 30d, 90d): agent-caused failures
   kept apart from provider/platform failures, Apdex and p95 duration, fallbacks, cost per
   session, sessions and users, ratings (restricted unless you may read them). Each measure
-  has `value`, `n`, `baseline`, `delta`, `significant` and a `band`; GREY means too little
-  data. Report the measures that are RED or changed significantly, with their `n`.
+  has `value`, `n`, `baseline`, `delta`, `significant` and a `band`. GREY is not a
+  verdict: an `INFORMATIONAL` measure (`kind`; e.g. the platform failure rate, p95 duration)
+  is always GREY however large its `n` — read its value and change as usual — while a
+  scored measure is GREY when it has no value or too few samples (`n`, and the `hint`
+  says which). Say which of the two when you report a GREY measure. Report the measures
+  that are RED or changed significantly, with their `n`.
   Effectiveness is null until conversation outcomes exist — say so, do not guess.
 - `compare_agent_versions_health` — after a promotion: the new version since its first
   turn against the old one's last days; `deltas` say `better` and `significant`.
