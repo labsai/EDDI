@@ -77,12 +77,16 @@ public final class SecretCapture {
      *            identity such as a database {@code user}, which is no secret on
      *            its own, and whose capture would withhold every error mentioning
      *            it
+     * @param access
+     *            who the references are resolved for: each one is resolved under
+     *            its grant
+     *            ({@link SecretResolver#resolveSecrets(Map, SecretAccess)})
      * @return {@code params} with every resolvable reference replaced; one that
      *         could not be resolved stays in place, for
      *         {@link SecretResolver#requireResolved} to refuse
      */
     public static Map<String, String> resolve(SecretResolver secretResolver, Map<String, String> params, Collection<String> captured,
-                                              Collection<String> heldOnly, Set<String> uncapturedKeys) {
+                                              Collection<String> heldOnly, Set<String> uncapturedKeys, SecretAccess access) {
         Set<String> capturedReferences = new HashSet<>();
         Set<String> wholeValueReferences = new HashSet<>();
         List<String> capturedValues = new ArrayList<>();
@@ -99,7 +103,7 @@ public final class SecretCapture {
         }
         Map<String, String> plaintextOf = new HashMap<>();
         for (String reference : VaultHostAllowlist.referencesIn(params.values())) {
-            Map<String, String> single = secretResolver.resolveSecrets(Map.of(RESOLVED_KEY, reference));
+            Map<String, String> single = secretResolver.resolveSecrets(Map.of(RESOLVED_KEY, reference), access);
             String plaintext = single == null ? null : single.get(RESOLVED_KEY);
             if (plaintext != null && !plaintext.equals(reference)) {
                 plaintextOf.put(reference, plaintext);

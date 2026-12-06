@@ -308,26 +308,6 @@ public class SecretResolver {
     }
 
     /**
-     * What the transitional overloads below resolve for: outside agent grants,
-     * which is what every resolution did before #1179 (no grant was read).
-     * <p>
-     * Part 1 of the split of PR #1463 keeps the old signatures for the call sites
-     * part 2 migrates (the LLM pipeline, RAG, ingestion, the parser, Dream, group
-     * summaries), so that part 1 compiles on its own. Part 2 removes them, and with
-     * them this constant.
-     */
-    private static final SecretAccess NOT_YET_MIGRATED = SecretAccess.outsideAgentGrants("call site not yet migrated to SecretAccess");
-
-    /**
-     * Transitional: {@link #resolveSecrets(Map, SecretAccess)} for a call site not
-     * yet migrated, resolved as before #1179. Removed by part 2 of the split of PR
-     * #1463.
-     */
-    public Map<String, String> resolveSecrets(Map<String, String> params) {
-        return resolveSecrets(params, NOT_YET_MIGRATED);
-    }
-
-    /**
      * Resolve all vault references in a parameter map. Values not containing vault
      * references pass through unchanged.
      * <p>
@@ -509,15 +489,6 @@ public class SecretResolver {
         public MisconfiguredVaultReferenceException(String message, Throwable cause) {
             super(message, cause);
         }
-    }
-
-    /**
-     * Transitional: {@link #resolveValue(String, SecretAccess)} for a call site not
-     * yet migrated, resolved as before #1179. Removed by part 2 of the split of PR
-     * #1463.
-     */
-    public String resolveValue(String value) {
-        return resolveValue(value, NOT_YET_MIGRATED);
     }
 
     /**

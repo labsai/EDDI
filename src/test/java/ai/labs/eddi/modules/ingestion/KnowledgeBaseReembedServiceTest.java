@@ -99,7 +99,7 @@ class KnowledgeBaseReembedServiceTest {
         knowledgeBase.setName("docs");
         knowledgeBase.setStoreNamespace("id");
         knowledgeBase.setSources(List.of(web, upload));
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenReturn(model);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[NEW_SIZE])));
         when(storageGuard.sharersOf(anyString(), any(), any())).thenReturn(List.of());
         when(pipeline.claimForMaintenance(eq(ID), any())).thenReturn(Optional.of("claim"));
@@ -109,7 +109,7 @@ class KnowledgeBaseReembedServiceTest {
         when(sources.runAsync(eq(ID), any(), any(), any(), any())).thenReturn(Optional.of("run-1"));
         when(storeFactory.removeKnowledgeBaseVectors(anyString(), any())).thenReturn(RemovalOutcome.CHUNKS_DELETED);
         probedStore = mock(EmbeddingStore.class);
-        when(storeFactory.getOrCreate(anyString(), any())).thenReturn(probedStore);
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenReturn(probedStore);
     }
 
     /** What a collection store answers the probe search with. */
@@ -171,7 +171,7 @@ class KnowledgeBaseReembedServiceTest {
     void aFailingProbeLogsNoSecret() {
         String secret = "plain-secret-value-123";
         SecretResolver secretResolver = mock(SecretResolver.class);
-        when(secretResolver.resolveValue(anyString()))
+        when(secretResolver.resolveValue(anyString(), any()))
                 .thenAnswer(inv -> "${vault:kb-key}".equals(inv.getArgument(0)) ? secret : inv.getArgument(0));
         GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));

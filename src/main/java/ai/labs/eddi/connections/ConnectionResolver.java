@@ -59,12 +59,6 @@ import java.util.TreeSet;
 @ApplicationScoped
 public class ConnectionResolver {
 
-    /**
-     * What the transitional overloads resolve for: outside agent grants, as every
-     * resolution did before #1179. Removed by part 2 of the split of PR #1463.
-     */
-    private static final SecretAccess NOT_YET_MIGRATED = SecretAccess.outsideAgentGrants("call site not yet migrated to SecretAccess");
-
     private static final Logger LOGGER = Logger.getLogger(ConnectionResolver.class);
 
     /** Principal under which a {@link Binding#SERVICE} grant is stored. */
@@ -176,15 +170,6 @@ public class ConnectionResolver {
     /** Whether a value carries a connection reference. */
     public static boolean containsReference(String value) {
         return ConnectionReference.contains(value);
-    }
-
-    /**
-     * Transitional: {@link #resolve(String, URI, String, SecretAccess)} for a call
-     * site not yet migrated (the MCP and A2A managers), resolved outside agent
-     * grants as before #1179. Removed by part 2 of the split of PR #1463.
-     */
-    public ResolvedCredential resolve(String reference, URI targetUrl, String principalOverride) {
-        return resolve(reference, targetUrl, principalOverride, NOT_YET_MIGRATED);
     }
 
     /**
@@ -646,15 +631,6 @@ public class ConnectionResolver {
                             + ", which resolves to a header value, not an OAuth access token. A bare token (for example for "
                             + "IMAP/SMTP XOAUTH2) needs an OAUTH2_CLIENT_CREDENTIALS, OAUTH2_JWT_BEARER or OAUTH2_AUTHORIZATION_CODE connection.");
         }
-    }
-
-    /**
-     * Transitional: {@link #resolveForDiscovery(String, URI, SecretAccess)} for a
-     * call site not yet migrated, resolved outside agent grants as before #1179.
-     * Removed by part 2 of the split of PR #1463.
-     */
-    public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl) {
-        return resolveForDiscovery(reference, targetUrl, NOT_YET_MIGRATED);
     }
 
     /**

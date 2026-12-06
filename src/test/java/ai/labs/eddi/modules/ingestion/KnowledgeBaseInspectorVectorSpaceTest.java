@@ -56,11 +56,11 @@ class KnowledgeBaseInspectorVectorSpaceTest {
     void setUp() {
         vectorStore = new InMemoryEmbeddingStore<>();
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(vectorStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(vectorStore);
         model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[]{1f, 0f})));
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(model);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         inspector = new KnowledgeBaseInspector(new InMemoryIngestionStateStore(), new InMemoryIngestedFileStore(),
                 storeFactory, modelFactory);
         guard = mock(VectorSpaceGuard.class);

@@ -72,9 +72,9 @@ class IngestionPipelineVectorSpaceTest {
         embeddingModel = mock(EmbeddingModel.class);
         EmbeddingStoreFactory storeFactory = mock(EmbeddingStoreFactory.class);
         EmbeddingModelFactory modelFactory = mock(EmbeddingModelFactory.class);
-        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(embeddingStore);
-        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class))).thenReturn(embeddingModel);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(embeddingModel);
         embedding(2);
 
         pipeline = new IngestionPipeline(new WebCrawler(new FakeSite()), new HtmlToMarkdownConverter(), stateStore, fileStore,
@@ -216,7 +216,7 @@ class IngestionPipelineVectorSpaceTest {
     void aStoreFailureMessageIsFixedText() {
         upload("a.txt", "Refunds within 47 days.");
         EmbeddingStoreFactory down = mock(EmbeddingStoreFactory.class);
-        when(down.getOrCreateForIngestion(anyString(), any(RagConfiguration.class)))
+        when(down.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any()))
                 .thenThrow(new IllegalStateException("jdbc:postgresql://secret-host/db: password authentication failed"));
         var failing = new IngestionPipeline(new WebCrawler(new FakeSite()), new HtmlToMarkdownConverter(), stateStore, fileStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class), down,

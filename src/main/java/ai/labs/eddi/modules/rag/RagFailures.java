@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
+import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.exception.AuthenticationException;
 import dev.langchain4j.exception.ModelNotFoundException;
 import dev.langchain4j.exception.RateLimitException;
@@ -70,6 +71,11 @@ public final class RagFailures {
             return scrub(failure.getMessage());
         }
         if (failure instanceof OperatorFailureException) {
+            return scrub(failure.getMessage());
+        }
+        if (failure instanceof SecretResolver.SecretNotGrantedException) {
+            // A vault grant refusal (#1179) is EDDI's own sentence: it names the
+            // secret's reference, never its value, and says what to fix.
             return scrub(failure.getMessage());
         }
         if (isOrCausedBy(failure, AuthenticationException.class)) {
