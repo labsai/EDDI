@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,6 +15,9 @@ import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -240,6 +244,97 @@ public class DocumentSettings {
                 derived(config, "eddi.documents.library.max-total-bytes-per-user", LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_USER),
                 (int) derived(config, "eddi.documents.library.retention-days", LibraryStoreSupport.DEFAULT_RETENTION_DAYS),
                 (int) derived(config, "eddi.documents.library.max-grants-per-document", LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT));
+    }
+
+    // --- WP-5a.2: the library tools ---
+
+    /** {@link LibraryIdentity#ALLOW_SELF_ASSERTED} unless set. */
+    public static final boolean DEFAULT_LIBRARY_ALLOW_SELF_ASSERTED = false;
+
+    /**
+     * The library scopes this deployment offers at all; an agent's
+     * {@code library.scopes} are narrowed to them.
+     */
+    public static final String LIBRARY_ALLOWED_SCOPES = "eddi.documents.library.allowed-scopes";
+
+    /** {@link #LIBRARY_ALLOWED_SCOPES} unless set. */
+    public static final List<String> DEFAULT_LIBRARY_ALLOWED_SCOPES = List.of("self", "global", "team");
+
+    /**
+     * Most {@code saveToLibrary} and {@code removeFromLibrary} calls, together, in
+     * one turn of a conversation.
+     */
+    public static final String LIBRARY_MAX_CHANGES_PER_TURN = "eddi.documents.library.tools.max-changes-per-turn";
+
+    /** {@link #LIBRARY_MAX_CHANGES_PER_TURN} unless set. */
+    public static final int DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN = 3;
+
+    /** Most {@code openLibraryDocument} calls in one turn of a conversation. */
+    public static final String LIBRARY_MAX_OPENS_PER_TURN = "eddi.documents.library.tools.max-opens-per-turn";
+
+    /** {@link #LIBRARY_MAX_OPENS_PER_TURN} unless set. */
+    public static final int DEFAULT_LIBRARY_MAX_OPENS_PER_TURN = 5;
+
+    /**
+     * {@link LibraryIdentity#ALLOW_SELF_ASSERTED}: whether a self-asserted user id
+     * may have a library. Anything but {@code true} reads as {@code false};
+     * explicit settings return the default.
+     */
+    public boolean libraryAllowSelfAsserted() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_ALLOW_SELF_ASSERTED;
+        }
+        return ConfigProvider.getConfig().getOptionalValue(LibraryIdentity.ALLOW_SELF_ASSERTED, String.class)
+                .map(value -> "true".equalsIgnoreCase(value.strip())).orElse(DEFAULT_LIBRARY_ALLOW_SELF_ASSERTED);
+    }
+
+    /**
+     * {@link #LIBRARY_ALLOWED_SCOPES}, lower-cased; an unset or blank property is
+     * the default (all scopes), unknown names are kept and simply match nothing.
+     * Explicit settings return the default.
+     */
+    public List<String> libraryAllowedScopes() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_ALLOWED_SCOPES;
+        }
+        String configured = ConfigProvider.getConfig().getOptionalValue(LIBRARY_ALLOWED_SCOPES, String.class).map(String::strip)
+                .orElse("");
+        if (configured.isEmpty()) {
+            return DEFAULT_LIBRARY_ALLOWED_SCOPES;
+        }
+        return Arrays.stream(configured.split(",")).map(s -> s.strip().toLowerCase(Locale.ROOT)).filter(s -> !s.isEmpty()).toList();
+    }
+
+    /**
+     * {@link #LIBRARY_MAX_CHANGES_PER_TURN}; a value that is not a positive number
+     * falls back to the default, and explicit settings return it.
+     */
+    public int libraryMaxChangesPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(LIBRARY_MAX_CHANGES_PER_TURN, Integer.class).filter(changes -> changes > 0)
+                    .orElse(DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_LIBRARY_MAX_CHANGES_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #LIBRARY_MAX_OPENS_PER_TURN}; a value that is not a positive number
+     * falls back to the default, and explicit settings return it.
+     */
+    public int libraryMaxOpensPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_LIBRARY_MAX_OPENS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(LIBRARY_MAX_OPENS_PER_TURN, Integer.class).filter(opens -> opens > 0)
+                    .orElse(DEFAULT_LIBRARY_MAX_OPENS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_LIBRARY_MAX_OPENS_PER_TURN;
+        }
     }
 
     // --- WP-4.3a: background document jobs ---

@@ -55,8 +55,12 @@ public final class DocumentsConfigValidator {
             "split.maxUnits",
             // --- end WP-2a.6 ---
             // --- WP-2b.2b: embedded images in a unit's blocks ---
-            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"
-    // --- end WP-2b.2b ---
+            "images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx",
+            // --- end WP-2b.2b ---
+            // --- WP-5a.2: the personal library and its four tools (scopes self and global)
+            // ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
+    // --- end WP-5a.2 ---
     );
 
     /**
@@ -75,7 +79,7 @@ public final class DocumentsConfigValidator {
             Map.entry("tables.image", Set.of("NEVER", "LOW_CONFIDENCE", "ALWAYS")),
             Map.entry("tables.format", Set.of("MARKDOWN", "CSV", "JSON")),
             Map.entry("embeddedFiles.extract", Set.of("NONE")),
-            Map.entry("library.promote", Set.of("TOOL")),
+            Map.entry("library.promote", Set.of("TOOL", "NEVER")),
             Map.entry("library.scopes", Set.of("self", "global", "team")),
             Map.entry("large.onReady", Set.of("NONE", "NOTE")),
             Map.entry("large.summary.images", Set.of("CAPTIONS", "KEY", "ALL")));

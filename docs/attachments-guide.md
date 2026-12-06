@@ -520,7 +520,7 @@ A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. I
 
 ## Library documents
 
-The store can move an uploaded file into a user's **personal library** (`IAttachmentStore.promote`). Nothing calls it yet — the library tools and the REST surface come with later releases — but the rules are fixed here, in both stores:
+The store can move an uploaded file into a user's **personal library** (`IAttachmentStore.promote`). The library tools call it — `saveToLibrary`, with `openLibraryDocument` to open a saved document in a later conversation ([Document Handover → The personal library](document-handover.md#the-personal-library)); the REST surface comes with a later release. The rules are fixed here, in both stores:
 
 - **The file moves; nothing is copied.** The file and every derived file of it change owner (owner scope `USER`, owner key the user's personal space) in one step. Views stored later belong to the library too.
 - **It leaves its conversation.** The conversation it came from keeps a grant and reads it like any other conversation it was shared with. It cannot delete it (`delete` refuses a library document for every conversation), does not list it among its own files, and deleting the conversation removes only its grant: the document stays in the library.

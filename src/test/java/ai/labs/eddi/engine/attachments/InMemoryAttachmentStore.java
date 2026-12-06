@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -21,8 +22,9 @@ import java.util.Set;
  * the share and structure tests depend on: owner-or-grant reads, decided on the
  * root for a derived blob; derived blobs owned by their root's owner
  * (conversation scope), de-duplicated by {@code (ownerKey, rootRef, sha256)};
- * {@link #listAccessible} returns roots only. Wrap it in a Mockito {@code spy}
- * to verify calls.
+ * {@link #listAccessible} returns roots only. A small personal library
+ * ({@link #promote}, {@link #listByOwner}, soft removal): a library root is
+ * read through grants only. Wrap it in a Mockito {@code spy} to verify calls.
  */
 public class InMemoryAttachmentStore implements IAttachmentStore {
 
@@ -31,7 +33,29 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     private final Map<String, Derivation> derivations = new LinkedHashMap<>();
     private final Map<String, Set<String>> grants = new LinkedHashMap<>();
     private final Map<String, Integer> pageCounts = new HashMap<>();
+    private final Map<String, LibraryEntry> library = new LinkedHashMap<>();
+    private Instant clock = Instant.parse("2026-12-01T00:00:00Z");
+    private long libraryMaxDocuments;
     private int sequence;
+
+    /**
+     * Caps every library at {@code max} documents, as
+     * {@code eddi.documents.library.max-per-user} does; zero or less: no cap.
+     */
+    public InMemoryAttachmentStore libraryMaxDocuments(long max) {
+        this.libraryMaxDocuments = max;
+        return this;
+    }
+
+    /** Library documents, by reference (soft-removed ones included). */
+    public Map<String, LibraryEntry> libraryEntries() {
+        return Map.copyOf(library);
+    }
+
+    private Instant tick() {
+        clock = clock.plusSeconds(1);
+        return clock;
+    }
 
     /** Adds a root blob owned by {@code ownerConversationId}. */
     public InMemoryAttachmentStore put(String storageRef, String filename, String mimeType, long size, String ownerConversationId) {
@@ -83,7 +107,15 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
 
     private boolean canRead(Attachment a, String conversationId) {
         Attachment root = blobs.get(root(a.storageRef()));
-        return root != null && (root.conversationId().equals(conversationId) || isGranted(root.storageRef(), conversationId));
+        if (root == null) {
+            return false;
+        }
+        if (library.containsKey(root.storageRef())) {
+            // A library document's conversation id is origin information only: reads
+            // go through a grant, like the real stores.
+            return isGranted(root.storageRef(), conversationId);
+        }
+        return root.conversationId().equals(conversationId) || isGranted(root.storageRef(), conversationId);
     }
 
     private Attachment readable(String storageRef, String conversationId) throws AttachmentStoreException {
@@ -134,15 +166,16 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
 
     @Override
     public List<Attachment> listByConversation(String conversationId) {
-        return blobs.values().stream().filter(a -> !derivations.containsKey(a.storageRef()) && a.conversationId().equals(conversationId))
-                .toList();
+        return blobs.values().stream().filter(a -> !derivations.containsKey(a.storageRef()) && !library.containsKey(a.storageRef())
+                && a.conversationId().equals(conversationId)).toList();
     }
 
     @Override
     public List<Attachment> listAccessible(String conversationId) {
         List<Attachment> result = new ArrayList<>();
         for (Attachment a : blobs.values()) {
-            if (!derivations.containsKey(a.storageRef()) && canRead(a, conversationId)) {
+            LibraryEntry entry = library.get(a.storageRef());
+            if (!derivations.containsKey(a.storageRef()) && canRead(a, conversationId) && (entry == null || !entry.removed())) {
                 result.add(a);
             }
         }
@@ -212,6 +245,10 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         Attachment root = blobs.get(root(storageRef));
+        LibraryEntry entry = library.get(root.storageRef());
+        if (entry != null) {
+            return new OwnerRef(entry.scope(), entry.ownerKey(), entry.contributedBy());
+        }
         return new OwnerRef(OwnerScope.CONVERSATION, root.conversationId(), null);
     }
 
@@ -269,8 +306,30 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta) {
-        throw new UnsupportedOperationException();
+    public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
+            throws AttachmentStoreException {
+        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        Attachment root = storageRef != null ? blobs.get(storageRef) : null;
+        if (root == null) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        if (derivations.containsKey(storageRef) || library.containsKey(storageRef) || !root.conversationId().equals(owningConversationId)) {
+            throw new AttachmentAccessDeniedException("Only the owning conversation may promote a root it owns");
+        }
+        long count = library.values().stream().filter(e -> e.ownerKey().equals(newOwner.ownerKey())).count();
+        if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
+            throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
+                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+        }
+        String slug = LibraryStoreSupport.uniqueSlug(meta.slug(),
+                candidate -> library.values().stream().anyMatch(e -> e.ownerKey().equals(newOwner.ownerKey()) && e.slug().equals(candidate)));
+        Instant now = tick();
+        LibraryEntry entry = new LibraryEntry(storageRef, meta.title(), slug, newOwner.scope(), newOwner.ownerKey(), meta.agentScope(),
+                newOwner.ownerUserId(), root.filename(), root.mimeType(), root.sizeBytes(), pageCounts.get(storageRef), now, now, null,
+                meta.retentionDays());
+        library.put(storageRef, entry);
+        grants.computeIfAbsent(storageRef, k -> new HashSet<>()).add(owningConversationId);
+        return entry;
     }
 
     @Override
@@ -280,27 +339,50 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
 
     @Override
     public List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit) {
-        throw new UnsupportedOperationException();
+        List<LibraryEntry> all = library.values().stream().filter(e -> e.ownerKey().equals(ownerKey))
+                .filter(e -> agentScopeOrNull == null || e.agentScope() == null || e.agentScope().equals(agentScopeOrNull))
+                .filter(e -> includeRemoved || !e.removed())
+                .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).reversed().thenComparing(LibraryEntry::storageRef)).toList();
+        int from = Math.min(Math.max(0, offset), all.size());
+        int to = limit <= 0 ? all.size() : Math.min(all.size(), from + limit);
+        return all.subList(from, to);
     }
 
     @Override
     public Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef) {
-        throw new UnsupportedOperationException();
+        LibraryEntry entry = library.get(storageRef);
+        return entry != null && entry.ownerKey().equals(ownerKey) ? Optional.of(entry) : Optional.empty();
     }
 
     @Override
     public void touchAccess(String storageRef) {
-        throw new UnsupportedOperationException();
+        library.computeIfPresent(storageRef, (ref, e) -> new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(),
+                e.agentScope(), e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), tick(),
+                e.removedAt(), e.retentionDays()));
     }
 
     @Override
     public boolean softRemove(String ownerKey, String storageRef, Instant when) {
-        throw new UnsupportedOperationException();
+        LibraryEntry e = library.get(storageRef);
+        if (e == null || !e.ownerKey().equals(ownerKey) || e.removed()) {
+            return false;
+        }
+        library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
+                e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), when,
+                e.retentionDays()));
+        return true;
     }
 
     @Override
     public boolean restore(String ownerKey, String storageRef) {
-        throw new UnsupportedOperationException();
+        LibraryEntry e = library.get(storageRef);
+        if (e == null || !e.ownerKey().equals(ownerKey) || !e.removed()) {
+            return false;
+        }
+        library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
+                e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), null,
+                e.retentionDays()));
+        return true;
     }
 
     @Override
