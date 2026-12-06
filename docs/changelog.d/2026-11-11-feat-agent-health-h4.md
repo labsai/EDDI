@@ -109,6 +109,44 @@ business owner without Manager access can read a **branded, read-only report** t
   from the window alone.
 - **Platform Operator**: revision 85 (h3 is at 84).
 
+### Second review round (2026-12-06)
+
+- **Profile writes return their predecessor** (`IHealthProfileStore.write`/`delete` now answer the profile replaced
+  or deleted, read in the same atomic step: MongoDB `findOneAndReplace`/`findOneAndDelete`, PostgreSQL a transaction
+  under a per-agent advisory lock and `DELETE … RETURNING`). `HealthProfiles` decides whether an Apdex T change needs
+  a recount against that, not against its 60-second cache, which could hold a value another node had since replaced.
+- `HealthDirtyDays.markRange` (the recount marks) writes through like the deletion marks: one retry, then the days are
+  kept for the next flush with a WARN, instead of a store failure only being logged.
+- **HEALTH alerts wait correctly**: the pending-day check is bounded below by the window's start
+  (`IHealthDirtyDayStore.earliestPendingFrom`, MongoDB and PostgreSQL), so an older pending day outside the window no
+  longer hides a newer one inside it, and it also counts a day that failed its rollup (deferred, so marked after the
+  pass started, yet stale). An exact 2× burn now fires (a 1e-9 tolerance: `1 − 0.99` is a hair above 0.01).
+- **Status reasons**: the "rests mostly on silence" INFO reason keeps one of the five slots instead of being cut when
+  five measures already have reasons.
+- **Profile responses**: when only some thresholds are stored, `defaulted` also names each inherited one as
+  `thresholds.<measure>` (the SLO-derived `agentFailureRate` included), so a write-back that leaves them out keeps
+  them following the preset. An override with a blank `measure` and a `section` is a section override, as the
+  validator reads it, not one of an empty measure id.
+- **Owner report links**: the link cap counts every live link after the insert (`≤ 20`, the new one included) instead
+  of the new link's rank by creation time, which a creation that took its time earlier but inserted later passed;
+  two creations racing for the last slot may now both be refused. A known token is charged to its per-link and
+  all-reports read buckets **before** its database lookup (once per request), so a held token cannot buy unlimited
+  lookups; the lookup still runs, so revocation is immediate. The link URL is built on the creating request's base,
+  no longer on `eddi.self.base-url` (EDDI's own, often internal, address). `HealthReportSpanScrubber` also scrubs
+  `/manage/health-report/<token>`, and the docs tell proxies to mask both paths.
+- `update_agent_health_profile` answers a refused save (400) as an MCP error result — `error`, `errorCode` and the
+  `violations` with their dotted paths — instead of a normal result.
+- GDPR: erasure invalidates the profile cache once the authors are blanked, even if the link store then fails; the
+  export lists every profile and link instead of cutting at 10,000. Deleting an agent runs the profile delete, the
+  cache invalidation and the alert-state delete each behind its own failure boundary.
+- Docs: the override example uses `section`, the `task` preset row and the shared thresholds (assistant has its own
+  Apdex and coverage bands) are corrected; the Claude Code skill says to leave out `defaulted` fields.
+- **Platform Operator**: revision 86 — a HEALTH alert rule is changed over REST (the editor does not offer that
+  source yet), and the creator-EDIT re-check of a report link applies only where workspaces are enforced.
+- Tests: contract tests for the predecessor writes, the bounded pending lookup and creator isolation in the link
+  erasure (Mongo and PostgreSQL ITs); `countsForAgents` fixtures that tell the agent and date filters apart; the shared
+  report's redaction checked against a populated marker id and override reason.
+
 ### Design decisions
 
 - Quality is left out of the status everywhere, so the report, the portfolio and the alerts agree and no rating leaks

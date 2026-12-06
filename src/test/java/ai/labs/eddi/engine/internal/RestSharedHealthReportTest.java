@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -59,13 +60,17 @@ class RestSharedHealthReportTest {
             Instant.parse("2099-01-01T00:00:00Z"));
 
     static final String TOKEN = "A".repeat(43);
+    /**
+     * {@code HealthReportRateLimiter.PER_LINK_PER_MINUTE} (package-private there).
+     */
+    static final int PER_LINK_PER_MINUTE = 30;
     static final String HASH = HealthReportLinks.hash(TOKEN);
 
     @BeforeEach
     void setUp() {
         links = mock(HealthReportLinks.class);
         limiter = mock(HealthReportRateLimiter.class);
-        when(limiter.tryLookup(anyString(), anyString())).thenReturn(new Charge(true, "client", true));
+        when(limiter.tryLookup(anyString(), anyString())).thenReturn(new Charge(true, "client", true, false));
         when(limiter.tryRead(anyString())).thenReturn(true);
         when(links.authorized(any())).thenReturn(UseCheck.ALLOWED);
         BrandingService branding = mock(BrandingService.class);
@@ -123,13 +128,13 @@ class RestSharedHealthReportTest {
     @Test
     @DisplayName("rate limits: a refused lookup never reaches the store; a found link over its reads is 429 with Retry-After")
     void limits() {
-        when(limiter.tryLookup(anyString(), anyString())).thenReturn(new Charge(false, "client", false));
+        when(limiter.tryLookup(anyString(), anyString())).thenReturn(new Charge(false, "client", false, false));
         Response refused = rest.readSharedReport(TOKEN, "h", null);
         assertEquals(429, refused.getStatus());
         assertEquals("60", refused.getHeaderString("Retry-After"));
         verify(links, never()).resolveHash(anyString());
 
-        when(limiter.tryLookup(anyString(), anyString())).thenReturn(new Charge(true, "client", true));
+        when(limiter.tryLookup(anyString(), anyString())).thenReturn(new Charge(true, "client", true, false));
         when(links.resolveHash(HASH)).thenReturn(Optional.of(link));
         when(limiter.tryRead(HASH)).thenReturn(false);
         assertEquals(429, rest.readSharedReport(TOKEN, "h", null).getStatus());
@@ -157,6 +162,34 @@ class RestSharedHealthReportTest {
         for (int i = 0; i < 20; i++) {
             assertEquals(200, rest.readSharedReport(TOKEN, "h", null).getStatus(), "read " + i + " of the real link");
         }
+    }
+
+    @Test
+    @DisplayName("a known token over its read limit is refused before the database lookup; a revoked known token still reaches the lookup "
+            + "and is forgotten")
+    void knownTokenIsLimitedBeforeTheLookup() {
+        HealthReportRateLimiter real = new HealthReportRateLimiter();
+        rest = new RestSharedHealthReport(links, real, mock(HealthAccess.class), mock(BrandingService.class));
+        when(links.resolveHash(HASH)).thenReturn(Optional.of(link));
+        when(links.render(any(), any(), any())).thenReturn(Optional.of(new SharedHealthReport("S", null, null, "HEALTHY", List.of(), null, null,
+                null, Map.of(), List.of(), null, null)));
+        for (int i = 0; i < PER_LINK_PER_MINUTE; i++) {
+            assertEquals(200, rest.readSharedReport(TOKEN, "h", null).getStatus(), "read " + i);
+        }
+        verify(links, times(PER_LINK_PER_MINUTE)).resolveHash(HASH);
+        for (int i = 0; i < 100; i++) {
+            assertEquals(429, rest.readSharedReport(TOKEN, "h", null).getStatus());
+        }
+        verify(links, times(PER_LINK_PER_MINUTE)).resolveHash(HASH);
+
+        // Revoked while known: the next admitted request still looks it up and gets a
+        // 404.
+        HealthReportRateLimiter fresh = new HealthReportRateLimiter();
+        rest = new RestSharedHealthReport(links, fresh, mock(HealthAccess.class), mock(BrandingService.class));
+        assertEquals(200, rest.readSharedReport(TOKEN, "h", null).getStatus());
+        when(links.resolveHash(HASH)).thenReturn(Optional.empty());
+        assertEquals(404, rest.readSharedReport(TOKEN, "h", null).getStatus(), "revocation is effective at once");
+        assertTrue(fresh.tryLookup(HASH, "client").charged(), "and the hash is no longer known");
     }
 
     @Test

@@ -132,10 +132,12 @@ public final class EffectiveHealthProfile {
                 if (o == null || !MeasureOverride.IGNORED.equals(o.state()) || !active(o, today)) {
                     continue;
                 }
-                if (o.measure() != null) {
-                    measures.putIfAbsent(o.measure(), o);
-                } else if (o.section() != null) {
-                    sections.putIfAbsent(o.section(), o);
+                // Blank is absent, as the validator reads it: {measure: "", section: "x"} is
+                // a section override, not one of a measure with an empty id.
+                if (o.measure() != null && !o.measure().isBlank()) {
+                    measures.putIfAbsent(o.measure().trim(), o);
+                } else if (o.section() != null && !o.section().isBlank()) {
+                    sections.putIfAbsent(o.section().trim(), o);
                 }
             }
         }
@@ -235,6 +237,45 @@ public final class EffectiveHealthProfile {
         return new HealthProfile(agentId, preset.id(), List.copyOf(critical), limits, budgets,
                 new Slo(agentTurnSuccess, stored.apdexTMs(), minTurnsForBurnAlert), overrides, storedProfile != null,
                 storedProfile == null ? null : storedProfile.updatedAt(), storedProfile == null ? null : storedProfile.updatedBy(),
-                HealthProfile.defaultedFields(storedProfile));
+                defaulted(storedProfile, limits.keySet()));
+    }
+
+    /**
+     * {@link HealthProfile#defaultedFields}, and — when some thresholds are stored
+     * — {@code thresholds.<measure>} for each threshold of the response that is not
+     * one of them (the preset's, or the SLO's for {@code agentFailureRate}), right
+     * after where {@code thresholds} would stand. A client that leaves those out of
+     * a write-back stores only the thresholds that were stored, so the rest keep
+     * following the preset.
+     */
+    static List<String> defaulted(HealthProfile storedProfile, Set<String> shown) {
+        List<String> fields = HealthProfile.defaultedFields(storedProfile);
+        if (storedProfile == null || fields.contains("thresholds")) {
+            return fields;
+        }
+        Map<String, Limits> own = storedProfile.thresholds();
+        List<String> inherited = new ArrayList<>();
+        for (String id : shown) {
+            Limits l = own.get(id);
+            if (l == null || l.green() == null || l.red() == null) {
+                inherited.add("thresholds." + id);
+            }
+        }
+        if (inherited.isEmpty()) {
+            return fields;
+        }
+        List<String> out = new ArrayList<>();
+        boolean placed = false;
+        for (String f : fields) {
+            if (!placed && HealthProfile.FIELDS.indexOf(f) > HealthProfile.FIELDS.indexOf("thresholds")) {
+                out.addAll(inherited);
+                placed = true;
+            }
+            out.add(f);
+        }
+        if (!placed) {
+            out.addAll(inherited);
+        }
+        return List.copyOf(out);
     }
 }

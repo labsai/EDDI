@@ -159,4 +159,37 @@ class EffectiveHealthProfileTest {
         assertEquals("task", defaults.preset());
         assertTrue(defaults.overrides().isEmpty());
     }
+    @Test
+    @DisplayName("a blank measure or section of an override is absent, as the validator reads it: a section override stays one")
+    void blankOverrideSelectors() {
+        EffectiveHealthProfile p = EffectiveHealthProfile.of(profile("support", null, null, null, null,
+                List.of(new MeasureOverride("", "effectiveness", "IGNORED", "pilot", "2026-12-01"),
+                        new MeasureOverride("apdex", " ", "IGNORED", "load test", "2026-12-01"))),
+                "support", TODAY);
+        assertNotNull(p.ignored("resolutionRate"), "measure \"\" with a section ignores the section");
+        assertNotNull(p.ignored("apdex"), "a blank section does not hide the measure");
+        assertNull(p.ignored("fallbackRate"), "nothing else");
+    }
+
+    @Test
+    @DisplayName("defaulted names each shown threshold that is not stored, so a write-back of the response keeps it inheriting")
+    void defaultedThresholdsPerMeasure() {
+        HealthProfile stored = new HealthProfile("a", "support", null, Map.of("resolutionRate", new Limits(0.6, 0.3)), null,
+                new Slo(0.995, null, null), null, null, null, "alice");
+        HealthProfile view = EffectiveHealthProfile.of(stored, "support", TODAY).toResponse("a", stored);
+        assertFalse(view.defaulted().contains("thresholds"), "some thresholds are stored");
+        assertFalse(view.defaulted().contains("thresholds.resolutionRate"), "stored");
+        assertTrue(view.defaulted().contains("thresholds.escalationRate"), "the preset's");
+        assertTrue(view.defaulted().contains("thresholds.agentFailureRate"), "the SLO's");
+        view.thresholds().keySet().stream().filter(id -> !"resolutionRate".equals(id))
+                .forEach(id -> assertTrue(view.defaulted().contains("thresholds." + id), id));
+        int at = view.defaulted().indexOf("thresholds.escalationRate");
+        assertTrue(at < view.defaulted().indexOf("budgets"), "listed where thresholds would stand: " + view.defaulted());
+        assertEquals(List.of("preset", "critical", "thresholds", "budgets", "slo.agentTurnSuccess", "slo.apdexTMs", "slo.minTurnsForBurnAlert",
+                "overrides"), EffectiveHealthProfile.ofPreset("support").toResponse("a", null).defaulted(), "nothing stored: the fields");
+        HealthProfile none = new HealthProfile("a", "support", null, null, null, null, null, null, null, null);
+        assertTrue(EffectiveHealthProfile.of(none, "support", TODAY).toResponse("a", none).defaulted().contains("thresholds"));
+        assertTrue(EffectiveHealthProfile.of(none, "support", TODAY).toResponse("a", none).defaulted().stream()
+                .noneMatch(f -> f.startsWith("thresholds.")), "all thresholds inherited: the field alone");
+    }
 }

@@ -57,9 +57,10 @@ public class RestSharedHealthReport implements IRestSharedHealthReport {
      * In this order, so that nothing a stranger sends costs a real link anything: a
      * malformed token is a 404 before any bucket or lookup; an unknown token is
      * charged to its client's and the shared lookup bucket <em>before</em> the
-     * database lookup (a found link gets the charge back); only a found link is
-     * charged to its own and the shared read bucket; then its creator's authority
-     * is re-checked.
+     * database lookup (a found link gets the charge back); a token recently found
+     * is charged to its own and the shared read bucket before the lookup, any other
+     * once its link is found — once per request either way; then the creator's
+     * authority is re-checked.
      */
     @Override
     public Response readSharedReport(String token, String host, HttpServerRequest request) {
@@ -81,7 +82,7 @@ public class RestSharedHealthReport implements IRestSharedHealthReport {
             return notFound();
         }
         limiter.found(hash, charge);
-        if (!limiter.tryRead(hash)) {
+        if (!charge.read() && !limiter.tryRead(hash)) {
             return tooMany();
         }
         UseCheck authorized = links.authorized(link.get());

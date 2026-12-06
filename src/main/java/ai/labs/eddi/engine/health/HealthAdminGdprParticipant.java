@@ -27,14 +27,13 @@ import java.util.Map;
  * <b>Export</b> lists, like the alert rules' authors, the profiles the person
  * saved last (agent and time, not the thresholds — the agent's configuration,
  * not theirs) and the links they created (id, agent, sections, period, created
- * and expiry) — <b>never a token</b> or its hash. {@code null} when there is
- * neither.
+ * and expiry) — <b>never a token</b> or its hash — all of them, untruncated:
+ * both are bounded by the deployment's agents (one profile each, at most
+ * {@value HealthReportLinks#MAX_LINKS_PER_AGENT} live links each, purged a day
+ * after they expire). {@code null} when there is neither.
  */
 @ApplicationScoped
 public class HealthAdminGdprParticipant implements IGdprParticipant {
-
-    /** An export carries at most this many profiles, and this many links. */
-    static final int MAX_EXPORTED = 10_000;
 
     /** A profile the person saved last. */
     public record ExportedProfile(String agentId, String updatedAt) {
@@ -62,11 +61,16 @@ public class HealthAdminGdprParticipant implements IGdprParticipant {
 
     @Override
     public long erase(String userId) {
-        long changed = profiles.clearAuthor(userId) + links.clearCreator(userId);
-        if (changed > 0 && profileCache != null) {
-            profileCache.invalidateAll();
+        long authored = profiles.clearAuthor(userId);
+        try {
+            return authored + links.clearCreator(userId);
+        } finally {
+            // Whatever the link store does: the cache holds whole profiles, updatedBy
+            // included, and must not serve the erased name once it is gone from the store.
+            if (authored > 0 && profileCache != null) {
+                profileCache.invalidateAll();
+            }
         }
-        return changed;
     }
 
     @Override
@@ -74,9 +78,9 @@ public class HealthAdminGdprParticipant implements IGdprParticipant {
         if (userId == null) {
             return null;
         }
-        List<ExportedProfile> saved = profiles.listByAuthor(userId).stream().limit(MAX_EXPORTED)
+        List<ExportedProfile> saved = profiles.listByAuthor(userId).stream()
                 .map((HealthProfile p) -> new ExportedProfile(p.agentId(), p.updatedAt())).toList();
-        List<ExportedLink> created = links.listByCreator(userId).stream().limit(MAX_EXPORTED)
+        List<ExportedLink> created = links.listByCreator(userId).stream()
                 .map((HealthReportLink l) -> new ExportedLink(l.id(), l.agentId(), l.sections(), l.period(),
                         l.createdAt() == null ? null : l.createdAt().toString(), l.expiresAt() == null ? null : l.expiresAt().toString()))
                 .toList();

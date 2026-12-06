@@ -295,6 +295,23 @@ class HealthStatusRulesTest {
             assertTrue(evaluate(s, EffectiveHealthProfile.of(ignore, HealthDefaults.PRESET_SUPPORT, TODAY)).reasons().isEmpty());
         }
 
+        @Test
+        @DisplayName("the silence reason keeps a slot when five measures already have reasons; the highest-priority ones fill the rest")
+        void silenceKeepsASlot() {
+            Thresholds lowerBetter = new Thresholds(0.02, 0.1, false);
+            List<Measure> reliability = List.of(failures(0.08, "RED", null, false), apdex(0.5, "RED"),
+                    measure("fallbackRate", false, "ratio", 0.3, 1000, 0.3, 0.0, false, "RED", lowerBetter),
+                    measure("platformFailureRate", false, "ratio", 0.05, 1000, 0.05, 0.0, false, "AMBER", lowerBetter));
+            List<Measure> effectiveness = List.of(resolution(10, 0, 5, 30),
+                    measure("escalationRate", false, "ratio", 0.2, 100, 0.2, 0.0, false, "AMBER", lowerBetter),
+                    measure("abandonmentRate", false, "ratio", 0.2, 100, 0.2, 0.0, false, "AMBER", lowerBetter));
+            List<Reason> reasons = evaluate(sections(reliability, effectiveness, List.of()), support()).reasons();
+            assertEquals(HealthStatusRules.MAX_REASONS, reasons.size());
+            assertTrue(reasons.get(reasons.size() - 1).text().startsWith("Resolution rests mostly on silence"), reasons.toString());
+            assertEquals("agentFailureRate", reasons.get(0).measureId(), "the critical RED first");
+            assertEquals(List.of("RED", "RED", "RED", "AMBER", "INFO"), reasons.stream().map(Reason::severity).toList());
+        }
+
         private Measure resolution(long confirmed, long self, long closed, long silence) {
             return new Measure("resolutionRate", "Resolution", "SCORED", true, "ratio", 0.8, 100, null, 0.8, 0.0, false, "GREEN", RESOLUTION,
                     List.of(new BreakdownEntry("confirmed", "Confirmed", (double) confirmed / 100, confirmed),

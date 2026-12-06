@@ -87,6 +87,8 @@ public class HealthAlertEvaluator {
     static final int STATUS_DAYS = 7;
     static final int LONG_WINDOW_DAYS = 3;
     static final double BURN_FACTOR = 2.0;
+    /** Rounding tolerance of the burn comparison: an exact 2x burn counts. */
+    static final double BURN_EPSILON = 1e-9;
     /** States not refreshed this long belong to rules no longer evaluated. */
     static final Duration STATE_RETENTION = Duration.ofDays(30);
     /** Descriptors read per page while listing every agent. */
@@ -202,17 +204,21 @@ public class HealthAlertEvaluator {
 
     /**
      * Whether the agent's daily rows from {@code from} on are complete: no day of
-     * them was waiting for the rollup before this pass started. A day marked during
-     * the pass is new traffic, not a half-finished rollup. A store that cannot
-     * answer counts as not complete — the next pass asks again.
+     * them was waiting for the rollup before this pass started, and none has failed
+     * a rollup — a failed day is deferred, which moves its mark past the pass
+     * start, but its rows are still stale. A day only marked during the pass is new
+     * traffic, not a half-finished rollup. The lookup is bounded below by
+     * {@code from}: an older pending day outside the window must not hide a newer
+     * one inside it. A store that cannot answer counts as not complete — the next
+     * pass asks again.
      */
     boolean rolledUp(String agentId, LocalDate from, Instant passStarted) {
         if (dirtyStore == null) {
             return true;
         }
         try {
-            Optional<LocalDate> pending = dirtyStore.earliestPending(agentId, passStarted);
-            if (pending.isPresent() && !pending.get().isBefore(from)) {
+            Optional<LocalDate> pending = dirtyStore.earliestPendingFrom(agentId, from, passStarted);
+            if (pending.isPresent()) {
                 LOGGER.debugf("HEALTH alerts of agent %s wait for the rollup of %s", sanitize(agentId), pending.get());
                 return false;
             }
@@ -316,7 +322,10 @@ public class HealthAlertEvaluator {
         boolean active() {
             Double l = longBurn();
             Double s = shortBurn();
-            return longTurns >= floor && shortTurns >= floor && l != null && s != null && l >= BURN_FACTOR && s >= BURN_FACTOR;
+            // With a tolerance: 2 failures in 100 turns against an SLO of 0.99 is exactly
+            // 2x, but 1 - 0.99 is a hair above 0.01 in floating point.
+            return longTurns >= floor && shortTurns >= floor && l != null && s != null && l >= BURN_FACTOR - BURN_EPSILON
+                    && s >= BURN_FACTOR - BURN_EPSILON;
         }
 
         String describe(EffectiveHealthProfile profile) {

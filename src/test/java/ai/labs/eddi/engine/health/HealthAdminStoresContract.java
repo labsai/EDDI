@@ -49,7 +49,7 @@ public interface HealthAdminStoresContract {
     @DisplayName("profiles: write, read back as written, batch read, replace, clear the author, delete")
     default void profilesRoundTrip() {
         assertTrue(profiles().read("a").isEmpty());
-        profiles().write(profile("a", "alice"));
+        assertTrue(profiles().write(profile("a", "alice")).isEmpty(), "a first write replaces nothing");
         profiles().write(profile("b", "bob"));
         HealthProfile read = profiles().read("a").orElseThrow();
         assertEquals("sales", read.preset());
@@ -63,7 +63,11 @@ public interface HealthAdminStoresContract {
         assertEquals(List.of("a", "b"), profiles().readAll(List.of("a", "b", "c")).keySet().stream().sorted().toList());
         assertTrue(profiles().readAll(List.of()).isEmpty());
 
-        profiles().write(new HealthProfile("a", "task", null, null, null, null, null, null, AT.toString(), "carol"));
+        HealthProfile replaced = profiles().write(new HealthProfile("a", "task", null, null, null, null, null, null, AT.toString(), "carol"))
+                .orElseThrow();
+        assertEquals("sales", replaced.preset(), "a replace answers the profile it replaced");
+        assertEquals(3000L, replaced.slo().apdexTMs());
+        assertEquals("alice", replaced.updatedBy());
         assertEquals("task", profiles().read("a").orElseThrow().preset());
         assertNull(profiles().read("a").orElseThrow().critical(), "a replace drops what the new body leaves out");
 
@@ -75,8 +79,8 @@ public interface HealthAdminStoresContract {
         assertTrue(profiles().listByAuthor("bob").isEmpty());
         assertEquals(0, profiles().clearAuthor("bob"), "nothing left to blank");
 
-        assertTrue(profiles().delete("a"));
-        assertFalse(profiles().delete("a"));
+        assertEquals("task", profiles().delete("a").orElseThrow().preset(), "a delete answers the profile it deleted");
+        assertTrue(profiles().delete("a").isEmpty());
         assertTrue(profiles().read("a").isEmpty());
     }
 
@@ -114,9 +118,13 @@ public interface HealthAdminStoresContract {
         HealthReportLink newer = new HealthReportLink("r-2", "a", "b".repeat(64), List.of("effectiveness"), "7d", AT, "bob", AT.minusSeconds(10));
         HealthReportLink other = new HealthReportLink("r-3", "x", "c".repeat(64), List.of(), "90d", AT, "alice", AT.plusSeconds(3600),
                 List.of("team:ops", "team:sales"), true);
+        // Similar to alice's but not hers: no erasure of alice or bob may touch it.
+        HealthReportLink alicia = new HealthReportLink("r-4", "y", "e".repeat(64), List.of("adoption"), "30d", AT, "alicia",
+                AT.plusSeconds(3600));
         reportLinks().create(older);
         reportLinks().create(newer);
         reportLinks().create(other);
+        reportLinks().create(alicia);
 
         Optional<HealthReportLink> found = reportLinks().findByTokenHash("a".repeat(64));
         assertEquals(older, found.orElseThrow());
@@ -132,7 +140,10 @@ public interface HealthAdminStoresContract {
         assertTrue(reportLinks().delete("a", "r-1"));
         assertTrue(reportLinks().findByTokenHash("a".repeat(64)).isEmpty());
 
-        assertEquals(2, reportLinks().clearCreator("alice") + reportLinks().clearCreator("bob"));
+        assertEquals(1, reportLinks().clearCreator("alice"), "alice's remaining link only");
+        assertEquals("bob", reportLinks().listByAgent("a").get(0).createdBy(), "bob's link is not alice's to erase");
+        assertEquals(1, reportLinks().clearCreator("bob"));
+        assertEquals("alicia", reportLinks().listByAgent("y").get(0).createdBy(), "a similar name is a different person");
         HealthReportLink erased = reportLinks().listByAgent("x").get(0);
         assertNull(erased.createdBy());
         assertEquals(List.of(), erased.creatorTeams(), "the creator's team snapshot is erased with them");
@@ -145,5 +156,6 @@ public interface HealthAdminStoresContract {
         assertEquals(1, reportLinks().deleteByAgent("x"), "revoke all");
         assertTrue(reportLinks().listByAgent("x").isEmpty());
         assertEquals(0, reportLinks().deleteByAgent("x"));
+        assertEquals(1, reportLinks().deleteByAgent("y"));
     }
 }

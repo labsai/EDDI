@@ -13,7 +13,6 @@ import ai.labs.eddi.engine.health.HealthReportLinks;
 import ai.labs.eddi.engine.health.HealthReportService;
 import ai.labs.eddi.engine.health.model.HealthProfile;
 import ai.labs.eddi.engine.health.report.HealthReports.CreatedReportLink;
-import ai.labs.eddi.engine.security.SelfUrlResolver;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -25,7 +24,6 @@ import java.net.URI;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -61,7 +59,6 @@ class RestAgentHealthProfileTest {
         rest = new RestAgentHealth(access, reports);
         rest.profiles = profiles;
         rest.reportLinks = links;
-        rest.selfUrl = new SelfUrlResolver(Optional.empty(), 7070);
     }
 
     static HealthProfile empty() {
@@ -127,13 +124,12 @@ class RestAgentHealthProfileTest {
     }
 
     @Test
-    @DisplayName("the link's URL is built on eddi.self.base-url when set, else on the request's base")
+    @DisplayName("the link's URL is built on the request's base, never on EDDI's own (often internal) self address")
     void baseUrl() {
         UriInfo uri = mock(UriInfo.class);
         when(uri.getBaseUri()).thenReturn(URI.create("https://eddi.example/"));
         assertEquals("https://eddi.example", rest.baseUrl(uri));
-        rest.selfUrl = new SelfUrlResolver(Optional.of("https://public.example"), 7070);
-        assertEquals("https://public.example", rest.baseUrl(uri));
+        assertEquals("", rest.baseUrl(null));
     }
 
     @Test

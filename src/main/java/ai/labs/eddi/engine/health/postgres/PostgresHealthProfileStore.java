@@ -48,6 +48,10 @@ public class PostgresHealthProfileStore implements IHealthProfileStore {
 
     static final String UPSERT = "INSERT INTO health_profiles (agent_id, profile, updated_by) VALUES (?, ?, ?) ON CONFLICT (agent_id) DO UPDATE "
             + "SET profile = EXCLUDED.profile, updated_by = EXCLUDED.updated_by";
+    /**
+     * Serialises the writes of one agent's profile for the rest of the transaction.
+     */
+    static final String LOCK = "SELECT pg_advisory_xact_lock(hashtext('health_profiles:' || ?))";
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
@@ -117,22 +121,48 @@ public class PostgresHealthProfileStore implements IHealthProfileStore {
     }
 
     @Override
-    public void write(HealthProfile profile) {
-        try (Connection c = connection(); PreparedStatement s = c.prepareStatement(UPSERT)) {
-            s.setString(1, profile.agentId());
-            s.setString(2, HealthJson.write(profile));
-            s.setString(3, profile.updatedBy());
-            s.executeUpdate();
+    public Optional<HealthProfile> write(HealthProfile profile) {
+        try (Connection c = connection()) {
+            boolean autoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                // One transaction, serialised per agent: the advisory lock also covers the
+                // first save of an agent, where there is no row yet to lock, so the profile
+                // read is the one this write replaces.
+                try (PreparedStatement lock = c.prepareStatement(LOCK)) {
+                    lock.setString(1, profile.agentId());
+                    lock.execute();
+                }
+                Optional<HealthProfile> before;
+                try (PreparedStatement s = c.prepareStatement("SELECT agent_id, profile FROM health_profiles WHERE agent_id = ?")) {
+                    s.setString(1, profile.agentId());
+                    before = read(s).stream().findFirst();
+                }
+                try (PreparedStatement s = c.prepareStatement(UPSERT)) {
+                    s.setString(1, profile.agentId());
+                    s.setString(2, HealthJson.write(profile));
+                    s.setString(3, profile.updatedBy());
+                    s.executeUpdate();
+                }
+                c.commit();
+                return before;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(autoCommit);
+            }
         } catch (SQLException e) {
             throw new HealthStoreException("Could not store a health profile", e);
         }
     }
 
     @Override
-    public boolean delete(String agentId) {
-        try (Connection c = connection(); PreparedStatement s = c.prepareStatement("DELETE FROM health_profiles WHERE agent_id = ?")) {
+    public Optional<HealthProfile> delete(String agentId) {
+        try (Connection c = connection();
+                PreparedStatement s = c.prepareStatement("DELETE FROM health_profiles WHERE agent_id = ? RETURNING agent_id, profile")) {
             s.setString(1, agentId);
-            return s.executeUpdate() > 0;
+            return read(s).stream().findFirst();
         } catch (SQLException e) {
             throw new HealthStoreException("Could not delete a health profile", e);
         }

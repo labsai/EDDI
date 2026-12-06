@@ -60,15 +60,21 @@ public class HealthAgentCleanup {
         if (!permanent) {
             return;
         }
+        // Each step on its own: one store failing must not keep the others from
+        // running.
         try {
             profiles.delete(agentId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not delete the health profile of deleted agent %s: %s", sanitize(agentId), sanitize(e.getMessage()));
+        } finally {
             if (profileCache != null) {
                 profileCache.invalidate(agentId);
             }
+        }
+        try {
             alertStates.deleteByAgent(agentId);
         } catch (RuntimeException e) {
-            LOGGER.warnf("Could not delete the health profile or alert states of deleted agent %s: %s", sanitize(agentId),
-                    sanitize(e.getMessage()));
+            LOGGER.warnf("Could not delete the HEALTH alert states of deleted agent %s: %s", sanitize(agentId), sanitize(e.getMessage()));
         }
     }
 }

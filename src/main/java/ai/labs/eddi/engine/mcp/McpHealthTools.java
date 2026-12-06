@@ -20,6 +20,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -234,12 +235,32 @@ public class McpHealthTools {
         try {
             HealthProfile body = jsonSerialization.deserialize(profile, HealthProfile.class);
             Response response = health.updateProfile(agentId.trim(), body);
+            if (response.getStatus() >= 300) {
+                return refused(response);
+            }
             return jsonSerialization.serialize(response.getEntity());
         } catch (IOException e) {
             return errorJson("profile is not valid JSON: " + e.getMessage(), "BAD_REQUEST", null);
         } catch (Exception e) {
             return codedFailure(LOGGER, "update_agent_health_profile", e);
         }
+    }
+
+    /**
+     * A refused profile save as an MCP error: {@code error} first (what marks the
+     * result as one), the {@code errorCode}, and the {@code violations} with their
+     * dotted paths, so the caller can fix the fields named.
+     */
+    private String refused(Response response) throws IOException {
+        Object entity = response.getEntity();
+        Map<?, ?> body = entity instanceof Map<?, ?> m ? m : Map.of();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("error", body.get("message") instanceof String message ? message : "The health profile was not stored");
+        out.put("errorCode", response.getStatus() == Response.Status.BAD_REQUEST.getStatusCode() ? "BAD_REQUEST" : "HTTP_" + response.getStatus());
+        if (body.get("violations") != null) {
+            out.put("violations", body.get("violations"));
+        }
+        return jsonSerialization.serialize(out);
     }
 
     private static List<String> list(String commaSeparated) {

@@ -27,7 +27,6 @@ import ai.labs.eddi.engine.health.report.HealthReports.HealthSeries;
 import ai.labs.eddi.engine.health.report.HealthReports.OutcomeSuggestions;
 import ai.labs.eddi.engine.health.report.HealthReports.ReportLinkInfo;
 import ai.labs.eddi.engine.health.report.HealthReports.SessionPage;
-import ai.labs.eddi.engine.security.SelfUrlResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -88,10 +87,6 @@ public class RestAgentHealth implements IRestAgentHealth {
     /** Audit-ledger records of profile saves and deletes. */
     @Inject
     HealthAdminAudit audit;
-
-    /** Where the deployment is reachable, for a report link's URL. */
-    @Inject
-    SelfUrlResolver selfUrl;
 
     @Override
     public AgentHealth readHealth(String agentId, String period, String from, String to, Integer version, List<String> origins) {
@@ -156,13 +151,13 @@ public class RestAgentHealth implements IRestAgentHealth {
     }
 
     /**
-     * The public base URL a link is built on: {@code eddi.self.base-url} when set,
-     * else the base the request came in on.
+     * The base URL a link is built on: the one the creating request came in on —
+     * the address the creator reached EDDI at (behind a proxy, the forwarded one
+     * where {@code quarkus.http.proxy.*} trusts it). Never
+     * {@code eddi.self.base-url}: that is where EDDI reaches itself, often an
+     * internal address a recipient cannot open.
      */
     String baseUrl(UriInfo uriInfo) {
-        if (selfUrl != null && selfUrl.configured() && selfUrl.baseUrl() != null) {
-            return selfUrl.baseUrl();
-        }
         if (uriInfo == null || uriInfo.getBaseUri() == null) {
             return "";
         }

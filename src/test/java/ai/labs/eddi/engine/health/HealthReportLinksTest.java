@@ -185,28 +185,56 @@ class HealthReportLinksTest {
     }
 
     @Test
-    @DisplayName("the cap holds under a race: the link past the 20th live one is deleted again and refused")
+    @DisplayName("the cap holds under a race: a link created earlier but inserted after another one was kept is deleted again and refused")
     void capAfterInsert() {
         List<HealthReportLink> stored = new ArrayList<>();
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < 19; i++) {
             stored.add(new HealthReportLink(String.format("r-%02d", i), "a", "h" + i, List.of("reliability"), "30d", NOW.minusSeconds(100 - i), "x",
                     NOW.plusSeconds(3600)));
         }
-        // Another creation slipped in between this one's check and its insert: the
-        // list read after the insert holds 21 live links, and the new one is last.
+        // This creation took its time (NOW) and paused; another one, created a second
+        // later, inserted, saw 20 live links and kept its own. This one then inserts:
+        // it sorts before the other by creation time, but 21 links are live.
+        HealthReportLink later = new HealthReportLink("r-zz", "a", "hz", List.of("reliability"), "30d", NOW.plusSeconds(1), "y",
+                NOW.plusSeconds(3600));
         AtomicInteger calls = new AtomicInteger();
         when(store.listByAgent("a")).thenAnswer(inv -> {
             List<HealthReportLink> all = new ArrayList<>(stored);
             if (calls.getAndIncrement() == 0) {
-                return all.subList(0, 19);
+                return all;
             }
             ArgumentCaptor<HealthReportLink> created = ArgumentCaptor.forClass(HealthReportLink.class);
             verify(store).create(created.capture());
+            all.add(later);
             all.add(created.getValue());
             return all;
         });
         assertThrows(BadRequestException.class, () -> links.create("a", 7, HealthReportLinks.DEFAULT_SECTIONS, null, "x", ""));
         verify(store).delete(eq("a"), anyString());
+    }
+
+    @Test
+    @DisplayName("the cap: the 20th live link is kept")
+    void capKeepsTheTwentieth() {
+        List<HealthReportLink> stored = new ArrayList<>();
+        for (int i = 0; i < 19; i++) {
+            stored.add(new HealthReportLink(String.format("r-%02d", i), "a", "h" + i, List.of("reliability"), "30d", NOW.minusSeconds(100 - i), "x",
+                    NOW.plusSeconds(3600)));
+        }
+        // One expired link does not count.
+        stored.add(new HealthReportLink("r-old", "a", "ho", List.of("reliability"), "30d", NOW.minusSeconds(9000), "x", NOW.minusSeconds(1)));
+        AtomicInteger calls = new AtomicInteger();
+        when(store.listByAgent("a")).thenAnswer(inv -> {
+            List<HealthReportLink> all = new ArrayList<>(stored);
+            if (calls.getAndIncrement() > 0) {
+                ArgumentCaptor<HealthReportLink> created = ArgumentCaptor.forClass(HealthReportLink.class);
+                verify(store).create(created.capture());
+                all.add(created.getValue());
+            }
+            return all;
+        });
+        links.create("a", 7, HealthReportLinks.DEFAULT_SECTIONS, null, "x", "");
+        verify(store, never()).delete(eq("a"), anyString());
     }
 
     @Test

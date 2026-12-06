@@ -28,11 +28,21 @@ public interface IHealthProfileStore {
     /**
      * Inserts or replaces the profile of {@code profile.agentId()} — with its
      * {@code updatedAt} and {@code updatedBy} as given.
+     *
+     * @return the profile this write replaced, read in the same atomic step as the
+     *         write (empty when none was stored) — what a caller compares against
+     *         to see what the write changed; a cached copy may predate a write from
+     *         another node
      */
-    void write(HealthProfile profile);
+    Optional<HealthProfile> write(HealthProfile profile);
 
-    /** Deletes the agent's profile; whether one was stored. */
-    boolean delete(String agentId);
+    /**
+     * Deletes the agent's profile.
+     *
+     * @return the profile deleted, read in the same atomic step; empty when none
+     *         was stored
+     */
+    Optional<HealthProfile> delete(String agentId);
 
     /**
      * GDPR erasure: blanks {@code updatedBy} wherever it is {@code userId}.

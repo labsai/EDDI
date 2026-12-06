@@ -63,15 +63,17 @@ class HealthReportRateLimiterTest {
         }
         assertFalse(limiter.tryLookup("fresh", "10.9.9.9").allowed(), "the shared lookup bucket is empty");
 
-        // A hash found earlier is never charged.
+        // A hash found earlier is never charged to the lookup buckets; its lookup is
+        // charged to its read buckets instead, before the database is asked.
         clock.addAndGet(60_000_000_000L);
         Charge first = limiter.tryLookup("real", "10.9.9.9");
-        assertTrue(first.allowed() && first.charged());
+        assertTrue(first.allowed() && first.charged() && !first.read());
         limiter.found("real", first);
-        for (int i = 0; i < 100; i++) {
+        for (int i = 0; i < HealthReportRateLimiter.PER_LINK_PER_MINUTE; i++) {
             Charge again = limiter.tryLookup("real", "10.9.9.9");
-            assertTrue(again.allowed() && !again.charged(), "known hash " + i);
+            assertTrue(again.allowed() && !again.charged() && again.read(), "known hash " + i);
         }
+        assertFalse(limiter.tryLookup("real", "10.9.9.9").allowed(), "a known hash past its read limit buys no more lookups");
         limiter.missed("real");
         assertTrue(limiter.tryLookup("real", "10.9.9.9").charged(), "revoked: charged again");
     }
@@ -90,8 +92,8 @@ class HealthReportRateLimiterTest {
         // The owner still reads: known hash, own bucket, and nothing of the scan
         // counted against reads.
         for (int i = 0; i < HealthReportRateLimiter.PER_LINK_PER_MINUTE; i++) {
-            assertTrue(limiter.tryLookup("owner", "203.0.113.5").allowed());
-            assertTrue(limiter.tryRead("owner"), "read " + i);
+            Charge read = limiter.tryLookup("owner", "203.0.113.5");
+            assertTrue(read.allowed() && read.read(), "read " + i);
         }
     }
 }

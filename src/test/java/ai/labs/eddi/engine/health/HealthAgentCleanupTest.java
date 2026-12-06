@@ -43,6 +43,10 @@ class HealthAgentCleanupTest {
         when(links.deleteByAgent("a")).thenThrow(new HealthStoreException("down", null));
         when(profiles.delete("a")).thenThrow(new HealthStoreException("down", null));
         cleanup.agentDeleted("a", true);
+        // Each step has its own failure boundary: a failed profile delete still clears
+        // the cache and deletes the alert states.
+        verify(cache).invalidate("a");
+        verify(states).deleteByAgent("a");
         cleanup.agentDeleted(null, true);
     }
 }

@@ -553,6 +553,13 @@ class HealthLateWriteWindowTest {
         }
 
         @Override
+        public synchronized Optional<LocalDate> earliestPendingFrom(String agentId, LocalDate from, Instant markedBefore) {
+            return entries.values().stream()
+                    .filter(e -> e.agentId().equals(agentId) && !e.day().isBefore(from) && (e.markedAt().isBefore(markedBefore) || e.attempts() > 0))
+                    .map(HealthDirtyDay::day).min(Comparator.naturalOrder());
+        }
+
+        @Override
         public synchronized Optional<Instant> selfHealWatermark() {
             return Optional.ofNullable(watermark);
         }

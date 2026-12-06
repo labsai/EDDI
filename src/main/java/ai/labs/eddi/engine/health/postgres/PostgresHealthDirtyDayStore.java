@@ -63,6 +63,7 @@ public class PostgresHealthDirtyDayStore implements IHealthDirtyDayStore {
             + "EXCLUDED.at_ms";
     static final String CLEAR = "DELETE FROM health_dirty WHERE agent_id = ? AND day = ? AND token = ?";
     static final String EARLIEST = "SELECT MIN(day) FROM health_dirty WHERE agent_id = ? AND marked_at_ms < ?";
+    static final String EARLIEST_FROM = "SELECT MIN(day) FROM health_dirty WHERE agent_id = ? AND day >= ? AND (marked_at_ms < ? OR attempts > 0)";
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
@@ -161,6 +162,22 @@ public class PostgresHealthDirtyDayStore implements IHealthDirtyDayStore {
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(EARLIEST)) {
             statement.setString(1, agentId);
             statement.setLong(2, markedBefore.toEpochMilli());
+            try (ResultSet r = statement.executeQuery()) {
+                return r.next() ? Optional.ofNullable(r.getObject(1, LocalDate.class)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not read dirty health days", e);
+        }
+    }
+
+    @Override
+    public Optional<LocalDate> earliestPendingFrom(String agentId, LocalDate from, Instant markedBefore) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(EARLIEST_FROM)) {
+            statement.setString(1, agentId);
+            statement.setObject(2, from);
+            statement.setLong(3, markedBefore.toEpochMilli());
             try (ResultSet r = statement.executeQuery()) {
                 return r.next() ? Optional.ofNullable(r.getObject(1, LocalDate.class)) : Optional.empty();
             }

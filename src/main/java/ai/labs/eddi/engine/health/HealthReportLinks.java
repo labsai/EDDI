@@ -32,7 +32,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -68,7 +67,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * creation; revoke the links of a person who leaves.</li>
  * <li>At most {@value #MAX_LINKS_PER_AGENT} live links per agent, enforced
  * after the insert (see {@link #create}), so concurrent creations cannot exceed
- * it.</li>
+ * it — at worst two racing for the last slot are both refused.</li>
  * </ul>
  */
 @ApplicationScoped
@@ -190,10 +189,14 @@ public class HealthReportLinks {
      * every read can re-check their EDIT without their request.
      * <p>
      * The cap is enforced <em>after</em> the insert: the new link is kept only if
-     * it is among the agent's first {@value #MAX_LINKS_PER_AGENT} live links in
-     * creation order (time, then id), else it is deleted again and refused. Every
-     * concurrent creator sees the same order, so two that race for the last slot
-     * cannot both keep theirs — a check before the insert let both through.
+     * the agent then has at most {@value #MAX_LINKS_PER_AGENT} live links, itself
+     * included, else it is deleted again and refused. That can never leave more
+     * than the cap: of the links kept, the one checked last saw every other kept
+     * link already inserted. Two creations racing for the last slot may both see
+     * one too many and both be refused — the caller tries again. A check before the
+     * insert let both through, and so did keeping the link when it ranked among the
+     * first by creation time: a link created earlier but inserted later ranks ahead
+     * of one that had already been kept.
      *
      * @param baseUrl
      *            the deployment's public base URL, without a trailing slash
@@ -218,7 +221,7 @@ public class HealthReportLinks {
         HealthReportLink link = new HealthReportLink("r-" + UUID.randomUUID(), agentId, hash(token), sections, p, now, creator,
                 now.plus(Duration.ofDays(days)), teams, admin);
         store.create(link);
-        if (!withinCap(link)) {
+        if (!withinCap(agentId)) {
             store.delete(agentId, link.id());
             throw HealthPeriods.badRequest("an agent may have at most " + MAX_LINKS_PER_AGENT + " live report links; revoke one first");
         }
@@ -232,16 +235,12 @@ public class HealthReportLinks {
     }
 
     /**
-     * Whether a just-inserted link is among the agent's first
-     * {@link #MAX_LINKS_PER_AGENT} live links, oldest first.
+     * Whether the agent has at most {@link #MAX_LINKS_PER_AGENT} live links, the
+     * one just inserted included.
      */
-    private boolean withinCap(HealthReportLink link) {
+    private boolean withinCap(String agentId) {
         Instant now = clock.instant();
-        Comparator<HealthReportLink> order = Comparator.comparing(HealthReportLink::createdAt, Comparator.nullsFirst(Comparator.naturalOrder()))
-                .thenComparing(HealthReportLink::id);
-        long before = store.listByAgent(link.agentId()).stream()
-                .filter(l -> !l.id().equals(link.id()) && l.expiresAt().isAfter(now) && order.compare(l, link) < 0).count();
-        return before < MAX_LINKS_PER_AGENT;
+        return store.listByAgent(agentId).stream().filter(l -> l.expiresAt().isAfter(now)).count() <= MAX_LINKS_PER_AGENT;
     }
 
     /** An agent's live links, newest first — never their tokens. */

@@ -57,10 +57,12 @@ import java.util.Map;
  *            {@code stored} is {@code false}; among {@code preset},
  *            {@code critical}, {@code thresholds}, {@code budgets},
  *            {@code slo.agentTurnSuccess}, {@code slo.apdexTMs},
- *            {@code slo.minTurnsForBurnAlert}, {@code overrides}. Writing a
- *            response back stores these defaults as the agent's own values,
- *            which then no longer follow the preset: send only what you mean to
- *            set. Ignored on a request.
+ *            {@code slo.minTurnsForBurnAlert}, {@code overrides} — and, when
+ *            only some thresholds are stored, {@code thresholds.<measure>} for
+ *            each threshold shown that is not stored. Writing a response back
+ *            stores these defaults as the agent's own values, which then no
+ *            longer follow the preset: send only what you mean to set. Ignored
+ *            on a request.
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 @JsonIgnoreProperties(ignoreUnknown = true)

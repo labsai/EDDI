@@ -13,9 +13,10 @@ import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.FindOneAndReplaceOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
-import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.ReturnDocument;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -86,20 +87,23 @@ public class MongoHealthProfileStore implements IHealthProfileStore {
     }
 
     @Override
-    public void write(HealthProfile profile) {
+    public Optional<HealthProfile> write(HealthProfile profile) {
         try {
             Document d = new Document("_id", profile.agentId()).append(FIELD_PROFILE, HealthJson.write(profile)).append(FIELD_UPDATED_BY,
                     profile.updatedBy());
-            profiles.replaceOne(eq("_id", profile.agentId()), d, new ReplaceOptions().upsert(true));
+            // One atomic step: the document replaced is the one this write followed.
+            Document before = profiles.findOneAndReplace(eq("_id", profile.agentId()), d,
+                    new FindOneAndReplaceOptions().upsert(true).returnDocument(ReturnDocument.BEFORE));
+            return Optional.ofNullable(before).map(MongoHealthProfileStore::profile);
         } catch (MongoException e) {
             throw new HealthStoreException("Could not store a health profile", e);
         }
     }
 
     @Override
-    public boolean delete(String agentId) {
+    public Optional<HealthProfile> delete(String agentId) {
         try {
-            return profiles.deleteOne(eq("_id", agentId)).getDeletedCount() > 0;
+            return Optional.ofNullable(profiles.findOneAndDelete(eq("_id", agentId))).map(MongoHealthProfileStore::profile);
         } catch (MongoException e) {
             throw new HealthStoreException("Could not delete a health profile", e);
         }

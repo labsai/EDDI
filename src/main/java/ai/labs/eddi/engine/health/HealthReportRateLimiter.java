@@ -21,16 +21,18 @@ import java.util.function.LongSupplier;
  * client address and {@value #LOOKUPS_PER_MINUTE} a minute across all clients.
  * A token that turns out to belong to a live link gets both back
  * ({@link #found}), and a token hash found within the last
- * {@value #KNOWN_MINUTES} minutes is not charged at all — so a scan exhausting
+ * {@value #KNOWN_MINUTES} minutes is not charged to them — so a scan exhausting
  * these buckets costs at most that many database lookups and blocks only the
  * <em>first</em> read of a link on this node, never a link already being read.
  * Guessing a 256-bit token is hopeless anyway.</li>
- * <li><b>Per link</b>: {@value #PER_LINK_PER_MINUTE} reads a minute, charged
- * only once the link is found — an owner reloading a page is far below it; a
- * script hammering one link is not.</li>
+ * <li><b>Per link</b>: {@value #PER_LINK_PER_MINUTE} reads a minute — an owner
+ * reloading a page is far below it; a script hammering one link is not. For a
+ * known hash it is charged <em>before</em> the database lookup (the lookup is
+ * still made, so a revoked link stops at once), so a held token cannot buy
+ * unlimited lookups; otherwise once the link is found.</li>
  * <li><b>All found reports</b>: {@value #GLOBAL_PER_MINUTE} a minute, charged
- * only once a link is found, so the endpoint cannot load the health stores —
- * and unknown tokens never count against it.</li>
+ * with the per-link bucket, so the endpoint cannot load the health stores — and
+ * unknown tokens never count against it.</li>
  * </ul>
  * The client address is the remote address as Quarkus resolves it: the peer, or
  * — only with {@code quarkus.http.proxy.proxy-address-forwarding} and a peer in
@@ -79,8 +81,16 @@ public class HealthReportRateLimiter {
         }
     }
 
-    /** What a lookup was charged to, so a found link can be refunded. */
-    public record Charge(boolean allowed, String client, boolean charged) {
+    /**
+     * What a lookup was charged to, so a found link can be refunded.
+     *
+     * @param charged
+     *            charged to the lookup buckets (an unknown hash)
+     * @param read
+     *            already charged to the read buckets (a known hash): the caller
+     *            must not call {@link #tryRead} again for this request
+     */
+    public record Charge(boolean allowed, String client, boolean charged, boolean read) {
     }
 
     private final LongSupplier nanos;
@@ -106,25 +116,26 @@ public class HealthReportRateLimiter {
 
     /**
      * Charges one database lookup of {@code tokenHash} for {@code client} — before
-     * the lookup. Free for a hash recently found; else it takes one from the
-     * client's bucket and one from the shared lookup bucket, and is refused when
-     * either is empty.
+     * the lookup. A hash recently found is charged to its read buckets
+     * ({@link #tryRead}) instead, and refused when they are empty; any other takes
+     * one from the client's bucket and one from the shared lookup bucket, and is
+     * refused when either is empty.
      */
     public Charge tryLookup(String tokenHash, String client) {
         if (known.getIfPresent(tokenHash) != null) {
-            return new Charge(true, client, false);
+            return new Charge(tryRead(tokenHash), client, false, true);
         }
         long now = nanos.getAsLong();
         String key = client == null || client.isBlank() ? "unknown" : client;
         Bucket perClient = clients.get(key, k -> new Bucket(CLIENT_LOOKUPS_PER_MINUTE, now));
         if (!perClient.tryAcquire(now)) {
-            return new Charge(false, key, false);
+            return new Charge(false, key, false, false);
         }
         if (!lookups.tryAcquire(now)) {
             perClient.refund();
-            return new Charge(false, key, false);
+            return new Charge(false, key, false, false);
         }
-        return new Charge(true, key, true);
+        return new Charge(true, key, true, false);
     }
 
     /**

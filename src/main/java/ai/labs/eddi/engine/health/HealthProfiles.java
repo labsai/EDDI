@@ -152,9 +152,11 @@ public class HealthProfiles {
         if (!violations.isEmpty()) {
             throw new InvalidProfileException(violations);
         }
-        HealthProfile before = stored(agentId).orElse(null);
         HealthProfile toStore = profile.withMeta(agentId, null, clock.instant().toString(), user);
-        store.write(toStore);
+        // What this write replaced, as the store answers it in the same step — not the
+        // cached copy, which may predate another node's save: compared with that, a
+        // changed Apdex T could look unchanged and its recount would never be queued.
+        HealthProfile before = store.write(toStore).orElse(null);
         cache.invalidate(agentId);
         changed(agentId, before, toStore);
         return view(agentId, autoPreset);
@@ -162,13 +164,10 @@ public class HealthProfiles {
 
     /** {@code DELETE …/health/profile}: whether one was stored. */
     public boolean delete(String agentId) {
-        HealthProfile before = stored(agentId).orElse(null);
-        boolean deleted = store.delete(agentId);
+        Optional<HealthProfile> deleted = store.delete(agentId);
         cache.invalidate(agentId);
-        if (deleted) {
-            changed(agentId, before, null);
-        }
-        return deleted;
+        deleted.ifPresent(before -> changed(agentId, before, null));
+        return deleted.isPresent();
     }
 
     private void changed(String agentId, HealthProfile before, HealthProfile after) {
@@ -176,6 +175,9 @@ public class HealthProfiles {
         Long t0 = apdexT(before);
         Long t1 = apdexT(after);
         if (!Objects.equals(t0, t1) && dirtyDays != null && dirtyDays.isResolvable()) {
+            // markRange writes through, retries once and otherwise keeps the days for the
+            // next flush, so a failed store write does not drop the recount; it does not
+            // throw for a store failure.
             try {
                 LocalDate today = today();
                 dirtyDays.get().markRange(agentId, today.minusDays(settings.factsRetentionDays()), today);

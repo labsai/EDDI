@@ -31,6 +31,11 @@ class HealthReportSpanScrubberTest {
         assertEquals("/health/reports/{token}", HealthReportSpanScrubber.scrub("/health/reports/{token}"));
         assertEquals("/agents/a/health/reports/r-1", HealthReportSpanScrubber.scrub("/agents/a/health/reports/r-1"), "the owner side");
         assertEquals("/health/agents", HealthReportSpanScrubber.scrub("/health/agents"));
+        // The Manager page the link's URL names carries the token too.
+        assertEquals("/manage/health-report/{token}", HealthReportSpanScrubber.scrub("/manage/health-report/" + TOKEN));
+        assertEquals("https://eddi.example/manage/health-report/{token}#top",
+                HealthReportSpanScrubber.scrub("https://eddi.example/manage/health-report/" + TOKEN + "#top"));
+        assertEquals("/manage/agents", HealthReportSpanScrubber.scrub("/manage/agents"));
         assertNull(HealthReportSpanScrubber.scrub(null));
     }
 

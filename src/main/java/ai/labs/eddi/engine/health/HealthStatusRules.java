@@ -180,14 +180,17 @@ public final class HealthStatusRules {
         } else {
             status = HealthDefaults.STATUS_HEALTHY;
         }
-        Reason silence = silenceReason(sections, profile);
-        if (silence != null) {
-            candidates.add(new Candidate(silence, 1, false, 0, Integer.MAX_VALUE));
-        }
         candidates.sort(Comparator.comparingInt(Candidate::severity).reversed().thenComparing(Candidate::critical, Comparator.reverseOrder())
                 .thenComparing(Comparator.comparingDouble(Candidate::worsening).reversed()).thenComparingInt(Candidate::order));
-        List<Reason> reasons = candidates.stream().limit(MAX_REASONS).map(Candidate::reason).toList();
-        return new Verdict(status, reasons, worst);
+        // The silence qualification always shows: it keeps one of the slots, last, and
+        // the highest-priority reasons fill the others.
+        Reason silence = silenceReason(sections, profile);
+        List<Reason> reasons = new ArrayList<>();
+        candidates.stream().limit(silence == null ? MAX_REASONS : MAX_REASONS - 1L).map(Candidate::reason).forEach(reasons::add);
+        if (silence != null) {
+            reasons.add(silence);
+        }
+        return new Verdict(status, List.copyOf(reasons), worst);
     }
 
     /**

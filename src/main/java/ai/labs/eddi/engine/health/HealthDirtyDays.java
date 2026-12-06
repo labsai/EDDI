@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -209,9 +210,12 @@ public class HealthDirtyDays {
      * Marks every day from {@code from} to {@code to} (inclusive) of the agent
      * dirty at once — for a change that alters how stored turns are counted (an
      * outcome mapping, H3/H4). Days older than the turn-row retention are skipped:
-     * their turns are gone, so they cannot be recomputed.
+     * their turns are gone, so they cannot be recomputed. Written through like
+     * {@link #markDeleted}: a failed write is retried once and then kept for the
+     * next flush, with a WARN — such a change leaves nothing in the turn rows for
+     * the self-heal to find, so a mark only logged would never be re-rolled.
      *
-     * @return how many days were marked
+     * @return how many days were marked (or queued)
      */
     public int markRange(String agentId, LocalDate from, LocalDate to) {
         if (agentId == null || from == null || to == null || to.isBefore(from)) {
@@ -224,7 +228,7 @@ public class HealthDirtyDays {
             days.add(day);
         }
         if (!days.isEmpty()) {
-            store.get().mark(agentId, days);
+            markAtOnce(Map.of(agentId, new TreeSet<>(days)), "a recount");
         }
         return days.size();
     }

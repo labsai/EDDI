@@ -81,7 +81,7 @@ class HealthAlertEvaluatorTest {
         portfolio = mock(HealthPortfolioService.class);
         stateStore = mock(IHealthAlertStateStore.class);
         dirtyStore = mock(IHealthDirtyDayStore.class);
-        when(dirtyStore.earliestPending(anyString(), any())).thenReturn(Optional.empty());
+        when(dirtyStore.earliestPendingFrom(anyString(), any(), any())).thenReturn(Optional.empty());
         evaluator = new HealthAlertEvaluator(ruleStore, engines, settings, portfolio, stateStore, mock(IDocumentDescriptorStore.class), dirtyStore,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -198,6 +198,19 @@ class HealthAlertEvaluatorTest {
             List<HealthTurnAggregate> shortOnly = List.of(day(TODAY.minusDays(2), 1000, 0), day(TODAY.minusDays(1), 1000, 0), day(TODAY, 100, 10),
                     day(TODAY.minusDays(3), 1000, 1000));
             assertTrue(run(rule, assessment("WATCH", List.of(), shortOnly, p), null).isEmpty());
+        }
+
+        @Test
+        @DisplayName("exactly 2× the budget fires despite floating point (SLO 0.99, 2 failures per 100 turns); just below does not")
+        void exactBoundary() {
+            EffectiveHealthProfile p = EffectiveHealthProfile.ofPreset("support");
+            List<HealthTurnAggregate> exact = List.of(day(TODAY.minusDays(2), 100, 2), day(TODAY.minusDays(1), 100, 2), day(TODAY, 100, 2));
+            assertEquals(1, run(rule, assessment("WATCH", List.of(), exact, p), null).size(), "2 % against a 1 % budget is 2x");
+            List<HealthTurnAggregate> below = List.of(day(TODAY.minusDays(2), 1000, 20), day(TODAY.minusDays(1), 1000, 20),
+                    day(TODAY, 1000, 19));
+            assertTrue(run(rule, assessment("WATCH", List.of(), below, p), null).isEmpty(), "today 1.9 %: below 2x");
+            List<HealthTurnAggregate> above = List.of(day(TODAY.minusDays(2), 100, 3), day(TODAY.minusDays(1), 100, 3), day(TODAY, 100, 3));
+            assertEquals(1, run(rule, assessment("WATCH", List.of(), above, p), null).size());
         }
 
         @Test
@@ -328,25 +341,29 @@ class HealthAlertEvaluatorTest {
         }
 
         @Test
-        @DisplayName("an agent with a day of the windows still waiting for the rollup since before the pass is not judged")
+        @DisplayName("an agent with a day of the windows still waiting for the rollup (or failed in it) is not judged; the lookup starts at the "
+                + "baseline window")
         void halfFinishedRollup() {
             AlertRule health = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
             when(ruleStore.findEnabled()).thenReturn(List.of(health));
             Instant passStarted = NOW.minusSeconds(30);
-            when(dirtyStore.earliestPending("a", passStarted)).thenReturn(Optional.of(TODAY.minusDays(3)));
+            // The baseline of the 7-day status window starts 13 days back: the lookup is
+            // bounded there, so an older pending day cannot hide a newer one.
+            LocalDate from = TODAY.minusDays(2L * HealthAlertEvaluator.STATUS_DAYS - 1);
+            when(dirtyStore.earliestPendingFrom("a", from, passStarted)).thenReturn(Optional.of(TODAY.minusDays(3)));
 
             assertTrue(evaluator.evaluateRules(passStarted).isEmpty());
             verify(portfolio, never()).assess(any(), any());
             verify(stateStore, never()).write(any());
 
-            // A day older than both windows (baseline included) does not hold it back.
-            when(dirtyStore.earliestPending("a", passStarted)).thenReturn(Optional.of(TODAY.minusDays(2L * HealthAlertEvaluator.STATUS_DAYS)));
+            // Nothing pending in the windows: judged.
+            when(dirtyStore.earliestPendingFrom("a", from, passStarted)).thenReturn(Optional.empty());
             when(portfolio.assess(any(), any())).thenReturn(Map.of("a", assessment("WATCH")));
             when(stateStore.read(eq("r1"), any())).thenReturn(Map.of());
             assertEquals(1, evaluator.evaluateRules(passStarted).size());
 
             // A store that cannot answer holds it back too.
-            when(dirtyStore.earliestPending("a", passStarted)).thenThrow(new IllegalStateException("down"));
+            when(dirtyStore.earliestPendingFrom("a", from, passStarted)).thenThrow(new IllegalStateException("down"));
             assertTrue(evaluator.evaluateRules(passStarted).isEmpty());
         }
 

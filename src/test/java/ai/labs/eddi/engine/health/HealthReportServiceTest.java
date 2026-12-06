@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
 import ai.labs.eddi.engine.health.HealthPeriods.Window;
 import ai.labs.eddi.engine.health.HealthReportService.Scope;
 import ai.labs.eddi.engine.health.model.HealthMarker;
+import ai.labs.eddi.engine.health.model.HealthProfile;
+import ai.labs.eddi.engine.health.model.HealthProfile.MeasureOverride;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.model.HealthUsagePoint;
@@ -159,6 +161,42 @@ class HealthReportServiceTest {
         for (Object section : reliability.sections().values()) {
             assertTrue(((Section) section).measures().stream().allMatch(m -> m.hint() == null), "no free-text hints");
         }
+    }
+
+    @Test
+    @DisplayName("shared report: a marker id and a private override reason the full report carries are both removed")
+    void sharedReportRedactsPopulatedPrivateData() {
+        List<Long> buckets = new ArrayList<>();
+        for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+            buckets.add(0L);
+        }
+        // Clean in the baseline, a quarter failed today: a significant change for the
+        // worse, explained by yesterday's deployment.
+        HealthTurnAggregate before = new HealthTurnAggregate("agent", 2, "api", TODAY.minusDays(40), 500, 500, 500, 0, Map.of(), 0, 0, Map.of(),
+                0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, buckets, 4000, 0, 0);
+        HealthTurnAggregate failing = new HealthTurnAggregate("agent", 2, "api", TODAY, 500, 500, 500, 125, Map.of(), 0, 0, Map.of(), 0, 0.0, 0, 0,
+                0, 0, 0, 0, 0, 125, 0, 0, 0, buckets, 4000, 0, 0);
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(before, failing));
+        when(markers.findForAgent(eq("agent"), any(), any(), anyInt())).thenReturn(List.of(new HealthMarker("dep-1", "agent",
+                NOW.minusSeconds(86_400), HealthMarker.KIND_DEPLOYMENT, "Deployed v2", 2)));
+        String secret = "PRIVATE-CRM-CONTRACT-DISPUTE";
+        HealthProfile withOverride = new HealthProfile("agent", "support", null, null, null, null,
+                List.of(new MeasureOverride("apdex", null, MeasureOverride.IGNORED, secret, "2026-12-01")), true, null, null);
+        HealthProfiles profiles = mock(HealthProfiles.class);
+        when(profiles.effective(eq("agent"), any())).thenReturn(EffectiveHealthProfile.of(withOverride, "support", TODAY));
+        service.withProfiles(profiles);
+        Scope scope = new Scope("agent", last(30), null, null);
+
+        AgentHealth full = service.report(scope, "Support", false);
+        assertTrue(full.reasons().stream().anyMatch(r -> "dep-1".equals(r.markerId())), "the full report names the marker: " + full.reasons());
+        assertTrue(((Section) full.sections().get(HealthDefaults.RELIABILITY)).measures().stream()
+                .anyMatch(m -> m.hint() != null && m.hint().contains(secret)), "the full report carries the override reason");
+
+        AgentHealth shared = service.sharedReport(scope, "Support", List.of(HealthDefaults.RELIABILITY));
+        assertTrue(shared.reasons().stream().allMatch(r -> r.markerId() == null), "no marker id");
+        assertTrue(((Section) shared.sections().get(HealthDefaults.RELIABILITY)).measures().stream().allMatch(m -> m.hint() == null),
+                "no hint, so no override reason");
+        assertFalse(shared.toString().contains(secret), "the reason is nowhere in the shared report");
     }
 
     @Test

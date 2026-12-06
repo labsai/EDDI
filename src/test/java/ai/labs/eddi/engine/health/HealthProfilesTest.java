@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -75,7 +76,8 @@ class HealthProfilesTest {
     @Test
     @DisplayName("a save stores the body with agent, time and author, leaves a marker and answers the effective profile")
     void save() {
-        when(store.read("a")).thenReturn(Optional.empty()).thenReturn(Optional.of(body(null).withMeta("a", true, NOW.toString(), "alice")));
+        // The predecessor comes from the write, so the only read is the view after it.
+        when(store.read("a")).thenReturn(Optional.of(body(null).withMeta("a", true, NOW.toString(), "alice")));
         HealthProfile saved = profiles.save("a", body(null), "alice", "support");
         ArgumentCaptor<HealthProfile> written = ArgumentCaptor.forClass(HealthProfile.class);
         verify(store).write(written.capture());
@@ -94,6 +96,7 @@ class HealthProfilesTest {
         profiles.save("a", body(new Slo(null, 2000L, null)), "alice", "support");
         verify(dirty).markRange("a", LocalDate.of(2026, 11, 10).minusDays(90), LocalDate.of(2026, 11, 10));
         when(store.read("a")).thenReturn(Optional.of(body(new Slo(null, 2000L, null)).withMeta("a", true, NOW.toString(), "alice")));
+        when(store.write(any())).thenReturn(Optional.of(body(new Slo(null, 2000L, null)).withMeta("a", true, NOW.toString(), "alice")));
         profiles.invalidate("a");
         profiles.save("a", body(new Slo(0.995, 2000L, null)), "alice", "support");
         verify(dirty, times(1)).markRange(anyString(), any(), any());
@@ -118,7 +121,7 @@ class HealthProfilesTest {
     @Test
     @DisplayName("delete: a marker only when something was deleted")
     void delete() {
-        when(store.delete("a")).thenReturn(true);
+        when(store.delete("a")).thenReturn(Optional.of(body(null).withMeta("a", true, NOW.toString(), "alice")));
         assertTrue(profiles.delete("a"));
         verify(markers).profileChanged("a");
         assertFalse(profiles.delete("b"));
@@ -137,5 +140,25 @@ class HealthProfilesTest {
         assertEquals("support", profiles.effective("z", "support").preset());
         when(store.readAll(any())).thenReturn(Map.of("c", body(null).withMeta("c", true, null, null)));
         assertEquals(List.of("c"), List.copyOf(profiles.storedAll(List.of("a", "c")).keySet()));
+    }
+    @Test
+    @DisplayName("the recount decision compares with what the write replaced, not a stale cached profile")
+    void recountAgainstThePredecessor() {
+        // This node cached T=1000; another node has since saved T=2000 and its recount
+        // ran.
+        when(store.read("a")).thenReturn(Optional.of(body(new Slo(null, 1000L, null)).withMeta("a", true, NOW.toString(), "alice")));
+        assertEquals(1000L, profiles.apdexTMs("a"), "cached");
+        when(store.write(any())).thenReturn(Optional.of(body(new Slo(null, 2000L, null)).withMeta("a", true, NOW.toString(), "bob")));
+        profiles.save("a", body(new Slo(null, 1000L, null)), "alice", "support");
+        verify(dirty).markRange(eq("a"), any(), any());
+    }
+
+    @Test
+    @DisplayName("a delete compares with the profile it deleted, not a stale cached one")
+    void deleteAgainstThePredecessor() {
+        assertEquals(HealthSettings.defaults().apdexTMs(), profiles.apdexTMs("a"), "cached: nothing stored");
+        when(store.delete("a")).thenReturn(Optional.of(body(new Slo(null, 2000L, null)).withMeta("a", true, NOW.toString(), "bob")));
+        assertTrue(profiles.delete("a"));
+        verify(dirty).markRange(eq("a"), any(), any());
     }
 }

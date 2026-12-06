@@ -14,10 +14,12 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -58,5 +60,25 @@ class HealthAdminGdprParticipantTest {
         when(links.clearCreator("alice")).thenReturn(2L);
         assertEquals(3, participant.erase("alice"));
         verify(cache).invalidateAll();
+    }
+    @Test
+    @DisplayName("erasure: the profile cache is cleared once the authors are blanked, even when the link store then fails")
+    void eraseInvalidatesBeforeALinkFailure() {
+        when(profiles.clearAuthor("alice")).thenReturn(1L);
+        when(links.clearCreator("alice")).thenThrow(new HealthStoreException("down", null));
+        assertThrows(HealthStoreException.class, () -> participant.erase("alice"), "the failure still reaches the erasure");
+        verify(cache).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("export: every profile and link, not a truncated list")
+    @SuppressWarnings("unchecked")
+    void exportIsComplete() {
+        List<HealthProfile> many = IntStream.range(0, 10_001)
+                .mapToObj(i -> new HealthProfile("a" + i, null, null, null, null, null, null, true, "2026-11-10T12:00:00Z", "carol")).toList();
+        when(profiles.listByAuthor("carol")).thenReturn(many);
+        when(links.listByCreator("carol")).thenReturn(List.of());
+        Map<String, Object> out = (Map<String, Object>) participant.export("carol");
+        assertEquals(10_001, ((List<?>) out.get("healthProfiles")).size());
     }
 }
