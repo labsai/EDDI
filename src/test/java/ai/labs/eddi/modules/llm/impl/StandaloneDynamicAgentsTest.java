@@ -24,7 +24,9 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.SetupResult;
@@ -45,6 +47,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -828,6 +832,79 @@ class StandaloneDynamicAgentsTest {
         assertNotNull(duringTeardown.get(), "the slot is still taken while the teardown can roll back");
         verify(agentStore).deleteAllPermanently("sub-1");
         assertNull(standalone.capRefusal("user-1"), "free once the child is deleted");
+    }
+
+    @Test
+    @DisplayName("an admission racing a teardown on the same node never sees the child in neither the records nor the teardown count")
+    void admissionAndTeardownShareTheUserMonitor() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        var standalone = service(1);
+        CountDownLatch admissionCounting = new CountDownLatch(1);
+        CountDownLatch flipped = new CountDownLatch(1);
+        // The admission has read the teardown count (0) and now reads the records: it
+        // waits there for the teardown's flip, which the shared monitor holds off.
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(invocation -> {
+            admissionCounting.countDown();
+            boolean flippedMeanwhile = flipped.await(500, TimeUnit.MILLISECONDS);
+            return flippedMeanwhile ? List.of() : List.of(deployed("sub-1"));
+        });
+        doAnswer(invocation -> {
+            flipped.countDown();
+            return null;
+        }).when(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        AtomicReference<String> admission = new AtomicReference<>();
+        Thread admitting = new Thread(() -> admission.set(standalone.reserveCreation("user-1")));
+        admitting.start();
+        assertTrue(admissionCounting.await(5, TimeUnit.SECONDS));
+
+        standalone.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+        admitting.join(5_000);
+
+        assertNotNull(admission.get(), "the only slot is the child's until its deletion is final");
+    }
+
+    @Test
+    @DisplayName("a child whose deployment is still loading on this node keeps its slot after setup stopped waiting for it")
+    void deploymentStillLoadingKeepsItsSlot() throws Exception {
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        agent("loading", new DynamicOrigin("parent", "c1", null, "user-1"));
+        agent("someone-else", new DynamicOrigin("parent", "c2", null, "user-2"));
+        IAgent loading = mock(IAgent.class);
+        when(loading.getAgentId()).thenReturn("loading");
+        when(loading.getDeploymentStatus()).thenReturn(Deployment.Status.IN_PROGRESS);
+        IAgent other = mock(IAgent.class);
+        when(other.getAgentId()).thenReturn("someone-else");
+        when(other.getDeploymentStatus()).thenReturn(Deployment.Status.IN_PROGRESS);
+        IAgent failed = mock(IAgent.class);
+        when(failed.getAgentId()).thenReturn("failed");
+        when(failed.getDeploymentStatus()).thenReturn(Deployment.Status.ERROR);
+        when(agentFactory.getAllDeployedAgents(Environment.production)).thenReturn(List.of(loading, other, failed));
+
+        assertNotNull(service(1).capRefusal("user-1"), "no record yet, but it is being deployed");
+        assertNull(service(2).capRefusal("user-1"), "one slot taken, one free");
+        verify(agentStore, never()).getCurrentResourceId("failed");
+    }
+
+    @Test
+    @DisplayName("a conversation whose state stays unreadable after setup: the child is neither used nor torn down")
+    void unreadableStateAfterSetupIsUnconfirmed() throws Exception {
+        agent("late", released());
+        when(memoryStore.getConversationState(CONVERSATION)).thenThrow(new IllegalStateException("down"));
+
+        assertEquals(StandaloneDynamicAgents.AfterSetup.UNCONFIRMED, service(20).afterSetup(CONVERSATION, "late"));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+    }
+
+    @Test
+    @DisplayName("a state read that fails once and then answers open: the child is used")
+    void transientStateFailureIsRetried() throws Exception {
+        agent("late", released());
+        when(memoryStore.getConversationState(CONVERSATION)).thenThrow(new IllegalStateException("blip")).thenReturn(ConversationState.READY);
+
+        assertEquals(StandaloneDynamicAgents.AfterSetup.OPEN, service(20).afterSetup(CONVERSATION, "late"));
     }
 
     @Test

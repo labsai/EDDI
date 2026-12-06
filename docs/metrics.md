@@ -349,9 +349,15 @@ eddi_subagents_standalone_cleanup_total{outcome}  # Sub-agents create_sub_agent 
 
 `deleted` is a sub-agent undeployed and permanently deleted. `retained` is one kept by its retain
 flag. `skipped` is one left for a later cleanup because its lease was unavailable or degraded,
-or it changed while it was being torn down. `failed` is one whose version or deployment records
-could not be read or written, or whose teardown failed. A skipped or failed sub-agent stays
-deployed and counts against its user's
+or it changed while it was being torn down. A skip at purge time is not retried: the purge deletes
+the conversation snapshot anyway, so undeploy and delete that sub-agent by hand, as
+[Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion) describes.
+`failed` is one whose version or deployment records could not be read or written, or whose
+teardown failed. A failure before the undeploy leaves the agent deployed. A failure after it (the
+permanent delete) puts its deployment records back, so it is unavailable until the deployment sweep
+redeploys it; if putting them back fails too, it stays undeployed (logged as an error) and no
+longer counts against the cap until it is redeployed by hand. A skipped sub-agent, and a failed one
+that is still or again deployed, counts against its user's
 `eddi.dynamic-agents.standalone.max-live-per-user` cap, so a steady rate of either means
 sub-agents are accumulating. The log names each one; the counter carries no conversation or user
 label.

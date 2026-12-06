@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -124,11 +125,12 @@ public class LlmProviderAuthorPolicy {
      * {@code systemMessage}, {@code temperature} and {@code maxTokens} do not.
      * {@code publisher} is Vertex's legacy spelling of {@code location};
      * {@code servingType} switches OCI between on-demand models and a dedicated
-     * endpoint.
+     * endpoint; Azure OpenAI's {@code deploymentName} selects the deployment, and
+     * with it the model, behind the endpoint.
      */
     private static final List<String> POINTING_HINTS = List.of("model", "region", "profile", "compartment", "project", "location",
             "endpoint", "url", "credential", "path", "directory", "authtoken", "apikey", "accesskey", "secretkey", "servingmode",
-            "servingtype", "publisher");
+            "servingtype", "publisher", "deployment");
 
     private static final ObjectMapper TREE_MAPPER = new ObjectMapper();
 
@@ -505,8 +507,9 @@ public class LlmProviderAuthorPolicy {
         for (String field : INDIRECTION_FIELDS) {
             JsonNode value = node.get(field);
             // "type" is a generic field name: it counts only on an object that also
-            // carries model parameters (an LLM task, a cascade step, a judge).
-            boolean modelSpec = !"type".equals(field) || node.has("parameters");
+            // carries model parameters (an LLM task, a cascade step, a judge), or on
+            // a cascade's judge or step, which is a model specification without them.
+            boolean modelSpec = !"type".equals(field) || node.has("parameters") || isModelSpecPath(path);
             if (modelSpec && value != null && value.isTextual() && isIndirect(value.asText())) {
                 facts.privileged.add("indirect|" + field + "|" + value.asText().trim() + AT + path);
                 indirectProvider = true;
@@ -537,6 +540,17 @@ public class LlmProviderAuthorPolicy {
             facts.privileged.add("provider|" + provider + "|" + encode(pointing(settings)) + AT + path);
         }
     }
+
+    /**
+     * Whether {@code path} is a cascade's judge model or one of its steps: the
+     * runtime builds a model from its {@code type} whether or not it carries a
+     * {@code parameters} map.
+     */
+    private static boolean isModelSpecPath(String path) {
+        return path.endsWith("/modelCascade/judgeModel") || CASCADE_STEP_PATH.matcher(path).matches();
+    }
+
+    private static final Pattern CASCADE_STEP_PATH = Pattern.compile(".*/modelCascade/steps\\[[^/]*\\]");
 
     /**
      * A Jlama model path outside the configured base directory (or any path, when

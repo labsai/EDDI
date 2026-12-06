@@ -437,6 +437,14 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                             sharedCreatedIds.add(agentId);
                             yield CreateSubAgentTool.AfterCreate.LEFT_FOR_CLEANUP;
                         }
+                        case UNCONFIRMED -> {
+                            // The conversation's state could not be read: not used, not
+                            // deleted. Tracked like any agent this turn created, so the end
+                            // (or, for a turn that is not stored, its settlement, which
+                            // counts a conversation that is gone as ended) tears it down.
+                            sharedCreatedIds.add(agentId);
+                            yield CreateSubAgentTool.AfterCreate.UNCONFIRMED;
+                        }
                     }
                     : null;
             tools.add(new CreateSubAgentTool(agentSetupService,

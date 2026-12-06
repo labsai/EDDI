@@ -1507,14 +1507,15 @@ A delegated turn that pauses for human approval (`AWAITING_HUMAN`) is not over: 
 
 A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
-**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in four cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
+**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in five cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
 
 - a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
 - a later caller turn, while a paused callee waits for its reviewer: the hold ends with the caller's turn (a delegated turn whose write was never confirmed, `outcome_unknown` or `store_failure`, is settled as a pause, since it may have been stored paused), so a later turn can hand the same money out again, and what the callee spends once resumed is not charged back to the caller (a later continuation reads its baseline after the resume);
 - the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
 - a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
+- a delegation cut off by the tool's own execution timeout (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than the delegation timeout; with the defaults, 120 s against 60 s, it is not): the caller's turn goes on without waiting for the cancelled call to settle, so what the callee had spent is charged to the caller's live memory only, and is lost if the caller's step was stored first. Keep a delegating tool's execution timeout above its `delegationTimeoutSeconds`.
 
-The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation. Until then these four cases are a known limit of the ceiling, accepted by the maintainers; the fix (an outstanding allowance per delegation that is persisted, counted by the round check, by later caller turns and by a nested delegation's caller, and settled when the callee's turn finishes) is tracked in [issue #1615](https://github.com/labsai/EDDI/issues/1615). Do not rely on `maxCostPerConversationUsd` or `maxCostPerFire` as a hard cap for an agent that delegates while these cases can occur; the tenant's monthly budget still meters every callee turn.
+The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation. Until then these five cases are a known limit of the ceiling, accepted by the maintainers; the fix (an outstanding allowance per delegation that is persisted, counted by the round check, by later caller turns and by a nested delegation's caller, and settled when the callee's turn finishes) is tracked in [issue #1615](https://github.com/labsai/EDDI/issues/1615). Do not rely on `maxCostPerConversationUsd` or `maxCostPerFire` as a hard cap for an agent that delegates while these cases can occur; the tenant's monthly budget still meters every callee turn.
 
 #### Sub-agents outside a group discussion
 
@@ -1526,7 +1527,11 @@ unless the model retained them with `retain_agent`. Only an agent whose
 retained there (`retain: true` at creation, or `retain_agent` since; `unretain_agent`
 clears it), is touched — and the
 end finds such agents by that origin too, so one a turn created but never stored
-is not missed. Nothing is torn down before the end has stored `ENDED`: an end that
+is not missed — provided the end can read the conversation's snapshot, since only
+the snapshot says which agents the model retained. When the snapshot cannot be
+read (a store failure, or the conversation is already gone), the origin search
+does not run, and an agent no stored turn names stays deployed after the end until
+an administrator undeploys and deletes it (the log names the conversation). Nothing is torn down before the end has stored `ENDED`: an end that
 fails first leaves the conversation open and its agents in place. An ended
 conversation creates no further sub-agents, and neither does a conversation's opening
 (`CONVERSATION_START`) turn, which runs before the conversation has an id an agent's
@@ -1551,11 +1556,19 @@ and version are read again right before the delete). An agent kept at that point
 intact but only briefly unavailable: teardown marks its deployment records undeployed
 before it removes the agent from the runtime, in every environment it is deployed to,
 and puts those records back when it keeps the agent, so the deployment sweep deploys
-it again on its next pass. A record that cannot be read or marked stops the teardown
-before anything is undeployed. One window remains: the agent store offers no
+it again on its next pass. That recovery depends on putting the records back: a
+record that cannot be restored (logged as an error naming the agent, version and
+environment), or a process that stops between marking and restoring, leaves the
+kept agent recorded undeployed, which the sweep does not redeploy and the per-user
+cap does not count. Restore the deployment record or deploy the agent again by
+hand. A record that cannot be read or marked stops the teardown before anything is
+undeployed. Two windows remain, both accepted: the agent store offers no
 version-checked permanent delete, so a delete that takes longer than the lease's
 safety margin (two heartbeats between its local validity and its server-side
-expiry) could overlap a retain on another node. With clustering off, a per-node
+expiry) could overlap a retain on another node; and an ordinary save of the
+sub-agent by someone allowed to edit it does not take the agent's lease, so a save
+that commits after the teardown's last version check and before the delete is
+deleted with the agent. With clustering off, a per-node
 lock does the same job. The per-user cap, by contrast, stays
 best-effort across nodes (see `eddi.dynamic-agents.standalone.max-live-per-user`
 in the [configuration reference](configuration-reference.md)).

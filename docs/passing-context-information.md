@@ -115,7 +115,7 @@ behalf, and the engine trusts them to decide what a turn may do:
 | `dynamicCreatedAgentIds` | Group conversations | The agents the discussion has created (and may tear down) |
 | `delegationDepth` | `converse_with_agent` | How many delegation hops led to this conversation |
 | `selfContinuation` | [Self-continuation](long-jobs.md) | Marks a turn the agent started itself with `CONTINUE_CONVERSATION`, with its `number` and `max` |
-| `delegationMaxCostUsd` | `converse_with_agent`, `create_sub_agent` | What the delegating conversation had left under its cost ceiling; the callee's turn is held to it |
+| `delegationMaxCostUsd` | `converse_with_agent`, `create_sub_agent` | What the delegating conversation had left under its cost ceiling. The callee's turn is checked against it before each model call, so it is a spend gate, not a hard cap: a call that starts under it can finish over it, and a timed-out, paused or nested delegation can exceed it (see [Known limits of the ceiling](group-conversations.md#cost-ceilings-across-delegations)) |
 | `scheduleFireId` | [Schedules](scheduling.md) | The run a scheduled fire belongs to, which [`toolQuotas`](langchain.md) rules with `window: "RUN"` count per |
 | `scheduleMaxCostPerFire` | [Schedules](scheduling.md) | The fire's `maxCostPerFire` allowance |
 | `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail started (`email`), so its turns cannot change channel integrations or decide approvals |

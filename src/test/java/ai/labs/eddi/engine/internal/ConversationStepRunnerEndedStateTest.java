@@ -159,4 +159,16 @@ class ConversationStepRunnerEndedStateTest {
 
         verify(service).tearDownStandaloneSubAgents(ID, memory);
     }
+
+    @Test
+    @DisplayName("a conversation purged while the turn ran counts as ended: the sub-agents the turn created are torn down")
+    void purgedConversationTearsDown() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(null);
+        when(service.standaloneConversationEndedOrGone(ID)).thenReturn(true);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service).tearDownStandaloneSubAgents(ID, memory);
+    }
 }

@@ -93,7 +93,13 @@ public class CreateSubAgentTool {
          * The conversation ended meanwhile, but the teardown had to be skipped: the
          * agent is still deployed, tracked for the cleanup when this turn settles.
          */
-        LEFT_FOR_CLEANUP
+        LEFT_FOR_CLEANUP,
+        /**
+         * Whether the conversation is still open could not be read: the agent is
+         * neither used nor torn down, and is tracked by the caller with this turn's
+         * created agents, so the conversation's end tears it down.
+         */
+        UNCONFIRMED
     }
     /** Run after setup when the gate admitted the creation. May be null. */
     private final Runnable releaseGate;
@@ -581,6 +587,13 @@ public class CreateSubAgentTool {
                 // the cleanup when this turn settles. Not used either way.
                 return "⚠️ This conversation ended while the sub-agent was being created, so it is not used. It could not be "
                         + "torn down yet and is left for the conversation's cleanup.";
+            }
+            if (outcome == AfterCreate.UNCONFIRMED) {
+                // Tracked by the caller (it belongs to this conversation until its end), but
+                // not used: the conversation may have ended while it was created.
+                return ("⚠️ Sub-agent %s was created, but whether this conversation is still open could not be checked, so it "
+                        + "was not used and no initial message was sent. It stays with this conversation and is torn down when the "
+                        + "conversation ends.").formatted(agentId);
             }
             if (liveDiscussion != null) {
                 liveDiscussion.commitAgentCreation(agentId, Boolean.TRUE.equals(retain));

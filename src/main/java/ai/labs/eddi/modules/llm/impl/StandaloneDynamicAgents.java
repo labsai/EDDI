@@ -16,8 +16,11 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -171,7 +174,7 @@ public class StandaloneDynamicAgents {
         if (maxLivePerUser <= 0) {
             return null;
         }
-        AtomicInteger pending = pendingCreations.computeIfAbsent(userId == null ? "" : userId, key -> new AtomicInteger());
+        AtomicInteger pending = admissionLock(userId);
         synchronized (pending) {
             String refusal = capRefusal(userId, pending.get() + tearingDown(userId));
             if (refusal == null) {
@@ -179,6 +182,16 @@ public class StandaloneDynamicAgents {
             }
             return refusal;
         }
+    }
+
+    /**
+     * The per-user monitor admission holds across its count and reservation (the
+     * user's pending-creation counter). A teardown takes it to start counting its
+     * agent as tearing down, so an admission sees the agent either in the
+     * deployment records or in {@link #tearingDown} — never in neither.
+     */
+    private AtomicInteger admissionLock(String userId) {
+        return pendingCreations.computeIfAbsent(userId == null ? "" : userId, key -> new AtomicInteger());
     }
 
     /**
@@ -232,6 +245,11 @@ public class StandaloneDynamicAgents {
                 agentIds.add(info.getAgentId());
             }
         }
+        // Plus what this node's runtime is deploying or serves without a record yet: a
+        // deployment is recorded only once it is READY, and setup stops waiting for it
+        // after its timeout and gives the creation's reservation back. Counted here, an
+        // agent still loading keeps its slot until its record takes it over.
+        agentIds.addAll(deployingAgentIds());
         long live = 0;
         for (String agentId : agentIds) {
             // Not originOf: its fail-safe null would leave an unreadable agent out of
@@ -242,6 +260,32 @@ public class StandaloneDynamicAgents {
             }
         }
         return live;
+    }
+
+    /**
+     * The agents this node's runtime holds in a state that is or will become a
+     * deployment ({@code IN_PROGRESS} or {@code READY}), in any environment. A
+     * failure propagates, so {@link #capRefusal} refuses.
+     */
+    private Set<String> deployingAgentIds() throws IResourceStore.ResourceStoreException {
+        Set<String> agentIds = new LinkedHashSet<>();
+        if (agentFactory == null) {
+            return agentIds;
+        }
+        try {
+            for (Environment environment : Environment.values()) {
+                List<IAgent> agents = agentFactory.getAllDeployedAgents(environment);
+                for (IAgent agent : agents != null ? agents : List.<IAgent>of()) {
+                    Deployment.Status status = agent != null ? agent.getDeploymentStatus() : null;
+                    if ((status == Deployment.Status.IN_PROGRESS || status == Deployment.Status.READY) && agent.getAgentId() != null) {
+                        agentIds.add(agent.getAgentId());
+                    }
+                }
+            }
+        } catch (ServiceException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        }
+        return agentIds;
     }
 
     /**
@@ -498,7 +542,8 @@ public class StandaloneDynamicAgents {
      * @return {@code true} when the agent was torn down
      */
     public boolean tearDownIfEnded(String conversationId, String agentId) {
-        return afterSetup(conversationId, agentId) != AfterSetup.OPEN;
+        AfterSetup outcome = afterSetup(conversationId, agentId);
+        return outcome != AfterSetup.OPEN && outcome != AfterSetup.UNCONFIRMED;
     }
 
     /** What {@link #afterSetup} found and did. */
@@ -512,7 +557,14 @@ public class StandaloneDynamicAgents {
          * lease was unavailable or degraded, or it changed meanwhile) and the agent is
          * still there: the caller must track it so a later cleanup finds it.
          */
-        LEFT_DEPLOYED
+        LEFT_DEPLOYED,
+        /**
+         * Whether the conversation is still open could not be read, even on a retry:
+         * the agent is neither used nor torn down. The caller must track it like
+         * {@link #LEFT_DEPLOYED}, so the conversation's end — or, if this turn is not
+         * stored, the turn's own settlement — decides once the store answers.
+         */
+        UNCONFIRMED
     }
 
     /**
@@ -520,7 +572,19 @@ public class StandaloneDynamicAgents {
      * was skipped — reported as torn down, a skipped agent was tracked nowhere.
      */
     public AfterSetup afterSetup(String conversationId, String agentId) {
-        if (agentId == null || !isEnded(conversationId)) {
+        if (agentId == null) {
+            return AfterSetup.OPEN;
+        }
+        EndState state = endState(conversationId);
+        if (state == EndState.UNKNOWN) {
+            // Once more: a store blip should not cost the agent its first message.
+            state = endState(conversationId);
+        }
+        if (state == EndState.UNKNOWN) {
+            // Not known to be open, so not used; not known to be over, so not deleted.
+            return AfterSetup.UNCONFIRMED;
+        }
+        if (state == EndState.OPEN) {
             return AfterSetup.OPEN;
         }
         DynamicOrigin origin = originOf(agentId);
@@ -539,7 +603,7 @@ public class StandaloneDynamicAgents {
      * snapshot read that finds nothing. A store that fails to answer is not "gone"
      * — nothing is torn down then (logged).
      */
-    private boolean isEnded(String conversationId) {
+    public boolean isEndedOrGone(String conversationId) {
         return endState(conversationId) == EndState.ENDED;
     }
 
@@ -683,7 +747,12 @@ public class StandaloneDynamicAgents {
         // records stop counting it, and a failed teardown puts them back.
         AtomicInteger tearing = tearingDownByUser.computeIfAbsent(
                 origin.getCreatedForUserId() == null ? "" : origin.getCreatedForUserId(), key -> new AtomicInteger());
-        tearing.incrementAndGet();
+        // Under the admission monitor: an admission reads this count and then the
+        // deployment records, so one running now either sees the records before they
+        // are flipped below or this count — the agent keeps its slot either way.
+        synchronized (admissionLock(origin.getCreatedForUserId())) {
+            tearing.incrementAndGet();
+        }
         try {
             if (!guard.stillHeld()) {
                 LOGGER.warnf("[DYNAMIC] Lost the lease of sub-agent '%s' before undeploying it — kept (conversation %s)", sanitize(agentId),

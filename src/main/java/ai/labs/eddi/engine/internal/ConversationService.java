@@ -1398,6 +1398,33 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * After a turn or a resumed turn has committed {@code ENDED}: tears down the
+     * standalone sub-agents its live memory names, then those found by their
+     * {@code dynamicOrigin} — an earlier turn that was cancelled and never stored
+     * may have created one that only its discarded memory named. Run after the
+     * caller has its answer, never for a write that failed, a cancelled resume or a
+     * re-pause. Failures are logged, not thrown: the end is already stored.
+     */
+    void tearDownSubAgentsOfCommittedEnd(String conversationId, IConversationMemory memory) {
+        try {
+            tearDownStandaloneSubAgents(conversationId, memory);
+            tearDownStandaloneSubAgents(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+        }
+    }
+
+    /**
+     * Whether a standalone conversation is confirmed over for its sub-agents:
+     * stored {@code ENDED}, or gone (no state and no snapshot). {@code false} when
+     * the store cannot answer, and when there is no standalone cleanup at all.
+     */
+    boolean standaloneConversationEndedOrGone(String conversationId) {
+        return standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()
+                && standaloneDynamicAgents.get().isEndedOrGone(conversationId);
+    }
+
+    /**
      * Environment-qualified twin of {@link #getConversationState(String)}; internal
      * and tests only.
      */

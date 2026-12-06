@@ -1032,6 +1032,9 @@ class ConversationStepRunner {
                         TurnError notStored = null;
                         // Set when the stored document still names owed keys that are now written.
                         boolean clearMarkers = false;
+                        // Set once this turn has stored ENDED: its sub-agents are torn down
+                        // after the answer is delivered.
+                        boolean endCommitted = false;
                         try {
                             // #2 (say path parity with resume): a concurrent cancel/end
                             // may have signalled this in-flight memory (e.g. a group
@@ -1246,14 +1249,10 @@ class ConversationStepRunner {
                                 conversationService.armContinuation(conversationId, conversationMemory, environment);
                                 if (conversationMemory.getConversationState() == ConversationState.ENDED) {
                                     // The turn ended the conversation (CONVERSATION_END): its
-                                    // standalone sub-agents go with it, as on an explicit end.
-                                    conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
-                                    // Also those found by their dynamicOrigin, as the explicit
-                                    // end does: an earlier turn that was cancelled and never
-                                    // stored may have created one that only its discarded
-                                    // memory named. Its retain flag is read again under the
-                                    // agent's lease, so a retained one stays.
-                                    conversationService.tearDownStandaloneSubAgents(conversationId);
+                                    // standalone sub-agents go with it, as on an explicit end —
+                                    // after the answer (the finally below), so a slow teardown
+                                    // cannot turn a stored end into a timeout for its caller.
+                                    endCommitted = true;
                                 }
                             }
                         } catch (ConversationFencedException e) {
@@ -1357,6 +1356,9 @@ class ConversationStepRunner {
                             if (clearMarkers) {
                                 // Bookkeeping after the answer (F3): the turn is stored.
                                 clearOwedMarkers(conversationMemory, environment);
+                            }
+                            if (endCommitted) {
+                                conversationService.tearDownSubAgentsOfCommittedEnd(conversationId, conversationMemory);
                             }
                         }
                     }
@@ -1780,7 +1782,11 @@ class ConversationStepRunner {
      */
     void tearDownSubAgentsIfEnded(String conversationId, IConversationMemory conversationMemory) {
         try {
-            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED) {
+            ConversationState stored = conversationMemoryStore.getConversationState(conversationId);
+            // Gone counts as ended: a purge deletes the conversation after its own
+            // cleanup, which cannot have seen a sub-agent this turn created afterwards.
+            if (stored == ConversationState.ENDED
+                    || (stored == null && conversationService.standaloneConversationEndedOrGone(conversationId))) {
                 conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
                 return;
             }

@@ -150,6 +150,11 @@ class LlmProviderAuthorPolicyTest {
             String group = "{\"contextWindow\":{\"enabled\":true,\"llmProvider\":\"Bedrock\",\"llmModel\":\"x\"}}";
             assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(guardrail, null, "langchain"));
             assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(cascade, null, "langchain"));
+            // A judge or step with no parameters map is a model specification all the same.
+            String bareJudge = "{\"tasks\":[{\"type\":\"openai\",\"parameters\":{},\"modelCascade\":{\"judgeModel\":{\"type\":\"${vars:j}\"}}}]}";
+            assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(bareJudge, null, "langchain"));
+            String bareStep = "{\"tasks\":[{\"type\":\"openai\",\"parameters\":{},\"modelCascade\":{\"steps\":[{\"type\":\"${vars:p}\"}]}}]}";
+            assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(bareStep, null, "langchain"));
             assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(summary, null, "langchain"));
             assertThrows(ForbiddenException.class, () -> policy.requireMayAuthor(group, null, "group"));
         }
@@ -526,6 +531,18 @@ class LlmProviderAuthorPolicyTest {
             String oci = task("oracle-genai", "\"modelName\":\"m\",\"compartmentId\":\"c\",\"servingType\":\"ON_DEMAND\"");
             assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(oci.replace("ON_DEMAND", "DEDICATED"), oci, "langchain"));
             assertDoesNotThrow(() -> asEditor().requireMayAuthor(oci, oci, "langchain"));
+        }
+
+        @Test
+        @DisplayName("Azure's deploymentName selects the model on a restricted Azure task: changing it is refused, keeping it passes")
+        void azureDeploymentName() {
+            LlmProviderAuthorPolicy policy = policy(editor, true, List.of("azure-openai"), false, null);
+            String azure = task("azure-openai", "\"endpoint\":\"https://a.openai.azure.com\",\"deploymentName\":\"gpt-4o-approved\"");
+            assertThrows(ForbiddenException.class,
+                    () -> policy.requireMayAuthor(azure.replace("gpt-4o-approved", "gpt-4o-other"), azure, "langchain"));
+            assertDoesNotThrow(() -> policy.requireMayAuthor(azure, azure, "langchain"));
+            assertDoesNotThrow(() -> policy.requireMayAuthor(azure.replace("\"deploymentName\"", "\"temperature\":\"0.2\",\"deploymentName\""),
+                    azure, "langchain"));
         }
     }
 

@@ -163,6 +163,13 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         assertEquals(reference.outputCount(), tail.outputCount(), "outputCount");
         assertEquals(reference.redoCount(), tail.redoCount(), "redoCount");
         assertEquals(reference.conversationCost(), tail.conversationCost(), "conversationCost (bit-identical)");
+        if (shape.startsWith("spend only delegated")) {
+            // Parity alone passes when a store drops audit:delegated_cost on write (both
+            // reads then total nothing): the four live charges and the undone one.
+            double delegated = 4 * 0.07 + 0.0000137 * (0 + 1 + 2 + 3) + 0.0311;
+            assertNotNull(tail.conversationCost(), "the delegated spend is stored and read");
+            assertEquals(delegated, tail.conversationCost(), 1e-9, "the delegated total");
+        }
         assertTrue(tail.snapshot().getRedoCache().isEmpty(), "redo cache is not transferred");
         assertTrue(tail.snapshot().getConversationSteps().size() <= 1, "at most the last step is transferred");
 

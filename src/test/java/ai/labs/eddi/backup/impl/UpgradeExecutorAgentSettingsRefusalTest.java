@@ -31,6 +31,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -189,6 +190,26 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         assertThrows(ForbiddenException.class,
                 () -> withStoresInCdi(Map.of(IWorkflowStore.class, wfStore), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
 
+        verify(wfStore, never()).create(any());
+        verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an agent saved after the preview compared against it: 409 before anything is written, and no carry-over check")
+    void stalePreviewIsRefusedBeforeAnyWrite() throws Exception {
+        var settings = new AgentConfiguration();
+        lenient().when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(settings);
+        // The preview compared against v1; an administrator has saved v2 since.
+        when(descriptorStore.readCurrentDescriptor(AGENT_ID)).thenReturn(descriptorAt(AGENT_ID, 2));
+        var wfStore = mock(IWorkflowStore.class);
+        givenPreview(List.of(agentUpdate(), new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0)));
+        var source = source(List.of());
+
+        var refused = assertThrows(ClientErrorException.class,
+                () -> withStoresInCdi(Map.of(IWorkflowStore.class, wfStore), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+
+        assertEquals(Response.Status.CONFLICT.getStatusCode(), refused.getResponse().getStatus());
+        verify(policy, never()).requireMayAuthor(any(AgentConfiguration.class), any(), anyString());
         verify(wfStore, never()).create(any());
         verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
     }

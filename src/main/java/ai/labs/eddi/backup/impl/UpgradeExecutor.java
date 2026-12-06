@@ -72,6 +72,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
 import io.quarkus.security.ForbiddenException;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -2051,9 +2052,19 @@ public class UpgradeExecutor {
         if (settings == null) {
             return;
         }
+        Integer version = resolveLatestVersion(agentId);
+        Integer previewed = agentDiff.targetVersion();
+        if (version != null && previewed != null && !version.equals(previewed)) {
+            // The settings were compared against an older version. The agent write
+            // would refuse them at the end (updateAgentConfig), after the workflows and
+            // extensions were written and left referenced by nothing; and the carry-over
+            // below would be judged against a version the settings were not built from.
+            throw new ClientErrorException("Agent " + agentId + " changed on this instance (v" + previewed + " → v" + version
+                    + ") after the upgrade compared against it; nothing was written. Preview the upgrade again.",
+                    Response.Status.CONFLICT);
+        }
         AgentConfiguration current;
         try {
-            Integer version = resolveLatestVersion(agentId);
             // Unredacted, as the agent store reads it for its own check: an editor's
             // redacted copy carries the marker in place of a stored credential, which
             // would make an unchanged restricted Dream setting look changed.
