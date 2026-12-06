@@ -687,7 +687,7 @@ admin endpoints, described under
 | --- | --- | --- |
 | `POST /administration/agents/setup-api` | Create the agent (`apiAuth` may be `Bearer ${context:userToken}`) | `201` |
 | `POST /administration/agents/setup-api` with `"dryRun": true` | Return what would be created; write nothing | `200` |
-| `POST /administration/agents/{agentId}/setup-api/sync` | Regenerate the tools from a new spec as a compatible agent version; `"dryRun": true` reports the diff only | `200`; `400` naming each reference when a removed tool is still referenced |
+| `POST /administration/agents/{agentId}/setup-api/sync` | Regenerate the tools from a new spec as a compatible agent version; `"dryRun": true` reports the diff only | `200`; `400` naming each reference when a removed tool, or a tool name that now calls another endpoint, is still referenced |
 
 ## Errors
 
