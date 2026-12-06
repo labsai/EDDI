@@ -782,6 +782,8 @@ eddi_attachment_blob_bytes_total            # Bytes a blob backend of large file
 eddi_attachment_blob_tombstones_total       # Deleted files whose bytes their backend could not remove at once, left to the tombstone sweep; tag: backend
 eddi_document_images_extracted_total        # Images taken from a PDF into a part's blocks and stored as IMAGE files; one found again under its own id is not counted, a second draw of identical bytes is (the store keeps one copy); tag: origin (EMBEDDED)
 eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, …)
+eddi_document_structure_duration_seconds    # Timer: working out a document's structure (its units) when it is not stored yet; tag: strategy (OUTLINE, HEADINGS, PAGES)
+eddi_document_blocks_total                  # Blocks put into a message as text and figures; tag: type (TEXT, IMAGE, IMAGE_NAMED, IMAGE_OMITTED)
 ```
 
 The share meters are recorded by `AttachmentShareService`; the full tag lists are in [attachments-guide.md → Sharing between agents](attachments-guide.md#sharing-between-agents--the-rule).
@@ -789,6 +791,8 @@ The share meters are recorded by `AttachmentShareService`; the full tag lists ar
 `kind` is one of `MANIFEST`, `MANIFEST_PART`, `TEXT_PART`, `IMAGE`, `TABLE`, `AUDIO`, `PDF_SLICE`, `SUMMARY`, `DESCRIPTION`, `EMBEDDED`. No file name or reference is ever a tag. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
 
 The two image meters, `eddi_document_images_extracted_total` and `eddi_document_refused_total`, are recorded by `DocumentStructureService` when a part of a PDF is read as blocks with images ([langchain.md → Images in a document's parts](langchain.md#images-in-a-documents-parts)). A `reason` of `IMAGE_` followed by an image decoder's refusal (`UNSUPPORTED_FORMAT`, `TOO_MANY_PIXELS`, `OVER_BUDGET`, `BAD_DIMENSIONS`, `UNDECODABLE`, …) is an image that could not be decoded; `IMAGE_DERIVED_CAP`, `IMAGE_QUOTA`, `IMAGE_PER_DOCUMENT_CAP` and `IMAGE_NOT_STORED` are images decoded but not kept. Tags are enum names only: never a file name, a caption or a reference.
+
+`eddi_document_structure_duration_seconds` is recorded by `DocumentStructureService` each time it extracts a document's structure (a stored one is reused and not timed), tagged with the split strategy that cut it. `eddi_document_blocks_total` is recorded by `DocumentContentAssembler` when a part of a PDF goes to a model as text and figures ([document-handover.md → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model)): `TEXT` for a text block, `IMAGE` for a figure sent, `IMAGE_NAMED` for a figure only named (the model sees no images), `IMAGE_OMITTED` for a figure left out by a cap. A prompt rebuilt for a cascade step does not count again.
 
 ### Document Job Metrics
 

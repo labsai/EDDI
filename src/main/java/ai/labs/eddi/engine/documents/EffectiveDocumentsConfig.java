@@ -157,6 +157,26 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
     }
 
     /**
+     * This configuration for a task whose {@code maxContextTokens} is
+     * {@code maxContextTokens}: {@code split.maxUnitTokens} is <em>configured, not
+     * discovered</em> — no context-window figure exists at runtime — so a task that
+     * caps its context gets units no larger than that cap. Unchanged when the cap
+     * is {@code null} or not positive (the default is −1) or already above the unit
+     * size. Every consumer of a task's split goes through this, so the unit ids the
+     * document tools show, the ones sharing resolves and the ones the forwarder
+     * names agree.
+     */
+    public EffectiveDocumentsConfig withContextLimit(Integer maxContextTokens) {
+        if (maxContextTokens == null || maxContextTokens <= 0 || split == null || split.maxUnitTokens() <= maxContextTokens) {
+            return this;
+        }
+        var clamped = new Split(split.strategy(), split.pagesPerUnit(), maxContextTokens, Math.min(split.minUnitTokens(), maxContextTokens),
+                split.maxUnits());
+        return new EffectiveDocumentsConfig(structure, clamped, unitForm, images, tables, audio, embeddedFiles, derived, sharing, library, index,
+                large, bridge, clampWarnings);
+    }
+
+    /**
      * Everything at its built-in default: what an agent that configures nothing
      * gets.
      */

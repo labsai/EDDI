@@ -292,6 +292,7 @@ Only the selected pages, never the rest of the file:
 |---|---|
 | Reads PDFs natively (see [LLM Multimodal Support](#llm-multimodal-support)) | A one-line header naming the file, the unit (if any) and the pages, then a **PDF of only those pages** |
 | Does not, or the PDF of those pages is too large | The same header, then **those pages' text**, capped like any extracted PDF text (`eddi.attachments.extraction.max-chars`) |
+| The agent takes images from documents (`documents.images.mode`), or asks for `documents.unitForm: BLOCKS` | **Text and figures in reading order** instead of the text (with `BLOCKS`, instead of the PDF as well) — see [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model) |
 
 ```
 [Attachment report.pdf — u3, p.12–19 (application/pdf) — only pages 12–19 of the file, sent as a PDF of those pages]

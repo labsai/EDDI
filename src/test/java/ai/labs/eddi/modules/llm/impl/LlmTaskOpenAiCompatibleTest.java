@@ -69,6 +69,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -222,7 +223,7 @@ class LlmTaskOpenAiCompatibleTest {
         llmTask.execute(memory, config(false, "jsonMode", "${vars:missing}", "vision", "maybe"));
 
         assertNull(model.requests().getFirst().responseFormat());
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.AUTO), any(), any(), eq(true));
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.AUTO), any(), any(), eq(true), notNull());
     }
 
     @Test
@@ -256,10 +257,10 @@ class LlmTaskOpenAiCompatibleTest {
         llmTask.attachmentForwarder = forwarder;
 
         llmTask.execute(memory, config(false, "vision", "true"));
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.ON), any(), any(), eq(true));
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.ON), any(), any(), eq(true), any());
 
         llmTask.execute(memory, config(false));
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.AUTO), any(), any(), eq(true));
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.AUTO), any(), any(), eq(true), any());
     }
 
     // ---- per-cascade-step vision ----
@@ -290,7 +291,7 @@ class LlmTaskOpenAiCompatibleTest {
             List<ChatMessage> msgs = inv.getArgument(0);
             msgs.add(UserMessage.from(STEP_IMAGE_MARKER));
             return null;
-        }).when(forwarder).forward(any(), any(), any(), any(), any(), any(), any(), eq(false));
+        }).when(forwarder).forward(any(), any(), any(), any(), any(), any(), any(), eq(false), any());
         llmTask.attachmentForwarder = forwarder;
         return forwarder;
     }
@@ -308,7 +309,7 @@ class LlmTaskOpenAiCompatibleTest {
         llmTask.execute(memory, cascaded(new String[0], "openai-compatible",
                 Map.of("baseUrl", "http://vlm:8000/v1", "modelName", "qwen-vl", "vision", "true")));
 
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("qwen-vl"), eq(Support.ON), any(), any(), eq(false));
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("qwen-vl"), eq(Support.ON), any(), any(), eq(false), any());
         assertTrue(promptCarriesMarker(model), "the step's prompt must carry its own attachment content");
     }
 
@@ -322,8 +323,8 @@ class LlmTaskOpenAiCompatibleTest {
         llmTask.execute(memory, cascaded(new String[]{"vision", "true"}, "openai-compatible",
                 Map.of("baseUrl", "http://text:8000/v1", "modelName", "granite", "vision", "false")));
 
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.ON), any(), any(), eq(true));
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.AUTO), any(), any(), eq(false));
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.ON), any(), any(), eq(true), any());
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.AUTO), any(), any(), eq(false), any());
         assertTrue(promptCarriesMarker(model), "the step is re-forwarded with ITS decision (AUTO), not the task's ON");
     }
 
@@ -335,7 +336,7 @@ class LlmTaskOpenAiCompatibleTest {
 
         llmTask.execute(memory, cascaded(new String[]{"vision", "true"}, "openai-compatible", Map.of()));
 
-        verify(forwarder, never()).forward(any(), any(), any(), any(), any(), any(), any(), eq(false));
+        verify(forwarder, never()).forward(any(), any(), any(), any(), any(), any(), any(), eq(false), any());
         assertTrue(!promptCarriesMarker(model));
     }
 
@@ -349,7 +350,7 @@ class LlmTaskOpenAiCompatibleTest {
 
         llmTask.execute(memory, cfg);
 
-        verify(forwarder, never()).forward(any(), any(), any(), any(), any(), any(), any(), eq(false));
+        verify(forwarder, never()).forward(any(), any(), any(), any(), any(), any(), any(), eq(false), any());
         assertTrue(!promptCarriesMarker(model));
     }
 
@@ -361,8 +362,8 @@ class LlmTaskOpenAiCompatibleTest {
 
         llmTask.execute(memory, config(false, "vision", "true"));
 
-        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.ON), any(), any(), eq(true));
-        verify(forwarder, never()).forward(any(), any(), any(), any(), any(), any(), any(), eq(false));
+        verify(forwarder).forward(any(), eq(memory), eq("openai-compatible"), eq("granite"), eq(Support.ON), any(), any(), eq(true), any());
+        verify(forwarder, never()).forward(any(), any(), any(), any(), any(), any(), any(), eq(false), any());
     }
 
     // ---- per-step attachments survive the input guardrails ----
@@ -388,7 +389,7 @@ class LlmTaskOpenAiCompatibleTest {
                 }
             }
             return null;
-        }).when(forwarder).forward(any(), any(), any(), any(), any(), any(), any(), anyBoolean());
+        }).when(forwarder).forward(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         llmTask.attachmentForwarder = forwarder;
     }
 
@@ -482,7 +483,7 @@ class LlmTaskOpenAiCompatibleTest {
                 }
             }
             return null;
-        }).when(forwarder).forward(any(), any(), any(), any(), any(), any(), any(), anyBoolean());
+        }).when(forwarder).forward(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
         llmTask.attachmentForwarder = forwarder;
     }
 

@@ -156,6 +156,16 @@ class DocumentsConfigValidatorTest {
         assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("images.renderDpi"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
+    @Test
+    @DisplayName("WP-2b.3 makes structure=AUTO_EXPAND and unitForm live; both save")
+    void autoExpandAndUnitFormAreLive() throws Exception {
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.containsAll(Set.of("structure=AUTO_EXPAND", "unitForm")),
+                DocumentsConfigValidator.LIVE_KEYS.toString());
+        DocumentsConfigValidator.validate(parse("{\"structure\":\"AUTO_EXPAND\",\"unitForm\":\"BLOCKS\"}"), PATH);
+        DocumentsConfigValidator.validate(parse("{\"unitForm\":\"AUTO\"}"), PATH);
+        assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(parse("{\"unitForm\":\"NATIVE\"}"), PATH));
+    }
+
     @Nested
     @DisplayName("not available in this version")
     class NotLive {
