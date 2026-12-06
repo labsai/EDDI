@@ -58,7 +58,8 @@ import java.util.TreeMap;
  * <li>once the images the unit decoded have taken {@code maxDecodedBytes} of
  * decode budget — the byte[] read's whole-document allowance, which a read in
  * windows would otherwise get once per window — the rest become placeholders,
- * undecoded; the text read goes on;</li>
+ * undecoded, and reported to the sink as {@code OVER_BUDGET}; the text read
+ * goes on;</li>
  * <li>the others are normalized ({@link ImageNormalizer}) within the window's
  * deadline, the earlier of its own and the read's, and handed to the
  * {@link ImageSink} one at a time, so the unit's images are never all in
@@ -235,7 +236,11 @@ final class UnitImages {
          * sink: the outcome of its first draw.
          */
         private Outcome take(Placement placement, int page) {
+            ImageSink sink = options.sink();
             if (decodedBytes >= maxDecodedBytes) {
+                // Refused for the decode budget, as the normalizer refuses one that would
+                // not fit, and counted as such.
+                sink.notExtracted(page, Reason.OVER_BUDGET.name());
                 return Outcome.notIncluded(OVER_ALLOWANCE);
             }
             long before = PdfDecodeBudget.remaining();
@@ -248,7 +253,6 @@ final class UnitImages {
                     decodedBytes += before - after;
                 }
             }
-            ImageSink sink = options.sink();
             if (result instanceof Refused refused) {
                 sink.notExtracted(page, refused.reason().name());
                 return Outcome.notIncluded(why(refused.reason()));

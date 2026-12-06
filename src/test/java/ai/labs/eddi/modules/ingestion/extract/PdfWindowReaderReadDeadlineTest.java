@@ -77,10 +77,11 @@ class PdfWindowReaderReadDeadlineTest {
     void windowDeadlineIsTheEarlierOfTheTwo() {
         Path pdf = PdfFixtures.writeTo(dir.resolve("plain.pdf"), PdfFixtures.plain(2));
         Duration readDeadline = Duration.ofMillis(200);
-        var reader = new PdfWindowReader(reading.withReadDeadline(readDeadline));
 
-        Instant seen = reader.withWindow(pdf, 1, 1, (document, window) -> window.deadline());
-        assertEquals(reader.readDeadline(), seen, "a one-hour window in a 200 ms read ends with the read");
+        // A one-hour window in a 30-second read ends with the read.
+        var roomyReader = new PdfWindowReader(reading.withReadDeadline(Duration.ofSeconds(30)));
+        Instant seen = roomyReader.withWindow(pdf, 1, 1, (document, window) -> window.deadline());
+        assertEquals(roomyReader.readDeadline(), seen, "a one-hour window in a 30-second read ends with the read");
 
         var refused = assertThrows(UnreadableDocumentException.class, () -> new PdfWindowReader(
                 reading.withReadDeadline(readDeadline)).withWindow(pdf, 1, 2, (document, window) -> {
@@ -95,10 +96,12 @@ class PdfWindowReaderReadDeadlineTest {
     @DisplayName("a window's own deadline still applies when it ends before the read's")
     void ownDeadlineWhenEarlier() {
         Path pdf = PdfFixtures.writeTo(dir.resolve("plain.pdf"), PdfFixtures.plain(2));
-        var reader = new PdfWindowReader(reading.withWindowDeadline(Duration.ofMillis(100)));
+        // A 30-second window in a 10-minute read ends on its own.
+        var roomyReader = new PdfWindowReader(reading.withWindowDeadline(Duration.ofSeconds(30)));
+        Instant seen = roomyReader.withWindow(pdf, 1, 1, (document, window) -> window.deadline());
+        assertTrue(seen.isBefore(roomyReader.readDeadline()), "the window's own 30 seconds end first");
 
-        Instant seen = reader.withWindow(pdf, 1, 1, (document, window) -> window.deadline());
-        assertTrue(seen.isBefore(reader.readDeadline()), "the window's own 100 ms end first");
+        var reader = new PdfWindowReader(reading.withWindowDeadline(Duration.ofMillis(100)));
         var refused = assertThrows(UnreadableDocumentException.class,
                 () -> reader.withWindow(pdf, 1, 2, (document, window) -> {
                     sleep(Duration.ofMillis(200));

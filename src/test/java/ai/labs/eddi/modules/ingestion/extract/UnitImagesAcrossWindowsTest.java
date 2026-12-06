@@ -185,7 +185,10 @@ class UnitImagesAcrossWindowsTest {
             assertEquals(6, kept + over, "every figure is a block or a placeholder: " + blocks);
             assertTrue(blocks.stream().anyMatch(block -> block instanceof TextBlock text
                     && text.text().contains("Text on page 6")), "the text read goes on: " + blocks);
-            assertEquals(kept, sink.calls.size(), "the sink hears of the kept images only: " + sink.calls);
+            assertEquals(kept, sink.calls.stream().filter(call -> call.startsWith("accept")).count(), sink.calls.toString());
+            assertEquals(List.of("notExtracted p5 OVER_BUDGET", "notExtracted p6 OVER_BUDGET"),
+                    sink.calls.stream().filter(call -> call.startsWith("notExtracted")).toList(),
+                    "the images past the allowance are reported as over the decode budget");
             if (reference == null) {
                 reference = blocks;
             } else {
