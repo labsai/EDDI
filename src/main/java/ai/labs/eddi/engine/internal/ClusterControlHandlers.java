@@ -147,6 +147,31 @@ public class ClusterControlHandlers implements ClusterStartable {
         }
         int stopped = 0;
         List<String> failed = new ArrayList<>();
+        // The stored form of the id, when the erasing node's audit store changes it: a
+        // queued audit entry here carries that form, and it must be marked before the
+        // stop below waits for the running flush, or a later drain would not match it.
+        String storedUserIdHash = null;
+        if (request.get("storedUserIdSealed") != null) {
+            var opened = signer != null && signer.isResolvable()
+                    ? signer.get().unseal(String.valueOf(request.get("storedUserIdSealed")))
+                    : Optional.<String>empty();
+            if (opened.isEmpty()) {
+                return Map.of("stopped", 0, "error", "cannot open the sealed user id: eddi.cluster.signing.key differs on this node");
+            }
+            storedUserIdHash = opened.get();
+        } else if (request.get("storedUserIdHash") != null) {
+            storedUserIdHash = String.valueOf(request.get("storedUserIdHash"));
+        }
+        if (storedUserIdHash != null) {
+            for (UserErasureParticipant participant : erasureParticipants) {
+                try {
+                    participant.noteStoredUserIdHash(storedUserIdHash);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("GDPR stop step %s failed for a remote erasure: %s", participant.erasureStepName(), e.getMessage());
+                    failed.add(participant.erasureStepName());
+                }
+            }
+        }
         // Every step this node knows, run or failed (a failure is reported below): the
         // erasing node compares the list with its own steps, so that a node of an
         // older release, which lacks one, does not pass for a complete stop.

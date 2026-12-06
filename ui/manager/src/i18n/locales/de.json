@@ -284,7 +284,10 @@
     "createNamingFailed": "Agent erstellt, aber sein Name konnte nicht gespeichert werden. Benennen Sie ihn auf seiner Seite um.",
     "deleted": "{{name}} gelöscht",
     "confirmDeleteNamed": "{{name}} löschen?",
-    "deleteReload": "Aktuelle Version neu laden"
+    "deleteReload": "Aktuelle Version neu laden",
+    "deleteOpenConversations": "Nicht gelöscht: Der Agent ist bereitgestellt und hat {{n}} aktive Unterhaltung(en). Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "deleteOpenConversationsNoCount": "Nicht gelöscht: Der Agent ist bereitgestellt und hat aktive Unterhaltungen. Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "deleteEndConversationsConfirm": "Unterhaltungen beenden und löschen"
   },
   "agentDetail": {
     "a2aDescHint": "Wird in der Agent Card angezeigt — hilft anderen Agenten zu verstehen, was dieser Agent tut",
@@ -4380,7 +4383,7 @@
       "safetyPreamble": "Sicherheitsregeln (nicht bearbeitbar)",
       "safetyPreambleHint": "Wird immer vorangestellt. Sie weist den Operator an, alles von seinen Tools Zurückgelieferte als nicht vertrauenswürdige Daten zu behandeln.",
       "promptBody": "Anweisungen für den Operator",
-      "promptBodyHint": "Passen Sie an, wie sich der Operator vorstellt und wie er arbeitet.",
+      "promptBodyHint": "Passen Sie an, wie sich der Operator vorstellt und wie er arbeitet. Der Text wird so gesendet, wie er geschrieben ist: geschweifte Klammern sind wörtlich gemeint, außer bei den Ausdrücken für den Bildschirmkontext (etwa {context.screen} und {#if context.screen}), die in jeder Runde ausgefüllt werden.",
       "tools": "Tools, die er erhält ({{toolCount}})",
       "activate": "Aktivieren & deployen",
       "callerIdentityNote": "{{productName}} setzt Ihr Token erst beim Aufruf ein. Es wird nie in der Konversation gespeichert und ausschließlich an diese Installation zurückgesendet.",

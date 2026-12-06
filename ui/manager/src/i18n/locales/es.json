@@ -285,7 +285,10 @@
     "createNamingFailed": "Agente creado, pero no se pudo guardar su nombre. Cámbialo desde su página.",
     "deleted": "{{name}} eliminado",
     "confirmDeleteNamed": "¿Eliminar {{name}}?",
-    "deleteReload": "Recargar la versión actual"
+    "deleteReload": "Recargar la versión actual",
+    "deleteOpenConversations": "No se eliminó: el agente está desplegado y tiene {{n}} conversación(es) activa(s). Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "deleteOpenConversationsNoCount": "No se eliminó: el agente está desplegado y tiene conversaciones activas. Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "deleteEndConversationsConfirm": "Finalizar conversaciones y eliminar"
   },
   "agentDetail": {
     "a2aDescHint": "Se muestra en la Agent Card — ayuda a otros agentes a entender qué hace este agente",
@@ -4420,7 +4423,7 @@
       "safetyPreamble": "Reglas de seguridad (no editables)",
       "safetyPreambleHint": "Se anteponen siempre. Indican al operador que trate todo lo que devuelvan sus herramientas como datos no fiables.",
       "promptBody": "Instrucciones del operador",
-      "promptBodyHint": "Edita cómo se presenta el operador y cómo trabaja.",
+      "promptBodyHint": "Edita cómo se presenta el operador y cómo trabaja. El texto se envía tal como está escrito: las llaves son literales, salvo las expresiones del contexto de pantalla (como {context.screen} y {#if context.screen}), que se rellenan en cada turno.",
       "tools": "Herramientas que recibirá ({{toolCount}})",
       "activate": "Activar y desplegar",
       "callerIdentityNote": "{{productName}} inserta tu token en el momento de la llamada. Nunca se almacena en la conversación y solo se envía de vuelta a esta instalación.",
