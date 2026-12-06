@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.connections.names;
 
+import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -52,8 +53,8 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             """;
 
     static final String INSERT_CLAIM = """
-            INSERT INTO connection_name_claims (tenant_id, connection_name, claim_token, connection_id, claimed_at)
-            VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)
+            INSERT INTO connection_name_claims (tenant_id, connection_name, claim_token, connection_id, claimed_at, org_id)
+            VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP, ?)
             ON CONFLICT (tenant_id, connection_name) DO NOTHING
             """;
 
@@ -102,6 +103,7 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
+            OrgSql.ensureOrgColumn(connection, "connection_name_claims");
             schemaInitialized = true;
         } catch (SQLException e) {
             LOGGER.errorf(e, "Failed to create the connection_name_claims schema");
@@ -116,6 +118,7 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             statement.setString(1, tenantId);
             statement.setString(2, name);
             statement.setString(3, token);
+            statement.setString(4, OrgSql.stampValue());
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             // ON CONFLICT DO NOTHING reports a held name as zero rows. A unique
@@ -131,10 +134,12 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
     @Override
     public Optional<NameClaim> find(String tenantId, String name) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement(SELECT_CLAIM)) {
+                PreparedStatement statement = connection.prepareStatement(SELECT_CLAIM + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, name);
+            org.bind(statement, 3);
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) {
                     return Optional.empty();
@@ -151,8 +156,9 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
     public boolean takeOver(NameClaim expected, String newToken, Duration staleAfter) {
         createSchema();
         boolean unrecorded = expected.connectionId() == null;
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement(unrecorded ? TAKE_OVER_UNRECORDED : TAKE_OVER_RECORDED)) {
+                PreparedStatement statement = connection.prepareStatement((unrecorded ? TAKE_OVER_UNRECORDED : TAKE_OVER_RECORDED) + org.sql())) {
             statement.setString(1, newToken);
             statement.setString(2, expected.tenantId());
             statement.setString(3, expected.name());
@@ -162,6 +168,7 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             } else {
                 statement.setString(5, expected.connectionId());
             }
+            org.bind(statement, 6);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to take over a connection name claim", e);
@@ -171,12 +178,14 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
     @Override
     public boolean recordConnection(String tenantId, String name, String token, String connectionId) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement(RECORD_CONNECTION)) {
+                PreparedStatement statement = connection.prepareStatement(RECORD_CONNECTION + org.sql())) {
             statement.setString(1, connectionId);
             statement.setString(2, tenantId);
             statement.setString(3, name);
             statement.setString(4, token);
+            org.bind(statement, 5);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to record the connection holding a name claim", e);
@@ -195,10 +204,13 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
 
     private boolean delete(String sql, String tenantId, String name, String holder) {
         createSchema();
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, name);
             statement.setString(3, holder);
+            org.bind(statement, 4);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to release a connection name claim", e);

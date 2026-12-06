@@ -39,6 +39,8 @@ class OrgStoreAccessGuardTest {
     private static final Path MAIN = Path.of("src", "main", "java");
     private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bDataSource\\b");
     private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.");
+    /** Block and line comments; "://" is skipped so a URL in a string survives. */
+    private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|(?<!:)//[^\\n]*", Pattern.DOTALL);
     private static final Pattern PREDICATE_BIND = Pattern.compile("\\b\\w+\\.bind\\(\\s*\\w+\\s*,");
     private static final Pattern PREDICATE_FRAGMENT = Pattern.compile("\\b\\w+\\.(sql|where)\\(");
 
@@ -49,20 +51,21 @@ class OrgStoreAccessGuardTest {
     private static final Set<String> ROUTED_FLOOR = Set.of("MongoResourceStorage", "PostgresResourceStorage", "ConversationMemoryStore",
             "PostgresConversationMemoryStore", "MongoConversationCheckpointStore", "PostgresConversationCheckpointStore", "AgentTriggerStore",
             "UserConversationStore", "HitlToolJournalStore", "PostgresAgentTriggerStore", "PostgresUserConversationStore",
-            "PostgresHitlToolJournalStore");
+            "PostgresHitlToolJournalStore", "MongoConnectionGrantStore", "PostgresConnectionGrantStore", "MongoConnectionNameClaimStore",
+            "PostgresConnectionNameClaimStore", "MongoConnectionSettingsStore", "PostgresConnectionSettingsStore");
 
     private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "BrandingStore",
             "ConversationRatingStore", "DatabaseLogs", "EmbeddingStoreFactory", "GlobalVariableStore", "GridFsAttachmentStore", "MigrationLogStore",
-            "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore", "MongoAutonomyStateStore", "MongoConnectionGrantStore",
-            "MongoConnectionNameClaimStore", "MongoConnectionSettingsStore", "MongoDeploymentStorage", "MongoEmailMailboxStateStore",
+            "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore", "MongoAutonomyStateStore", "MongoDeploymentStorage",
+            "MongoEmailMailboxStateStore",
             "MongoEmailMessageLedger", "MongoEmailSuppressionStore", "MongoIngestedFileStore", "MongoIngestionStateStore", "MongoLessonHistoryStore",
             "MongoModelPriceCatalogStore", "MongoOAuthStateStore", "MongoOutcomeEventStore", "MongoScheduleStore", "MongoSecretPersistence",
             "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore", "MongoTeamBudgetStore",
             "MongoTenantQuotaStore", "MongoToolQuotaStore", "MongoUserDirectoryStore", "MongoUserMemoryStore", "MongoWorkspaceNotificationStore",
             "MongoWorkspaceSettingsStore", "PgVectorConnectionPools", "PgVectorPoolHandle", "PostgresAlertEventStore", "PostgresAlertRuleStore",
             "PostgresApprovalDecisionStore", "PostgresAttachmentStore", "PostgresAuditSampleStore", "PostgresAuditStore",
-            "PostgresAutonomyStateStore", "PostgresBrandingStore", "PostgresConnectionGrantStore", "PostgresConnectionNameClaimStore",
-            "PostgresConnectionSettingsStore", "PostgresConversationRatingStore", "PostgresDatabaseLogs", "PostgresDeploymentStorage",
+            "PostgresAutonomyStateStore", "PostgresBrandingStore", "PostgresConversationRatingStore", "PostgresDatabaseLogs",
+            "PostgresDeploymentStorage",
             "PostgresEmailMailboxStateStore", "PostgresEmailMessageLedger", "PostgresEmailSuppressionStore", "PostgresFieldIndexSwaps",
             "PostgresGlobalVariableStore", "PostgresHealthCheck", "PostgresIngestedFileStore", "PostgresIngestionStateStore",
             "PostgresLessonHistoryStore", "PostgresMigrationLogStore", "PostgresModelPriceCatalogStore", "PostgresOAuthStateStore",
@@ -204,6 +207,25 @@ class OrgStoreAccessGuardTest {
     }
 
     private static void checkSql(String name, String text, List<String> violations) {
+        // An upsert on a key that is still global (plan B.2) overwrites whatever row it
+        // collides with, another org's included, unless its DO UPDATE carries the
+        // conflict guard. The SQL often sits in a constant away from the method that
+        // runs it, so this counts per file: one guard per unmarked DO UPDATE.
+        Matcher doUpdate = Pattern.compile("DO UPDATE").matcher(text);
+        int unmarked = 0;
+        while (doUpdate.find()) {
+            if (!marked(text, doUpdate.start(), SCOPED_MARK)) {
+                unmarked++;
+            }
+        }
+        // Guards are counted in code only: a Javadoc that names conflictGuard(...)
+        // guards
+        // nothing. A DO UPDATE in a comment still counts, which errs on the strict
+        // side.
+        int guards = count(COMMENT.matcher(text).replaceAll(""), "conflictGuard(");
+        if (guards < unmarked) {
+            violations.add(name + " has " + unmarked + " ON CONFLICT ... DO UPDATE but only " + guards + " conflictGuard(...)");
+        }
         Matcher method = METHOD.matcher(text);
         List<Integer> starts = new ArrayList<>();
         while (method.find()) {
@@ -230,6 +252,14 @@ class OrgStoreAccessGuardTest {
                 violations.add(name + ":" + line(text, starts.get(i)) + " appends the org predicate but never binds it");
             }
         }
+    }
+
+    private static int count(String text, String needle) {
+        int n = 0;
+        for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length())) {
+            n++;
+        }
+        return n;
     }
 
     private static boolean isScoped(String argument) {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections.settings;
 
+import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -56,8 +57,9 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
 
     static final String UPSERT = """
             INSERT INTO connection_settings
-                (tenant_id, enabled, public_base_url, credential_endpoint_allowlist, allow_plaintext_remote_origins, updated_at, updated_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (tenant_id, enabled, public_base_url, credential_endpoint_allowlist, allow_plaintext_remote_origins, updated_at, updated_by,
+                 org_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (tenant_id) DO UPDATE SET
                 enabled = EXCLUDED.enabled,
                 public_base_url = EXCLUDED.public_base_url,
@@ -86,6 +88,7 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
             try (Connection connection = dataSourceInstance.get().getConnection();
                     Statement statement = connection.createStatement()) {
                 statement.execute(CREATE_TABLE);
+                OrgSql.ensureOrgColumn(connection, "connection_settings");
                 schemaInitialized = true;
                 LOGGER.info("PostgresConnectionSettingsStore initialized (table=connection_settings)");
             } catch (SQLException e) {
@@ -97,9 +100,11 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
     @Override
     public Optional<StoredConnectionSettings> read(String tenantId) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement(SELECT)) {
+                PreparedStatement statement = connection.prepareStatement(SELECT + org.sql())) {
             statement.setString(1, tenantId);
+            org.bind(statement, 2);
             try (ResultSet row = statement.executeQuery()) {
                 if (!row.next()) {
                     return Optional.empty();
@@ -119,8 +124,9 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
     public void write(String tenantId, StoredConnectionSettings stored) {
         ensureSchema();
         ConnectionSettings model = stored.settings();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement statement = connection.prepareStatement(UPSERT)) {
+                PreparedStatement statement = connection.prepareStatement(UPSERT + org.conflictGuard("connection_settings"))) {
             statement.setString(1, tenantId);
             setNullableBoolean(statement, 2, model.getEnabled());
             statement.setString(3, model.getPublicBaseUrl());
@@ -136,7 +142,14 @@ public class PostgresConnectionSettingsStore implements IConnectionSettingsStore
                 statement.setTimestamp(6, Timestamp.from(stored.updatedAt()));
             }
             statement.setString(7, stored.updatedBy());
-            statement.executeUpdate();
+            statement.setString(8, OrgSql.stampValue());
+            // Before the marker an upsert always writes its row. After it, zero rows means
+            // the tenant's row is another org's: the conflict guard refused to overwrite
+            // it.
+            if (statement.executeUpdate() == 0 && org.active()) {
+                throw new IllegalStateException(
+                        "[SECURITY] the connection settings of tenant " + tenantId + " belong to another org; they were not overwritten");
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write connection settings for tenant " + tenantId, e);
         }

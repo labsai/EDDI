@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.connections.names;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
@@ -58,6 +59,23 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         return Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_NAME, name));
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /**
+     * Every upsert this store issues sets the bound org on the document (plan
+     * §8.1).
+     */
+    private static Bson stampedUpdate(Bson update) {
+        return OrgCollections.stampUpdate(update);
+    }
+
     @Override
     public boolean claim(String tenantId, String name, String token) {
         // An upsert whose filter includes the fresh token can never match an
@@ -65,8 +83,8 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         // claim on the same name into a duplicate-key error. An upsert rather than
         // insertOne only so that claimedAt can come from the server clock.
         try {
-            claims.updateOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token)),
-                    Updates.combine(Updates.setOnInsert(FIELD_CONNECTION_ID, null), Updates.currentDate(FIELD_CLAIMED_AT)),
+            claims.updateOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token))),
+                    stampedUpdate(Updates.combine(Updates.setOnInsert(FIELD_CONNECTION_ID, null), Updates.currentDate(FIELD_CLAIMED_AT))),
                     new UpdateOptions().upsert(true));
             return true;
         } catch (MongoWriteException e) {
@@ -79,7 +97,7 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
 
     @Override
     public Optional<NameClaim> find(String tenantId, String name) {
-        Document document = claims.find(key(tenantId, name)).first();
+        Document document = claims.find(scoped(key(tenantId, name))).first();
         return Optional.ofNullable(document).map(found -> new NameClaim(found.getString(FIELD_TENANT), found.getString(FIELD_NAME),
                 found.getString(FIELD_TOKEN), found.getString(FIELD_CONNECTION_ID)));
     }
@@ -99,22 +117,23 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         Bson update = Updates.combine(Updates.set(FIELD_TOKEN, newToken), Updates.set(FIELD_CONNECTION_ID, null),
                 Updates.currentDate(FIELD_CLAIMED_AT));
         // matchedCount: matching the filter is what winning the compare-and-set means.
-        return claims.updateOne(filter, update).getMatchedCount() == 1;
+        return claims.updateOne(scoped(filter), update).getMatchedCount() == 1;
     }
 
     @Override
     public boolean recordConnection(String tenantId, String name, String token, String connectionId) {
-        return claims.updateOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token)), Updates.set(FIELD_CONNECTION_ID, connectionId))
+        return claims
+                .updateOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token))), Updates.set(FIELD_CONNECTION_ID, connectionId))
                 .getMatchedCount() == 1;
     }
 
     @Override
     public boolean release(String tenantId, String name, String token) {
-        return claims.deleteOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token))).getDeletedCount() > 0;
+        return claims.deleteOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_TOKEN, token)))).getDeletedCount() > 0;
     }
 
     @Override
     public boolean releaseConnection(String tenantId, String name, String connectionId) {
-        return claims.deleteOne(Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId))).getDeletedCount() > 0;
+        return claims.deleteOne(scoped(Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId)))).getDeletedCount() > 0;
     }
 }

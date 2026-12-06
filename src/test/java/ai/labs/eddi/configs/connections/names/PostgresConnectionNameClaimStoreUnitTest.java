@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.connections.names;
 
+import ai.labs.eddi.engine.org.OrgSqlMocks;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -15,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import javax.sql.DataSource;
+import java.util.List;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -22,6 +24,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 
+import static org.mockito.Mockito.atLeast;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -70,6 +73,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         lenient().when(dataSource.getConnection()).thenReturn(connection);
         lenient().when(connection.createStatement()).thenReturn(statement);
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        OrgSqlMocks.answerOrgColumnPresent(connection);
         store = new PostgresConnectionNameClaimStore(dataSourceInstance);
     }
 
@@ -92,7 +96,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(connections > 0, "the scenario must actually have opened a connection");
         verify(connection, times(connections)).close();
         verify(statement, times(invocations(connection, "createStatement"))).close();
-        verify(preparedStatement, times(invocations(connection, "prepareStatement"))).close();
+        verify(preparedStatement, times(storeSql().size())).close();
     }
 
     private static int invocations(Object mock, String method) {
@@ -101,9 +105,19 @@ class PostgresConnectionNameClaimStoreUnitTest {
     }
 
     private String capturedSql() throws SQLException {
+        List<String> sql = storeSql();
+        assertEquals(1, sql.size(), "statements prepared: " + sql);
+        return sql.get(0);
+    }
+
+    /**
+     * The SQL the store prepared, without the org-column probe of
+     * {@code OrgSql.ensureOrgColumn}, which runs once on its own statement.
+     */
+    private List<String> storeSql() throws SQLException {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection).prepareStatement(sql.capture());
-        return sql.getValue();
+        verify(connection, atLeast(0)).prepareStatement(sql.capture());
+        return sql.getAllValues().stream().filter(statement -> !statement.contains("pg_attribute")).toList();
     }
 
     @Test
@@ -263,10 +277,10 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(store.release(TENANT, NAME, "token-1"));
         assertTrue(store.releaseConnection(TENANT, NAME, "c1"));
 
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(2)).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().get(0).endsWith("AND claim_token = ?"), sql.getAllValues().get(0));
-        assertTrue(sql.getAllValues().get(1).endsWith("AND connection_id = ?"), sql.getAllValues().get(1));
+        List<String> sql = storeSql();
+        assertEquals(2, sql.size(), "statements prepared: " + sql);
+        assertTrue(sql.get(0).endsWith("AND claim_token = ?"), sql.get(0));
+        assertTrue(sql.get(1).endsWith("AND connection_id = ?"), sql.get(1));
         verify(preparedStatement).setString(3, "token-1");
         verify(preparedStatement).setString(3, "c1");
         assertEveryConnectionAndStatementClosed();

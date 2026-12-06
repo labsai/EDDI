@@ -77,6 +77,17 @@ class OrgSqlTest {
     }
 
     @Test
+    void theConflictGuardFollowsTheMarker() throws Exception {
+        OrgSql.Predicate inert = OrgContext.callAs(OrgId.DEFAULT, OrgSql::predicate);
+        assertEquals("", inert.conflictGuard("grants"), "no condition before the marker: the upsert stays what it was");
+
+        OrgSql.Predicate strict = OrgTestLayout.withMarker(OrgMarkerState.ENABLED, () -> OrgContext.callAs(OrgId.DEFAULT, OrgSql::predicate));
+        assertEquals(" WHERE grants.org_id = EXCLUDED.org_id", strict.conflictGuard("grants"));
+        assertThrows(IllegalArgumentException.class, () -> strict.conflictGuard("grants; DROP TABLE x"));
+        assertThrows(IllegalArgumentException.class, () -> inert.conflictGuard(null), "checked even when inert");
+    }
+
+    @Test
     void fromTheMarkerOnThePredicateBindsTheOrgAtTheGivenIndex() throws Exception {
         PreparedStatement statement = mock(PreparedStatement.class);
 

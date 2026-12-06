@@ -121,7 +121,11 @@ public final class OrgContext {
             "ai.labs.eddi.datastore.postgres.PostgresConversationCheckpointStore", "ai.labs.eddi.engine.triggermanagement.mongo.AgentTriggerStore",
             "ai.labs.eddi.engine.triggermanagement.mongo.UserConversationStore", "ai.labs.eddi.engine.hitl.tools.mongo.HitlToolJournalStore",
             "ai.labs.eddi.datastore.postgres.PostgresAgentTriggerStore", "ai.labs.eddi.datastore.postgres.PostgresUserConversationStore",
-            "ai.labs.eddi.datastore.postgres.PostgresHitlToolJournalStore");
+            "ai.labs.eddi.datastore.postgres.PostgresHitlToolJournalStore", "ai.labs.eddi.connections.grants.MongoConnectionGrantStore",
+            "ai.labs.eddi.connections.grants.PostgresConnectionGrantStore", "ai.labs.eddi.configs.connections.names.MongoConnectionNameClaimStore",
+            "ai.labs.eddi.configs.connections.names.PostgresConnectionNameClaimStore",
+            "ai.labs.eddi.connections.settings.MongoConnectionSettingsStore",
+            "ai.labs.eddi.connections.settings.PostgresConnectionSettingsStore");
 
     /**
      * Read from the configuration when the class loads, not only when

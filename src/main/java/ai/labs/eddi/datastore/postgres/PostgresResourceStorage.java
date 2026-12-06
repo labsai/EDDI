@@ -190,15 +190,6 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         this.substringIndexes = indexes;
     }
 
-    /**
-     * From the marker on, an upsert that collides with another org's row updates
-     * nothing instead of overwriting it; before the marker, nothing (the statement
-     * is unchanged).
-     */
-    private static String sameOrgOnConflict(OrgSql.Predicate org, String table) {
-        return org.active() ? "WHERE " + table + "." + OrgSql.ORG_ID_COLUMN + " = EXCLUDED." + OrgSql.ORG_ID_COLUMN : "";
-    }
-
     private void initSchema(String... indexes) {
         List<PostgresFieldIndexSwaps.Swap> swaps = new ArrayList<>();
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
@@ -378,7 +369,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                 VALUES (?::uuid, ?, ?, ?::jsonb, ?)
                 ON CONFLICT (id, collection_name) DO UPDATE
                 SET version = EXCLUDED.version, data = EXCLUDED.data
-                """ + sameOrgOnConflict(org, "resources");
+                """ + org.conflictGuard("resources");
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, pgResource.getId());
             ps.setString(2, collectionName);
@@ -779,7 +770,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                     conn.commit();
                     return;
                 }
-                try (PreparedStatement ps = conn.prepareStatement(UPSERT_TOMBSTONE_SQL + sameOrgOnConflict(org, "resources_history"))) {
+                try (PreparedStatement ps = conn.prepareStatement(UPSERT_TOMBSTONE_SQL + org.conflictGuard("resources_history"))) {
                     ps.setString(1, pgHistory.getId());
                     ps.setString(2, collectionName);
                     ps.setInt(3, pgHistory.getVersion());

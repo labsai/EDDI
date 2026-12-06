@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections.grants;
 
+import ai.labs.eddi.engine.org.OrgSqlMocks;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.mockito.Mockito.atLeast;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -106,6 +108,7 @@ class PostgresConnectionGrantStoreUnitTest {
         lenient().when(dataSource.getConnection()).thenReturn(connection);
         lenient().when(connection.createStatement()).thenReturn(statement);
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        OrgSqlMocks.answerOrgColumnPresent(connection);
 
         store = new PostgresConnectionGrantStore(dataSourceInstance);
     }
@@ -131,7 +134,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(connections > 0, "the scenario must actually have opened a connection");
         verify(connection, times(connections)).close();
         verify(statement, times(invocations(connection, "createStatement"))).close();
-        verify(preparedStatement, times(invocations(connection, "prepareStatement"))).close();
+        verify(preparedStatement, times(storeSql().size())).close();
     }
 
     private static int invocations(Object mock, String method) {
@@ -215,9 +218,19 @@ class PostgresConnectionGrantStoreUnitTest {
     }
 
     private String capturedSql() throws SQLException {
+        List<String> sql = storeSql();
+        assertEquals(1, sql.size(), "statements prepared: " + sql);
+        return sql.get(0);
+    }
+
+    /**
+     * The SQL the store prepared, without the org-column probe of
+     * {@code OrgSql.ensureOrgColumn}, which runs once on its own statement.
+     */
+    private List<String> storeSql() throws SQLException {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection).prepareStatement(sql.capture());
-        return sql.getValue();
+        verify(connection, atLeast(0)).prepareStatement(sql.capture());
+        return sql.getAllValues().stream().filter(statement -> !statement.contains("pg_attribute")).toList();
     }
 
     private static void assertWraps(String expectedMessage, SQLException cause, Executable call) {
@@ -557,15 +570,15 @@ class PostgresConnectionGrantStoreUnitTest {
         // through the session's zone, which the driver takes from the JVM's.
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
         verify(statement, atLeastOnce()).execute(ddl.capture());
-        ArgumentCaptor<String> dml = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(3)).prepareStatement(dml.capture());
+        List<String> dml = storeSql();
+        assertEquals(3, dml.size(), "statements prepared: " + dml);
         Pattern sessionZoneClock = Pattern.compile("CURRENT_TIMESTAMP(?! AT TIME ZONE 'UTC')");
-        for (String sql : Stream.concat(ddl.getAllValues().stream(), dml.getAllValues().stream()).toList()) {
+        for (String sql : Stream.concat(ddl.getAllValues().stream(), dml.stream()).toList()) {
             assertFalse(sessionZoneClock.matcher(sql).find(), "a database-clock stamp in the session's zone: " + sql);
         }
-        assertTrue(dml.getAllValues().getFirst().contains("created_at"),
+        assertTrue(dml.getFirst().contains("created_at"),
                 "the insert names created_at, so the column default — which an existing table keeps — never stamps it: "
-                        + dml.getAllValues().getFirst());
+                        + dml.getFirst());
     }
 
     @Test

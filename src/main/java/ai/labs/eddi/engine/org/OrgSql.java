@@ -125,6 +125,25 @@ public final class OrgSql {
         }
 
         /**
+         * The condition on an {@code ON CONFLICT ... DO UPDATE SET ...} clause,
+         * appended after its last assignment. Empty before the marker. After it, a
+         * conflict with another org's row updates nothing instead of overwriting it:
+         * the key is still global until the org-including unique keys (plan B.2), so
+         * the row it collides with may belong to anyone. The statement then reports
+         * zero rows, which the caller turns into an error.
+         *
+         * @param table
+         *            the table the statement inserts into, as named in its
+         *            {@code INSERT INTO}
+         */
+        public String conflictGuard(String table) {
+            if (table == null || !TABLE_NAME.matcher(table).matches()) {
+                throw new IllegalArgumentException("not a plain table name: " + table);
+            }
+            return org == null ? "" : " WHERE " + table + "." + ORG_ID_COLUMN + " = EXCLUDED." + ORG_ID_COLUMN;
+        }
+
+        /**
          * Binds the predicate at {@code index}.
          *
          * @return the next free parameter index: {@code index} itself when nothing was
