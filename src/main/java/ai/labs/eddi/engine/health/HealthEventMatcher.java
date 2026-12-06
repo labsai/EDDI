@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.Admission;
 import ai.labs.eddi.engine.health.model.HealthEvent;
+import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -48,10 +49,15 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * reference also matches sessions that recorded it hashed (the agent switched
  * {@code hashRefs} on since).</li>
  * </ul>
- * An event that matches nothing yet stays pending — its session may not be
- * evaluated yet, or its conversation's rows not written — and is tried again
- * every pass until {@code eddi.health.event-match-window} (72 h) after its
- * receipt; then it is deleted and counted {@code expired}.
+ * An event is not tried before the outcome evaluation has read the turn rows up
+ * to its {@code at} (plus {@link #CLOCK_SKEW}), so the session it is about has
+ * a row and the event cannot land on an earlier one. An event that matches
+ * nothing yet stays pending — its session may not be evaluated yet, or its
+ * conversation's rows not written — and is tried again until
+ * {@code eddi.health.event-match-window} (72 h) after its receipt; then it is
+ * deleted and counted {@code expired}. Each pass goes on after the last event
+ * the one before tried (by receipt), wrapping to the oldest at the end, so a
+ * backlog of unmatched events cannot keep newer ones from being tried.
  * <p>
  * <b>GDPR.</b> A match writes the session's user and conversation onto the
  * event, so it is a guarded write of Agent Health's async writer
@@ -76,9 +82,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * (fail closed, retried). An event for a purged conversation finds no session
  * and expires.
  * <p>
- * A matched event marks its session due, so the outcome evaluation that follows
- * judges it again — the external outcome overrides every other source
- * ({@link HealthSessionEvaluator}).
+ * A match marks its session due — before the match is written, so a failure
+ * between the two can only cost an extra evaluation, never a missed one — and
+ * the outcome evaluation that follows judges it again — the external outcome
+ * overrides every other source ({@link HealthSessionEvaluator}).
  */
 @ApplicationScoped
 public class HealthEventMatcher {
@@ -88,11 +95,11 @@ public class HealthEventMatcher {
     /** How far an event's {@code at} may precede the session it is about. */
     static final Duration CLOCK_SKEW = Duration.ofMinutes(5);
     /**
-     * The most events one pass tries, oldest receipt first. A backlog larger than
-     * this is worked through as the oldest match or expire.
+     * The most events one pass tries, in receipt order after the last one the pass
+     * before tried ({@link #resumeAfter}).
      */
     static final int MAX_PER_PASS = 5_000;
-    /** Sessions read per reference. */
+    /** Conversations read per reference (their setting sessions). */
     static final int MAX_SESSIONS_PER_REF = 200;
 
     /** What one pass did. */
@@ -114,6 +121,13 @@ public class HealthEventMatcher {
     private final Clock clock;
     /** Every match runs through it: the matcher's part of the drain barrier. */
     private final DrainBarrier barrier = new DrainBarrier();
+    /**
+     * The last pending event a pass tried, where the next pass goes on;
+     * {@code null} to start from the oldest. Per node and not persisted: a node
+     * that takes over the schedule, or a restart, starts from the oldest again,
+     * which only repeats attempts.
+     */
+    private volatile HealthEvent resumeAfter;
 
     @Inject
     public HealthEventMatcher(IHealthEventStore eventStore, IHealthOutcomeStore outcomeStore, HealthRefHasher hasher, ErasureGuard erasureGuard,
@@ -149,18 +163,31 @@ public class HealthEventMatcher {
         int matched = 0;
         int dropped = 0;
         try {
-            for (HealthEvent event : eventStore.findPending(MAX_PER_PASS)) {
+            Instant evaluatedThrough = evaluatedThrough();
+            HealthEvent after = resumeAfter;
+            List<HealthEvent> page = after == null
+                    ? eventStore.findPending(null, null, MAX_PER_PASS)
+                    : eventStore.findPending(after.receivedAt(), after.id(), MAX_PER_PASS);
+            HealthEvent last = after;
+            boolean stopped = false;
+            for (HealthEvent event : page) {
                 if (!clock.instant().isBefore(deadline)) {
+                    stopped = true;
                     break;
                 }
-                switch (tryMatch(event)) {
+                switch (tryMatch(event, evaluatedThrough)) {
                     case MATCHED -> matched++;
                     case DROPPED -> dropped++;
                     default -> {
                         // still pending
                     }
                 }
+                last = event;
             }
+            // The next pass goes on after the last event tried, so a page of older
+            // events that match nothing yet cannot keep the newer ones from their turn;
+            // past the end it starts from the oldest again.
+            resumeAfter = !stopped && page.size() < MAX_PER_PASS || last == null || last.receivedAt() == null ? null : last;
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not match the pending Agent Health business events; the next pass retries: %s", sanitize(e.getMessage()));
         }
@@ -181,15 +208,37 @@ public class HealthEventMatcher {
         return barrier.awaitDrained(timeout);
     }
 
+    /**
+     * How far the outcome evaluation has read the turn rows (its feed watermark),
+     * or {@code null} when it has not read any or it cannot be read.
+     */
+    Instant evaluatedThrough() {
+        try {
+            return outcomeStore.feedCursor().map(HealthFeedCursor::watermark).orElse(null);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read the Agent Health outcome feed position: %s", sanitize(e.getMessage()));
+            return null;
+        }
+    }
+
     /** Tries one event, tracked by the drain barrier. Never throws. */
     Outcome tryMatch(HealthEvent event) {
+        return tryMatch(event, evaluatedThrough());
+    }
+
+    private Outcome tryMatch(HealthEvent event, Instant evaluatedThrough) {
         Outcome[] outcome = {Outcome.PENDING};
-        barrier.execute(Runnable::run, () -> outcome[0] = tryMatchTracked(event));
+        barrier.execute(Runnable::run, () -> outcome[0] = tryMatchTracked(event, evaluatedThrough));
         return outcome[0];
     }
 
-    private Outcome tryMatchTracked(HealthEvent event) {
+    private Outcome tryMatchTracked(HealthEvent event, Instant evaluatedThrough) {
         try {
+            if (!sessionsKnown(event, evaluatedThrough)) {
+                // A session that started by the event's time may have no row yet: matched
+                // now, the event could land on an earlier session and stay there.
+                return Outcome.PENDING;
+            }
             Match match = match(event);
             if (match == null) {
                 return Outcome.PENDING;
@@ -213,6 +262,12 @@ public class HealthEventMatcher {
             HealthEvent matched = event.matched(session.conversationId(), session.sessionNo(), session.agentVersion(), session.origin(),
                     session.userId(), match.evidence(), now);
             String conversationId = session.conversationId();
+            // Due before the match is written: once the event is MATCHED no pending scan
+            // comes back to it, so a mark that failed after the write (or a write that
+            // committed and then reported an error) would leave the session judged
+            // without it. Marked first, a failed match costs one needless evaluation and
+            // the event is tried again.
+            outcomeStore.markDue(session.conversationId(), List.of(session.sessionNo()), now);
             boolean recorded = false;
             boolean withheld = false;
             try {
@@ -233,7 +288,6 @@ public class HealthEventMatcher {
                 metrics.events(HealthMetrics.EVENT_ERASED, 1);
                 return Outcome.DROPPED;
             }
-            outcomeStore.markDue(session.conversationId(), List.of(session.sessionNo()), now);
             metrics.events(HealthMetrics.EVENT_MATCHED, 1);
             return Outcome.MATCHED;
         } catch (RuntimeException e) {
@@ -304,7 +358,7 @@ public class HealthEventMatcher {
         // Per conversation, the earliest session carrying the reference: the one that
         // set it.
         Map<String, HealthOutcome> setting = new LinkedHashMap<>();
-        for (HealthOutcome s : outcomeStore.findByRefs(event.agentId(), keys, MAX_SESSIONS_PER_REF)) {
+        for (HealthOutcome s : outcomeStore.findByRefs(event.agentId(), keys, latestStart, MAX_SESSIONS_PER_REF)) {
             if (!event.agentId().equals(s.agentId())) {
                 continue;
             }
@@ -327,6 +381,17 @@ public class HealthEventMatcher {
         String name = HealthRefs.nameOf(event.ref());
         String value = event.refValue() != null ? event.refValue() : HealthRefs.valueOf(event.ref());
         return HealthRefs.matchKeys(name, value, hasher);
+    }
+
+    /**
+     * Whether the outcome evaluation has read every turn row up to the event's time
+     * (plus {@link #CLOCK_SKEW}): only then does each session that started by then
+     * have a row to match. The evaluation runs right after the matcher, so an event
+     * waits at most a pass for it.
+     */
+    static boolean sessionsKnown(HealthEvent event, Instant evaluatedThrough) {
+        Instant at = event.at() != null ? event.at() : event.receivedAt();
+        return evaluatedThrough != null && at != null && !at.plus(CLOCK_SKEW).isAfter(evaluatedThrough);
     }
 
     private static boolean startedBy(HealthOutcome s, Instant latestStart) {

@@ -243,12 +243,16 @@ the routing by `triggers`.
   carries an erasure tombstone: it was permanently deleted or its user erased,
   within `eddi.gdpr.tombstone-retention` (400 days by default) — and
   `erasure_check_unavailable` — the tombstones could not be read, so the event
-  was refused to be safe; retry it); `422` when none was; `429` when every
+  was refused to be safe; retry it — and `config_unavailable` — the agent's
+  settings could not be read, so its declared references are unknown; retry
+  it); `422` when none was; `429` when every
   refusal was a full backlog (`eddi.health.events.max-pending-per-agent`, 10 000
   unmatched events per agent); `413` past the per-request cap; `503` (with
   `Retry-After`) with Agent Health off, or when every refusal was
-  `erasure_check_unavailable`. In a `202`, resend the events refused with
-  `erasure_check_unavailable` on their own. `accepted` does not count an event
+  `erasure_check_unavailable` or `config_unavailable`. In a `202`, resend the
+  events refused with either on their own. A redelivery of an event already
+  stored counts as a duplicate and takes no room in the backlog, also when it
+  is full. `accepted` does not count an event
   that a conversation delete starting during the request removed again. A
   repeat of an accepted delivery is `200 {"duplicate": true}`.
 

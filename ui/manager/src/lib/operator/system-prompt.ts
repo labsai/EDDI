@@ -919,10 +919,12 @@ const BODY_HEALTH = `Agent Health (how an agent is used and how well it works, o
   \`fallbackRate\` complete it.
 - "Why is agent X red / worse?": read the report, name the measures whose band
   is RED or AMBER or whose \`significant\` change went the wrong way, with value,
-  baseline and n. Then read \`/health/series\` for those measures (up to 6 per
-  call, one point per day; \`groupBy=version\` or \`origin\` splits them) and
-  look at its \`markers\` (deployments, first turn of a version, global
-  variable and snippet changes): a step change right after a marker points at
+  baseline and n. Business measures (\`event:\`) have no series and no
+  direction: cite their baseline and delta from the report. Then read
+  \`/health/series\` for the others (up to 6 per call, one point per day;
+  \`groupBy=version\` or \`origin\` splits them) and look at its
+  \`markers\` (deployments, first turn of a version, global variable and
+  snippet changes): a step change right after a marker points at
   that change. Attribute failures by the agent's own failure classes: when
   \`platformFailureRate\` rose rather than \`agentFailureRate\`, it is the
   provider, not the agent. A \`platformIncidents\` entry of

@@ -25,8 +25,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -65,7 +67,7 @@ public class PostgresHealthEventStore implements IHealthEventStore {
             """;
 
     static final String[] CREATE_INDEXES = {
-            "CREATE INDEX IF NOT EXISTS idx_health_events_pending ON health_events (received_at_ms) WHERE state = 'PENDING'",
+            "CREATE INDEX IF NOT EXISTS idx_health_events_pending ON health_events (received_at_ms, id) WHERE state = 'PENDING'",
             "CREATE INDEX IF NOT EXISTS idx_health_events_agent_day ON health_events (agent_id, day)",
             "CREATE INDEX IF NOT EXISTS idx_health_events_conversation ON health_events (conversation_id)",
             "CREATE INDEX IF NOT EXISTS idx_health_events_user ON health_events (user_id)",
@@ -79,9 +81,14 @@ public class PostgresHealthEventStore implements IHealthEventStore {
 
     private static final String SELECT = "SELECT " + String.join(", ", COLUMNS) + " FROM health_events ";
 
-    static final String PENDING = SELECT + "WHERE state = 'PENDING' ORDER BY received_at_ms LIMIT ?";
+    static final String PENDING = SELECT + "WHERE state = 'PENDING' ORDER BY received_at_ms, id LIMIT ?";
+    static final String PENDING_AFTER = SELECT + "WHERE state = 'PENDING' AND (received_at_ms, id) > (?, ?) ORDER BY received_at_ms, id LIMIT ?";
+    static final String PENDING_AFTER_TIME = SELECT + "WHERE state = 'PENDING' AND received_at_ms > ? ORDER BY received_at_ms, id LIMIT ?";
+    static final String EXISTING_IDS = "SELECT id FROM health_events WHERE id = ANY(?)";
+    /** Only the row the matcher read: the same id and receipt, still pending. */
     static final String MARK_MATCHED = "UPDATE health_events SET state = 'MATCHED', conversation_id = ?, matched_step = ?, agent_version = ?, "
-            + "origin = ?, user_id = ?, evidence = ?, matched_at_ms = ?, ref_value = NULL WHERE id = ? AND state = 'PENDING'";
+            + "origin = ?, user_id = ?, evidence = ?, matched_at_ms = ?, ref_value = NULL WHERE id = ? AND state = 'PENDING' "
+            + "AND received_at_ms IS NOT DISTINCT FROM ?";
     static final String BY_CONVERSATION = SELECT + "WHERE conversation_id = ? AND state = 'MATCHED' ORDER BY at_ms, received_at_ms";
     static final String BY_USER = SELECT + "WHERE user_id = ? ORDER BY at_ms DESC LIMIT ?";
 
@@ -169,8 +176,41 @@ public class PostgresHealthEventStore implements IHealthEventStore {
     }
 
     @Override
-    public List<HealthEvent> findPending(int limit) {
-        return query(PENDING, "Could not read the pending health events", s -> s.setInt(1, Math.max(1, limit)));
+    public Set<String> existingIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Set.of();
+        }
+        try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(EXISTING_IDS)) {
+            s.setArray(1, connection.createArrayOf("text", new LinkedHashSet<>(ids).toArray(new String[0])));
+            Set<String> found = new HashSet<>();
+            try (ResultSet rs = s.executeQuery()) {
+                while (rs.next()) {
+                    found.add(rs.getString(1));
+                }
+            }
+            return found;
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not read the stored health event ids", e);
+        }
+    }
+
+    @Override
+    public List<HealthEvent> findPending(Instant afterReceivedAt, String afterId, int limit) {
+        if (afterReceivedAt == null) {
+            return query(PENDING, "Could not read the pending health events", s -> s.setInt(1, Math.max(1, limit)));
+        }
+        if (afterId == null) {
+            // Without an id, everything received at that instant counts as read.
+            return query(PENDING_AFTER_TIME, "Could not read the pending health events", s -> {
+                s.setLong(1, afterReceivedAt.toEpochMilli());
+                s.setInt(2, Math.max(1, limit));
+            });
+        }
+        return query(PENDING_AFTER, "Could not read the pending health events", s -> {
+            s.setLong(1, afterReceivedAt.toEpochMilli());
+            s.setString(2, afterId);
+            s.setInt(3, Math.max(1, limit));
+        });
     }
 
     @Override
@@ -184,7 +224,8 @@ public class PostgresHealthEventStore implements IHealthEventStore {
             s.setString(i++, m.userId());
             s.setString(i++, m.evidence());
             setLong(s, i++, millis(m.matchedAt()));
-            s.setString(i, m.id());
+            s.setString(i++, m.id());
+            setLong(s, i, millis(m.receivedAt()));
         }) > 0;
     }
 

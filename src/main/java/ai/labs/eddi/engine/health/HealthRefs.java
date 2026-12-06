@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -14,6 +16,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The business references of Agent Health (plan §5, H5): how a reference value
@@ -140,14 +144,60 @@ public final class HealthRefs {
             return null;
         }
         if (property.getValueDouble() != null) {
-            double d = property.getValueDouble();
-            return d == Math.rint(d) && !Double.isInfinite(d) ? String.valueOf((long) d) : String.valueOf(d);
+            return numberText(property.getValueDouble());
         }
         if (property.getValueFloat() != null) {
-            float f = property.getValueFloat();
-            return f == Math.rint(f) && !Float.isInfinite(f) ? String.valueOf((long) f) : String.valueOf(f);
+            return numberText(property.getValueFloat());
         }
         return null;
+    }
+
+    /**
+     * The text of a numeric reference value — the one form a property (the turn
+     * side) and an event's {@code ref} (the ingest side) both use, since matching
+     * compares stored forms for equality. An integral number is written as its
+     * exact integer digits whatever its type or size, never through a
+     * {@code double}: {@code 9007199254740993} stays distinct from
+     * {@code 9007199254740992}, {@code 1e20} from {@code 2e20}, and {@code 42.0}
+     * reads {@code 42} like the integer it equals. Any other number keeps its
+     * shortest decimal text ({@code 49.9}); a decimal finer than a {@code double}
+     * keeps its own digits. {@code null} for a value that is not finite.
+     */
+    public static String numberText(Number n) {
+        if (n == null) {
+            return null;
+        }
+        if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte || n instanceof AtomicInteger
+                || n instanceof AtomicLong) {
+            return String.valueOf(n.longValue());
+        }
+        if (n instanceof BigInteger big) {
+            return big.toString();
+        }
+        if (n instanceof BigDecimal decimal) {
+            BigDecimal stripped = decimal.stripTrailingZeros();
+            if (stripped.scale() <= 0) {
+                return stripped.toBigIntegerExact().toString();
+            }
+            double d = decimal.doubleValue();
+            // The double's text when it holds exactly this decimal (what a property of
+            // the same value reads), else the decimal's own digits.
+            return Double.isFinite(d) && new BigDecimal(Double.toString(d)).compareTo(decimal) == 0
+                    ? Double.toString(d)
+                    : stripped.toPlainString();
+        }
+        if (n instanceof Float f) {
+            float v = f;
+            if (!Float.isFinite(v)) {
+                return null;
+            }
+            return v == Math.rint(v) ? new BigDecimal(v).toBigInteger().toString() : String.valueOf(v);
+        }
+        double d = n.doubleValue();
+        if (!Double.isFinite(d)) {
+            return null;
+        }
+        return d == Math.rint(d) ? new BigDecimal(d).toBigInteger().toString() : String.valueOf(d);
     }
 
     /**

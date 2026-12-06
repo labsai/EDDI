@@ -92,9 +92,12 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     /**
      * Added in H5 (business references); checked in the catalog first, like
      * {@code health_turns.self_reported_outcome}: an {@code ALTER TABLE} locks the
-     * table on every node start even with {@code IF NOT EXISTS}.
+     * table on every node start even with {@code IF NOT EXISTS}. The table checked
+     * is the one the search path resolves {@code health_outcomes} to — the one the
+     * statements use — not a namesake in another schema.
      */
-    static final String HAS_REFS_COLUMN = "SELECT 1 FROM information_schema.columns WHERE table_name = 'health_outcomes' AND column_name = 'refs'";
+    static final String HAS_REFS_COLUMN = "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('health_outcomes') AND attname = 'refs' "
+            + "AND NOT attisdropped";
     static final String ADD_REFS_COLUMN = "ALTER TABLE health_outcomes ADD COLUMN IF NOT EXISTS refs TEXT[]";
     static final String CREATE_REFS_INDEX = "CREATE INDEX IF NOT EXISTS idx_health_outcomes_refs ON health_outcomes USING GIN (refs)";
 
@@ -127,7 +130,14 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     static final String MARK_DUE = "UPDATE health_outcomes SET due_at_ms = ? WHERE conversation_id = ?";
     static final String MARK_DUE_SESSIONS = MARK_DUE + " AND session_no = ANY(?)";
     static final String BY_USER = SELECT + "WHERE user_id = ? ORDER BY ended_at_ms DESC LIMIT ?";
-    static final String BY_REFS = SELECT + "WHERE agent_id = ? AND refs && ? ORDER BY started_at_ms DESC NULLS LAST LIMIT ?";
+    /**
+     * Per conversation its earliest session carrying a reference (the one that set
+     * it), chosen before the cap; of those, the ones started by the bound time (or
+     * without a start), newest start first.
+     */
+    static final String BY_REFS = SELECT + "WHERE (conversation_id, session_no) IN (SELECT DISTINCT ON (conversation_id) conversation_id, session_no "
+            + "FROM health_outcomes WHERE agent_id = ? AND refs && ? ORDER BY conversation_id, session_no) "
+            + "AND (started_at_ms IS NULL OR started_at_ms <= ?) ORDER BY started_at_ms DESC NULLS LAST, conversation_id DESC LIMIT ?";
     static final String EVALUATED_SINCE = "SELECT DISTINCT conversation_id FROM health_outcomes WHERE evaluated_at_ms >= ? LIMIT ?";
     static final String READ_CURSOR = "SELECT name, at_ms, ref FROM health_rollup_state WHERE name IN (?, ?)";
     static final String WRITE_CURSOR = "INSERT INTO health_rollup_state (name, at_ms, ref) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET "
@@ -399,14 +409,15 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, int limit) {
+    public List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, Instant startedBy, int limit) {
         if (agentId == null || refs == null || refs.isEmpty()) {
             return List.of();
         }
         return query(BY_REFS, "Could not read the health sessions of a reference", (c, s) -> {
             s.setString(1, agentId);
             s.setArray(2, c.createArrayOf("text", new LinkedHashSet<>(refs).toArray(new String[0])));
-            s.setInt(3, Math.max(1, limit));
+            s.setLong(3, startedBy == null ? Long.MAX_VALUE : startedBy.toEpochMilli());
+            s.setInt(4, Math.max(1, limit));
         });
     }
 

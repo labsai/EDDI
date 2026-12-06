@@ -209,21 +209,44 @@ public class HealthConfigPolicy {
     }
 
     /**
-     * The resolved settings of the agent's current (newest) version — what an
-     * inbound event is checked against before any session is known; the defaults
-     * when the agent cannot be read.
+     * The resolved settings of the agent's current (newest) version, for a view
+     * that must answer anyway (the report, the export); the defaults when the agent
+     * cannot be read. An inbound event is checked with {@link #currentOrThrow}.
      */
     public Resolved current(String agentId) {
-        if (agentId == null) {
-            return Resolved.DEFAULTS;
-        }
         try {
-            var id = agentStore.getCurrentResourceId(agentId);
-            return id == null || id.getVersion() == null ? Resolved.DEFAULTS : of(agentId, id.getVersion());
-        } catch (Exception e) {
+            return currentOrThrow(agentId);
+        } catch (HealthStoreException e) {
             LOGGER.debugf("Could not read the current version of agent %s: %s", sanitize(agentId), sanitize(e.getMessage()));
             return Resolved.DEFAULTS;
         }
+    }
+
+    /**
+     * As {@link #current}, but a store that cannot be read throws instead of
+     * yielding the defaults — what an inbound business event is checked against
+     * before any session is known: the defaults declare no reference, so a store
+     * that blinked would refuse a valid event as undeclared, which a sender takes
+     * as final. An agent that does not exist (or has no current version) still
+     * yields the defaults.
+     *
+     * @throws HealthStoreException
+     *             when the agent store fails (not cached: the next call reads
+     *             again)
+     */
+    public Resolved currentOrThrow(String agentId) {
+        if (agentId == null) {
+            return Resolved.DEFAULTS;
+        }
+        IResourceStore.IResourceId id;
+        try {
+            id = agentStore.getCurrentResourceId(agentId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return Resolved.DEFAULTS;
+        } catch (Exception e) {
+            throw new HealthStoreException("Could not read the current version of an agent", e);
+        }
+        return id == null || id.getVersion() == null ? Resolved.DEFAULTS : require(agentId, id.getVersion());
     }
 
     /** For tests: whether a version's setting is cached. */

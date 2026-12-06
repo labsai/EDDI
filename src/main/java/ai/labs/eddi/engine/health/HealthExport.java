@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.LongSupplier;
 
 /**
  * {@code GET /agents/{agentId}/health/export} (contract §8, H5): an agent's
@@ -69,12 +70,14 @@ import java.util.TreeMap;
  * or a deleted conversation is withheld, also when the tombstones cannot be
  * read (fail closed). What is guaranteed: a row is handed to the response
  * stream only if its tombstone check passed at most {@link #VERDICT_MAX_AGE}
- * before — a verdict is reused for the conversation's further rows of the same
- * page only while it is that fresh (two point reads of the tombstone store per
- * check). Tombstones are written before anything is deleted, so a row handed on
- * within that time after an erasure began can slip through, none later; bytes
- * the response stream still buffers are not recalled. The daily kind holds
- * counts only, which the rollup re-rolls without an erased user's rows.
+ * before — the age counted from before the check's first tombstone read, so a
+ * check that itself took longer withholds the row — and a verdict is reused for
+ * the conversation's further rows of the same page only while it is that fresh
+ * (two point reads of the tombstone store per check). Tombstones are written
+ * before anything is deleted, so a row handed on within that time after an
+ * erasure began can slip through, none later; bytes the response stream still
+ * buffers are not recalled. The daily kind holds counts only, which the rollup
+ * re-rolls without an erased user's rows.
  */
 @ApplicationScoped
 public class HealthExport {
@@ -90,6 +93,8 @@ public class HealthExport {
 
     /** {@link #VERDICT_MAX_AGE} in nanos, lowered by tests. */
     long verdictMaxAgeNanos = VERDICT_MAX_AGE.toNanos();
+    /** The monotonic clock verdicts are aged by; replaced by tests. */
+    LongSupplier nanoTime = System::nanoTime;
 
     /** A tombstone verdict and when it was taken ({@link System#nanoTime}). */
     private record Verdict(boolean erased, long takenAt) {
@@ -157,9 +162,14 @@ public class HealthExport {
             t[5] += row.totalTokens();
             money.computeIfAbsent(row.day(), d -> new double[1])[0] += row.costUsd();
         }
-        HealthUsageQuery query = new HealthUsageQuery(agentId, window.from(), window.to(), version, origins);
+        // Sessions and events are read for the window's retained days only: a window
+        // that reaches past the retention still reports the days it keeps.
+        LocalDate kept = oldestKept();
+        LocalDate from = window.from().isBefore(kept) ? kept : window.from();
+        boolean anyKept = !from.isAfter(window.to());
+        HealthUsageQuery query = new HealthUsageQuery(agentId, from, window.to(), version, origins);
         Map<LocalDate, List<HealthOutcomeCount>> outcomes = new HashMap<>();
-        if (!window.from().isBefore(oldestKept())) {
+        if (anyKept) {
             for (HealthOutcomeCount c : outcomeStore.counts(query, true, "none")) {
                 if (c.day() != null) {
                     outcomes.computeIfAbsent(c.day(), d -> new ArrayList<>()).add(c);
@@ -168,7 +178,7 @@ public class HealthExport {
         }
         Map<String, String> declared = configPolicy.current(agentId).outcomeEvents();
         Map<LocalDate, List<HealthEventCount>> events = new HashMap<>();
-        if (!declared.isEmpty() && eventStore != null && eventStore.isResolvable() && !window.from().isBefore(oldestKept())) {
+        if (!declared.isEmpty() && eventStore != null && eventStore.isResolvable() && anyKept) {
             for (HealthEventCount c : eventStore.get().counts(query, true)) {
                 if (c.day() != null) {
                     events.computeIfAbsent(c.day(), d -> new ArrayList<>()).add(c);
@@ -348,7 +358,7 @@ public class HealthExport {
         }
         String key = session.userId() + "\n" + session.conversationId();
         Verdict verdict = verdicts.get(key);
-        if (verdict == null || System.nanoTime() - verdict.takenAt() > verdictMaxAgeNanos) {
+        if (verdict == null || nanoTime.getAsLong() - verdict.takenAt() > verdictMaxAgeNanos) {
             // Null is "before any erasure", the strictest: it is never replaced.
             Instant capturedAt = session.startedAt();
             for (int i = 0; capturedAt != null && i < page.size(); i++) {
@@ -358,8 +368,17 @@ public class HealthExport {
                     capturedAt = other.startedAt();
                 }
             }
-            verdict = new Verdict(erasureGuard.erasedForReading(session.userId(), session.conversationId(), capturedAt), System.nanoTime());
+            // Its age counts from before the lookup — before its first tombstone read —
+            // so a slow lookup cannot make an older observation look fresh.
+            long takenAt = nanoTime.getAsLong();
+            verdict = new Verdict(erasureGuard.erasedForReading(session.userId(), session.conversationId(), capturedAt), takenAt);
             verdicts.put(key, verdict);
+            if (nanoTime.getAsLong() - takenAt > verdictMaxAgeNanos) {
+                // The lookup itself outlasted the bound: its observation is already too old
+                // to hand the row on (fail closed); the next row takes it again.
+                verdicts.remove(key);
+                return true;
+            }
         }
         return verdict.erased();
     }

@@ -179,7 +179,7 @@ class HealthEventErasureTest {
         @BeforeEach
         void setUp() {
             HealthConfigPolicy policy = mock(HealthConfigPolicy.class);
-            when(policy.current("a1")).thenReturn(new Resolved(Map.of(), true, Map.of(), false, List.of("orderId"), Map.of(), false));
+            when(policy.currentOrThrow("a1")).thenReturn(new Resolved(Map.of(), true, Map.of(), false, List.of("orderId"), Map.of(), false));
             when(events.insert(anyCollection())).thenAnswer(i -> ((Collection<?>) i.getArgument(0)).size());
             registry = new SimpleMeterRegistry();
             real = new HealthEventIngest(events, policy, HealthEventMatcherTest.HASHER, HealthSettings.defaults(), new HealthMetrics(registry),
@@ -374,7 +374,11 @@ class HealthEventErasureTest {
         @Test
         @DisplayName("a verdict older than the bound is taken again before the next row of the same conversation is handed on")
         void staleVerdictTakenAgain() throws Exception {
-            export.verdictMaxAgeNanos = 0;
+            // One tick per clock read: a lookup ages a verdict by one tick, the next row
+            // finds it older than the bound.
+            AtomicLong ticks = new AtomicLong();
+            export.nanoTime = ticks::incrementAndGet;
+            export.verdictMaxAgeNanos = 1;
             Instant started = NOW.minus(Duration.ofHours(2));
             when(outcomes.sessions(any(HealthSessionQuery.class)))
                     .thenReturn(List.of(session("c1", 0, "late", started), session("c1", 1, "late", started)));
@@ -384,6 +388,25 @@ class HealthEventErasureTest {
                 // The erasure begins while the first row is being written out.
                 guard.tombstoneUser("late", List.of("c1"));
             });
+            assertEquals(List.of(0), written);
+        }
+
+        @Test
+        @DisplayName("a check that outlasts the bound itself withholds the row: its observation is already too old")
+        void slowCheckWithholds() throws Exception {
+            AtomicLong ticks = new AtomicLong();
+            // Every clock read is ten ticks later: each lookup takes longer than the bound.
+            export.nanoTime = () -> ticks.addAndGet(10);
+            export.verdictMaxAgeNanos = 5;
+            Instant started = NOW.minus(Duration.ofHours(2));
+            when(outcomes.sessions(any(HealthSessionQuery.class))).thenReturn(List.of(session("c1", 0, "u", started)));
+            List<Integer> written = new ArrayList<>();
+            export.forEachSession("agent", window, Set.of(2), List.of("api"), s -> written.add(s.sessionNo()));
+            assertEquals(List.of(), written);
+
+            // A check within the bound hands the row on.
+            export.verdictMaxAgeNanos = 50;
+            export.forEachSession("agent", window, Set.of(2), List.of("api"), s -> written.add(s.sessionNo()));
             assertEquals(List.of(0), written);
         }
     }

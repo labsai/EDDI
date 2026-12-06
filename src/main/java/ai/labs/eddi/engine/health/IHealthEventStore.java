@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The business events of Agent Health (H5) — MongoDB {@code healthevents},
@@ -28,11 +29,33 @@ public interface IHealthEventStore {
      */
     int insert(Collection<HealthEvent> events);
 
+    /**
+     * Of {@code ids}, the ones already stored (pending or matched) — what an ingest
+     * needs to tell a redelivery, which takes no room in a backlog, from a new
+     * event.
+     */
+    Set<String> existingIds(Collection<String> ids);
+
     /** Pending events, oldest receipt first, at most {@code limit}. */
-    List<HealthEvent> findPending(int limit);
+    default List<HealthEvent> findPending(int limit) {
+        return findPending(null, null, limit);
+    }
 
     /**
-     * Records a match — only while the event is still pending.
+     * Pending events in (receipt, id) order, at most {@code limit} — only those
+     * after the pair ({@code afterReceivedAt}, {@code afterId}) when
+     * {@code afterReceivedAt} is given: the matcher's resumable scan, which reaches
+     * past a page of older events that match nothing yet. A caller that gets fewer
+     * than {@code limit} has reached the end.
+     */
+    List<HealthEvent> findPending(Instant afterReceivedAt, String afterId, int limit);
+
+    /**
+     * Records a match — only while the event is still pending and is the one the
+     * matcher read: the row of {@code matched.id()} received at
+     * {@code matched.receivedAt()}. An event deleted and stored again under the
+     * same id in the meantime (a sender reusing its id, perhaps for another
+     * conversation) is a different event, and is left pending.
      *
      * @return whether it was recorded
      */

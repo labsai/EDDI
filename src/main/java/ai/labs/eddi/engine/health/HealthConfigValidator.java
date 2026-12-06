@@ -64,8 +64,8 @@ public final class HealthConfigValidator {
     /**
      * Words that make a reference name look like a personal identifier, matched as
      * whole words of the name (split at {@code _}, {@code -}, {@code .}, digits and
-     * camelCase) — {@code customerEmail} and {@code phone_no} match,
-     * {@code orderId} and {@code addressable} do not.
+     * camelCase, an acronym included) — {@code customerEmail} and {@code phone_no}
+     * match, {@code orderId} and {@code addressable} do not.
      */
     static final Set<String> IDENTIFIER_WORDS = Set.of("email", "mail", "phone", "mobile", "msisdn", "telephone", "tel", "fax", "ssn", "iban",
             "bic", "passport", "address", "street", "postcode", "zip", "zipcode", "dob", "birthday", "birthdate", "surname", "firstname",
@@ -75,7 +75,12 @@ public final class HealthConfigValidator {
             List.of("full", "name"), List.of("user", "name"), List.of("credit", "card"), List.of("card", "number"), List.of("tax", "id"),
             List.of("national", "id"), List.of("social", "security"), List.of("date", "of", "birth"), List.of("zip", "code"),
             List.of("post", "code"), List.of("ip", "address"));
-    private static final Pattern WORD_BREAK = Pattern.compile("[^A-Za-z]+|(?<=[a-z])(?=[A-Z])");
+    /**
+     * Word boundaries: non-letters, a lower-case letter before an upper-case one
+     * ({@code customerEmail}), and the end of an upper-case acronym before a
+     * capitalised word ({@code customerIPAddress}, {@code SSNValue}).
+     */
+    private static final Pattern WORD_BREAK = Pattern.compile("[^A-Za-z]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])");
 
     private HealthConfigValidator() {
     }

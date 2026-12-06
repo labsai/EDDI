@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -159,5 +160,47 @@ public interface HealthEventStoreContract {
         assertEquals(1, store().countByConversationId("c1"));
         assertEquals(1, store().deleteInConversation("e1", "c1"));
         assertEquals(0, store().countByConversationId("c1"));
+    }
+
+    @Test
+    @DisplayName("existingIds names the ids already stored, pending or matched")
+    default void existingIds() {
+        store().insert(List.of(pending("p", "agent", "x", null, null, "c1", null, T0), pending("m", "agent", "x", null, null, "c2", null, T0)));
+        store().markMatched(pending("m", "agent", "x", null, null, "c2", null, T0).matched("c2", 0, 1, "api", "u", "conversation_id_event", T0));
+        assertEquals(Set.of("p", "m"), store().existingIds(List.of("p", "m", "new")));
+        assertTrue(store().existingIds(List.of("new")).isEmpty());
+        assertTrue(store().existingIds(List.of()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("findPending resumes after a (receipt, id) position, ties broken by id, so a scan reaches every pending event")
+    default void findPendingResumes() {
+        // a and b share a receipt (one ingest), c comes later.
+        HealthEvent a = pending("a", "agent", "x", null, null, "c1", null, T0);
+        HealthEvent b = pending("b", "agent", "x", null, null, "c2", null, T0);
+        HealthEvent c = pending("c", "agent", "x", null, null, "c3", null, T0.plusSeconds(5));
+        store().insert(List.of(c, b, a));
+        assertEquals(List.of("a", "b"), store().findPending(null, null, 2).stream().map(HealthEvent::id).toList());
+        assertEquals(List.of("b", "c"), store().findPending(a.receivedAt(), "a", 10).stream().map(HealthEvent::id).toList());
+        assertEquals(List.of("c"), store().findPending(b.receivedAt(), "b", 10).stream().map(HealthEvent::id).toList());
+        assertEquals(List.of("c"), store().findPending(a.receivedAt(), null, 10).stream().map(HealthEvent::id).toList(),
+                "without an id, all of that receipt counts as read");
+        assertTrue(store().findPending(c.receivedAt(), "c", 10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("markMatched writes only the event the matcher read: one stored again under its id is left pending")
+    default void markMatchedNeedsTheSameEvent() {
+        HealthEvent read = pending("e1", "agent", "x", null, null, "c1", null, T0);
+        store().insert(List.of(read));
+        // Deleted and stored again under the same id (a sender reusing it), for another
+        // conversation and a later receipt.
+        store().delete(List.of("e1"));
+        store().insert(List.of(pending("e1", "agent", "x", null, null, "c2", null, T0.plusSeconds(30))));
+        assertFalse(store().markMatched(read.matched("c1", 0, 1, "api", "u", "conversation_id_event", T0)));
+        List<HealthEvent> still = store().findPending(10);
+        assertEquals(1, still.size());
+        assertEquals("c2", still.get(0).conversationId());
+        assertEquals(HealthEvent.PENDING, still.get(0).state());
     }
 }

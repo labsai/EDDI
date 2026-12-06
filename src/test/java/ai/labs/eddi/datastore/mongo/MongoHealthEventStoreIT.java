@@ -44,7 +44,7 @@ class MongoHealthEventStoreIT extends MongoTestBase implements HealthEventStoreC
         new MongoHealthEventStore(getDatabase());
         List<String> names = getDatabase().getCollection(COLLECTION).listIndexes().into(new ArrayList<>()).stream()
                 .map(index -> index.getString("name")).toList();
-        assertTrue(names.containsAll(List.of("idx_health_events_state", "idx_health_events_agent_day", "idx_health_events_conversation",
+        assertTrue(names.containsAll(List.of("idx_health_events_pending", "idx_health_events_agent_day", "idx_health_events_conversation",
                 "idx_health_events_user", "idx_health_events_day")), names.toString());
     }
 }

@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -32,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,8 +54,8 @@ class HealthEventIngestTest {
     void setUp() {
         store = mock(IHealthEventStore.class);
         policy = mock(HealthConfigPolicy.class);
-        when(policy.current("a1")).thenReturn(PLAIN);
-        when(policy.current("a2")).thenReturn(HASHED);
+        when(policy.currentOrThrow("a1")).thenReturn(PLAIN);
+        when(policy.currentOrThrow("a2")).thenReturn(HASHED);
         when(store.insert(anyCollection())).thenAnswer(i -> ((Collection<?>) i.getArgument(0)).size());
         settings = HealthSettings.defaults();
         ingest = new HealthEventIngest(store, policy, HASHER, settings, new HealthMetrics(new SimpleMeterRegistry()), Clock.fixed(NOW,
@@ -175,6 +177,59 @@ class HealthEventIngestTest {
         HealthEventIngest.Result full = ingest.ingest("int", List.of("a1"), "webhook", item("conversationId", "c-1", "event", "order.placed"));
         assertEquals(429, full.status());
         assertEquals(HealthEventIngest.REASON_BACKLOG_FULL, full.refused().get(0).get("reason"));
+    }
+
+    @Test
+    @DisplayName("a full backlog charges only new ids: a redelivery takes no room and is still acknowledged")
+    void backlogChargesNewIdsOnly() {
+        when(store.countPending("a1")).thenReturn((long) settings.maxPendingEventsPerAgent() - 1);
+        Map<String, Object> redelivered = item("id", "old", "conversationId", "c-1", "event", "order.placed");
+        Map<String, Object> fresh = item("id", "new", "conversationId", "c-2", "event", "order.placed");
+        // Learn the stored id of the redelivery: the first ingest stores both.
+        ingest.ingest("int", List.of("a1"), "webhook", List.of(redelivered));
+        String oldId = stored().get(0).id();
+        when(store.existingIds(anyCollection())).thenReturn(Set.of(oldId));
+
+        HealthEventIngest.Result r = ingest.ingest("int", List.of("a1"), "webhook", List.of(redelivered, fresh));
+        assertEquals(202, r.status());
+        assertTrue(r.refused().isEmpty(), "the duplicate took no room, so the new event fits: " + r.refused());
+
+        // Full: the new event is refused, the redelivery is still acknowledged.
+        when(store.countPending("a1")).thenReturn((long) settings.maxPendingEventsPerAgent());
+        HealthEventIngest.Result full = ingest.ingest("int", List.of("a1"), "webhook", List.of(redelivered, fresh));
+        assertEquals(202, full.status());
+        assertEquals(1, full.refused().size());
+        assertEquals(1, full.refused().get(0).get("index"));
+        assertEquals(HealthEventIngest.REASON_BACKLOG_FULL, full.refused().get(0).get("reason"));
+    }
+
+    @Test
+    @DisplayName("an agent whose settings cannot be read refuses its ref events retryably (503), never as undeclared")
+    void configUnavailable() {
+        when(policy.currentOrThrow("a1")).thenThrow(new HealthStoreException("down", new RuntimeException()));
+        HealthEventIngest.Result r = ingest.ingest("int", List.of("a1"), "webhook",
+                List.of(item("ref", Map.of("orderId", "A-1"), "event", "order.placed"),
+                        item("ref", Map.of("orderId", "A-2"), "event", "order.placed")));
+        assertEquals(503, r.status());
+        assertEquals(List.of(HealthEventIngest.REASON_CONFIG_UNAVAILABLE, HealthEventIngest.REASON_CONFIG_UNAVAILABLE),
+                r.refused().stream().map(m -> m.get("reason")).toList());
+        verify(policy, times(1)).currentOrThrow("a1");
+        verify(store, never()).insert(anyCollection());
+
+        // Mixed with a final refusal it is no longer a request a retry clears.
+        HealthEventIngest.Result mixed = ingest.ingest("int", List.of("a1"), "webhook",
+                List.of(item("ref", Map.of("orderId", "A-1"), "event", "order.placed"), item("event", "order.placed")));
+        assertEquals(422, mixed.status());
+    }
+
+    @Test
+    @DisplayName("large integer refs keep every digit: two ids a double cannot tell apart stay two events")
+    void largeIntegerRefs() {
+        ingest.ingest("int", List.of("a1"), "webhook", List.of(item("ref", Map.of("orderId", 9007199254740992L), "event", "order.placed"),
+                item("ref", Map.of("orderId", 9007199254740993L), "event", "order.placed")));
+        List<HealthEvent> events = stored();
+        assertEquals(List.of("orderId=9007199254740992", "orderId=9007199254740993"), events.stream().map(HealthEvent::ref).toList());
+        assertNotEquals(events.get(0).id(), events.get(1).id());
     }
 
     @Test

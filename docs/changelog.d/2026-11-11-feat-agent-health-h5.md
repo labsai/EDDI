@@ -56,6 +56,36 @@ after a conversation becomes the strongest outcome evidence there is. Documented
   The matcher runs `afterWrite` in a `finally` around `markMatched`. The unguarded agent-test purge deletes sessions
   and events even when the turn rows are kept for the orphan sweep. A guard-refused match ends as `expired`; plain
   by-reference pending events survive an erasure until the 72 h window (documented in the GDPR guide).
+- **Second review round (CodeRabbit on `fbd9f97c73a`).**
+  - *Ingest.* An agent whose settings cannot be read no longer falls back to the defaults (which declare no
+    reference, so a valid event was refused `ref_not_declared`, a final `422`): the new
+    `HealthConfigPolicy.currentOrThrow` throws, and the event is refused `config_unavailable`, retryable — `503` with
+    `Retry-After` when every refusal is retryable. A missing agent still yields the defaults. The ids a request
+    carries are looked up first (new `IHealthEventStore.existingIds`): a redelivery takes no backlog room and is
+    acknowledged as a duplicate even when the backlog is full. Numeric references go through one shared
+    `HealthRefs.numberText` on both sides: integral values keep every digit (`9007199254740993` no longer collides
+    with `…992`, `1e20` with `2e20`), decimals keep their `double` text.
+  - *Validation.* The identifier-word splitter also breaks an acronym before a capitalised word, so
+    `customerIPAddress` and `SSNValue` are refused without `hashRefs` — and dropped by the lenient read of an agent
+    stored before.
+  - *Matching.* Each pass resumes after the last event the one before tried (`findPending(afterReceivedAt, afterId,
+    limit)`, keyset on receipt then id, wrapping at the end), so 5,000 unmatched old events no longer starve newer
+    ones. An event is tried only once the outcome feed's watermark has passed its `at` + 5 min, so the session it
+    belongs to has a row and the event cannot land on an earlier session. The session is marked due *before*
+    `markMatched`, so a failure between the two costs an extra evaluation instead of a missed one. `findByRefs` now
+    returns each conversation's earliest carrying session, chosen before the cap and bounded by the event's time, in
+    both stores. `markMatched` also requires the receipt time the matcher read, so an event deleted and stored again
+    under the same id is left pending.
+  - *Stores.* Mongo: a bulk insert with a write-concern error throws instead of counting the batch as stored; the
+    refs index is partial (`refs` exists) instead of a compound sparse one that took every row, recreated when a
+    build created it sparse; the pending index is `idx_health_events_pending` (`state`, `receivedAt`, `_id`).
+    Postgres: the `health_outcomes.refs` check uses `pg_attribute` on `to_regclass('health_outcomes')`; the pending
+    index is `(received_at_ms, id)`. Both index changes replace definitions no release shipped.
+  - *Export.* A daily window that reaches past the retention reads its retained days instead of none. A sessions
+    verdict's age counts from before its first tombstone read, and a check that itself outlasts the 1 s bound
+    withholds the row.
+  - *Operator.* The "why is agent X worse" recipe no longer asks `/health/series` for `event:` measures (it answers
+    `400`); revision 86.
 - **Business section and export.** One `event:<type>` measure per declared type (matched count, baseline, significance,
   `byReference` / `byConversationId` / `valueSum`). `GET /agents/{agentId}/health/export?format=json|csv&kind=daily|sessions`
   — daily needs VIEW, sessions the drill-down rule; fixed CSV columns, formula cells defused, no user ids.

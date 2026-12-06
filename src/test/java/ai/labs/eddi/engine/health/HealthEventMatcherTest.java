@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
 import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
 import ai.labs.eddi.engine.health.model.HealthEvent;
+import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.inject.Instance;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -25,7 +27,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -72,6 +77,8 @@ class HealthEventMatcherTest {
         matcher = new HealthEventMatcher(events, outcomes, HASHER, guard, gdprInstance, HealthSettings.defaults(), new HealthMetrics(registry),
                 Clock.fixed(NOW, ZoneOffset.UTC));
         when(events.markMatched(any())).thenReturn(true);
+        // The outcome evaluation has read every turn row these tests' events are about.
+        when(outcomes.feedCursor()).thenReturn(Optional.of(HealthFeedCursor.at(NOW.plus(Duration.ofDays(1)))));
     }
 
     static HealthOutcome session(String conversation, int sessionNo, String agent, Instant startedAt, String user) {
@@ -97,7 +104,7 @@ class HealthEventMatcherTest {
     @DisplayName("by reference: the session that set it — earliest per conversation — of the latest conversation before the event")
     void matchesTheSettingSession() {
         Instant at = NOW.minus(Duration.ofHours(1));
-        when(outcomes.findByRefs(eq("agent"), anyCollection(), anyInt())).thenReturn(List.of(
+        when(outcomes.findByRefs(eq("agent"), anyCollection(), any(), anyInt())).thenReturn(List.of(
                 session("c-new", 9, "agent", NOW.minus(Duration.ofHours(3)), "u2"), // carried into a later session
                 session("c-new", 4, "agent", NOW.minus(Duration.ofHours(5)), "u2"), // set here
                 session("c-old", 0, "agent", NOW.minus(Duration.ofDays(2)), "u1"),
@@ -118,18 +125,19 @@ class HealthEventMatcherTest {
     @DisplayName("a plain reference is looked up in both forms; a hashed one only as stored")
     @SuppressWarnings("unchecked")
     void lookupKeys() {
-        when(outcomes.findByRefs(anyString(), anyCollection(), anyInt())).thenReturn(List.of());
+        when(outcomes.findByRefs(anyString(), anyCollection(), any(), anyInt())).thenReturn(List.of());
         matcher.tryMatch(byRef("orderId=A-1", "A-1", NOW));
         ArgumentCaptor<Collection<String>> keys = ArgumentCaptor.forClass(Collection.class);
-        verify(outcomes).findByRefs(eq("agent"), keys.capture(), anyInt());
+        verify(outcomes).findByRefs(eq("agent"), keys.capture(), any(), anyInt());
         assertEquals(HealthRefs.matchKeys("orderId", "A-1", HASHER), Set.copyOf(keys.getValue()));
 
         IHealthOutcomeStore hashedOnly = mock(IHealthOutcomeStore.class);
-        when(hashedOnly.findByRefs(anyString(), anyCollection(), anyInt())).thenReturn(List.of());
+        when(hashedOnly.feedCursor()).thenReturn(Optional.of(HealthFeedCursor.at(NOW.plus(Duration.ofDays(1)))));
+        when(hashedOnly.findByRefs(anyString(), anyCollection(), any(), anyInt())).thenReturn(List.of());
         HealthEventMatcher m = new HealthEventMatcher(events, hashedOnly, HASHER, guard, null, HealthSettings.defaults(),
                 new HealthMetrics(new SimpleMeterRegistry()), Clock.fixed(NOW, ZoneOffset.UTC));
         m.tryMatch(byRef("orderId#abc", null, NOW));
-        verify(hashedOnly).findByRefs(eq("agent"), eq(Set.of("orderId#abc")), anyInt());
+        verify(hashedOnly).findByRefs(eq("agent"), eq(Set.of("orderId#abc")), any(), anyInt());
     }
 
     @Test
@@ -160,7 +168,7 @@ class HealthEventMatcherTest {
     @Test
     @DisplayName("no session yet: the event stays pending for a late match")
     void staysPending() {
-        when(outcomes.findByRefs(anyString(), anyCollection(), anyInt())).thenReturn(List.of());
+        when(outcomes.findByRefs(anyString(), anyCollection(), any(), anyInt())).thenReturn(List.of());
         assertEquals(HealthEventMatcher.Outcome.PENDING, matcher.tryMatch(byRef("orderId=A-1", "A-1", NOW)));
         verify(events, never()).markMatched(any());
         verify(events, never()).delete(any());
@@ -170,7 +178,7 @@ class HealthEventMatcherTest {
     @DisplayName("a pass first drops the events older than the match window, counted expired, then tries the pending ones")
     void expiresThenMatches() {
         when(events.deletePendingReceivedBefore(NOW.minus(Duration.ofHours(72)))).thenReturn(3L);
-        when(events.findPending(anyInt())).thenReturn(List.of(byConversation("c1", NOW)));
+        when(events.findPending(any(), any(), anyInt())).thenReturn(List.of(byConversation("c1", NOW)));
         when(outcomes.findByConversation("c1")).thenReturn(List.of(session("c1", 0, "agent", NOW.minus(Duration.ofHours(1)), "u")));
         HealthEventMatcher.Result result = matcher.run(NOW.plusSeconds(30));
         assertEquals(3, result.expired());
@@ -238,7 +246,9 @@ class HealthEventMatcherTest {
         });
         assertEquals(HealthEventMatcher.Outcome.DROPPED, matcher.tryMatch(byConversation("c1", NOW)));
         verify(events).deleteInConversation("e2", "c1");
-        verify(outcomes, never()).markDue(anyString(), any(), any());
+        // Marked due before the write (see markedDueBeforeTheWrite): the session is
+        // judged again, without the deleted event.
+        assertEquals(0, counted(HealthMetrics.EVENT_MATCHED));
         assertEquals(1, counted(HealthMetrics.EVENT_ERASED));
         assertEquals(0, tombstones.pendingCount());
     }
@@ -266,7 +276,72 @@ class HealthEventMatcherTest {
         });
         assertEquals(HealthEventMatcher.Outcome.PENDING, matcher.tryMatch(byConversation("c1", NOW)));
         verify(events).deleteInConversation("e2", "c1");
-        verify(outcomes, never()).markDue(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("the session is marked due before the match is written: a write that fails (or applied, then failed) still gets it judged")
+    void markedDueBeforeTheWrite() {
+        when(outcomes.findByConversation("c1")).thenReturn(List.of(session("c1", 0, "agent", NOW.minus(Duration.ofHours(1)), "u")));
+        when(events.markMatched(any())).thenThrow(new HealthStoreException("timed out after the update", null));
+        assertEquals(HealthEventMatcher.Outcome.PENDING, matcher.tryMatch(byConversation("c1", NOW)));
+        InOrder order = inOrder(outcomes, events);
+        order.verify(outcomes).markDue("c1", List.of(0), NOW);
+        order.verify(events).markMatched(any());
+    }
+
+    @Test
+    @DisplayName("a mark that fails leaves the event pending and unmatched, for the next pass")
+    void failedMarkLeavesPending() {
+        when(outcomes.findByConversation("c1")).thenReturn(List.of(session("c1", 0, "agent", NOW.minus(Duration.ofHours(1)), "u")));
+        when(outcomes.markDue(anyString(), any(), any())).thenThrow(new HealthStoreException("down", null));
+        assertEquals(HealthEventMatcher.Outcome.PENDING, matcher.tryMatch(byConversation("c1", NOW)));
+        verify(events, never()).markMatched(any());
+    }
+
+    @Test
+    @DisplayName("an event is not tried before the evaluation has read the turn rows up to its time: its session may have no row yet")
+    void waitsForTheEvaluation() {
+        when(outcomes.findByConversation("c1")).thenReturn(List.of(session("c1", 0, "agent", NOW.minus(Duration.ofDays(2)), "u")));
+        when(outcomes.feedCursor()).thenReturn(Optional.of(HealthFeedCursor.at(NOW)));
+        assertEquals(HealthEventMatcher.Outcome.PENDING, matcher.tryMatch(byConversation("c1", NOW)), "the rows end before at + skew");
+        when(outcomes.feedCursor()).thenReturn(Optional.empty());
+        assertEquals(HealthEventMatcher.Outcome.PENDING, matcher.tryMatch(byConversation("c1", NOW)), "nothing evaluated yet");
+        verify(outcomes, never()).findByConversation(anyString());
+        verify(events, never()).markMatched(any());
+
+        when(outcomes.feedCursor()).thenReturn(Optional.of(HealthFeedCursor.at(NOW.plus(HealthEventMatcher.CLOCK_SKEW))));
+        assertEquals(HealthEventMatcher.Outcome.MATCHED, matcher.tryMatch(byConversation("c1", NOW)));
+    }
+
+    @Test
+    @DisplayName("by reference: the store is asked for the setting sessions started by the event's time (plus skew)")
+    void refLookupBoundedByTheEventTime() {
+        Instant at = NOW.minus(Duration.ofHours(1));
+        when(outcomes.findByRefs(anyString(), anyCollection(), any(), anyInt())).thenReturn(List.of());
+        matcher.tryMatch(byRef("orderId=A-1", "A-1", at));
+        verify(outcomes).findByRefs(eq("agent"), anyCollection(), eq(at.plus(HealthEventMatcher.CLOCK_SKEW)),
+                eq(HealthEventMatcher.MAX_SESSIONS_PER_REF));
+    }
+
+    @Test
+    @DisplayName("each pass goes on after the last event the one before tried, and wraps to the oldest at the end")
+    void passesResumeAfterTheLastTried() {
+        List<HealthEvent> full = new ArrayList<>();
+        for (int i = 0; i < HealthEventMatcher.MAX_PER_PASS; i++) {
+            full.add(new HealthEvent(String.format("e%05d", i), "i", "agent", "order.placed", null, null, "c-none", null, NOW, NOW.plusMillis(i),
+                    LocalDate.ofInstant(NOW, ZoneOffset.UTC), HealthEvent.PENDING, null, null, null, null, null, null));
+        }
+        HealthEvent last = full.get(full.size() - 1);
+        when(events.findPending(null, null, HealthEventMatcher.MAX_PER_PASS)).thenReturn(full);
+        when(events.findPending(last.receivedAt(), last.id(), HealthEventMatcher.MAX_PER_PASS)).thenReturn(List.of(byConversation("c-none", NOW)));
+        matcher.run(NOW.plusSeconds(30));
+        matcher.run(NOW.plusSeconds(30));
+        // The second page was short: the end. The third pass starts from the oldest.
+        matcher.run(NOW.plusSeconds(30));
+        InOrder order = inOrder(events);
+        order.verify(events).findPending(null, null, HealthEventMatcher.MAX_PER_PASS);
+        order.verify(events).findPending(last.receivedAt(), last.id(), HealthEventMatcher.MAX_PER_PASS);
+        order.verify(events).findPending(null, null, HealthEventMatcher.MAX_PER_PASS);
     }
 
     @Test

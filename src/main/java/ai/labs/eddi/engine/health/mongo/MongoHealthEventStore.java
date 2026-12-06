@@ -20,6 +20,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.InsertManyOptions;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.Sorts;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -32,14 +33,19 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
+import static com.mongodb.client.model.Filters.or;
 
 /**
  * MongoDB implementation of {@link IHealthEventStore}: collection
@@ -78,7 +84,8 @@ public class MongoHealthEventStore implements IHealthEventStore {
         // The matcher reads pending events by receipt; reports count an agent's days;
         // evaluation reads a conversation's matches; erasure finds rows by user;
         // retention deletes by day.
-        events.createIndex(Indexes.ascending(FIELD_STATE, FIELD_RECEIVED), new IndexOptions().name("idx_health_events_state").background(true));
+        events.createIndex(Indexes.ascending(FIELD_STATE, FIELD_RECEIVED, "_id"),
+                new IndexOptions().name("idx_health_events_pending").background(true));
         events.createIndex(Indexes.ascending(FIELD_AGENT, FIELD_DAY), new IndexOptions().name("idx_health_events_agent_day").background(true));
         events.createIndex(Indexes.ascending(FIELD_CONVERSATION), new IndexOptions().name("idx_health_events_conversation").background(true));
         events.createIndex(Indexes.ascending(FIELD_USER), new IndexOptions().name("idx_health_events_user").sparse(true).background(true));
@@ -100,6 +107,11 @@ public class MongoHealthEventStore implements IHealthEventStore {
             events.insertMany(documents, new InsertManyOptions().ordered(false));
             return documents.size();
         } catch (MongoBulkWriteException e) {
+            if (e.getWriteConcernError() != null) {
+                // The writes were not acknowledged as durable: a sender told 202 would stop
+                // retrying events a rollback may remove.
+                throw new HealthStoreException("Could not store health events durably", e);
+            }
             int duplicates = 0;
             for (BulkWriteError error : e.getWriteErrors()) {
                 if (ErrorCategory.fromErrorCode(error.getCode()) != ErrorCategory.DUPLICATE_KEY) {
@@ -114,8 +126,31 @@ public class MongoHealthEventStore implements IHealthEventStore {
     }
 
     @Override
-    public List<HealthEvent> findPending(int limit) {
-        return find(eq(FIELD_STATE, HealthEvent.PENDING), Sorts.ascending(FIELD_RECEIVED), limit, "Could not read the pending health events");
+    public Set<String> existingIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Set.of();
+        }
+        try {
+            Set<String> found = new HashSet<>();
+            for (Document d : events.find(in("_id", new LinkedHashSet<>(ids))).projection(Projections.include("_id"))) {
+                found.add(d.getString("_id"));
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the stored health event ids", e);
+        }
+    }
+
+    @Override
+    public List<HealthEvent> findPending(Instant afterReceivedAt, String afterId, int limit) {
+        Bson filter = eq(FIELD_STATE, HealthEvent.PENDING);
+        if (afterReceivedAt != null) {
+            Date after = Date.from(afterReceivedAt);
+            filter = and(filter, afterId == null
+                    ? gt(FIELD_RECEIVED, after)
+                    : or(gt(FIELD_RECEIVED, after), and(eq(FIELD_RECEIVED, after), gt("_id", afterId))));
+        }
+        return find(filter, Sorts.ascending(FIELD_RECEIVED, "_id"), limit, "Could not read the pending health events");
     }
 
     @Override
@@ -125,7 +160,9 @@ public class MongoHealthEventStore implements IHealthEventStore {
                     .append(FIELD_STEP, m.matchedStep()).append(FIELD_VERSION, m.agentVersion()).append(FIELD_ORIGIN, m.origin())
                     .append(FIELD_USER, m.userId()).append(FIELD_EVIDENCE, m.evidence()).append(FIELD_MATCHED_AT, date(m.matchedAt()));
             Document update = new Document("$set", set).append("$unset", new Document(FIELD_REF_VALUE, ""));
-            return events.updateOne(and(eq("_id", m.id()), eq(FIELD_STATE, HealthEvent.PENDING)), update).getModifiedCount() > 0;
+            // The event the matcher read, not one stored again under its id meanwhile.
+            return events.updateOne(and(eq("_id", m.id()), eq(FIELD_STATE, HealthEvent.PENDING), eq(FIELD_RECEIVED, date(m.receivedAt()))), update)
+                    .getModifiedCount() > 0;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not record a health event match", e);
         }

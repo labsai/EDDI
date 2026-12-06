@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,7 +57,7 @@ class HealthRefsTest {
 
         @ParameterizedTest
         @ValueSource(strings = {"email", "customerEmail", "e_mail", "phone_no", "mobileNumber", "ssn", "iban", "passport", "homeAddress",
-                "first_name", "lastName", "dateOfBirth", "zip_code", "creditCard"})
+                "first_name", "lastName", "dateOfBirth", "zip_code", "creditCard", "customerIPAddress", "SSNValue", "IBANNumber"})
         @DisplayName("identifier-like names are refused without hashRefs")
         void identifiersRefused(String name) {
             BadRequestException e = assertThrows(BadRequestException.class, () -> HealthConfigValidator.validate(agent(List.of(name), false, null)));
@@ -70,7 +72,9 @@ class HealthRefsTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"orderId", "ticketId", "order.id", "caseNumber", "addressable", "emailed_count", "telemetryId", "telecomId"})
+        @ValueSource(strings = {"orderId", "ticketId", "order.id", "caseNumber", "addressable", "emailed_count", "telemetryId", "telecomId",
+                "orderID",
+                "SKUCode"})
         @DisplayName("business object names pass — identifier words match whole words only")
         void businessNamesPass(String name) {
             // addressable / emailed / telemetry / telecom contain an identifier word, but
@@ -135,6 +139,48 @@ class HealthRefsTest {
             assertNull(r.outcomeOfEvent("order.viewed"));
             assertNull(r.outcomeOfEvent("unknown"));
             assertEquals(List.of("orderId", "email"), Resolved.of(agent(List.of("orderId", "email"), true, null).getHealthConfig()).externalRefs());
+            // An acronym before a capitalised word is split there in the lenient read too.
+            assertEquals(List.of("orderId"),
+                    Resolved.of(agent(List.of("orderId", "customerIPAddress", "SSNValue"), false, null).getHealthConfig()).externalRefs());
+        }
+    }
+
+    @Nested
+    @DisplayName("numeric reference values")
+    class Numbers {
+
+        @Test
+        @DisplayName("integral numbers keep every digit, never rounded through a double")
+        void integralExact() {
+            assertEquals("9007199254740992", HealthRefs.numberText(9007199254740992L));
+            assertEquals("9007199254740993", HealthRefs.numberText(9007199254740993L));
+            assertEquals("123456789012345678901234567890", HealthRefs.numberText(new BigInteger("123456789012345678901234567890")));
+            assertEquals("42", HealthRefs.numberText(42));
+            assertEquals("42", HealthRefs.numberText(new BigDecimal("42.000")));
+        }
+
+        @Test
+        @DisplayName("integral doubles beyond the long range stay distinct")
+        void largeDoubles() {
+            assertEquals("100000000000000000000", HealthRefs.numberText(1e20));
+            assertNotEquals(HealthRefs.numberText(1e20), HealthRefs.numberText(2e20));
+            assertNotEquals(HealthRefs.scalar(new Property("ticketId", 1e20, Property.Scope.conversation)),
+                    HealthRefs.scalar(new Property("ticketId", 2e20, Property.Scope.conversation)));
+            assertEquals("1000000000000000", HealthRefs.numberText(1e15));
+        }
+
+        @Test
+        @DisplayName("the ingest's number and the property's number of one value read the same")
+        void bothSidesAgree() {
+            assertEquals(HealthRefs.scalar(new Property("ticketId", 42.0, Property.Scope.conversation)), HealthRefs.numberText(42));
+            assertEquals(HealthRefs.scalar(new Property("ticketId", 49.9, Property.Scope.conversation)), HealthRefs.numberText(49.9));
+            assertEquals(HealthRefs.scalar(new Property("ticketId", 49.9, Property.Scope.conversation)),
+                    HealthRefs.numberText(new BigDecimal("49.90")));
+            assertEquals(HealthRefs.scalar(new Property("ticketId", 1e20, Property.Scope.conversation)),
+                    HealthRefs.numberText(new BigInteger("100000000000000000000")));
+            assertEquals("0.12345678901234567890123", HealthRefs.numberText(new BigDecimal("0.12345678901234567890123")));
+            assertNull(HealthRefs.numberText(Double.NaN));
+            assertNull(HealthRefs.numberText(Double.POSITIVE_INFINITY));
         }
     }
 

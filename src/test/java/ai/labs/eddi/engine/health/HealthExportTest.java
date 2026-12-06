@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
+import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import ai.labs.eddi.engine.health.report.HealthReports.Measure;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +19,7 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +41,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("HealthExport and the business measures (H5)")
@@ -107,6 +111,28 @@ class HealthExportTest {
         assertEquals("99.5", today[header.indexOf("event:order.placed:value")]);
         assertFalse(csv.contains("order.shipped"), "an undeclared type is not exported");
         assertFalse(csv.toLowerCase().contains("user"), "no user column");
+    }
+
+    @Test
+    @DisplayName("daily: a window reaching past the retention still reports the days it keeps")
+    void windowAcrossRetention() {
+        LocalDate kept = TODAY.minusDays(HealthSettings.defaults().factsRetentionDays());
+        Window across = new Window(kept.minusDays(1), kept.plusDays(1));
+        when(outcomes.counts(any(), eq(true), anyString()))
+                .thenReturn(List.of(new HealthOutcomeCount(kept.plusDays(1), null, "RESOLVED", "external_event", true, false, 3, 6)));
+        when(events.counts(any(), anyBoolean()))
+                .thenReturn(List.of(new HealthEventCount(kept.plusDays(1), "order.placed", "external_event", 2, 0, 0)));
+        List<Map<String, Object>> rows = export.dailyRows("agent", across, null, List.of("api"));
+        assertEquals(3, rows.size());
+        assertEquals(3L, ((Number) rows.get(2).get("resolvedConfirmed")).longValue());
+        assertEquals(2L, ((Number) rows.get(2).get("event:order.placed")).longValue());
+        ArgumentCaptor<HealthUsageQuery> query = ArgumentCaptor.forClass(HealthUsageQuery.class);
+        verify(outcomes).counts(query.capture(), eq(true), anyString());
+        assertEquals(kept, query.getValue().from(), "only the retained days are read");
+
+        // A window wholly past the retention reads nothing.
+        export.dailyRows("agent", new Window(kept.minusDays(5), kept.minusDays(1)), null, List.of("api"));
+        verify(outcomes, times(1)).counts(any(), eq(true), anyString());
     }
 
     @Test

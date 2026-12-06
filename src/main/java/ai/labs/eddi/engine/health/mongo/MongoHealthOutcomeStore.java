@@ -12,12 +12,14 @@ import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
+import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
@@ -48,11 +50,13 @@ import java.util.function.Consumer;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
+import static com.mongodb.client.model.Filters.or;
 
 /**
  * MongoDB implementation of {@link IHealthOutcomeStore}: collection
@@ -93,6 +97,10 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     static final String FIELD_EVALUATED = "evaluatedAt";
     static final String FIELD_AT = "at";
     static final String FIELD_REFS = "refs";
+    static final String REFS_INDEX = "idx_health_outcomes_refs";
+    /** MongoDB {@code IndexOptionsConflict} and {@code IndexKeySpecsConflict}. */
+    private static final int INDEX_OPTIONS_CONFLICT = 85;
+    private static final int INDEX_KEY_SPECS_CONFLICT = 86;
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
     static final String FIELD_REPLAY_AFTER = "replayAfterId";
@@ -113,10 +121,29 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         outcomes.createIndex(Indexes.ascending(FIELD_DAY), new IndexOptions().name("idx_health_outcomes_day").background(true));
         outcomes.createIndex(Indexes.ascending(FIELD_DUE), new IndexOptions().name("idx_health_outcomes_due").sparse(true).background(true));
         outcomes.createIndex(Indexes.ascending(FIELD_EVALUATED), new IndexOptions().name("idx_health_outcomes_evaluated").background(true));
-        // Outcome events are matched by reference (H5); sparse: most sessions carry
-        // none.
-        outcomes.createIndex(Indexes.ascending(FIELD_AGENT, FIELD_REFS),
-                new IndexOptions().name("idx_health_outcomes_refs").sparse(true).background(true));
+        // Outcome events are matched by reference (H5). Partial, not sparse: a
+        // compound sparse index takes every row that has agentId, so only a filter
+        // keeps the sessions without references (most of them) out of it.
+        createRefsIndex();
+    }
+
+    /**
+     * The reference index; one created with other options under the same name (a
+     * sparse one, by a build before) is dropped and created again — Mongo refuses a
+     * changed definition under an existing name.
+     */
+    private void createRefsIndex() {
+        Bson keys = Indexes.ascending(FIELD_AGENT, FIELD_REFS);
+        IndexOptions options = new IndexOptions().name(REFS_INDEX).partialFilterExpression(exists(FIELD_REFS)).background(true);
+        try {
+            outcomes.createIndex(keys, options);
+        } catch (MongoCommandException e) {
+            if (e.getErrorCode() != INDEX_OPTIONS_CONFLICT && e.getErrorCode() != INDEX_KEY_SPECS_CONFLICT) {
+                throw e;
+            }
+            outcomes.dropIndex(REFS_INDEX);
+            outcomes.createIndex(keys, options);
+        }
     }
 
     /** For tests: collections without index creation. */
@@ -337,12 +364,32 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, int limit) {
+    public List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, Instant startedBy, int limit) {
         if (agentId == null || refs == null || refs.isEmpty()) {
             return List.of();
         }
-        return find(and(eq(FIELD_AGENT, agentId), in(FIELD_REFS, List.copyOf(refs))), Sorts.descending(FIELD_STARTED), 0, Math.max(1, limit),
-                "Could not read the health sessions of a reference");
+        List<Bson> pipeline = new ArrayList<>();
+        // $exists matches the partial index's filter, so the planner can use it.
+        pipeline.add(Aggregates.match(and(eq(FIELD_AGENT, agentId), exists(FIELD_REFS), in(FIELD_REFS, List.copyOf(refs)))));
+        // Per conversation, its earliest carrying session: the one that set the
+        // reference — before the cap, so recency can never cut it off.
+        pipeline.add(Aggregates.sort(Sorts.ascending(FIELD_CONVERSATION, FIELD_SESSION)));
+        pipeline.add(Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.first("row", "$$ROOT")));
+        pipeline.add(Aggregates.replaceRoot("$row"));
+        if (startedBy != null) {
+            pipeline.add(Aggregates.match(or(lte(FIELD_STARTED, date(startedBy)), eq(FIELD_STARTED, null))));
+        }
+        pipeline.add(Aggregates.sort(Sorts.descending(FIELD_STARTED, FIELD_CONVERSATION)));
+        pipeline.add(Aggregates.limit(Math.max(1, limit)));
+        try {
+            List<HealthOutcome> found = new ArrayList<>();
+            for (Document document : outcomes.aggregate(pipeline)) {
+                found.add(fromDocument(document));
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the health sessions of a reference", e);
+        }
     }
 
     @Override

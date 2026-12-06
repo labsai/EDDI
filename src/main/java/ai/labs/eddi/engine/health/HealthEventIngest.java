@@ -24,10 +24,12 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -58,9 +60,11 @@ import java.util.regex.Pattern;
  * declare in {@code healthConfig.externalRefs} ({@code ref_not_declared}), an
  * event type that is not one, {@code at} more than five minutes in the future
  * or older than the turn-row retention, an agent whose unmatched backlog is
- * full ({@code agent_backlog_full}). A reference the agent hashes is hashed
- * here and never stored in plain; when no hash can be made the event is refused
- * ({@code hashing_unavailable}).
+ * full ({@code agent_backlog_full}; an event the store already holds takes no
+ * room and is acknowledged as a duplicate), and — retryably — an agent whose
+ * settings cannot be read ({@code config_unavailable}). A reference the agent
+ * hashes is hashed here and never stored in plain; when no hash can be made the
+ * event is refused ({@code hashing_unavailable}).
  * <p>
  * <b>GDPR.</b> An event that names a conversation is a guarded write of Agent
  * Health's async writer ({@link HealthErasureWriter}): every ingest runs
@@ -95,6 +99,9 @@ public class HealthEventIngest {
     public static final String REASON_HASHING_UNAVAILABLE = "hashing_unavailable";
     public static final String REASON_CONVERSATION_UNAVAILABLE = "conversation_unavailable";
     public static final String REASON_ERASURE_CHECK_UNAVAILABLE = "erasure_check_unavailable";
+    public static final String REASON_CONFIG_UNAVAILABLE = "config_unavailable";
+    /** The refusals a retry can clear: a request refused only for these is 503. */
+    static final Set<String> RETRYABLE = Set.of(REASON_ERASURE_CHECK_UNAVAILABLE, REASON_CONFIG_UNAVAILABLE);
 
     /** How far in the future an event's {@code at} may lie (clock skew). */
     static final Duration FUTURE_SKEW = Duration.ofMinutes(5);
@@ -107,8 +114,9 @@ public class HealthEventIngest {
      * @param status
      *            202 when at least one event was stored (or was a duplicate), 429
      *            when every refusal was a full backlog, 413 for too many events,
-     *            503 when Agent Health is off or every refusal was an erasure check
-     *            that could not be made (retry later), else 422
+     *            503 when Agent Health is off or every refusal was a check that
+     *            could not be made — the erasure tombstones or the agent's settings
+     *            unreadable (retry later), else 422
      */
     public record Result(int status, int accepted, int duplicates, List<Map<String, Object>> refused, String error) {
         public Map<String, Object> body() {
@@ -198,19 +206,41 @@ public class HealthEventIngest {
         List<Map<String, Object>> refused = new ArrayList<>();
         List<HealthEvent> accepted = new ArrayList<>();
         Map<String, Resolved> configs = new HashMap<>();
+        Set<String> configFailed = new HashSet<>();
         Map<String, Long> backlog = new HashMap<>();
         Map<String, Admission> admissions = new LinkedHashMap<>();
         boolean onlyBacklog = true;
-        boolean onlyCheckFailed = true;
+        boolean onlyRetryable = true;
+        // Parsed first, so the ids the store already holds are known before any
+        // backlog is charged: a redelivery takes no room, and is acknowledged as a
+        // duplicate even when the backlog is full.
+        Object[] parsed = new Object[items.size()];
+        List<String> ids = new ArrayList<>();
         for (int i = 0; i < items.size(); i++) {
-            String reason;
-            Object item = items.get(i);
             try {
-                HealthEvent event = parse(integrationId, bound, eventType, item, now, configs);
-                long pending = backlog.computeIfAbsent(event.agentId(), store::countPending);
-                if (pending >= settings.maxPendingEventsPerAgent()) {
-                    throw new Refusal(REASON_BACKLOG_FULL, "The agent has " + pending + " unmatched events waiting (the most is "
-                            + settings.maxPendingEventsPerAgent() + ")");
+                HealthEvent event = parse(integrationId, bound, eventType, items.get(i), now, configs, configFailed);
+                parsed[i] = event;
+                ids.add(event.id());
+            } catch (Refusal r) {
+                parsed[i] = r;
+            }
+        }
+        Set<String> existing = ids.isEmpty() ? Set.of() : store.existingIds(ids);
+        Set<String> acceptedIds = new HashSet<>();
+        for (int i = 0; i < parsed.length; i++) {
+            try {
+                if (parsed[i] instanceof Refusal r) {
+                    throw r;
+                }
+                HealthEvent event = (HealthEvent) parsed[i];
+                boolean duplicate = existing.contains(event.id()) || acceptedIds.contains(event.id());
+                long pending = 0;
+                if (!duplicate) {
+                    pending = backlog.computeIfAbsent(event.agentId(), store::countPending);
+                    if (pending >= settings.maxPendingEventsPerAgent()) {
+                        throw new Refusal(REASON_BACKLOG_FULL, "The agent has " + pending + " unmatched events waiting (the most is "
+                                + settings.maxPendingEventsPerAgent() + ")");
+                    }
                 }
                 Admission admission = admit(event, now);
                 if (admission != null && !admission.allowed()) {
@@ -218,19 +248,20 @@ public class HealthEventIngest {
                             ? new Refusal(REASON_ERASURE_CHECK_UNAVAILABLE, "The conversation could not be checked; retry later")
                             : new Refusal(REASON_CONVERSATION_UNAVAILABLE, "The conversation is not available");
                 }
-                backlog.put(event.agentId(), pending + 1);
+                if (!duplicate) {
+                    backlog.put(event.agentId(), pending + 1);
+                }
+                acceptedIds.add(event.id());
                 accepted.add(event);
                 if (admission != null) {
                     admissions.put(event.id() + "|" + event.conversationId(), admission);
                 }
-                continue;
             } catch (Refusal r) {
-                reason = r.reason;
                 onlyBacklog &= REASON_BACKLOG_FULL.equals(r.reason);
-                onlyCheckFailed &= REASON_ERASURE_CHECK_UNAVAILABLE.equals(r.reason);
+                onlyRetryable &= RETRYABLE.contains(r.reason);
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("index", i);
-                entry.put("reason", reason);
+                entry.put("reason", r.reason);
                 entry.put("message", r.getMessage());
                 refused.add(entry);
             }
@@ -263,9 +294,11 @@ public class HealthEventIngest {
         metrics.events(HealthMetrics.EVENT_ACCEPTED, stored);
         metrics.events(HealthMetrics.EVENT_DUPLICATE, duplicates);
         metrics.events(HealthMetrics.EVENT_ERASED, withheld);
-        int status = !accepted.isEmpty() ? 202 : onlyBacklog ? 429 : onlyCheckFailed ? 503 : 422;
+        int status = !accepted.isEmpty() ? 202 : onlyBacklog ? 429 : onlyRetryable ? 503 : 422;
         String error = accepted.isEmpty()
-                ? status == 503 ? "The erasure tombstones could not be read; retry later." : "No event was accepted."
+                ? status == 503
+                        ? "The events could not be checked (erasure tombstones or agent settings unreadable); retry later."
+                        : "No event was accepted."
                 : null;
         return new Result(status, stored, duplicates, refused, error);
     }
@@ -295,7 +328,8 @@ public class HealthEventIngest {
         return null;
     }
 
-    private HealthEvent parse(String integrationId, List<String> bound, String eventType, Object item, Instant now, Map<String, Resolved> configs) {
+    private HealthEvent parse(String integrationId, List<String> bound, String eventType, Object item, Instant now, Map<String, Resolved> configs,
+                              Set<String> configFailed) {
         if (!(item instanceof Map<?, ?> map)) {
             throw new Refusal(REASON_NOT_AN_OBJECT, "An event must be a JSON object");
         }
@@ -333,13 +367,12 @@ public class HealthEventIngest {
             var entry = refMap.entrySet().iterator().next();
             String name = entry.getKey() == null ? null : String.valueOf(entry.getKey());
             Object raw = entry.getValue();
-            String value = raw instanceof String s ? s : raw instanceof Number n ? numberText(n) : null;
+            String value = raw instanceof String s ? s : raw instanceof Number n ? HealthRefs.numberText(n) : null;
             if (name == null || value == null || !HealthRefs.recordable(value)) {
                 throw new Refusal(REASON_REF_INVALID, "The reference value must be a string or number of at most " + HealthRefs.MAX_VALUE_LENGTH
                         + " characters");
             }
-            final String agent = agentId;
-            Resolved config = configs.computeIfAbsent(agent, configPolicy::current);
+            Resolved config = config(agentId, configs, configFailed);
             if (!config.externalRefs().contains(name)) {
                 throw new Refusal(REASON_REF_NOT_DECLARED, "The agent's current version does not declare '" + name
                         + "' in healthConfig.externalRefs");
@@ -392,12 +425,26 @@ public class HealthEventIngest {
                 LocalDate.ofInstant(at, ZoneOffset.UTC), HealthEvent.PENDING, null, null, null, null, null, null);
     }
 
-    private static String numberText(Number n) {
-        double d = n.doubleValue();
-        if (!Double.isFinite(d)) {
-            return null;
+    /**
+     * The agent's current settings, read once per request. A read that fails
+     * refuses the event retryably ({@link #REASON_CONFIG_UNAVAILABLE}) — never as
+     * undeclared, which a sender would take as final — and is not tried again for
+     * the rest of the request.
+     */
+    private Resolved config(String agentId, Map<String, Resolved> configs, Set<String> configFailed) {
+        Resolved known = configs.get(agentId);
+        if (known == null && !configFailed.contains(agentId)) {
+            try {
+                known = configPolicy.currentOrThrow(agentId);
+                configs.put(agentId, known);
+            } catch (HealthStoreException e) {
+                configFailed.add(agentId);
+            }
         }
-        return d == Math.rint(d) && Math.abs(d) < 1e15 ? String.valueOf((long) d) : String.valueOf(d);
+        if (known == null) {
+            throw new Refusal(REASON_CONFIG_UNAVAILABLE, "The agent's settings could not be read; retry later");
+        }
+        return known;
     }
 
     private static String string(Object value) {

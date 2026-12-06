@@ -530,7 +530,7 @@ reaches a health row.
 is what an export can join on, and a reference to a business object is not a
 person. Names that look like personal identifiers — `email`, `phone`, `mobile`,
 `iban`, `ssn`, `passport`, `address`, `first_name`, … matched as whole words, so
-`customerEmail` is refused and `addressable` is not — are refused at save unless
+`customerEmail` and `customerIPAddress` are refused and `addressable` is not — are refused at save unless
 the agent sets **`hashRefs: true`**: references are then stored and matched only
 as `name#<HMAC-SHA256>` under a per-deployment random salt kept in the vault's
 metadata store (`health-ref-salt`), and nothing in Agent Health holds the value.
@@ -555,14 +555,23 @@ yet: create the target through `POST /channelstore/channels`.)
 One event, an array, or `{"events": [...]}` per request (at most 100);
 `conversationId` may replace `ref`. An event for an agent the target does not bind
 is refused (a leaked secret can only feed the agents it was set up for); a
-reference name the agent's current version does not declare is refused; every
-stored event records the integration it came through. Each refused event is
+reference name the agent's current version does not declare is refused, and
+when that version cannot be read the event is refused retryably
+(`config_unavailable`, `503` when it is every refusal) rather than as
+undeclared; every stored event records the integration it came through. A
+numeric reference keeps every digit — `9007199254740993` is not rounded to its
+neighbour, and `42.0` reads `42`: the same text a property holding that
+number records, so the two match. Each refused event is
 named in the answer with its reason; see the webhook page for the full answer.
 
 ### Matching
 
 A pass of the `health-rollup` job matches pending events right before it
-evaluates outcomes, so a match is judged in the same pass:
+evaluates outcomes, so a match is judged in the same pass. An event is tried
+only once that evaluation has read the turn rows up to the event's `at` (plus
+5 minutes of clock skew), so every session that started by then has its row
+and the event cannot land on an earlier session; it waits at most a pass for
+that:
 
 - **By conversation id** (`conversation_id_event`): the conversation's session
   that started last at or before the event's `at` (plus 5 minutes of clock
@@ -579,12 +588,19 @@ evaluates outcomes, so a match is judged in the same pass:
   latest one then matches — use conversation or step scope for references.
 
 An event that matches nothing yet is **kept pending** — its session may not be
-evaluated yet (outcomes run every rollup interval) — and tried again every pass
-until `eddi.health.event-match-window` (72 h) after it arrived; then it is
-deleted and counted `eddi_health_events_total{outcome="expired"}`. At most
-10 000 unmatched events wait per agent (`eddi.health.events.max-pending-per-agent`).
+evaluated yet (outcomes run every rollup interval) — and tried again until
+`eddi.health.event-match-window` (72 h) after it arrived; then it is
+deleted and counted `eddi_health_events_total{outcome="expired"}`. A pass tries
+at most 5,000 events, in order of receipt, and the next one goes on after the
+last it tried (starting from the oldest again at the end), so a backlog of
+events that match nothing cannot keep newer ones from being tried. At most
+10 000 unmatched events wait per agent (`eddi.health.events.max-pending-per-agent`);
+a redelivery of an event already stored takes no room and is acknowledged as
+a duplicate even when the backlog is full.
 
-A match marks its session due, and the evaluation judges it again: the event's
+A match marks its session due — before the match is written, so a failure
+between the two costs an extra evaluation, never a missed one — and the
+evaluation judges it again: the event's
 outcome under the `outcomeEvents` of the session's **last version** (a type
 mapped to `NONE`, or not declared, decides nothing but is still counted). **Of
 several events, the one that happened last decides** (by `at`, then by
