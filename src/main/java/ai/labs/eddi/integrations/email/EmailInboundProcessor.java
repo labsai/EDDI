@@ -338,18 +338,24 @@ public class EmailInboundProcessor {
             LOGGER.infof("Email integration %s: mail %s is its own self-test; settled without a turn", sanitize(id), row.id());
             return Disposition.SETTLED;
         }
-        if (authentication.temporary() && !authentication.isAuthenticated() && row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
-            return defer(ctx, row, now.plus(RETRY_SHORT), "auth_temporary", EmailMetrics.DEFERRED, now);
-        }
         InboundMail asReceived = parsed.withAuthentication(authentication);
         boolean authenticated = authentication.isAuthenticated();
+        // Loops are classified before the temporary-verdict deferral: the guard reads
+        // the mail as received (a header that only makes it refused is safe to believe
+        // unsigned), so it needs no final verdict. An automated mail deferred as
+        // auth_temporary instead would count as deferred mail in the daily digest, and
+        // a digest that reached a polled mailbox during a DNS outage would then make
+        // the next day's digest send itself.
+        Optional<String> loop = EmailLoopGuard.check(asReceived, id, ownSenders(settings), ctx.otherIntegrationAddresses(), ledger);
+        if (loop.isEmpty() && authentication.temporary() && !authenticated && row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
+            return defer(ctx, row, now.plus(RETRY_SHORT), "auth_temporary", EmailMetrics.DEFERRED, now);
+        }
 
         // 6. Delivery reports for replies this integration sent, then loops, lists,
         // authentication requirement. A report is still refused as a loop: it is
         // feedback for the ledger, never input for a turn. Both read the mail as
         // received: a header that only makes it refused is safe to believe unsigned.
         boolean bounce = asReceived.deliveryReport() != null && applyDeliveryReport(id, asReceived, now);
-        Optional<String> loop = EmailLoopGuard.check(asReceived, id, ownSenders(settings), ctx.otherIntegrationAddresses(), ledger);
         if (loop.isPresent()) {
             return refuse(ctx, row, loop.get(), bounce ? EmailMetrics.BOUNCE : EmailMetrics.LOOP, now);
         }

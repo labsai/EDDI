@@ -1872,6 +1872,8 @@ your tool schemas do not cover it, not as a routine first step:
   A MAILBOX grant serves only the channel's IMAP/SMTP login.
   Senders: GET/POST /channelstore/channels/{id}/email-senders; 409:
   reread; confirmOpen only if asked. Docs "email-integration".
+- Unanswered mail: GET /channelstore/channels/<id>/email-log; a RECEIVED row
+  with a reason is deferred, not refused (more: docs "email-integration").
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: the helpdesk's trigger calls
   a platform "webhook" channel, and answers go through httpcalls against the
