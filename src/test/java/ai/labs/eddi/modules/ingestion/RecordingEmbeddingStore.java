@@ -68,6 +68,17 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    private boolean failAfterNextMetadataUpdate;
+
+    /**
+     * Applies the next metadata update and then fails, as a store whose
+     * acknowledgement is lost after the write landed.
+     */
+    public RecordingEmbeddingStore failAfterNextMetadataUpdate() {
+        this.failAfterNextMetadataUpdate = true;
+        return this;
+    }
+
     private Runnable beforeNextMetadataUpdate;
 
     /**
@@ -119,6 +130,10 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
             });
             segments.set(i, TextSegment.from(segment.text(), copy));
             changed++;
+        }
+        if (failAfterNextMetadataUpdate) {
+            failAfterNextMetadataUpdate = false;
+            throw new IllegalStateException("connection reset after the update was applied");
         }
         return changed;
     }

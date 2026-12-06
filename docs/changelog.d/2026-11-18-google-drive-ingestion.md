@@ -105,8 +105,9 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   `RestRagStore.updateRag` would refuse it, leaving the merged version and its schedules in place.
 - **Citation updates are a compare-and-set.** Chunks carry `citationHash` in their metadata and an
   in-place update matches it, so a run superseded between its ownership check and the write changes
-  nothing. Chunks from before the key re-embed on their next rename, once. The known limit is gone
-  from `rag.md`.
+  nothing once the newer run has re-cited the chunks. Chunks from before the key re-embed on their next
+  rename, once. (A newer run that leaves the citation as it was does not move the fingerprint; that
+  case is back in `rag.md`'s known limits, see the review of 2026-12-06 below.)
 - **No validators over a cleared hash.** `recordSeen` with validators writes them only while the row
   has a content hash, in the same write (MongoDB and PostgreSQL), so a stale run cannot restore them
   after `invalidateContent`. Contract test `validatorsStayClearedAfterContentWasInvalidated`.
@@ -160,6 +161,35 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
 - **Merge of `main` on 2026-12-06 (#1393, #1498, #1590, #1395, #1607), operator revision 94.**
   `UpgradeExecutor`'s knowledge-base create keeps both checks: `main`'s `maxBytesPerPage` clamp, then
   this PR's USE check on the source connections.
+- **Review of 2026-12-06, second round (no operator change).**
+  - An in-place citation update now marks the row's **citation** pending (`IngestionPipeline.CITATION_PENDING`)
+    instead of clearing its content version. Clearing and restoring the content version could not tell
+    its own null from a concurrent `invalidateContent`, so a cleanup during the update was undone by the
+    restore. The pending mark matches no chunk and no citation, so it forces one re-embedding when the
+    final state write fails, as before. An update that throws is no longer read as "nothing changed": the
+    store may have applied it and lost the acknowledgement, so the row stays pending and the next run
+    embeds the document again (a failed update used to be retried in place). Tests:
+    `invalidationDuringACitationUpdateSurvives`, `citationUpdateWithLostAcknowledgementIsNotTrusted`.
+  - Drive discovery: every folder whose first page is empty, roots included, is confirmed, listed
+    again, and if still empty confirmed once more. An empty root used to be checked at the end of
+    discovery without a second listing, so access lost during its listing and back by the check emptied
+    it. A folder listed directly in the drive that answers `files.get` from another Shared Drive makes
+    the run partial (a shortcut into another drive is still out of scope).
+  - A listing page whose `files` is present but not an array is rejected (an object iterated as
+    nothing and could become full coverage). A missing `files` is still read as empty.
+  - A listed file whose download or export answers `404` is reported as a failure to look (`AUTH`), not
+    `NOT_FOUND`: Drive answers 404 for a file the account can no longer read, which used to lose its
+    chunks in that run. A deleted file goes once a later complete listing omits it.
+  - A stored file's version token carries the format it is listed as (`md5:<hash>#text;csv,pdf,text`),
+    so `prices.txt` renamed `prices.csv` with the same bytes is downloaded and read as CSV.
+  - `Retry-After` as an HTTP date is read against the run's clock and gets the same wait limit and
+    cooldown as seconds.
+  - `rag.md`: the setup commands send an administrator bearer token, the settings step stops before the
+    `PUT` when the read fails or does not answer settings, source removal is described as an attempt
+    whose failure is logged, an editor who lost USE can still remove the only source naming the
+    connection, the in-place rename is qualified by store support, a file-fetch `403`/`404` row joins the
+    failure table, and two known limits (the superseded-run citation case, access that flickers between
+    requests) are listed.
 
 ### Not done
 

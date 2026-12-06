@@ -32,6 +32,9 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -288,6 +291,73 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("an empty root listing during a brief loss of access is listed again once access is confirmed")
+        void emptyRootListingIsRepeatedAfterTheAccessCheck() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").script("%27" + DRIVE + "%27",
+                    new DriveTransport.DriveResponse(200, Map.of(), utf8("{\"files\":[]}"), false));
+
+            Recorder run = discover();
+
+            assertEquals(List.of("f1"), run.acceptedIds(), "the file the first listing missed is read");
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("a subfolder that lists empty again after its access check is confirmed once more")
+        void emptyRelistAfterARevocationIsPartial() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Shared", DRIVE)
+                    .file("fc", "child.txt", "text/plain", "fx", "c")
+                    .script("%27fx%27", new DriveTransport.DriveResponse(200, Map.of(),
+                            utf8("{\"files\":[]}"), false));
+            fake.beforeRequest = () -> {
+                if (fake.countRequests("%27fx%27") == 2) {
+                    // Access goes after the check that allowed the second listing.
+                    fake.revokedAfterListing("fx");
+                }
+            };
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(List.of("f1"), run.acceptedIds());
+            assertEquals(2, fake.countRequests("/drive/v3/files/fx"), "confirmed before and after the second listing");
+        }
+
+        @Test
+        @DisplayName("an empty subfolder that now answers from another Shared Drive is not believed")
+        void directFolderMovedToAnotherDriveIsPartial() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Shared", DRIVE).movedToOtherDrive("fx")
+                    .file("fc", "child.txt", "text/plain", "fx", "c");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("a shortcut to a folder of another Shared Drive is out of scope and leaves coverage full")
+        void shortcutToOtherSharedDriveIsFullCoverage() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").shortcut("s1", "Elsewhere", DRIVE, "fo", FakeDrive.FOLDER)
+                    .folder("fo", "Other", "elsewhere").movedToOtherDrive("fo");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("a listing whose files are not a list is not coverage")
+        void malformedListingIsNotCoverage() throws SourceException {
+            var malformed = new DriveTransport.DriveResponse(200, Map.of(), utf8("{\"files\":{}}"), false);
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").script("%27" + DRIVE + "%27", malformed, malformed);
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(SourceError.Kind.REJECTED, run.failures.get(0).kind());
+        }
+
+        @Test
         @DisplayName("an empty folder whose access cannot be confirmed is not listed again")
         void unconfirmedEmptyFolderIsNotListedAgain() throws SourceException {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a").folder("fx", "Shared", DRIVE).revokedAfterListing("fx");
@@ -420,7 +490,8 @@ class GoogleDriveSourceConnectorTest {
 
             WorkItem item = discover().item("f1");
 
-            assertEquals("md5:abc123#" + GoogleDriveSourceConnector.formatTag(config.formatsOrDefault()), item.versionToken());
+            assertEquals("md5:abc123#text;" + GoogleDriveSourceConnector.formatTag(config.formatsOrDefault()),
+                    item.versionToken());
             assertEquals(0, fake.countRequests("alt=media"));
         }
 
@@ -439,6 +510,20 @@ class GoogleDriveSourceConnectorTest {
             assertNotEquals(withPdf, textOnly, "dropping pdf must recheck a file whose bytes may be a PDF");
             assertEquals(textOnly, withDocs, "a native format says nothing about a stored file's bytes");
             assertEquals(textOnly, fetch("f1", false).versionToken(), "the download records the listing's tag");
+        }
+
+        @Test
+        @DisplayName("a stored file's version moves with the type it is listed as, so a .txt renamed .csv is read again")
+        void storedVersionFollowsTheListedFormat() throws SourceException {
+            fake.file("f1", "prices.txt", "text/plain", DRIVE, "item,price");
+            String asText = discover().item("f1").versionToken();
+            fake.file("f1", "prices.csv", "text/csv", DRIVE, "item,price");
+            String asCsv = discover().item("f1").versionToken();
+            fake.file("f1", "price-list.csv", "text/csv", DRIVE, "item,price");
+            String renamed = discover().item("f1").versionToken();
+
+            assertNotEquals(asText, asCsv, "the same bytes listed as another type pick another extractor");
+            assertEquals(asCsv, renamed, "a rename within the same type still skips the download");
         }
 
         @Test
@@ -734,6 +819,27 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
+        @DisplayName("a Retry-After given as an HTTP date holds back the run as the same number of seconds does")
+        void retryAfterDateHoldsBackTheRun() throws SourceException {
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").file("f2", "b.txt", "text/plain", DRIVE, "b");
+            Recorder listing = new Recorder(context(false));
+            listing.result = connector.discover(listing);
+            Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            connector.clock = () -> now;
+            var run = new SourceContext(source, "kb/handbook", "run-1", false, credentials, now.plus(Duration.ofHours(1)));
+            String inTwoMinutes = DateTimeFormatter.RFC_1123_DATE_TIME.format(now.plusSeconds(120).atZone(ZoneOffset.UTC));
+            fake.script("f1?alt=media", FakeDrive.error(429, "rateLimitExceeded", "Rate Limit Exceeded", inTwoMinutes));
+
+            var failure = assertThrows(SourceException.class, () -> connector.fetch(listing.item("f1"), run));
+            assertThrows(SourceException.class, () -> connector.fetch(listing.item("f2"), run));
+
+            assertEquals(Optional.of(Duration.ofSeconds(120)), failure.error().retryAfter());
+            assertEquals(List.of(), waits, "two minutes is longer than a retry may wait");
+            assertEquals(1, fake.countRequests("f1?alt=media"));
+            assertEquals(0, fake.countRequests("f2?alt=media"), "no request inside the cooldown");
+        }
+
+        @Test
         @DisplayName("a fetch after the run's deadline sends no request")
         void fetchAfterTheRunDeadlineSendsNothing() throws SourceException {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a");
@@ -798,7 +904,7 @@ class GoogleDriveSourceConnectorTest {
         }
 
         @Test
-        @DisplayName("a document that vanished before it was fetched is NOT_FOUND")
+        @DisplayName("a listed file Drive answers 404 for is a failure to look, not a deletion")
         void fetchNotFound() throws SourceException {
             fake.file("f1", "a.txt", "text/plain", DRIVE, "a");
             WorkItem item = discover().item("f1");
@@ -806,7 +912,10 @@ class GoogleDriveSourceConnectorTest {
 
             var failure = assertThrows(SourceException.class, () -> connector.fetch(item, context(false)));
 
-            assertEquals(SourceError.Kind.NOT_FOUND, failure.error().kind());
+            // Drive answers 404 for a file the account can no longer read, too: the
+            // file is kept until a complete listing omits it.
+            assertEquals(SourceError.Kind.AUTH, failure.error().kind());
+            assertFalse(failure.error().isDefinitive());
         }
 
         @Test
@@ -848,7 +957,7 @@ class GoogleDriveSourceConnectorTest {
             Recorder run = discover();
 
             assertEquals(Coverage.FULL_LISTING, run.result.coverage());
-            assertEquals(1, fake.countRequests("/drive/v3/drives/"));
+            assertEquals(2, fake.countRequests("/drive/v3/drives/"), "before and after the second listing");
         }
 
         @Test

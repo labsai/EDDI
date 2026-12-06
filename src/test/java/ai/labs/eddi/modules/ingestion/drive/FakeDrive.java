@@ -180,6 +180,18 @@ public final class FakeDrive implements DriveTransport {
         return this;
     }
 
+    /**
+     * Folders moved to another Shared Drive after their parent was listed:
+     * {@code files.get} reports that drive's id, and a listing scoped to this drive
+     * finds nothing in them.
+     */
+    final Set<String> movedToOtherDrive = new HashSet<>();
+
+    public FakeDrive movedToOtherDrive(String id) {
+        movedToOtherDrive.add(id);
+        return this;
+    }
+
     public int countRequests(String fragment) {
         return (int) requests.stream().filter(uri -> uri.toString().contains(fragment)).count();
     }
@@ -234,7 +246,9 @@ public final class FakeDrive implements DriveTransport {
         }
         ObjectNode file = JSON.createObjectNode().put("id", id).put("name", item.name())
                 .put("mimeType", item.mimeType()).put("trashed", item.trashed());
-        if (!outsideSharedDrives.contains(id)) {
+        if (movedToOtherDrive.contains(id)) {
+            file.put("driveId", "0AotherBBB");
+        } else if (!outsideSharedDrives.contains(id)) {
             // Drive gives a driveId to Shared Drive items only.
             file.put("driveId", driveId);
         }
@@ -260,7 +274,7 @@ public final class FakeDrive implements DriveTransport {
         // Scoped to the drive: a folder in someone's My Drive lists nothing. And a
         // folder the account cannot list children of lists nothing either.
         boolean listable = !outsideSharedDrives.contains(listed) && !unlistable.contains(listed)
-                && !revokedAfterListing.contains(listed);
+                && !revokedAfterListing.contains(listed) && !movedToOtherDrive.contains(listed);
         if (driveVisible && listable) {
             for (Item item : items.values()) {
                 if (parent.group(1).equals(item.parent()) && !item.trashed()) {

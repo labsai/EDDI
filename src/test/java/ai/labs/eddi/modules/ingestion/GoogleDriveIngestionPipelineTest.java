@@ -37,6 +37,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -262,7 +263,7 @@ class GoogleDriveIngestionPipelineTest {
     }
 
     @Test
-    @DisplayName("a Google Doc rename whose citation update fails is exported and updated again next run")
+    @DisplayName("a Google Doc rename whose citation update fails is exported and embedded again next run")
     void failedCitationUpdateIsRetried() {
         run(Mode.INGEST);
         drive.nativeFile("d1", "Leave policy (renamed)", FakeDrive.DOC, DRIVE, 5,
@@ -276,12 +277,67 @@ class GoogleDriveIngestionPipelineTest {
         IngestionReport retried = run(Mode.INGEST);
 
         assertEquals(exports + 1, drive.countRequests("/export"), "the new version was not recorded as seen");
-        assertEquals(0, retried.documentsIngested());
+        assertEquals(1, retried.documentsIngested(), "a failed update says nothing about the chunks: embedded again");
         assertEquals("Leave policy (renamed)", titleOf("d1"));
+    }
+
+    @Test
+    @DisplayName("a citation update applied but answered with an error is not believed undone when the title returns")
+    void citationUpdateWithLostAcknowledgementIsNotTrusted() {
+        run(Mode.INGEST);
+        drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        embeddingStore.failAfterNextMetadataUpdate();
+
+        run(Mode.INGEST);
+        assertEquals("travel-policy.txt", titleOf("f1"), "the update was applied before the store failed");
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+
+        run(Mode.INGEST);
+
+        assertEquals("notes.txt", titleOf("f1"), "the state vouched for the old title, so the chunks kept the new one");
+    }
+
+    @Test
+    @DisplayName("a content invalidation that lands during a citation update survives it")
+    void invalidationDuringACitationUpdateSurvives() {
+        run(Mode.INGEST);
+        drive.file("f1", "travel-policy.txt", "text/plain", DRIVE, "Travel is booked through the portal.");
+        String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+        embeddingStore.beforeNextMetadataUpdate(() -> stateStore.invalidateContent(sourceKey));
+
+        run(Mode.INGEST);
+
+        assertNull(stateStore.lookup(sourceKey, "f1").orElseThrow().contentHash(),
+                "the run put back the hash a cleanup had cleared");
+        int downloads = drive.countRequests("alt=media");
+        IngestionReport next = run(Mode.INGEST);
+        assertEquals(downloads + 1, drive.countRequests("alt=media"), "the cleared document is read again");
+        assertEquals(1, next.documentsIngested(), "f1, whose hash the run had put back, is embedded again");
     }
 
     private String titleOf(String documentId) {
         return embeddingStore.segmentsOf(documentId).getFirst().metadata().getString(IngestionPipeline.METADATA_TITLE);
+    }
+
+    @Test
+    @DisplayName("a changed file Drive answers 404 for keeps its chunks until a complete listing omits it")
+    void fileAnswering404IsKeptUntilTheListingOmitsIt() {
+        run(Mode.INGEST);
+        int chunks = embeddingStore.segmentsOf("f1").size();
+        assertTrue(chunks > 0);
+        drive.file("f1", "notes.txt", "text/plain", DRIVE, "Travel is booked by email.")
+                .script("files/f1?alt=media", FakeDrive.error(404, "notFound", "File not found: f1"));
+
+        IngestionReport denied = run(Mode.INGEST);
+
+        assertEquals(0, denied.documentsTombstoned(), String.valueOf(denied));
+        assertEquals(chunks, embeddingStore.segmentsOf("f1").size(), "still listed, so still indexed");
+
+        drive.trash("f1");
+        IngestionReport gone = run(Mode.INGEST);
+
+        assertEquals(1, gone.documentsTombstoned(), String.valueOf(gone));
+        assertTrue(embeddingStore.segmentsOf("f1").isEmpty());
     }
 
     @Test
@@ -327,7 +383,9 @@ class GoogleDriveIngestionPipelineTest {
         @Override
         public synchronized void recordCitation(String sourceId, String documentId, String runId,
                                                 String citationHash) {
-            if (failCitations) {
+            // Only the final write: marking the row pending before the chunks change is
+            // what makes this failure recoverable.
+            if (failCitations && !IngestionPipeline.CITATION_PENDING.equals(citationHash)) {
                 throw new IllegalStateException("state store is unwell");
             }
             super.recordCitation(sourceId, documentId, runId, citationHash);

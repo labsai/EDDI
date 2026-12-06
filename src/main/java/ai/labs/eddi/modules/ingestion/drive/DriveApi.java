@@ -19,6 +19,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -174,8 +177,17 @@ final class DriveApi {
             query.put("pageToken", pageToken);
         }
         JsonNode page = json(call(BASE + "/files?" + queryString(query), MAX_JSON_BYTES));
+        JsonNode listed = page.path("files");
+        if (!listed.isMissingNode() && !listed.isArray()) {
+            // An object or a null iterates as nothing, and an empty page can end up as
+            // coverage that reconciles documents away. Only an array is a list of
+            // files. A missing field is read as no files, as an empty array is: every
+            // empty listing is confirmed by an access check before it counts.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose files are not "
+                    + "a list"));
+        }
         List<DriveFile> files = new ArrayList<>();
-        for (JsonNode file : page.path("files")) {
+        for (JsonNode file : listed) {
             files.add(DriveFile.of(file));
         }
         String next = page.path("nextPageToken").asText(null);
@@ -227,7 +239,7 @@ final class DriveApi {
                 if (response.tooLarge() || (response.status() >= 200 && response.status() < 300)) {
                     return response;
                 }
-                failure = classify(response);
+                failure = classify(response, clock.get());
             } catch (SourceException e) {
                 failure = e;
             }
@@ -315,6 +327,14 @@ final class DriveApi {
      * status only where the reason does not decide it.
      */
     static DriveApiException classify(DriveResponse response) {
+        return classify(response, Instant.now());
+    }
+
+    /**
+     * {@link #classify(DriveResponse)}, reading a {@code Retry-After} date against
+     * {@code now}, the run's clock.
+     */
+    static DriveApiException classify(DriveResponse response, Instant now) {
         int status = response.status();
         Set<String> reasons = new LinkedHashSet<>();
         String message = null;
@@ -331,7 +351,7 @@ final class DriveApi {
             // Not Drive's JSON error shape — a proxy page, an empty body. The status
             // decides.
         }
-        Duration retryAfter = response.header("Retry-After").map(DriveApi::seconds).orElse(null);
+        Duration retryAfter = response.header("Retry-After").map(value -> retryAfter(value, now)).orElse(null);
         String reason = describe(status, reasons, message);
 
         SourceError error;
@@ -368,12 +388,26 @@ final class DriveApi {
         return text.length() <= MAX_REASON_LENGTH ? text.toString() : text.substring(0, MAX_REASON_LENGTH) + "…";
     }
 
-    private static Duration seconds(String value) {
+    /**
+     * A {@code Retry-After} in either of its forms: seconds, or an HTTP date read
+     * against the run's clock. Both then meet the same wait limit and cooldown — a
+     * date two minutes ahead must hold the run back as {@code 120} does, not be
+     * dropped for a one-second backoff that only hears "wait" again. A date already
+     * past means now; anything unreadable is no hint.
+     */
+    static Duration retryAfter(String value, Instant now) {
+        String text = value.trim();
         try {
-            long seconds = Long.parseLong(value.trim());
+            long seconds = Long.parseLong(text);
             return seconds < 0 ? null : Duration.ofSeconds(seconds);
         } catch (NumberFormatException e) {
-            // An HTTP date: rare from Google, and the exponential backoff serves.
+            // Not seconds: an HTTP date, below.
+        }
+        try {
+            Instant at = ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+            Duration wait = Duration.between(now, at);
+            return wait.isNegative() ? Duration.ZERO : wait;
+        } catch (DateTimeParseException e) {
             return null;
         }
     }

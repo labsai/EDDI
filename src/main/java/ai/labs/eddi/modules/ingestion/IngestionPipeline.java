@@ -157,6 +157,15 @@ public class IngestionPipeline {
      */
     public static final String METADATA_CITATION = "citationHash";
 
+    /**
+     * The citation fingerprint a document's state holds while its chunks are being
+     * re-cited in place. No chunk ever carries it, and no title and URL hash to it
+     * (a fingerprint is 64 hex digits), so a row left holding it — the update's
+     * outcome unknown, or the new fingerprint not recorded — matches neither the
+     * source's citation nor any chunk, and the document is embedded again.
+     */
+    static final String CITATION_PENDING = "pending";
+
     private final SourceConnectors connectors;
     private final HtmlToMarkdownConverter converter;
     private final IIngestionStateStore stateStore;
@@ -1143,8 +1152,10 @@ public class IngestionPipeline {
         /** The chunks' metadata was rewritten in place. */
         UPDATED,
         /**
-         * It differs and could not be written this time — the store failed, or the run
-         * no longer owns its source. Unchanged for this run, retried by the next.
+         * It differs and was not written this time. The run no longer owns its source,
+         * or the state could not be marked, and the next run tries again; or the store
+         * failed mid-update, and the next run embeds the document again, since the
+         * chunks may carry either title. Unchanged for this run.
          */
         PENDING,
         /** The store cannot rewrite it, so the document is embedded again. */
@@ -1483,14 +1494,17 @@ public class IngestionPipeline {
             values.put(METADATA_TITLE, chunkTitle);
             values.put(METADATA_URL, url);
             values.put(METADATA_CITATION, current);
-            // The content version is cleared before the chunks change and put back only
-            // once the state records their new citation. Chunks rewritten and a citation
-            // write that then fails would leave the row vouching for the old title: were
-            // the source to return to it, the row would match and the chunks keep the
-            // new one for good. Cleared, the row makes the next run embed the document
-            // afresh instead.
+            // The row's citation is marked pending before the chunks change, and given
+            // the new fingerprint only once they carry it. Chunks rewritten and a state
+            // write that then fails would otherwise leave the row vouching for the old
+            // title: were the source to return to it, the row would match and the
+            // chunks keep the new one for good. Pending, the row matches nothing, and
+            // the next run embeds the document afresh. Only the citation is marked: the
+            // content version is left alone, so a cleanup that invalidates the source's
+            // content meanwhile (invalidateContent, which is not fenced) is not undone by
+            // this run putting the old hash back.
             try {
-                stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                stateStore.recordCitation(sourceKey, documentId, runId, CITATION_PENDING);
             } catch (RuntimeException e) {
                 // Nothing changed yet: the next run tries again.
                 LOGGER.warnf(e, "Could not prepare the citation update of document '%s' of source '%s'; it keeps "
@@ -1506,15 +1520,16 @@ public class IngestionPipeline {
                 updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
                         documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
-                restoreContentVersion(documentId, known);
+                restoreCitation(documentId, known);
                 return CitationCheck.REEMBED;
             } catch (RuntimeException e) {
-                // The old citation stays until the next run, which tries again: the new
-                // fingerprint is recorded only once the chunks carry it.
-                LOGGER.warnf(e, "Could not update the citation of document '%s' of source '%s'; it keeps its "
-                        + "previous title until the next run", LogSanitizer.sanitize(documentId),
+                // An exception does not say the chunks are unchanged: the update can be
+                // applied and its acknowledgement lost. So the row stays pending and the
+                // next run embeds the document again, rather than trust the old
+                // fingerprint for chunks that may already carry the new title.
+                LOGGER.warnf(e, "Could not confirm the citation update of document '%s' of source '%s'; it is "
+                        + "embedded again on the next run", LogSanitizer.sanitize(documentId),
                         LogSanitizer.sanitize(source.getName()));
-                restoreContentVersion(documentId, known);
                 return CitationCheck.PENDING;
             }
             if (updated == 0) {
@@ -1522,12 +1537,11 @@ public class IngestionPipeline {
                 // re-cited or replaced them meanwhile. Embedding again is correct for the
                 // first and, for the second, fenced like every write of a run that no
                 // longer owns its source.
-                restoreContentVersion(documentId, known);
+                restoreCitation(documentId, known);
                 return CitationCheck.REEMBED;
             }
-            // A failure here leaves the content version cleared: the next run embeds again.
+            // A failure here leaves the row pending: the next run embeds again.
             stateStore.recordCitation(sourceKey, documentId, runId, current);
-            restoreContentVersion(documentId, known);
             LOGGER.debugf("Updated the citation of %d chunk(s) of document '%s' of source '%s' without embedding",
                     updated, LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
             return CitationCheck.UPDATED;
@@ -1967,6 +1981,20 @@ public class IngestionPipeline {
             }
             stateStore.markTombstoned(sourceKey, List.of(documentId));
             tombstoned++;
+        }
+
+        /**
+         * Puts back the citation fingerprint a refresh marked pending, when the chunks
+         * are known not to have changed. A failure leaves the row pending, which only
+         * costs one more embedding of the document.
+         */
+        private void restoreCitation(String documentId, DocumentState known) {
+            try {
+                stateStore.recordCitation(sourceKey, documentId, runId, known.citationHash());
+            } catch (RuntimeException e) {
+                LOGGER.debugf(e, "Could not restore the citation fingerprint of document %s",
+                        LogSanitizer.sanitize(documentId));
+            }
         }
 
         private void restoreContentVersion(String documentId, DocumentState known) {

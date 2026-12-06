@@ -84,20 +84,25 @@ import java.util.stream.Collectors;
  * <p>
  * A service account removed from a Shared Drive, or a folder moved out of it,
  * can produce an empty listing rather than an error. Believed, a complete
- * listing that finds nothing deletes the whole knowledge base. So a root whose
- * listing comes back empty has its access checked again explicitly
- * ({@code drives.get}, {@code files.get}) before the listing counts as
- * coverage, and the run fails if access is gone. Any other folder that lists
- * empty is asked about once more ({@code files.get}); if it cannot be confirmed
- * as listable and inside the drive, the run is partial and deletes nothing. If
- * it can, it is listed again, and only that second listing says it is empty.
+ * listing that finds nothing deletes the whole knowledge base. So a folder
+ * whose first page comes back empty has its access checked again: a root with
+ * {@code drives.get} or {@code files.get}, failing the run if access is gone;
+ * any other folder with {@code files.get}, making the run partial (it deletes
+ * nothing) if the folder cannot be confirmed as listable and inside the drive.
+ * A confirmed folder is listed again, and only that second listing counts: if
+ * it finds files they are read, and if it is empty too, access is confirmed
+ * once more. Access lost during each listing and back by each check is the one
+ * case it cannot see.
  *
  * <h2>Change detection</h2>
  * <ul>
  * <li>A stored file's version is its {@code md5Checksum} (its
  * {@code headRevisionId} where Drive has no checksum), known from the listing,
- * tagged with the stored-file formats {@code mimeTypes} lets in: an unchanged
- * file under an unchanged filter is not downloaded.</li>
+ * tagged with the format it is listed as and the stored-file formats
+ * {@code mimeTypes} lets in: an unchanged file of an unchanged type under an
+ * unchanged filter is not downloaded. The type is part of it because it picks
+ * the extractor: {@code prices.txt} renamed {@code prices.csv} keeps its bytes
+ * and checksum but must be read as CSV.</li>
  * <li>A Google Doc, Sheet or Slides file has no checksum. Its {@code version}
  * is kept as the document's validator: an equal version is reported unchanged
  * without exporting. A different version is exported, and the hash of the
@@ -126,6 +131,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * ({@link #formatTag}).
      */
     private static final char FORMATS_SEPARATOR = '#';
+
+    /**
+     * Separates, after {@link #FORMATS_SEPARATOR}, the format a stored file was
+     * listed as from the filter it was read under.
+     */
+    private static final char FORMAT_FILTER_SEPARATOR = ';';
 
     /** How long a fetch may spend waiting on Drive's rate limit. */
     private static final Duration FETCH_RETRY_WINDOW = Duration.ofMinutes(2);
@@ -199,7 +210,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         StopReason stopReason = StopReason.COMPLETED;
         boolean complete = true;
         String incompleteReason = null;
-        Map<String, Integer> rootChildren = new LinkedHashMap<>();
 
         outer : while (!queue.isEmpty()) {
             Folder folder = queue.poll();
@@ -238,13 +248,26 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     complete = false;
                     incompleteReason = "Google Drive reported an incomplete listing";
                 }
-                if (!folder.root() && folder.listable() && pageToken == null && page.files().isEmpty()) {
-                    String unconfirmed = unconfirmedEmptyFolder(api, drive, folder);
+                if (folder.listable() && pageToken == null && page.files().isEmpty()) {
+                    // A removed member, a moved folder or a revoked share lists nothing
+                    // rather than failing, and an empty listing believed deletes what was
+                    // indexed from the folder. So access is confirmed, the folder listed
+                    // again, and a second empty answer confirmed once more: only an
+                    // empty listing made between two confirmations counts.
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder);
                     if (unconfirmed == null) {
-                        // Confirmed listable now, but the empty answer came before the
-                        // check: access lost during the listing and back by the check
-                        // would pass. Only a listing made after the confirmation counts —
-                        // and one that finds files is read like any other.
+                        if (context.isCancelled()) {
+                            stopReason = StopReason.CANCELLED;
+                            break outer;
+                        }
+                        if (clock.get().isAfter(context.deadline())) {
+                            stopReason = StopReason.TIME_LIMIT;
+                            break outer;
+                        }
+                        // The empty answer came before the check: access lost during the
+                        // listing and back by the check would pass. Only a listing made
+                        // after the confirmation counts, and one that finds files is read
+                        // like any other.
                         try {
                             page = api.listChildren(drive.getSharedDriveId(), folder.id(), null);
                         } catch (SourceException e) {
@@ -259,6 +282,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                             complete = false;
                             incompleteReason = "Google Drive reported an incomplete listing";
                         }
+                        if (unconfirmed == null && page.files().isEmpty() && page.nextPageToken() == null) {
+                            // Empty again: access lost after the confirmation would list
+                            // this way too, and is still lost now if so.
+                            unconfirmed = unconfirmedEmpty(api, drive, folder);
+                        }
                     }
                     if (unconfirmed != null) {
                         complete = false;
@@ -270,9 +298,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // lack of access, not a lack of files.
                     complete = false;
                     incompleteReason = "the service account cannot list " + folder.label();
-                }
-                if (folder.root()) {
-                    rootChildren.merge(folder.id(), page.files().size(), Integer::sum);
                 }
                 for (DriveFile file : page.files()) {
                     if (context.isCancelled()) {
@@ -296,27 +321,6 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             stopReason = StopReason.CANCELLED;
         } else if (stopReason == StopReason.COMPLETED && clock.get().isAfter(context.deadline())) {
             stopReason = StopReason.TIME_LIMIT;
-        }
-        if (stopReason == StopReason.COMPLETED && complete) {
-            // An empty root is the one listing that could be an outage dressed as
-            // coverage: a removed member or a moved folder lists nothing rather than
-            // failing. Confirmed before it is believed.
-            for (String root : drive.rootFolderIds()) {
-                if (rootChildren.getOrDefault(root, 0) == 0) {
-                    if (root.equals(drive.getSharedDriveId())) {
-                        requireDrive(api, drive);
-                    } else {
-                        requireFolder(api, drive, root);
-                    }
-                }
-            }
-            // Those requests took time of their own: a stop that arrived during them
-            // must not be reported as complete coverage.
-            if (context.isCancelled()) {
-                stopReason = StopReason.CANCELLED;
-            } else if (clock.get().isAfter(context.deadline())) {
-                stopReason = StopReason.TIME_LIMIT;
-            }
         }
 
         Coverage coverage = stopReason == StopReason.COMPLETED && complete ? Coverage.FULL_LISTING : Coverage.PARTIAL;
@@ -359,6 +363,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         } catch (DriveApiException e) {
             if (e.hasReason(DriveApi.EXPORT_TOO_LARGE)) {
                 return skipped(item, context, name, "it is larger than Google's export limit", metadata);
+            }
+            if (e.error().kind() == SourceError.Kind.NOT_FOUND) {
+                // The listing just returned this file, and Drive answers 404 both for a
+                // file deleted since and for one the service account can no longer
+                // read. Read as "gone", the second would lose its chunks this run; as a
+                // failure to look, the file is kept, and a deleted one is reconciled once
+                // a complete listing no longer returns it.
+                throw new SourceException(new SourceError.Auth("Google Drive no longer serves " + name
+                        + " (404): deleted since it was listed, or not readable by the service account"), e);
             }
             throw e;
         }
@@ -598,7 +611,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
     /**
      * Why an empty folder below a root cannot count as coverage, or null when it
-     * can. Roots are confirmed at the end of discovery; this is every other folder.
+     * can. Roots are confirmed by {@link #requireDrive} and {@link #requireFolder}
+     * instead, which fail the run.
      *
      * <p>
      * Whether a folder may be listed was said by the listing of its parent — or by
@@ -616,6 +630,20 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * so a well-formed answer without one is a target in someone's My Drive. A
      * folder listed directly in the drive must carry the drive's id.
      */
+    private static String unconfirmedEmpty(DriveApi api, GoogleDriveSource drive, Folder folder)
+            throws SourceException {
+        if (!folder.root()) {
+            return unconfirmedEmptyFolder(api, drive, folder);
+        }
+        // A root whose access is gone fails the run, so the operator sees it.
+        if (folder.id().equals(drive.getSharedDriveId())) {
+            requireDrive(api, drive);
+        } else {
+            requireFolder(api, drive, folder.id());
+        }
+        return null;
+    }
+
     private static String unconfirmedEmptyFolder(DriveApi api, GoogleDriveSource drive, Folder folder)
             throws SourceException {
         JsonNode meta;
@@ -639,8 +667,10 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             return folder.verify() ? null : "could not confirm where " + folder.label() + " lives";
         }
         if (!drive.getSharedDriveId().equals(targetDrive)) {
-            // A shortcut into another Shared Drive: out of scope, listed as nothing.
-            return null;
+            // A shortcut into another Shared Drive is out of scope and lists as nothing.
+            // A folder listed directly in this drive that now answers from another one
+            // was moved out while the run listed it, and its emptiness says nothing.
+            return folder.verify() ? null : "could not confirm where " + folder.label() + " lives";
         }
         if (!meta.path("capabilities").path("canListChildren").asBoolean(false)
                 || meta.path("trashed").asBoolean(false)) {
@@ -907,13 +937,13 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             } else {
                 // With its citation: a file renamed without a byte change keeps its
                 // checksum and is not downloaded, and only the listing knows its new name.
-                context.accept(WorkItem.upsert(file.id(), storedVersion(file, formatTag), partition, hints,
+                context.accept(WorkItem.upsert(file.id(), storedVersion(file, format, formatTag), partition, hints,
                         citationOf(file.id(), hints)));
             }
             return true;
         }
 
-        private static String storedVersion(DriveFile file, String formatTag) {
+        private static String storedVersion(DriveFile file, DriveFormat format, String formatTag) {
             String version;
             if (file.md5Checksum() != null) {
                 version = MD5_PREFIX + file.md5Checksum();
@@ -922,7 +952,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             } else {
                 return null;
             }
-            return version + FORMATS_SEPARATOR + formatTag;
+            return version + FORMATS_SEPARATOR + format.key() + FORMAT_FILTER_SEPARATOR + formatTag;
         }
 
         private static Map<String, String> hints(DriveFile file, String name, String path, long maxBytes) {

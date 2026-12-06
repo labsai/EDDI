@@ -1000,9 +1000,12 @@ embedded again instead, once. Rows written before the fingerprint existed adopt 
 next run rather than counting as renamed, so an upgrade rewrites nothing. The rewrite is a
 compare-and-set: every chunk carries the fingerprint it was written or last re-cited with
 (`citationHash` in its metadata), and only chunks that still carry the one the run read are rewritten.
-A run superseded between its ownership check and the write therefore changes nothing rather than putting
-back a title a newer run already replaced. Chunks written before the key existed match no rewrite and are
-embedded again on their next rename, once.
+A run superseded between its ownership check and the write therefore changes nothing when the newer run
+has re-cited the chunks. Chunks written before the key existed match no rewrite and are embedded again on
+their next rename, once. While a rewrite is in flight the document's state marks its citation pending; a
+rewrite that fails, or whose outcome the store does not confirm, leaves it pending, and the next run embeds
+the document again rather than guess which title its chunks carry. The document's content version is not
+touched, so a cleanup that invalidates the source meanwhile still takes effect.
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
@@ -1312,9 +1315,14 @@ A **scheduled** run has no caller: it runs on the authority of the save that sch
 channel's sends run on its save. So taking USE away from someone does not stop a schedule they already
 saved, and saving the knowledge base again does not stop it either — the save re-creates the schedule of
 every enabled source with a `cron`. To stop it, someone who still has USE on the connection, or an
-administrator, disables the source, clears its `cron` or removes the source (removing it also deletes
-what it indexed). The editor who lost USE cannot make that save: every save checks every connection the
-document names. Revoking the service account's access to the drive stops the reads at Google's end.
+administrator, disables the source, clears its `cron` or removes the source. Removing it also removes what
+it indexed from the vector store, or tries to: a store that refuses the delete, or cannot delete by
+metadata, keeps those chunks retrievable, and the log says so (*Could not remove the chunks of source …*,
+or *cannot delete by metadata*) — check for it after removing a source. The editor who lost USE cannot
+disable the source or clear its `cron`, since every save checks every connection the saved document names.
+They can remove the source, though, when no other source of the knowledge base names that connection: the
+saved document then names it nowhere. Revoking the service account's access to the drive stops the reads
+at Google's end.
 
 #### Setting up the service account
 
@@ -1327,6 +1335,10 @@ document names. Revoking the service account's access to the drive stops the rea
    (`…@….iam.gserviceaccount.com`, the `client_email` of the key file) as a **Viewer**. No Workspace
    administrator is involved, and no domain-wide delegation: the account sees this drive and nothing
    else.
+
+   Steps 5 to 7 write to EDDI as an administrator. With OIDC enabled, set `TOKEN` to an access token of
+   an `eddi-admin` user; the commands below send it. Without authentication, leave the
+   `Authorization` header out.
 5. Store the **whole key file** as one vault entry. Its `allowedHosts` is the token endpoint, the only
    place a signature made with it goes:
 
@@ -1334,7 +1346,7 @@ document names. Revoking the service account's access to the drive stops the rea
    jq -n --rawfile key service-account.json \
      '{value: $key, allowedAgents: ["*"], allowedHosts: ["oauth2.googleapis.com"]}' |
    curl -X PUT "$EDDI/secretstore/secrets/default/google-drive-sa-key" \
-     -H 'Content-Type: application/json' -d @-
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @-
    ```
 
 6. Allow the token endpoint for the deployment (an empty list resolves no OAuth connection at all) —
@@ -1350,14 +1362,23 @@ document names. Revoking the service account's access to the drive stops the rea
    the allowlist. If the allowlist itself is pinned, the `PUT` is refused with `409`: change the
    property that pins it instead.
 
+   The `PUT` runs only if the read succeeded and answered settings: `curl -f` fails on an error
+   status, `jq -e` fails on an empty answer or one without the four settings (an error body such as
+   `{"error":"unavailable"}`), and `&&` stops there. Sending a document built from an error would
+   unset every setting and drop the existing OAuth origins.
+
    ```bash
-   curl -s "$EDDI/connectionstore/settings" | jq '
+   curl -sf -H "Authorization: Bearer $TOKEN" "$EDDI/connectionstore/settings" | jq -e '
      def keep(s): if s.source == "DEFAULT" then null else s.value end;
-     { enabled: keep(.enabled),
-       publicBaseUrl: keep(.publicBaseUrl),
-       credentialEndpointAllowlist: (((.credentialEndpointAllowlist.value // []) + ["https://oauth2.googleapis.com"]) | unique),
-       allowPlaintextRemoteOrigins: keep(.allowPlaintextRemoteOrigins) }' > settings.json
-   curl -X PUT "$EDDI/connectionstore/settings" -H 'Content-Type: application/json' -d @settings.json
+     if ([.enabled, .publicBaseUrl, .credentialEndpointAllowlist, .allowPlaintextRemoteOrigins]
+         | all(type == "object" and has("source")))
+     then { enabled: keep(.enabled),
+            publicBaseUrl: keep(.publicBaseUrl),
+            credentialEndpointAllowlist: (((.credentialEndpointAllowlist.value // []) + ["https://oauth2.googleapis.com"]) | unique),
+            allowPlaintextRemoteOrigins: keep(.allowPlaintextRemoteOrigins) }
+     else error("not a settings answer; nothing was changed") end' > settings.json &&
+   curl -X PUT "$EDDI/connectionstore/settings" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d @settings.json
    ```
 7. Create the [`OAUTH2_JWT_BEARER` connection](connections.md#a-service-account-that-signs-instead-of-sending-a-secret).
    Its `baseUrlAllowlist` must list `https://www.googleapis.com`, or every request is refused before
@@ -1377,7 +1398,8 @@ document names. Revoking the service account's access to the drive stops the rea
    }
    ```
 
-   `POST /connectionstore/connections` with that body. Then add the source to a knowledge base and
+   `POST /connectionstore/connections` with that body (with the same `Authorization` header). Then add
+   the source to a knowledge base and
    **Preview** it.
 
 #### How a run reads the drive
@@ -1394,15 +1416,18 @@ document names. Revoking the service account's access to the drive stops the rea
   visited set is the cycle guard a shortcut back to a parent needs. A shortcut to a file is skipped:
   the file is listed in its own folder, or it is out of scope.
 - **Versions.** A stored file's version is its `md5Checksum` (its `headRevisionId` where Drive has no
-  checksum), known from the listing, so an unchanged file is not downloaded. The checksum recorded
+  checksum), known from the listing, so an unchanged file is not downloaded. It is tagged with the type
+  the file is listed as and the stored formats `mimeTypes` lets in, so a file whose type changes
+  (`prices.txt` renamed `prices.csv`, same bytes) or a changed filter reads it once more. The checksum recorded
   with a downloaded file is the MD5 of the bytes actually downloaded, not the listing's: a file
   edited between the listing and the download is recorded as what was indexed, so editing it back
   is seen as a change. (A `headRevisionId` cannot be derived from bytes and is kept as listed.) A
   Google Doc, Sheet or
   Slides file has no checksum: an unchanged `version` skips the export, and a changed one is exported
   and the hash of the export decides whether to embed — `version` also moves on a rename or a sharing
-  change, which must not re-embed a document. A rename still reaches the citation: the chunks get the
-  file's new name and link without being embedded again (see
+  change, which must not re-embed a document. A rename still reaches the citation: on a vector store
+  that can update metadata in place (in-memory and `pgvector`) the chunks get the file's new name and
+  link without being embedded again; on any other store the renamed file is embedded again, once (see
   [A rename that leaves the content alone](#ingestion-sources)).
 - **Content.** A Doc is exported as **Markdown** (HTML when the Markdown export is refused), with the
   base64 images Google inlines removed. A Sheet is exported as **XLSX**, not CSV: the CSV export
@@ -1424,7 +1449,9 @@ document names. Revoking the service account's access to the drive stops the rea
 | `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial; nothing is concluded deleted |
 | `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
-| A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — before the empty listing is believed. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; a drive that really is empty is reconciled |
+| A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
+| A subfolder that lists **nothing** | The same, with `files.get`: the folder must still be in the drive, listable and not trashed, before and after its second listing. If it is not, the run is partial and deletes nothing |
+| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
 | The connection refuses the request (missing, `PER_USER`, target off its `baseUrlAllowlist`, revoked key) | Nothing is sent to Google. The run fails naming the connection and the rule |
 
 Before every run the drive and each listed folder are checked (`drives.get`, `files.get`), so a typo
@@ -1436,6 +1463,15 @@ in an id or a service account that is not a member fails at once with that expla
   then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
   error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
   the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+- **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
+  changes nothing once a newer run has re-cited the chunks. If the newer run left the citation as it was
+  (the title went back to what the older run had read), the chunks still carry that fingerprint, the
+  older run's title lands, and its state write is fenced out: the chunks keep the stale title until the
+  next rename. Closing it needs a write the vector store fences by run, which langchain4j stores do not offer.
+- **Access that flickers.** An empty folder counts only when two listings come back empty and the access
+  checks before and after the second one pass. Access lost during each listing and back by each check is
+  not seen; its effect is bounded by `tombstoneAfterMissedRuns`, and the next complete run indexes the
+  files again.
 - **Preview and metadata updates.** A preview counts a renamed document as a re-embedding where the
   store cannot update metadata in place. A store that offers the update and then refuses it is only
   found out by a run, and so is a document whose chunks predate the `citationHash` key: a preview counts
