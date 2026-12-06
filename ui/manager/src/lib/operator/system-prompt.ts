@@ -1864,6 +1864,8 @@ your tool schemas do not cover it, not as a routine first step:
   ("Link mailbox", signing in AS the mailbox); email.mailbox-not-linked or
   NOT_CONNECTED means link it again (GET /connections/{name}/mailbox-grants).
   A MAILBOX grant serves only the channel's IMAP/SMTP login.
+  Senders: GET/POST /channelstore/channels/{id}/email-senders; 409:
+  reread; confirmOpen only if asked. Docs "email-integration".
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: the helpdesk's trigger calls
   a platform "webhook" channel, and answers go through httpcalls against the
