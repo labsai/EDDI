@@ -18,7 +18,7 @@ export type ConversationState =
 
 /**
  * SSE event types emitted by POST /agents/{conversationId}/stream.
- * Mirrors RestAgentEngineStreaming — all fourteen; stream-events.review.test.ts
+ * Mirrors RestAgentEngineStreaming — all fifteen; stream-events.review.test.ts
  * reads the Java and fails when the two disagree. `tool_result` (B6) is
  * parsed by `@eddi/core/tool-events`; `llm_retry` and `cascade_escalation` also feed
  * the signed-in apps' turn notes (`@eddi/conversation/tool-activity`, T2.7);
@@ -45,6 +45,14 @@ export type SSEEventType =
   | "cascade_escalation"
   | "guardrail_triggered"
   | "llm_retry"
+  /**
+   * EDDI 6.7: `{reason, taskId, chars}` — the text one LLM task streamed for
+   * the current reply is withdrawn (`reason`: `retry`, `guardrail` or
+   * `fallback`): remove the last `chars` UTF-16 code units (JS `string.length`
+   * units) of the reply; the replacement follows as tokens and `done` stays
+   * authoritative.
+   */
+  | "stream_retracted"
   | "hitl_resume"
   | "approval_required"
   | "done"

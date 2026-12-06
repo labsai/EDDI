@@ -269,7 +269,10 @@ class ConfigurationReferenceCoverageTest {
             "EDDI_BIND", "EDDI_I_UNDERSTAND_PUBLIC",
             // The backend the Manager's Vite dev server proxies to
             // (ui/manager/vite.config.ts).
-            "EDDI_BACKEND_URL");
+            "EDDI_BACKEND_URL",
+            // The opt-in gcp/provision-vm.sh reads at provision time to let a VM run
+            // an install.sh that the release checksums do not list (docs/security.md).
+            "EDDI_ALLOW_UNVERIFIED_INSTALLER");
 
     /**
      * Names a document quotes deliberately because they do <em>not</em> work.
