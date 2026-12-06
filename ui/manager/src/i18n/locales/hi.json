@@ -5655,7 +5655,28 @@
       "title": "टेस्ट रन",
       "turn": "टर्न {{index}}",
       "repetition": "दोहराव {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} पास (ज़रूरी: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} पास (ज़रूरी: {{needed}})",
+      "callArguments": "आर्ग्युमेंट",
+      "approvals": "स्वीकृतियाँ",
+      "captured": "कैप्चर किए गए मान",
+      "argumentsOmitted": "(आर्ग्युमेंट दर्ज नहीं किए गए)",
+      "argumentsTruncated": "(काटा गया)",
+      "approvalUndecided": "निर्णय नहीं हुआ",
+      "value": {
+        "APPROVED": "स्वीकृत",
+        "REJECTED": "अस्वीकृत",
+        "TIMEOUT": "समय समाप्त",
+        "MOCKED": "मॉक किया गया",
+        "LIVE": "वास्तविक",
+        "NOT_EXECUTED": "निष्पादित नहीं",
+        "BLOCKED": "अवरुद्ध",
+        "TOOL_CALL": "टूल कॉल",
+        "RULE": "नियम",
+        "WAIT_INDEFINITELY": "अनिश्चित काल तक प्रतीक्षा",
+        "AUTO_APPROVE": "स्वतः स्वीकृत",
+        "AUTO_REJECT": "स्वतः अस्वीकृत",
+        "ABORT": "रद्द करें"
+      }
     },
     "suiteVersion": "सुइट v{{version}}",
     "status": {
