@@ -473,6 +473,16 @@ public class RestAgentStore implements IRestAgentStore {
         // can exist for an id that does not exist yet, so any key in the body is one
         // whose private half someone else holds. See updateAgent.
         agentConfiguration.setIdentity(null);
+        // Nor its dynamicOrigin, for any caller. It names the user whose standalone
+        // sub-agent cap counts the agent and the conversation whose end cleanup and
+        // teardown_agent delete it, so a body that carried one planted an agent in
+        // someone else's quota and cleanup. create_sub_agent's own agents come
+        // through here too (AgentSetupService calls this endpoint over the REST
+        // loopback, indistinguishable from any other POST) and get their marker
+        // in-process afterwards, through IAgentStore.stampDynamicOrigin. Dropped
+        // rather than refused, like update, duplicate and import: a client that
+        // round-trips a read agent into a create keeps working.
+        agentConfiguration.setDynamicOrigin(null);
 
         // createDocument() because the id and version are what this method needs.
         // NOT because Response.getLocation() is broken for eddi:// URIs — it is not;

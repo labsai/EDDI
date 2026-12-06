@@ -198,6 +198,7 @@ eddi_tool_execution_failure_total           # Failed executions
 eddi_tool_execution_cached_total            # Cache-served executions
 eddi_tool_execution_ratelimited_total       # Rate-limited executions
 eddi_tool_execution_timeout_total           # Executions abandoned at their per-tool timeout
+eddi_tool_execution_escalation_refused_total  # Calls refused because an email-started turn tried to change a channel or decide an approval (tag: tool)
 eddi_tool_execution_abandoned               # Timed-out workers still running, nobody waiting (gauge)
 eddi_tool_repeat_refused_total             # Repeated identical failing calls refused without running (tags: source, reason)
 eddi_tool_arguments_refused_total          # Calls refused before the approval gate because their arguments violate the tool's argumentSchema (tag: source)
@@ -796,6 +797,11 @@ eddi_llm_recovery_total                     # Recovery actions of the LLM task; 
                                             #   action=repair,   outcome=recovered, trigger=invalid_json       (a reply parsed only after fence stripping / extraction)
                                             #   action=circuit_skip, outcome=skipped, trigger=<class>          (a model with an open circuit was not called)
                                             # every action also writes one INFO line, "LLM recovery conversationId=... action=..." (see llm-resilience.md)
+eddi_llm_stream_text_field_total            # How a streamTextField reached the client, once per task execution that streams
+                                            #   to a client and completes postResponse (not a task count); tag: outcome (streamed|single_chunk|not_found)
+eddi_llm_stream_retracted_total             # Streamed reply text withdrawn (stream_retracted); tags: reason (retry|guardrail|fallback|replaced),
+                                            #   cause (the re-ask trigger, the guardrail type, fallback, or for replaced
+                                            #   parse|best_across_steps|rejected|failed|paused)
 eddi_llm_streaming_no_partials_total        # Provider streamed, but emitted no partial tokens
 eddi_llm_stream_timeouts_total              # EDDI abandoned a stream at its own backstop; tag: path (legacy|tool_loop)
 eddi_llm_stream_no_finish_reason_accepted_total # A lenient endpoint's stream completed without a finish reason and was accepted; tag: path
