@@ -116,6 +116,7 @@ behalf, and the engine trusts them to decide what a turn may do:
 | `delegationDepth` | `converse_with_agent` | How many delegation hops led to this conversation |
 | `selfContinuation` | [Self-continuation](long-jobs.md) | Marks a turn the agent started itself with `CONTINUE_CONVERSATION`, with its `number` and `max` |
 | `delegationMaxCostUsd` | `converse_with_agent`, `create_sub_agent` | What the delegating conversation had left under its cost ceiling; the callee's turn is held to it |
+| `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail started (`email`), so its turns cannot change channel integrations or decide approvals |
 | `attachmentShareDepth` | `converse_with_agent` with [files](langchain.md#handing-files-to-a-delegated-agent) | How many hops the files handed to this conversation have travelled, which `documents.sharing.maxDepth` bounds. Its extension `attachmentShareDepthMax` carries the sender's hop limit and is reserved with it |
 
 A client cannot set them. EDDI drops these keys from the context of every externally

@@ -81,6 +81,8 @@ public class ConversationMemory implements IConversationMemory {
     private final IConversationProperties conversationProperties = new ConversationProperties(this);
     private ConversationState conversationState;
     private ResolutionPrincipal.Provenance resolutionProvenance;
+    /** The origin taint (TurnOrigin), sticky once set. */
+    private String origin;
     /** Raised by compare-and-set, so the listeners run exactly once. */
     private final transient AtomicBoolean cancelled = new AtomicBoolean();
     /**
@@ -537,6 +539,18 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setResolutionProvenance(ResolutionPrincipal.Provenance provenance) {
         this.resolutionProvenance = provenance;
+    }
+
+    @Override
+    public String getOrigin() {
+        return this.origin;
+    }
+
+    @Override
+    public void setOrigin(String origin) {
+        if (origin != null) {
+            this.origin = origin;
+        }
     }
 
     @Override

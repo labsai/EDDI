@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl.tools;
 
+import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
 import ai.labs.eddi.engine.hitl.oversight.OversightWriteGuard;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -211,6 +212,11 @@ public final class SelfUngatingGuard {
         }
         if (p.resourcesUnresolved() && CONFIG_STORE_PATH.matcher(decodedUri).find()) {
             return UNRESOLVED_RESOURCES_REASON;
+        }
+        // The decision paths again, read from the URI as sent: decoding it first let an
+        // encoded ? or # in the path end it before the decision segment.
+        if (AgentOriginatedRequests.rawUriContainsDecisionPath(uri)) {
+            return OversightWriteGuard.DECISION_API_REASON;
         }
         String oversightRefusal = OversightWriteGuard.refusal(decodedUri, body, AGENT_STORE_TARGET,
                 p.storedGates() != null ? p.storedGates()::hitlConfigOf : null);

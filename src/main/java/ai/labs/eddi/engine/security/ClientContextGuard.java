@@ -68,6 +68,12 @@ public class ClientContextGuard {
      */
     public static final String KEY_DELEGATION_MAX_COST = "delegationMaxCostUsd";
     /**
+     * Written by the email channel, a group and a scheduled check-back; the origin
+     * taint of the conversation ({@link TurnOrigin}). A client could only ever
+     * restrict itself with it, but only EDDI has a reason to set it.
+     */
+    public static final String KEY_TURN_ORIGIN = TurnOrigin.CONTEXT_KEY;
+    /**
      * Written by the delegation tool when it hands files on; how many hops a file
      * has travelled to reach the conversation ({@code documents.sharing.maxDepth}).
      */
@@ -82,7 +88,7 @@ public class ClientContextGuard {
      */
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
-            KEY_DELEGATION_MAX_COST, KEY_ATTACHMENT_SHARE_DEPTH);
+            KEY_DELEGATION_MAX_COST, KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH);
 
     private final Set<String> permittedReservedKeys;
 
