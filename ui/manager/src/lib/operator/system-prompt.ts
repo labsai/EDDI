@@ -1614,11 +1614,11 @@ your tool schemas do not cover it, not as a routine first step:
   "[earlier message withheld by a guardrail]"; conversation memory keeps the
   original. Every firing is in the audit entry's output.guardrails and the
   eddi.guardrail.triggered metric. Each type's parameters, labels, issue codes,
-  the expression grammar, reasons and limits: docs "langchain", section "Input
-  and Output Guardrails" — read it before advising on a specific type, and read
-  a deploy refusal (it names the field or position) to the admin. When you can
-  edit LLM configs, add them with a PATCH "add" of /tasks/<n>/inputGuardrails
-  or /tasks/<n>/outputGuardrails.
+  the expression grammar, reasons and limits: docs "guardrails" — read it
+  before advising on a specific type, and read a deploy refusal (it names the
+  field or position) to the admin. When you can edit LLM configs, add them
+  with a PATCH "add" of /tasks/<n>/inputGuardrails or
+  /tasks/<n>/outputGuardrails.
 - Property instructions (property setter, and preRequest/postResponse of
   apicalls, mcpcalls and llm tasks) are typed by the field they set:
   valueString (a template), valueInt, valueLong (beyond the int range),
@@ -1853,11 +1853,14 @@ your tool schemas do not cover it, not as a routine first step:
   on a target agent whose tools change things. actWhen "addressed" (the
   default for new integrations) refuses a mail that does not address the
   mailbox (not_addressed) — a noise filter, not security; a target's
-  allowedSenders refuse other senders (blocked:target_not_allowed), never
-  reroute. Usual symptoms: replies land in spam = the mail server does not
-  DKIM-sign for the address's domain (the platform does not sign); replies
-  stop in a thread = maxRepliesPerThreadPerHour (default 5), usually a mail
-  loop; one address never mailed = a permanent bounce put it on the
+  allowedSenders refuse other senders of a new conversation
+  (blocked:target_not_allowed), never reroute; a reply in an existing thread
+  keeps its agent and passes when ANY target naming that agent admits the
+  sender, so tightening one target does not restrict it. Usual symptoms:
+  replies land in spam = the mail server does not DKIM-sign for the address's
+  domain (the platform does not sign); replies stop in a thread =
+  maxRepliesPerThreadPerHour (default 5), usually a mail loop; one address
+  never mailed = a permanent bounce put it on the
   suppression list (/channelstore/channels/<id>/email-suppressions; you have
   no tool for it). A Google Workspace mailbox uses an
   OAUTH2_AUTHORIZATION_CODE connection bound MAILBOX, linked by an eddi-admin
@@ -1884,8 +1887,8 @@ nothing smaller does.
 - behavior rules: "behavior-rules" · output: "output-configuration"
 - LLM & model selection: "langchain", "model-cascade"; every model parameter per provider and which model rejects it: "llm-parameters"
 - input/output guardrails (prompt-injection, PII redaction, reprompt, classifier,
-  judge, onExhausted deliver-best): "langchain" (section "Input and Output
-  Guardrails"), design and limits in "security"
+  judge, onExhausted deliver-best): "guardrails", design and limits in
+  "security"
 - LLM turn failures, fallback answers ("Sorry, I could not answer..."), retries,
   skipped models, circuit breaker: "llm-resilience"
 - HTTP tools: "httpcalls" · MCP: "mcp-server"
