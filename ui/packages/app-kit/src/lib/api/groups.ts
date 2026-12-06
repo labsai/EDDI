@@ -2,7 +2,7 @@ import type { LessonConfig } from "./group-lessons";
 import type { OutcomeConfig } from "./group-outcomes";
 import { api } from "../api-client";
 import { HITL_CLIENT_HEADERS } from "./hitl";
-import { deleteAgent, type AgentDescriptor } from "./agents";
+import { deleteAgent, openConversationsRefusal, type AgentDescriptor } from "./agents";
 import { readSseStream } from "@eddi/core";
 import {
   DEFAULT_MEMBER_FAILURE_POLICY,
@@ -534,7 +534,7 @@ function postSSE(
   signal?: AbortSignal,
   extraHeaders?: Record<string, string>,
 ): Promise<Response> {
-  return fetch(`${api.getBaseUrl()}${path}`, {
+  return api.authorizedFetch(`${api.getBaseUrl()}${path}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -743,6 +743,13 @@ async function getCurrentAgentVersion(agentId: string): Promise<number> {
   }
 }
 
+/** A member agent the backend refused to delete because it is deployed and has active conversations. */
+export interface MemberWithOpenConversations {
+  agentId: string;
+  /** How many, as the refusal said; `null` when it did not say. */
+  openConversations: number | null;
+}
+
 /**
  * Some member agents of a group could not be deleted.
  *
@@ -750,16 +757,29 @@ async function getCurrentAgentVersion(agentId: string): Promise<number> {
  * already (softly, recoverably) deleted; on the permanent path the group is
  * kept — it is only purged once every member is gone — so the operation can
  * simply be retried (members already deleted count as done: a 404 is success).
+ * It is therefore also the path the delete took: `groupDeleted` is `!permanent`.
+ *
+ * `failedAgentIds` lists every member that is still there. Those of them the
+ * backend refused only because they are deployed and have active conversations
+ * (`409 AGENT_HAS_OPEN_CONVERSATIONS`) are also in `withOpenConversations`: the
+ * UI asks whether to end those conversations
+ * ({@link resumeGroupDeleteEndingConversations}) instead of reporting them as
+ * failures. `memberNames` maps an agent id to the name the group gives it.
  */
 export class GroupMembersDeleteError extends Error {
   constructor(
     readonly failedAgentIds: string[],
     readonly groupDeleted: boolean,
+    readonly withOpenConversations: MemberWithOpenConversations[] = [],
+    readonly memberNames: Readonly<Record<string, string>> = {},
   ) {
     super(
-      groupDeleted
+      (groupDeleted
         ? `The group was deleted, but ${failedAgentIds.length} member agent(s) could not be: ${failedAgentIds.join(", ")}`
-        : `The group was kept: ${failedAgentIds.length} member agent(s) could not be deleted (${failedAgentIds.join(", ")}). Try again to finish.`,
+        : `The group was kept: ${failedAgentIds.length} member agent(s) could not be deleted (${failedAgentIds.join(", ")}). Try again to finish.`) +
+        (withOpenConversations.length > 0
+          ? ` Active conversations kept: ${withOpenConversations.map((m) => m.agentId).join(", ")}.`
+          : ""),
     );
     this.name = "GroupMembersDeleteError";
   }
@@ -770,23 +790,10 @@ function httpStatus(err: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
-/**
- * Delete a group and all its member agents (and the moderator).
- * Soft by default, for the group and every agent alike; `permanent` applies the
- * same choice to all of them (and, for the group, deletes its workspace too).
- *
- * A member that cannot be deleted is reported ({@link GroupMembersDeleteError}),
- * never swallowed; one that is already gone (404) counts as deleted.
- */
-export async function deleteGroupWithMembers(
-  groupId: string,
-  version: number,
-  config: AgentGroupConfiguration,
-  permanent = false,
-): Promise<void> {
-  // Collect all agent IDs to delete (members + moderator). GROUP members
-  // reference a nested group config, and HUMAN members' `agentId` holds a
-  // human principal id (I6) — neither is a deployed agent to soft-delete.
+/** The agents a group-and-members delete deletes: members (not GROUP or HUMAN) and the moderator. */
+function memberAgentIds(config: AgentGroupConfiguration): string[] {
+  // GROUP members reference a nested group config, and HUMAN members' `agentId`
+  // holds a human principal id (I6) — neither is a deployed agent to delete.
   const agentIds = new Set<string>();
   for (const m of config.members) {
     if (m.agentId && m.memberType !== "GROUP" && m.memberType !== "HUMAN") {
@@ -794,22 +801,76 @@ export async function deleteGroupWithMembers(
     }
   }
   if (config.moderatorAgentId) agentIds.add(config.moderatorAgentId);
+  return Array.from(agentIds);
+}
 
-  /** Every member at its current version; returns the ids that could not be deleted. */
-  async function deleteMembers(): Promise<string[]> {
-    const outcomes = await Promise.all(
-      Array.from(agentIds).map(async (agentId) => {
-        try {
-          const currentVersion = await getCurrentAgentVersion(agentId);
-          await deleteAgent(agentId, currentVersion, { permanent });
-          return null;
-        } catch (err) {
-          return httpStatus(err) === 404 ? null : agentId;
-        }
-      }),
-    );
-    return outcomes.filter((id): id is string => id !== null);
+/** The name the group gives each member agent; the moderator has none, so it is absent. */
+function memberDisplayNames(config: AgentGroupConfiguration): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const m of config.members) {
+    if (m.agentId && m.displayName?.trim()) names[m.agentId] = m.displayName;
   }
+  return names;
+}
+
+/**
+ * Delete each agent at its current version. A 404 counts as deleted; a refusal
+ * for active conversations is reported apart from other failures.
+ * `endAllActiveConversations` is sent ONLY for the ids in `endConversationsFor` —
+ * the ones the user confirmed — so a member that gained conversations since is
+ * refused and asked about again rather than silently ended.
+ */
+async function deleteMemberAgents(
+  agentIds: readonly string[],
+  permanent: boolean,
+  endConversationsFor: ReadonlySet<string>,
+): Promise<{ failed: string[]; withOpenConversations: MemberWithOpenConversations[] }> {
+  const failed: string[] = [];
+  const withOpenConversations: MemberWithOpenConversations[] = [];
+  await Promise.all(
+    agentIds.map(async (agentId) => {
+      try {
+        const currentVersion = await getCurrentAgentVersion(agentId);
+        await deleteAgent(agentId, currentVersion, {
+          permanent,
+          ...(endConversationsFor.has(agentId) ? { endAllActiveConversations: true } : {}),
+        });
+      } catch (err) {
+        if (httpStatus(err) === 404) return;
+        failed.push(agentId);
+        const refusal = openConversationsRefusal(err);
+        if (refusal) withOpenConversations.push({ agentId, openConversations: refusal.count });
+      }
+    }),
+  );
+  // Promise.all settles in completion order; keep the group's own order.
+  const order = (id: string) => agentIds.indexOf(id);
+  failed.sort((a, b) => order(a) - order(b));
+  withOpenConversations.sort((a, b) => order(a.agentId) - order(b.agentId));
+  return { failed, withOpenConversations };
+}
+
+/**
+ * Delete a group and all its member agents (and the moderator).
+ * Soft by default, for the group and every agent alike; `permanent` applies the
+ * same choice to all of them (and, for the group, deletes its workspace too).
+ *
+ * A member that cannot be deleted is reported ({@link GroupMembersDeleteError}),
+ * never swallowed; one that is already gone (404) counts as deleted. A member
+ * refused because it has active conversations is reported too: its
+ * conversations are ended only for the ids in `options.endConversationsFor`,
+ * which the caller passes after the user confirmed exactly that.
+ */
+export async function deleteGroupWithMembers(
+  groupId: string,
+  version: number,
+  config: AgentGroupConfiguration,
+  permanent = false,
+  options: { endConversationsFor?: ReadonlySet<string> } = {},
+): Promise<void> {
+  const agentIds = memberAgentIds(config);
+  const endConversationsFor = options.endConversationsFor ?? new Set<string>();
+  const names = memberDisplayNames(config);
 
   if (permanent) {
     // A permanent group delete purges every version and the workspace, so it
@@ -826,8 +887,8 @@ export async function deleteGroupWithMembers(
         { status: 409 },
       );
     }
-    const failed = await deleteMembers();
-    if (failed.length > 0) throw new GroupMembersDeleteError(failed, false);
+    const { failed, withOpenConversations } = await deleteMemberAgents(agentIds, true, endConversationsFor);
+    if (failed.length > 0) throw new GroupMembersDeleteError(failed, false, withOpenConversations, names);
     await deleteGroup(groupId, version, true);
     return;
   }
@@ -839,8 +900,37 @@ export async function deleteGroupWithMembers(
   // agents. Refused now, it throws before any member is touched. A soft-deleted
   // group stays recoverable, so a member failure after it is reported, not fatal.
   await deleteGroup(groupId, version, false);
-  const failed = await deleteMembers();
-  if (failed.length > 0) throw new GroupMembersDeleteError(failed, true);
+  const { failed, withOpenConversations } = await deleteMemberAgents(agentIds, false, endConversationsFor);
+  if (failed.length > 0) throw new GroupMembersDeleteError(failed, true, withOpenConversations, names);
+}
+
+/**
+ * Finish a group-and-members delete after the user confirmed that the members
+ * in `previous.withOpenConversations` may have their active conversations ended.
+ *
+ * Only those members get `endAllActiveConversations`. The other members still
+ * listed in `previous.failedAgentIds` are tried again as they were.
+ * - Permanent path (`previous.groupDeleted` false): the group is still there, so
+ *   the whole delete runs again — version check, members, then the group.
+ * - Soft path: the group is already (softly) deleted and a second delete of it
+ *   would be refused, so only the members still listed are deleted.
+ *
+ * Throws a new {@link GroupMembersDeleteError} for whatever is still left.
+ */
+export async function resumeGroupDeleteEndingConversations(
+  groupId: string,
+  version: number,
+  config: AgentGroupConfiguration,
+  previous: GroupMembersDeleteError,
+): Promise<void> {
+  const confirmed = new Set(previous.withOpenConversations.map((m) => m.agentId));
+  if (!previous.groupDeleted) {
+    return deleteGroupWithMembers(groupId, version, config, true, { endConversationsFor: confirmed });
+  }
+  const { failed, withOpenConversations } = await deleteMemberAgents(previous.failedAgentIds, false, confirmed);
+  if (failed.length > 0) {
+    throw new GroupMembersDeleteError(failed, true, withOpenConversations, previous.memberNames);
+  }
 }
 
 /**

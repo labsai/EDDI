@@ -14,7 +14,7 @@
 
 EDDI (E.D.D.I, Enhanced Dialog Driven Interface) is a server you run between your users, your LLMs and your business systems. An agent is a set of versioned JSON configurations, not application code: which model it uses, its prompt, its tools and knowledge, what it remembers, and what needs a human's approval. One Docker image serves the REST API, the admin dashboard and the chat UIs. It is Apache-2.0 licensed, every image is checked against Red Hat's container certification requirements, and EDDI was selected as a UNIDO Trusted Partner for Industrial AI.
 
-[Website](https://eddi.technology/) · [Documentation](https://docs.labs.ai/) · [Quick start](#quick-start) · [Docker Hub](https://hub.docker.com/r/labsai/eddi) · [Discussions](https://github.com/labsai/EDDI/discussions)
+[Website](https://eddi.technology/) · [Documentation](https://docs.labs.ai/) · [Quick start](#quick-start) · [Docker Hub](https://hub.docker.com/r/labsai/eddi) · [Discussions](https://github.com/labsai/EDDI/discussions) · [Commercial support](https://eddi.solutions/)
 
 ## Why EDDI
 
@@ -28,7 +28,7 @@ EDDI is built around the four things you need before an agent is allowed to act:
 Two design choices make that practical:
 
 - **Agents are configuration.** Models, prompts, tools, API calls and knowledge bases are versioned JSON documents. Change an agent without rebuilding or restarting EDDI, diff it, export it as a ZIP, or sync it to another instance.
-- **Open protocols.** EDDI is an [MCP](docs/mcp-server.md) server (120 tools) and an MCP client, speaks [A2A](docs/a2a-protocol.md), and can serve deployed agents through an [OpenAI-compatible `/v1` API](docs/open-webui-integration.md) (off by default).
+- **Open protocols.** EDDI is an [MCP](docs/mcp-server.md) server (123 tools) and an MCP client, speaks [A2A](docs/a2a-protocol.md), and can serve deployed agents through an [OpenAI-compatible `/v1` API](docs/open-webui-integration.md) (off by default).
 
 EDDI is a service you deploy, not a library you import. If you want agent logic inside your own Java application, a library such as [LangChain4j](https://github.com/langchain4j/langchain4j), which EDDI itself builds on, is the closer fit. The [project philosophy](docs/project-philosophy.md) explains the design: "the engine is strict so the AI can be creative."
 
@@ -208,6 +208,7 @@ The full command list, code style and the pull-request process are in [CONTRIBUT
 
 - **Questions and ideas:** [GitHub Discussions](https://github.com/labsai/EDDI/discussions)
 - **Bugs and feature requests:** [GitHub Issues](https://github.com/labsai/EDDI/issues)
+- **Commercial support:** [EDDI Solutions](https://eddi.solutions/) is the managed offering from LABS.AI, the team that develops EDDI: dedicated instances in the US, EU, Switzerland or Singapore, or deployment in your own cloud or on-premise, SLA-backed operations with support up to 24/7, and workshops, connectors and agent builds by the core team. See the [plans](https://eddi.solutions/pricing/) or [request a demo](https://eddi.solutions/contact/). EDDI itself stays free and open source under Apache 2.0.
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md) and [Governance](GOVERNANCE.md)
 - **Security:** report vulnerabilities privately as the [Security Policy](SECURITY.md) describes. The container image refuses to start without authentication unless you opt out; the bundled Compose files opt out for local use and publish on `127.0.0.1` only. The details are in the [security guide](docs/security.md).
 
@@ -260,7 +261,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 
 | Standard | Role | What it gives you |
 | --- | --- | --- |
-| [MCP](docs/mcp-server.md) | Server (120 tools) and [client](docs/mcp-client.md) | Operate EDDI from Claude Desktop, Cursor or any MCP client, and connect agents to external MCP tool servers |
+| [MCP](docs/mcp-server.md) | Server (123 tools) and [client](docs/mcp-client.md) | Operate EDDI from Claude Desktop, Cursor or any MCP client, and connect agents to external MCP tool servers |
 | [A2A](docs/a2a-protocol.md) | Full implementation | Agent-to-agent communication across platforms, Agent Cards and skill discovery |
 | OpenAPI 3.1 | Generation and consumption | A generated spec for EDDI, and an API-calling agent from any OpenAPI spec you paste |
 | OAuth 2.0 / OIDC | Keycloak integration | Authentication and authorization. [Connections](docs/connections.md) give agents per-user OAuth grants to external systems |

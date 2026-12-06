@@ -113,6 +113,12 @@ public class ClusterControlHandlers implements ClusterStartable {
     static final String UNGUARDED_ERASURE_ERROR = "the erasure wrote no erasure tombstones (its coordinating node runs a release without "
             + "the erasure guarantee), so this node's asynchronously written rows are not guarded — re-run it once every node is upgraded";
 
+    /**
+     * Start of the {@code error} of a {@code gdpr-stop} reply to an erasing node
+     * that does not run one of this node's stop steps.
+     */
+    static final String COORDINATOR_LACKS_STEPS_ERROR = "the erasing node does not run the stop step(s) ";
+
     private Map<String, Object> gdprStop(Map<String, Object> request) {
         boolean unguarded = !Boolean.TRUE.equals(request.get(GdprComplianceService.TOMBSTONED));
         if (unguarded) {
@@ -141,7 +147,39 @@ public class ClusterControlHandlers implements ClusterStartable {
         }
         int stopped = 0;
         List<String> failed = new ArrayList<>();
+        // The stored form of the id, when the erasing node's audit store changes it: a
+        // queued audit entry here carries that form, and it must be marked before the
+        // stop below waits for the running flush, or a later drain would not match it.
+        String storedUserIdHash = null;
+        if (request.get("storedUserIdSealed") != null) {
+            var opened = signer != null && signer.isResolvable()
+                    ? signer.get().unseal(String.valueOf(request.get("storedUserIdSealed")))
+                    : Optional.<String>empty();
+            if (opened.isEmpty()) {
+                return Map.of("stopped", 0, "error", "cannot open the sealed user id: eddi.cluster.signing.key differs on this node");
+            }
+            storedUserIdHash = opened.get();
+        } else if (request.get("storedUserIdHash") != null) {
+            storedUserIdHash = String.valueOf(request.get("storedUserIdHash"));
+        }
+        if (storedUserIdHash != null) {
+            for (UserErasureParticipant participant : erasureParticipants) {
+                try {
+                    participant.noteStoredUserIdHash(storedUserIdHash);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("GDPR stop step %s failed for a remote erasure: %s", participant.erasureStepName(), e.getMessage());
+                    failed.add(participant.erasureStepName());
+                }
+            }
+        }
+        // Every step this node knows, run or failed (a failure is reported below): the
+        // erasing node compares the list with its own steps, so that a node of an
+        // older release, which lacks one, does not pass for a complete stop.
+        List<String> steps = new ArrayList<>();
         for (UserErasureParticipant participant : erasureParticipants) {
+            if (participant.erasureStepName() != null) {
+                steps.add(participant.erasureStepName());
+            }
             try {
                 stopped += participant.stopInFlightWorkByHash(userIdHash);
             } catch (RuntimeException e) {
@@ -156,6 +194,7 @@ public class ClusterControlHandlers implements ClusterStartable {
         Map<String, Object> reply = new LinkedHashMap<>();
         reply.put("stopped", stopped);
         reply.put("drained", drain.get("drained"));
+        reply.put(GdprComplianceService.STOP_STEPS, steps);
         List<String> errors = new ArrayList<>();
         if (!failed.isEmpty()) {
             errors.add("stop step(s) failed: " + String.join(", ", failed));
@@ -165,6 +204,17 @@ public class ClusterControlHandlers implements ClusterStartable {
         }
         if (unguarded) {
             errors.add(UNGUARDED_ERASURE_ERROR);
+        }
+        // The reverse of the erasing node's own check: a coordinator of an older
+        // release, which writes tombstones but lacks a stop step this node runs (the
+        // logBuffer rewrite, say), does not reach its own copy of what the step
+        // rewrites — and it ignores this reply's step list. The error is what every
+        // release records as an incomplete cluster stop, so its erasure is not
+        // reported complete.
+        List<String> coordinatorLacks = GdprComplianceService.stopStepsMissingFrom(request, erasureParticipants);
+        if (!coordinatorLacks.isEmpty()) {
+            errors.add(COORDINATOR_LACKS_STEPS_ERROR + String.join(", ", coordinatorLacks)
+                    + " (an older release), so its own copy of what they erase is not reached — re-run the erasure once every node is upgraded");
         }
         if (!errors.isEmpty()) {
             // Reported, so the erasing node records its cluster stop as incomplete.

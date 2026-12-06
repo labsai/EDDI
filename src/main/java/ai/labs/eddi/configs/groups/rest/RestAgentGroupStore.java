@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.groups.rest;
 
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.engine.groups.lessons.ILessonHistoryStore;
@@ -17,8 +18,10 @@ import ai.labs.eddi.configs.groups.model.TeamBudgetConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionStyle;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.DiscussionStylePresets;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
@@ -68,6 +71,13 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     /** Field-injected so direct construction in tests keeps the secure default. */
     @ConfigProperty(name = "eddi.groups.team-budget.admin-only-edits", defaultValue = "true")
     boolean teamBudgetAdminOnlyEdits = true;
+
+    /**
+     * USE on a Slack integration named by {@code hitlConfig.notify.slack}.
+     * Field-injected so the constructor keeps its shape; null in hand-built tests.
+     */
+    @Inject
+    SlackNotifyAccess slackNotifyAccess;
 
     @Inject
     public RestAgentGroupStore(IAgentGroupStore groupStore, IDocumentDescriptorStore documentDescriptorStore, IJsonSchemaCreator jsonSchemaCreator,
@@ -120,9 +130,21 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         return restVersionInfo.readDescriptors(filter, index, limit);
     }
 
+    /**
+     * The group as stored for an {@code eddi-admin}, and with every plaintext
+     * credential redacted for anyone else — a literal in
+     * {@code lessonConfig.consolidation.parameters} or a SERVICE judge's
+     * {@code parameters} stored before those were refused at save. The same rule
+     * {@code RestLlmStore.readLlm} applies. The engine reads groups from
+     * {@link IAgentGroupStore}, so a discussion or a consolidation run still gets
+     * the stored value.
+     */
     @Override
     public AgentGroupConfiguration readGroup(String id, Integer version) {
-        return restVersionInfo.read(id, version);
+        AgentGroupConfiguration stored = restVersionInfo.read(id, version);
+        return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
+                ? stored
+                : ConfigSecretRedactor.redact(stored, AgentGroupConfiguration.class);
     }
 
     /**
@@ -184,6 +206,12 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         TeamBudgetEditPolicy.check(old != null ? old.getTeamBudget() : null, after, teamBudgetAdminOnlyEdits, resourceAccessGuard);
     }
 
+    private void requireSlackNotifyUse(AgentGroupConfiguration configuration) {
+        if (slackNotifyAccess != null && configuration != null && configuration.getHitlConfig() != null) {
+            slackNotifyAccess.requireUseAtSave(configuration.getHitlConfig().getNotify());
+        }
+    }
+
     private void requireUse(String agentId) {
         if (agentId != null && !agentId.isBlank()) {
             resourceAccessGuard.requireAgentUseAccess(agentId.trim());
@@ -191,7 +219,11 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     }
     @Override
     public Response updateGroup(String id, Integer version, AgentGroupConfiguration groupConfiguration) {
+        // A document read through the redacted view must not be stored with the
+        // marker in place of the credential.
+        RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireSlackNotifyUse(groupConfiguration);
         requireTeamBudgetChangeAllowed(id, version, groupConfiguration);
         Response response = restVersionInfo.update(id, version, groupConfiguration);
         syncDescriptor(id, groupConfiguration);
@@ -200,7 +232,9 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
 
     @Override
     public Response createGroup(AgentGroupConfiguration groupConfiguration) {
+        RedactionMarkerGuard.requireNone(groupConfiguration);
         requireUseOnMembers(groupConfiguration);
+        requireSlackNotifyUse(groupConfiguration);
         TeamBudgetEditPolicy.check(null, groupConfiguration == null ? null : groupConfiguration.getTeamBudget(), teamBudgetAdminOnlyEdits,
                 resourceAccessGuard);
         Response response = restVersionInfo.create(groupConfiguration);
@@ -221,6 +255,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
     public Response duplicateGroup(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
         AgentGroupConfiguration config = restVersionInfo.read(id, version);
+        RedactionMarkerGuard.requireNone(config);
         // The copy is the caller's group: VIEW on the source is not USE on the agents
         // it runs, so the copy is held to the same check a create is.
         requireUseOnMembers(config);

@@ -425,12 +425,34 @@ function signingTurnedOffOf(res: Response): string | null {
   return res.headers.get("X-Agent-Signing-Turned-Off") || null;
 }
 
+/**
+ * The findings a successful import answers with: what it dropped, and what it
+ * wrote although it cannot work as it stands (an unknown LLM provider, a
+ * parameter out of range, a missing secret). The 201 then carries
+ * `X-Import-Warnings` and a JSON body `{resourceUri, warnings, dropped}`; an
+ * import without findings has no body. Empty when there are none or the body
+ * cannot be read: the import itself succeeded either way.
+ */
+async function importWarningsOf(res: Response): Promise<string[]> {
+  const declared = res.headers.get("X-Import-Warnings") !== null;
+  if (!declared && !(res.headers.get("Content-Type") ?? "").includes("application/json")) return [];
+  try {
+    const body: unknown = await res.json();
+    const warnings = (body as { warnings?: unknown } | null)?.warnings;
+    return Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** What a create import wrote. */
 export interface ImportResult {
   /** The `Location` of the newly created agent. */
   location: string;
   /** Why signing was turned off for it, or null when it was not. */
   signingTurnedOff: string | null;
+  /** The import's findings (see `importWarningsOf`); empty when none. */
+  warnings: string[];
 }
 
 /**
@@ -448,7 +470,11 @@ export async function importAgent(file: File): Promise<ImportResult> {
     throw await failureOf(res, "Import failed");
   }
 
-  return { location: res.headers.get("Location") || "", signingTurnedOff: signingTurnedOffOf(res) };
+  return {
+    location: res.headers.get("Location") || "",
+    signingTurnedOff: signingTurnedOffOf(res),
+    warnings: await importWarningsOf(res),
+  };
 }
 
 /**
@@ -486,6 +512,8 @@ export interface MergeImportResult {
   schedulesSkipped: number | null;
   /** Why signing was turned off for the merged agent, or null when it was not. */
   signingTurnedOff: string | null;
+  /** The import's findings (see `importWarningsOf`); empty when none. */
+  warnings: string[];
 }
 
 export async function importAgentMerge(
@@ -516,6 +544,7 @@ export async function importAgentMerge(
     schedulesSkipped:
       Number.isInteger(parsed) && parsed > 0 ? parsed : null,
     signingTurnedOff: signingTurnedOffOf(res),
+    warnings: await importWarningsOf(res),
   };
 }
 

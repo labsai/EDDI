@@ -200,7 +200,7 @@ class McpHitlToolsTest {
 
     @Test
     void resume_forbidden_returnsForbiddenError() {
-        doThrow(new ForbiddenException("no")).when(guard).requireConversationResumeAccess("c1");
+        doThrow(new ForbiddenException("no")).when(guard).requireConversationResumeAccess(eq("c1"), any());
         String out = tools.resumeConversation("c1", "APPROVED", null);
         assertTrue(out.contains("\"errorCode\":\"FORBIDDEN\""), out);
         verifyNoInteractions(conversationService);

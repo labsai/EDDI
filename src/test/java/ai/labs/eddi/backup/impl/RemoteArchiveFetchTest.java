@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.JdkClientEngine;
 import ai.labs.eddi.backup.impl.RemoteApiResourceSource.RemoteReadException;
 import org.junit.jupiter.api.BeforeEach;
@@ -140,6 +141,20 @@ class RemoteArchiveFetchTest {
 
         var ex = assertThrows(RemoteReadException.class,
                 () -> RemoteApiResourceSource.exportAgentArchive(JdkClientEngine.facade(client), BASE, AGENT_ID, 3, null));
+        assertTrue(ex.getMessage().contains("more than this instance will import"), ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("the version lookup is charged to the sync budget; the archive gets only what is left of it")
+    void versionLookupSharesTheBudgetWithTheArchive() {
+        // Enough for the descriptor listing and a few bytes more, not for the archive.
+        var budget = new RemoteApiResourceSource.ResponseBudget(100);
+
+        var ex = assertThrows(RemoteReadException.class, () -> RemoteApiResourceSource.exportAgentArchive(JdkClientEngine.facade(client),
+                BASE, AGENT_ID, null, null, SsrfPolicy.NONE, budget));
+
+        assertTrue(budget.bytesRead() > 0, "the listing was charged");
+        assertTrue(budget.remaining() < ARCHIVE.length, "the test needs a remainder below the archive's size");
         assertTrue(ex.getMessage().contains("more than this instance will import"), ex.getMessage());
     }
 

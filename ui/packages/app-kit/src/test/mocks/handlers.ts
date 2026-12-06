@@ -181,7 +181,10 @@ const CONVERSATIONS_MOCK = [
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv3",
     name: "", description: "",
     createdOn: Date.now() - 7200000,
-    lastModifiedOn: Date.now() - 600000,
+    // Ten minutes ago, but never before local midnight: the Workforce session list
+    // groups this chat under "Today", which a plain "10 minutes ago" breaks for the
+    // first ten minutes of every day.
+    lastModifiedOn: Math.max(Date.now() - 600000, new Date().setHours(0, 0, 0, 0)),
     agentId: "agent1", agentVersion: 3,
     conversationState: "IN_PROGRESS",
     viewState: "UNSEEN",
@@ -591,6 +594,31 @@ const RESOURCE_SCHEMAS: Record<string, object> = {
             enableToolCaching: { type: "boolean" },
             enableRateLimiting: { type: "boolean" },
             defaultRateLimit: { type: "integer", description: "Default rate limit per minute" },
+            toolContext: {
+              type: "object",
+              description: "Cross-turn tool context: a digest of this task's tool calls in earlier turns, added to the system message (absent = off)",
+              properties: {
+                enabled: { type: "boolean" },
+                maxTurns: { type: "integer" },
+                maxTokens: { type: "integer" },
+                exclude: { type: "array", items: { type: "string" } },
+                argumentsOnly: { type: "array", items: { type: "string" } },
+                pin: { type: "array", items: { type: "string" } },
+                maxPinned: { type: "integer" },
+                includeFailed: { type: "boolean" },
+                result: {
+                  type: "object",
+                  properties: {
+                    maxChars: { type: "integer" },
+                    maxArrayItems: { type: "integer" },
+                    maxStringChars: { type: "integer" },
+                    maxDepth: { type: "integer" },
+                    itemFields: { type: "array", items: { type: "string" } },
+                    dropFields: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -2462,6 +2490,12 @@ export const handlers = [
           enableToolCaching: true,
           enableRateLimiting: true,
           defaultRateLimit: 100,
+          toolContext: {
+            maxTurns: 6,
+            maxTokens: 1500,
+            exclude: ["discover_tools"],
+            pin: ["http.post:*", "http.put:*", "http.patch:*", "http.delete:*"],
+          },
           a2aAgents: [
             {
               url: "https://remote.example.com/a2a/agents/support",
@@ -5700,6 +5734,33 @@ export const backupSyncHandlers = [
         lastModifiedOn: Date.now() - 900000,
       },
     ]);
+  }),
+
+  // The targeted sender-list edit of an email integration (email plan v3 §5.1):
+  // the lists of the version the page loaded, and an apply that writes the next one.
+  http.get("*/channelstore/channels/:id/email-senders", () =>
+    HttpResponse.json({ version: 1, allow: ["bob@partner.com"], block: [] }),
+  ),
+
+  http.post("*/channelstore/channels/:id/email-senders", async ({ request }) => {
+    const change = (await request.json()) as {
+      expectedVersion: number;
+      add?: { allow?: string[]; block?: string[] };
+      remove?: { allow?: string[]; block?: string[] };
+    };
+    const allow = ["bob@partner.com", ...(change.add?.allow ?? [])].filter((e) => !(change.remove?.allow ?? []).includes(e));
+    const block = (change.add?.block ?? []).filter((e) => !(change.remove?.block ?? []).includes(e));
+    return HttpResponse.json({
+      previousVersion: change.expectedVersion,
+      version: change.expectedVersion + 1,
+      changed: true,
+      allow,
+      block,
+      added: [...(change.add?.allow ?? []).map((e) => `allow:${e}`), ...(change.add?.block ?? []).map((e) => `block:${e}`)],
+      removed: [...(change.remove?.allow ?? []).map((e) => `allow:${e}`), ...(change.remove?.block ?? []).map((e) => `block:${e}`)],
+      unchanged: [],
+      warnings: [],
+    });
   }),
 
   http.get("*/channelstore/channels/:id", ({ params }) => {

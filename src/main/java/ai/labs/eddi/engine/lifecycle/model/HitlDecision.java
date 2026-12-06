@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.lifecycle.model;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import ai.labs.eddi.engine.hitl.audit.HitlChannel;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.model.Context;
@@ -25,6 +26,13 @@ public class HitlDecision {
      * channel integrations).
      */
     public static final int MAX_NOTE_LENGTH = 4096;
+
+    /**
+     * The pause id an owner check records when the conversation was not awaiting a
+     * decision at the time: never a real pause id (those are epoch milliseconds),
+     * so a resume that then commits a pause refuses the decision.
+     */
+    public static final String NO_PAUSE_CHECKED = "none";
 
     public enum HitlVerdict {
         APPROVED, REJECTED;
@@ -169,6 +177,23 @@ public class HitlDecision {
      */
     @JsonIgnore
     private Map<String, MandatoryApprovalAttribution> mandatoryApprovalsByCallId;
+    /**
+     * Whether the decider was admitted as the conversation's owner (neither admin
+     * nor approver) by {@code HitlAccessGuard}, which then checked
+     * {@link #ownerCheckedPauseId}. Server-side only, never read from a body:
+     * admins, approvers, timeouts and the channel integrations leave it unset.
+     */
+    @JsonIgnore
+    private boolean ownerBound;
+    /**
+     * The id of the pause the owner check inspected ({@link #pauseIdOf}), or
+     * {@link #NO_PAUSE_CHECKED}. The resume refuses an owner-bound decision whose
+     * committed pause is another one, so a decision without a {@link #pauseId}
+     * cannot be admitted against one pause and settle a newer one the owner may not
+     * decide. Server-side only.
+     */
+    @JsonIgnore
+    private String ownerCheckedPauseId;
 
     /**
      * The id of a pause that started at {@code pausedAt}: its epoch milliseconds.
@@ -336,6 +361,36 @@ public class HitlDecision {
     @JsonIgnore
     public String getPlanBinding() {
         return planBinding;
+    }
+
+    /**
+     * Records that the decider was admitted as the owner after checking the pause
+     * {@code checkedPauseId} (server-side, by {@code HitlAccessGuard}).
+     */
+    @JsonIgnore
+    public void bindOwnerCheck(String checkedPauseId) {
+        this.ownerBound = true;
+        this.ownerCheckedPauseId = checkedPauseId;
+    }
+
+    @JsonIgnore
+    public boolean isOwnerBound() {
+        return ownerBound;
+    }
+
+    @JsonIgnore
+    public String getOwnerCheckedPauseId() {
+        return ownerCheckedPauseId;
+    }
+
+    /**
+     * Whether the owner check this decision passed covers the pause that started at
+     * {@code committedPausedAt}: always for a decision that is not owner-bound;
+     * otherwise only when it is the pause the check inspected.
+     */
+    @JsonIgnore
+    public boolean ownerCheckAppliesTo(Instant committedPausedAt) {
+        return !ownerBound || Objects.equals(ownerCheckedPauseId, pauseIdOf(committedPausedAt));
     }
 
     /** Records how this decision was bound to its pause's plan (server-side). */
