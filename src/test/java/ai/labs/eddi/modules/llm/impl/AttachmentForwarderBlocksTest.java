@@ -382,6 +382,24 @@ class AttachmentForwarderBlocksTest {
 
             assertTrue(sent.stream().anyMatch(ImageContent.class::isInstance), types(sent).toString());
         }
+
+        @Test
+        @DisplayName("a model without vision is not pointed at recorded figures by the earlier-files note")
+        void notNotedWithoutVision() throws Exception {
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(whole())));
+            memory.startNextStep();
+            Attachment figure = new Attachment("image/png", "report.pdf — image p.3 i-3-2", 100, REF + "x");
+            figure.getMetadata().put(AttachmentSelector.META_DERIVED, "true");
+            figure.getMetadata().put(AttachmentSelector.META_ROOT, REF);
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(figure)));
+            memory.startNextStep();
+
+            List<Content> sent = send(forwarder(), false, false, config(WITH_IMAGES));
+
+            String note = ((TextContent) sent.getFirst()).text();
+            assertTrue(note.contains("report.pdf (application/pdf)"), note);
+            assertFalse(note.contains("image p.3"), note);
+        }
     }
 
     private byte[] load(String ref) {

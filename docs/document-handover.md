@@ -27,6 +27,17 @@ Set `structure` to `ON_DEMAND` in the LLM task's `documents` block ([langchain.m
 | `split.maxUnits` | `60` | Most leaf units one file is cut into; beyond it, the last ones are merged |
 | `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files — and units — to the agent it talks to ([Handing files to a delegated agent](langchain.md#handing-files-to-a-delegated-agent)) |
 
+A task that expands PDFs its model cannot read natively, sends every part as text and figures, and can extract figures to hand on:
+
+```json
+"documents": {
+  "structure": "AUTO_EXPAND",
+  "unitForm": "BLOCKS",
+  "images": { "mode": "EMBEDDED", "maxPerUnit": 10 },
+  "sharing": { "delegation": true }
+}
+```
+
 Every key is optional. An unset key takes the deployment default `eddi.documents.defaults.<path>` (for example `eddi.documents.defaults.structure=ON_DEMAND`), else the built-in default above ([configuration reference](configuration-reference.md#documents)).
 
 ### Split strategies

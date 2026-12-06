@@ -5,9 +5,15 @@
 package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.Resolution;
+import ai.labs.eddi.engine.attachments.ShareParties;
+import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.attachments.ShareReason;
+import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
@@ -24,6 +30,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.Tool;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -126,6 +133,30 @@ class DocumentImageToolsTest {
         for (Attachment figure : figures) {
             assertTrue(listing.displayNames().contains(figure.getFileName()), listing.displayNames().toString());
         }
+    }
+
+    @Test
+    @DisplayName("a recorded figure is handed to a delegate by its name: an image file, granted, without the derived mark")
+    void handedOnByName() throws Exception {
+        String delegate = "64b7f0c2a1d3e4f5a6b7c8dc";
+        tools().extractDocumentImages("report.pdf", "u2");
+        Attachment figure = recorded().getFirst();
+        var service = new AttachmentShareService(store, new SimpleMeterRegistry(), null, structure);
+        ConversationListing listing = ConversationListing.of(CONV, store, Set.of(), AttachmentContextExtractor.recordedDerived(memory));
+
+        Resolution names = service.resolveNames(listing, List.of(figure.getFileName()));
+        assertTrue(names.refused().isEmpty(), names.refused().toString());
+        ShareResult result = service.share(CONV, listing, names.selectors(), delegate, ShareReason.DELEGATION,
+                new SharePolicy(5, 10, 3, 0, Set.of(), null, SPLIT), ShareParties.UNKNOWN);
+
+        assertEquals(1, result.shared().size(), result.refused().toString());
+        ShareResult.Shared shared = result.shared().getFirst();
+        assertEquals(figure.getStorageRef(), shared.selector().storageRef());
+        assertTrue(shared.selector().isWholeFile());
+        assertTrue(shared.mimeType().startsWith("image/"), shared.mimeType());
+        assertFalse(shared.selector().toMetadata().containsKey(AttachmentSelector.META_DERIVED),
+                "the delegate receives a file of its turn, not a recorded view it would skip");
+        assertTrue(store.load(figure.getStorageRef(), delegate).length > 0, "the delegate can read the figure");
     }
 
     @Test
