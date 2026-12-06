@@ -128,6 +128,9 @@ most three digits each, without leading zeros.
    - **503**: the node could not take the activity on (all `eddi.teams.max-in-flight` slots are busy, or it is shutting
      down). The activity is not acknowledged and its de-duplication key is released, so a redelivery by the Bot
      Connector is processed rather than dropped as a duplicate. Whether and when it redelivers is up to Microsoft.
+     The release is best effort: in cluster mode, if the shared cache cannot be reached at that moment, the key stays
+     until its entry expires (10 minutes), and a redelivery within that time is dropped as a duplicate, so the user has
+     to send the message again.
    - **200**: the activity was accepted. If processing then fails, Teams does not redeliver it; the user gets an error
      notice where one can still be posted, and has to send the message again.
 3. **Tenant.** The activity's tenant must be `tenantId` or one of `allowedTenantIds`. A single-tenant bot gets no
@@ -163,11 +166,12 @@ sent later. A personal chat's record names its user and is removed with that use
 | --- | --- | --- |
 | `eddi.teams.max-body-bytes` | `262144` | Largest activity accepted (413 above). |
 | `eddi.teams.request-timeout-seconds` | `60` | How long a message waits for the agent before a "still working" notice. An answer that finishes later is not posted, and a turn still queued at that moment does not run. |
-| `eddi.teams.max-in-flight` | `200` | Most activities a node processes at once, from acceptance until the answer is posted. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed. |
+| `eddi.teams.max-in-flight` | `200` | Most activities a node processes at once, from acceptance until the answer is posted. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed (unless, in cluster mode, the shared cache could not be reached to release the key; see [How a message is handled](#how-a-message-is-handled)). |
 
 The endpoint is public at the HTTP layer (`quarkus.http.auth.permission.teams`, POST only). Its bearer token is not an
 OIDC token, so a dedicated authentication mechanism keeps the OIDC mechanism from rejecting it first; the endpoint then
-validates the token itself. Under a `quarkus.http.root-path` both apply to the endpoint below the root path.
+validates the token itself. Under a `quarkus.http.root-path` both apply to the endpoint below the root path: the
+permission's path is written without a leading slash, which is what makes Quarkus put the root path in front of it.
 
 ## Troubleshooting
 

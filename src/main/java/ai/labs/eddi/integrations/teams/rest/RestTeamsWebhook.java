@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -57,6 +58,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class RestTeamsWebhook {
 
     private static final Logger LOGGER = Logger.getLogger(RestTeamsWebhook.class);
+    private static final long REFUSAL_WARN_INTERVAL_MS = 60_000;
 
     static final Duration DEDUP_WINDOW = Duration.ofMinutes(10);
 
@@ -66,6 +68,7 @@ public class RestTeamsWebhook {
     private final ICache<String, Boolean> dedup;
     private final int maxBodyBytes;
     private final TeamsMetrics metrics;
+    private final AtomicLong lastRefusalWarnMs = new AtomicLong(Long.MIN_VALUE);
 
     @Inject
     public RestTeamsWebhook(TeamsTokenVerifier verifier, TeamsActivityHandler handler, ObjectMapper objectMapper, ICacheFactory cacheFactory,
@@ -95,6 +98,17 @@ public class RestTeamsWebhook {
         return messages(authorization, raw);
     }
 
+    /**
+     * Whether a refusal may be logged at WARN now: the first one, then at most one
+     * a minute. Package-private for tests.
+     */
+    boolean refusalWarningDue() {
+        long now = System.currentTimeMillis();
+        long last = lastRefusalWarnMs.get();
+        boolean due = last == Long.MIN_VALUE || now - last >= REFUSAL_WARN_INTERVAL_MS;
+        return due && lastRefusalWarnMs.compareAndSet(last, now);
+    }
+
     /** Everything after the body was read. Package-private for tests. */
     Response messages(String authorization, byte[] raw) {
         if (raw.length > maxBodyBytes) {
@@ -112,7 +126,14 @@ public class RestTeamsWebhook {
         String channelId = activity == null ? null : text(activity, "channelId");
         TeamsTokenVerifier.Verification verification = verifier.verify(authorization, serviceUrl, channelId, handler::isKnownApp);
         if (!verification.valid()) {
-            LOGGER.warnf("Teams activity refused: %s", verification.outcome());
+            // Anyone can post here, so a refusal is logged at WARN at most once a
+            // minute; every one is counted in eddi_teams_requests_refused_total.
+            if (refusalWarningDue()) {
+                LOGGER.warnf("Teams activity refused: %s. Further refusals in the next minute are counted in "
+                        + "eddi_teams_requests_refused_total and logged at DEBUG.", verification.outcome());
+            } else {
+                LOGGER.debugf("Teams activity refused: %s", verification.outcome());
+            }
             metrics.refused(verification.outcome());
             int status = verification.outcome() == TeamsTokenVerifier.Outcome.ENDORSEMENT ? 403 : 401;
             return Response.status(status).build();

@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.vertx.http.runtime.security.HttpSecurityUtils;
+import io.quarkus.vertx.http.runtime.security.ImmutablePathMatcher;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -17,8 +19,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,7 +38,11 @@ import static org.mockito.Mockito.when;
 
 class RestTeamsAppPackageTest {
 
-    static final String APP = "11111111-2222-3333-4444-555555555555";
+    /**
+     * Lower-case hex letters, so the upper-cased form a test passes in really
+     * differs.
+     */
+    static final String APP = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -106,6 +117,38 @@ class RestTeamsAppPackageTest {
         assertTrue(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/eddi/integrations/teams/messages"), underRoot));
         assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/messages"), underRoot));
         assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/eddi/agentstore/agents"), underRoot));
+    }
+
+    @Test
+    @DisplayName("the permit in application.properties covers the endpoint the mechanism selects, with and without a root path")
+    void permitAndMechanismAgreeUnderARootPath() throws Exception {
+        var path = Path.of(System.getProperty("basedir", ".")).resolve("src/main/resources/application.properties");
+        var properties = new Properties();
+        try (Reader in = Files.newBufferedReader(path)) {
+            properties.load(in);
+        }
+        String permit = properties.getProperty("quarkus.http.auth.permission.teams.paths");
+        assertNotNull(permit);
+        assertEquals("permit", properties.getProperty("quarkus.http.auth.permission.teams.policy"));
+        assertEquals("POST", properties.getProperty("quarkus.http.auth.permission.teams.methods"));
+
+        // "/eddi/" is the form Quarkus passes on once it has normalized the configured
+        // root path; "/eddi" checks the builder copes with a root as an author writes
+        // it.
+        for (String root : List.of("/", "/eddi", "/eddi/")) {
+            // Built the way Quarkus builds its permission matcher: normalized path, root
+            // path applied.
+            ImmutablePathMatcher<String> matcher = ImmutablePathMatcher.<String>builder()
+                    .handlerAccumulator((a, b) -> {
+                    })
+                    .rootPath(root)
+                    .addPath(HttpSecurityUtils.normalizePath(permit), "teams")
+                    .addPath("/*", "authenticated")
+                    .build();
+            String endpoint = TeamsWebhookAuthMechanism.messagesPath(root);
+            assertEquals("teams", matcher.match(endpoint).getValue(), "root path " + root);
+            assertTrue(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, endpoint), endpoint), "root path " + root);
+        }
     }
 
     private static RoutingContext context(HttpMethod method, String path) {

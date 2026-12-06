@@ -250,6 +250,32 @@ class TeamsActivityHandlerTest {
     }
 
     @Test
+    @DisplayName("the wait ends at the stamped deadline, even when say() itself took part of it")
+    void waitEndsAtTheStampedDeadline() throws Exception {
+        handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
+                TeamsMetrics.none(), 1, 200);
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            // say() takes 0.9 s of the 1 s budget; the turn then finishes at 1.3 s.
+            Thread.sleep(900);
+            var responseHandler = inv.getArgument(6, IConversationService.ConversationResponseHandler.class);
+            var late = new Thread(() -> {
+                try {
+                    Thread.sleep(400);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                responseHandler.onComplete(new SimpleConversationMemorySnapshot());
+            });
+            late.setDaemon(true);
+            late.start();
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
+    }
+
+    @Test
     @DisplayName("a submission the executor refuses gives its slot back")
     void refusedSubmissionFreesItsSlot() throws Exception {
         handler.shutdown();
@@ -355,6 +381,8 @@ class TeamsActivityHandlerTest {
         activity.set("from", MAPPER.valueToTree(Map.of("id", "28:" + APP)));
         handler.handle(APP, activity);
         verify(connector, never()).sendText(any(), any(), any(), any(), any());
+        // Ignored, not processed without a reply: no conversation reference is written.
+        verify(references, never()).upsert(any());
     }
 
     @Test

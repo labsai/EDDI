@@ -24,6 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -63,6 +65,14 @@ class RestTeamsWebhookTest {
         when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.SIGNATURE, null));
         assertEquals(401, webhook.messages("Bearer x", BODY).getStatus());
         verify(handler, never()).handleAsync(any(), any());
+    }
+
+    @Test
+    @DisplayName("refusals are logged at WARN at most once a minute; the rest go to DEBUG")
+    void refusalWarningsAreThrottled() {
+        assertTrue(webhook.refusalWarningDue());
+        assertFalse(webhook.refusalWarningDue());
+        assertFalse(webhook.refusalWarningDue());
     }
 
     @Test

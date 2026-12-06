@@ -467,7 +467,8 @@ public class TeamsActivityHandler {
         inputData.setContext(Map.of("teams", new Context(Context.ContextType.string, "true")));
         // The wait below gives up at this moment; a turn still queued then is
         // dropped by the engine instead of running unseen later.
-        inputData.setCallerGivesUpAtEpochMs(System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds));
+        long givesUpAt = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
+        inputData.setCallerGivesUpAtEpochMs(givesUpAt);
         var future = new CompletableFuture<SimpleConversationMemorySnapshot>();
         conversationService.say(conversationId, false, true, Collections.emptyList(), inputData, false,
                 new IConversationService.ConversationResponseHandler() {
@@ -496,7 +497,9 @@ public class TeamsActivityHandler {
                     }
                 });
         try {
-            return future.get(requestTimeoutSeconds, TimeUnit.SECONDS);
+            // Only the time left until the stamped deadline: say() itself can take a
+            // while, and a turn that finishes after the deadline is not posted.
+            return future.get(Math.max(0, givesUpAt - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
             // A turn dropped at the deadline completes the future with a timeout; it
             // must reach the caller as one, not as a generic failure.

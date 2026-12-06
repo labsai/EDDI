@@ -154,8 +154,7 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 - **Under a `quarkus.http.root-path`, OIDC no longer rejects the Bot Connector.** `TeamsWebhookAuthMechanism` compared
   the request path with the unprefixed endpoint, while the security layer sees the root-prefixed one, so with OIDC on
   the bearer reached the OIDC mechanism and got 401. It now compares with `<root-path>/integrations/teams/messages`.
-  The `permit` rule needed no change: Quarkus resolves permission paths against the root path itself (checked in
-  `AbstractPathMatchingHttpSecurityPolicy` of the pinned Quarkus).
+  (This round also claimed the `permit` rule needed no change; it did, see the third round.)
 - **Accepted work is bounded.** `TeamsActivityHandler.handleAsync` takes one of `eddi.teams.max-in-flight` slots
   (default 200) from acceptance until the answer is posted. Without a free slot it refuses, the webhook answers 503 and
   releases the de-duplication key, so a redelivery by the Bot Connector is processed. New activity outcome `busy`, logged
@@ -173,8 +172,29 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 - **The Manager's download chooses the package version** (`teamsChannel.packageVersion` and `packageVersionHint` in all
   11 locales); a value Teams would refuse disables the button.
 - Docs: group and channel messages must @mention the bot (the app requests no permission to read the others); the two
-  delivery outcomes (503 is retried by Teams, a failure after 200 is not); an answer finished after the timeout is
+  delivery outcomes (503 leaves the activity unacknowledged, a failure after 200 is final); an answer finished after the timeout is
   not posted; the new setting in the configuration reference.
+
+### Fixes from the third PR review round (#1588)
+
+- **The `permit` rule now holds under a `quarkus.http.root-path` too.** Quarkus puts the root path in front of a
+  permission path only when it has no leading slash (`ImmutablePathMatcher`), so
+  `quarkus.http.auth.permission.teams.paths` is now `integrations/teams/messages`. Before, under `/eddi` the
+  mechanism selected the endpoint but the catch-all `authenticated` rule refused the anonymous request.
+  `RestTeamsAppPackageTest.permitAndMechanismAgreeUnderARootPath` reads the shipped property and runs it through the
+  Quarkus matcher with and without a root path. The other `quarkus.http.auth.permission.*.paths` (Slack, webhook,
+  `/v1`, MCP) have the same leading slash; that is a separate change.
+- **The answer wait ends at the stamped deadline.** `sendAndWait` waits only for the time left until
+  `callerGivesUpAtEpochMs`, so time spent inside `say()` counts, and a turn finishing after the deadline is not posted.
+- **A refused webhook request is logged at WARN at most once a minute** (DEBUG otherwise); every refusal is still
+  counted in `eddi_teams_requests_refused_total`. Anyone can post to the endpoint, and WARNs are persisted.
+- `StoreParameterChecks.EDDI_TABLES` lists `teams_conversation_references`, so a knowledge base cannot be pointed at it
+  (`StoreParameterChecksTablesTest` failed in CI).
+- Docs: the 503 release of the de-duplication key is best effort in cluster mode (an unreachable shared cache leaves
+  it for its 10-minute lifetime); the MCP `create_channel_integration` description says a channel-less Teams
+  integration also answers @mentions in group chats and channels no integration is bound to.
+- Tests: the app-id fixture has hex letters, so the upper-cased input really tests normalization; the bot's own
+  message is checked to write no conversation reference.
 
 ### Design decisions
 

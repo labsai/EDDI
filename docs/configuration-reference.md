@@ -696,7 +696,7 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.webhook.max-body-bytes` | `262144` | Largest body, in bytes, the signed inbound webhook endpoint (`POST /integrations/webhook/{integrationId}`) reads before answering 413. The cap is applied to the raw bytes before the signature is checked, so it also bounds what an unauthenticated caller can make EDDI buffer |
 | `eddi.teams.max-body-bytes` | `262144` | Largest Bot Connector activity, in bytes, the Microsoft Teams messaging endpoint (`POST /integrations/teams/messages`) reads before answering 413. Applied before the token is checked, so it bounds what an unauthenticated caller can make EDDI buffer ([Teams](teams-integration.md#settings)) |
 | `eddi.teams.request-timeout-seconds` | `60` | How long a Teams message waits for the agent's answer before EDDI posts a "took longer than …" notice instead; the agent may still finish the turn, but that answer is not posted, and a turn still queued at that moment does not run |
-| `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the answer is posted; beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed |
+| `eddi.teams.max-in-flight` | `200` | Most Teams activities a node processes at once, from acceptance until the answer is posted; beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed, unless in cluster mode the shared cache could not be reached to release its de-duplication key (see [teams-integration.md](teams-integration.md#how-a-message-is-handled)) |
 
 ### Email
 
