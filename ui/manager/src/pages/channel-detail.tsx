@@ -33,6 +33,8 @@ import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks
 import { useChannel, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
+import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
 import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
@@ -41,7 +43,7 @@ import {
   withEmailFixedKeys,
   withoutEmailTargetRules,
 } from "@/lib/email-channel";
-import { platformConfigForType } from "@/lib/channel-platform-config";
+import { platformConfigForType, adoptStoredVersion } from "@/lib/channel-platform-config";
 import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import {
   CHANNEL_TYPES,
@@ -306,10 +308,40 @@ export function ChannelDetailPage() {
   const [copied, setCopied] = useState(false);
   // The stored configuration the draft was seeded from (or last saved as), as
   // JSON. The draft differing from it is what "unsaved changes" means here.
-  const [baseline, setBaseline] = useState<string | null>(null);
+  const [baseline, setBaselineState] = useState<string | null>(null);
+  // The same value, readable inside the seed effect without re-running it.
+  const baselineRef = useRef<string | null>(null);
+  const setBaseline = (json: string | null) => {
+    baselineRef.current = json;
+    setBaselineState(json);
+  };
+  // A sender-list change was stored and the page has not yet adopted the version
+  // it wrote: saving now would send the old lists with the new version.
+  // It belongs to that channel only: this page instance is reused across ids.
+  const [pendingSender, setPendingSender] = useState<{ id: string; version: number } | null>(null);
+  const pendingSenderVersion = pendingSender !== null && pendingSender.id === id ? pendingSender.version : null;
+  // Sender entries added or removed but not applied, per channel like the above.
+  // Held here because a save or a type switch unmounts their editor, and kept
+  // apart from `isDirty`, which disables that editor.
+  const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
+  const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
+  const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
+    const shown = routeRef.current.startsWith(`${id}@`);
+    setSenderDraft((prev) => {
+      if (prev !== null && prev.id === id) return { id: id!, edits: update(prev.edits) };
+      // An Apply that finishes after the page moved on must not replace the other channel's entries.
+      return shown ? { id: id!, edits: update(NO_SENDER_EDITS) } : prev;
+    });
+  };
+  // Moving to another channel (past the unsaved-changes guard) abandons the
+  // previous channel's sender edits: coming back must not bring them back. A
+  // save or a version switch keeps the id, so it keeps them.
+  useEffect(() => {
+    setSenderDraft((prev) => (prev !== null && prev.id !== id ? null : prev));
+  }, [id]);
   const isDirty =
     draft !== null && baseline !== null && JSON.stringify(draft) !== baseline;
-  useUnsavedChangesGuard(isDirty);
+  useUnsavedChangesGuard(isDirty || hasSenderEdits(senderEdits));
 
   /*
    * Seed the draft once per channel version — not on every `config` object.
@@ -333,13 +365,28 @@ export function ChannelDetailPage() {
   useEffect(() => {
     const key = `${id}@${version}`;
     if (config && seededFor.current !== key) {
+      const sameChannel = seededFor.current?.startsWith(`${id}@`) ?? false;
       seededFor.current = key;
+      // A newer version than the one the sender change wrote contains that change too.
+      const adopts = pendingSenderVersion !== null && version >= pendingSenderVersion;
+      if (!sameChannel || adopts) setPendingSender(null);
+      // Either way the form is seeded again: a save sent before this must not touch it.
       seedGeneration.current += 1;
+      const previous = baselineRef.current;
+      if (sameChannel && adopts && previous !== null) {
+        // The version a sender-list change wrote: every field takes its stored value,
+        // except one the user edited on this page since it was seeded.
+        const base = JSON.parse(previous) as typeof config;
+        setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
+        setBaseline(JSON.stringify(config));
+        setTargetKeys(config.targets.map(() => nextTargetKey()));
+        return;
+      }
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
       setTargetKeys(config.targets.map(() => nextTargetKey()));
     }
-  }, [config, id, version]);
+  }, [config, id, version, pendingSenderVersion]);
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";
@@ -350,8 +397,11 @@ export function ChannelDetailPage() {
     ? teamsMessagingEndpointUrl(window.location.origin)
     : `${window.location.origin}/integrations/slack/events`;
 
+  // Which seeding of the form this render shows; a callback created now keeps it.
+  const renderedGeneration = seedGeneration.current;
+
   const handleSave = async () => {
-    if (!draft || !id) return;
+    if (!draft || !id || pendingSenderVersion !== null) return;
     // Bot token and signing secret are references only. A plaintext value is
     // returned verbatim by GET /channelstore/channels/{id} to anyone who can
     // read the channel and travels into every export; the backend only logs a
@@ -584,7 +634,7 @@ export function ChannelDetailPage() {
         <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeleteOpen(true)} data-testid="delete-channel-btn">
           <Trash2 className="h-4 w-4 me-1" /> {t("common.delete")}
         </Button>
-        <Button size="sm" onClick={handleSave} disabled={updateMutation.isPending} data-testid="save-channel-btn">
+        <Button size="sm" onClick={handleSave} disabled={updateMutation.isPending || pendingSenderVersion !== null} data-testid="save-channel-btn">
           <Save className="h-4 w-4 me-1" /> {updateMutation.isPending ? t("common.saving") : t("common.save")}
         </Button>
       </div>
@@ -616,7 +666,31 @@ export function ChannelDetailPage() {
       <section className="rounded-xl border border-border/50 p-5 space-y-4">
         <h2 className="text-sm font-semibold flex items-center gap-2"><Hash className="h-4 w-4 text-primary" />{t("channelDetail.platformConfig", "Platform Configuration")}</h2>
         {isEmail ? (
-          <EmailPlatformFields advancedOpen platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
+          <EmailPlatformFields
+            advancedOpen
+            platformConfig={draft.platformConfig}
+            onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)}
+            senderLists={
+              id && config?.channelType === "email" ? (
+                // A sender-list change is a new version: moving the URL to it
+                // reseeds the draft, so a later save cannot write the old lists back.
+                <EmailSenderListsEditor
+                  key={id}
+                  integrationId={id}
+                  disabled={isDirty}
+                  pending={senderEdits}
+                  onPendingChange={updateSenderEdits}
+                  onChanged={(newVersion) => {
+                    // This closure is from when Apply was pressed; the page may show something else now.
+                    // The generation also catches a trip to another version and back.
+                    if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                    setPendingSender({ id, version: newVersion });
+                    setSearchParams({ version: String(newVersion) }, { replace: true });
+                  }}
+                />
+              ) : undefined
+            }
+          />
         ) : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : isTeams ? (

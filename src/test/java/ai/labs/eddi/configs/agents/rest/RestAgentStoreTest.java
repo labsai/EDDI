@@ -213,14 +213,37 @@ class RestAgentStoreTest {
             IAgent unrelated = mock(IAgent.class);
             when(unrelated.getAgentId()).thenReturn(OTHER_AGENT_ID);
             when(unrelated.getAgentVersion()).thenReturn(3);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
 
             verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
             verify(agentFactory).undeployAgent(Deployment.Environment.test, AGENT_ID, 1);
             verify(agentFactory, never()).undeployAgent(any(), eq(OTHER_AGENT_ID), anyInt());
+        }
+
+        @Test
+        @DisplayName("undeploys an older registered version that has no record next to a newer recorded one")
+        void undeploysOlderUnrecordedVersion() throws Exception {
+            // v1 deployed with autoDeploy=false writes no record; v2 has one. The latest
+            // version per agent id is v2 alone, so only the full registry names v1.
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(deployed(Deployment.Environment.production, AGENT_ID, 2)));
+            IAgent older = mock(IAgent.class);
+            when(older.getAgentId()).thenReturn(AGENT_ID);
+            when(older.getAgentVersion()).thenReturn(1);
+            IAgent newer = mock(IAgent.class);
+            when(newer.getAgentId()).thenReturn(AGENT_ID);
+            when(newer.getAgentVersion()).thenReturn(2);
+            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(older, newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
+
+            restAgentStore.deleteAgent(AGENT_ID, 2, false, false);
+
+            verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
+            verify(agentFactory, times(1)).undeployAgent(Deployment.Environment.production, AGENT_ID, 2);
         }
 
         @Test
@@ -231,8 +254,8 @@ class RestAgentStoreTest {
             IAgent running = mock(IAgent.class);
             when(running.getAgentId()).thenReturn(AGENT_ID);
             when(running.getAgentVersion()).thenReturn(1);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(running));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
 
@@ -2214,6 +2237,27 @@ class RestAgentStoreTest {
             var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(AgentStore).create(captor.capture());
             assertNull(captor.getValue().getDynamicOrigin());
+        }
+
+        /**
+         * A POST naming another user and conversation used to be stored as sent: the
+         * agent then counted against that user's standalone sub-agent cap and was
+         * deleted by that conversation's cleanup and teardown_agent.
+         */
+        @Test
+        @DisplayName("a create cannot plant a marker naming another user's conversation")
+        void createDropsTheBodysOrigin() throws Exception {
+            when(AgentStore.create(any())).thenReturn(resourceId(AGENT_ID, 1));
+            AgentConfiguration body = new AgentConfiguration();
+            body.setWorkflows(new ArrayList<>());
+            body.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("victim-parent", "victim-conv", "victim-gc", "victim-user"));
+
+            restAgentStore.createAgent(body);
+
+            var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(AgentStore).create(captor.capture());
+            assertNull(captor.getValue().getDynamicOrigin());
+            verify(AgentStore, never()).stampDynamicOrigin(anyString(), anyInt(), any());
         }
     }
 
