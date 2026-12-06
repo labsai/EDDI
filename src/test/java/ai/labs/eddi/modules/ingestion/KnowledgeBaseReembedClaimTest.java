@@ -88,13 +88,13 @@ class KnowledgeBaseReembedClaimTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        when(storeFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
         when(storeFactory.removeKnowledgeBaseVectors(anyString(), any())).thenReturn(RemovalOutcome.CHUNKS_DELETED);
 
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[SIZE])));
         models = mock(EmbeddingModelFactory.class);
-        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT))).thenReturn(model);
+        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenReturn(model);
 
         storageGuard = mock(KnowledgeBaseStorageGuard.class);
         when(storageGuard.sharersOf(anyString(), any(), any())).thenReturn(List.of());
@@ -181,7 +181,7 @@ class KnowledgeBaseReembedClaimTest {
     @DisplayName("the claim is released after a refusal before anything was removed, and after a busy source")
     void releasedAfterRefusalAndBusySource() {
         RagConfiguration knowledgeBase = withoutSources();
-        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT)))
+        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any()))
                 .thenThrow(new IllegalStateException("401 from the provider"));
 
         assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, knowledgeBase));
@@ -189,7 +189,7 @@ class KnowledgeBaseReembedClaimTest {
 
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[SIZE])));
-        doReturn(model).when(models).getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT));
+        doReturn(model).when(models).getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any());
         IngestionSource busy = new IngestionSource();
         busy.setId("busy");
         busy.setName("Busy");

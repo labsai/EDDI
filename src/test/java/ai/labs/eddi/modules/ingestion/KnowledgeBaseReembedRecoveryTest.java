@@ -95,13 +95,13 @@ class KnowledgeBaseReembedRecoveryTest {
         storeFactory = mock(EmbeddingStoreFactory.class);
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        when(storeFactory.getOrCreate(anyString(), any())).thenReturn(store);
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenReturn(store);
         when(storeFactory.removeKnowledgeBaseVectors(anyString(), any())).thenReturn(RemovalOutcome.CHUNKS_DELETED);
 
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embed(anyString())).thenReturn(Response.from(Embedding.from(new float[SIZE])));
         EmbeddingModelFactory models = mock(EmbeddingModelFactory.class);
-        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT))).thenReturn(model);
+        when(models.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenReturn(model);
 
         KnowledgeBaseStorageGuard storageGuard = mock(KnowledgeBaseStorageGuard.class);
         when(storageGuard.sharersOf(anyString(), any(), any())).thenReturn(List.of());
@@ -252,7 +252,7 @@ class KnowledgeBaseReembedRecoveryTest {
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> sizedForAnother = mock(EmbeddingStore.class);
         when(sizedForAnother.search(any())).thenThrow(new RuntimeException("Wrong input: Vector dimension error: expected dim: 1536, got 8"));
-        when(storeFactory.getOrCreate(eq(ID), any())).thenReturn(sizedForAnother);
+        when(storeFactory.getOrCreate(eq(ID), any(), any())).thenReturn(sizedForAnother);
 
         var refused = assertThrows(ReembedRefusedException.class, () -> service.reembed(ID, now));
 

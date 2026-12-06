@@ -161,7 +161,7 @@ class LlmTaskOutputOutcomeTest {
     }
 
     private void liveModelReplies(Step... script) throws Exception {
-        when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(FaultInjectingChatModel.script(script));
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(FaultInjectingChatModel.script(script));
     }
 
     private void resumeReplies(String reply) throws Exception {
@@ -172,7 +172,7 @@ class LlmTaskOutputOutcomeTest {
         decision.setVerdict(HitlVerdict.APPROVED);
         when(memory.getHitlPendingToolCalls()).thenReturn(batch);
         when(memory.getHitlResumeDecision()).thenReturn(decision);
-        when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(mock(ChatModel.class));
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(mock(ChatModel.class));
         when(agentOrchestrator.resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any()))
                 .thenReturn(new AgentOrchestrator.ExecutionResult(reply, new ArrayList<>()));
     }
@@ -367,7 +367,7 @@ class LlmTaskOutputOutcomeTest {
         @DisplayName("the task's responseSchema reaches the outgoing request natively for openai, and not for anthropic")
         void nativeSchemaWiredThroughTask() throws Exception {
             var model = FaultInjectingChatModel.script(Step.text("{\"htmlResponseText\":\"hi\"}")).repeatLast();
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
 
             llmTask.execute(memory, shaped(SHAPE_SCHEMA, null, false));
 
@@ -559,7 +559,7 @@ class LlmTaskOutputOutcomeTest {
             var lines = new ArrayList<String>();
             LlmRecoveryLog.observer = lines::add;
             var model = FaultInjectingChatModel.script(Step.text("{\n  \"htmlResponseText\": \"Welcome! Type \"ready\" to start. <br>\"\n}"));
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
             var t = rescueTask(false, "wrap", "ignore", null);
             t.getResponseValidation().setRecoverFields(List.of("htmlResponseText"));
             try {
@@ -582,7 +582,7 @@ class LlmTaskOutputOutcomeTest {
         void recoveredReplyIsNotStreamedLive() throws Exception {
             var sink = mock(ConversationEventSink.class);
             when(memory.getEventSink()).thenReturn(sink);
-            when(chatModelRegistry.getOrCreateStreaming(anyString(), any())).thenReturn(mock(StreamingChatModel.class));
+            when(chatModelRegistry.getOrCreateStreaming(anyString(), any(), any())).thenReturn(mock(StreamingChatModel.class));
             String broken = "{\"htmlResponseText\": \"Type \"ready\" to start";
             liveModelReplies(Step.text(broken));
             var t = rescueTask(false, "ignore", "ignore", null);
@@ -590,7 +590,7 @@ class LlmTaskOutputOutcomeTest {
 
             run(t);
 
-            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any());
+            verify(chatModelRegistry, never()).getOrCreateStreaming(anyString(), any(), any());
             assertEquals(Map.of("htmlResponseText", "Type \"ready\" to start"), templateData.get("taskA"));
             verify(dataFactory).createData(OUTCOME_KEY, "recovered");
         }
@@ -599,7 +599,7 @@ class LlmTaskOutputOutcomeTest {
         @DisplayName("onUnwrappable=retry: broken JSON is re-asked once and the second reply is stored")
         void unwrappableIsReasked() throws Exception {
             var model = FaultInjectingChatModel.script(Step.text("{\"htmlResponseText\": \"cut o"), Step.text("{\"htmlResponseText\":\"fixed\"}"));
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
             var t = rescueTask(false, "wrap", "fallback", null);
             t.getResponseValidation().setOnUnwrappable("retry");
 
@@ -614,7 +614,7 @@ class LlmTaskOutputOutcomeTest {
         @DisplayName("onUnwrappable=retry: when the re-ask is also broken, one re-ask only, then fallbackAction applies")
         void unwrappableThenFallback() throws Exception {
             var model = FaultInjectingChatModel.script(Step.text("{\"htmlResponseText\": \"cut o")).repeatLast();
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
             var t = rescueTask(false, "wrap", "warn", null);
             t.getResponseValidation().setOnUnwrappable("retry");
 
@@ -629,7 +629,7 @@ class LlmTaskOutputOutcomeTest {
         @DisplayName("without onUnwrappable the same broken reply is not re-asked")
         void unwrappableOffByDefault() throws Exception {
             var model = FaultInjectingChatModel.script(Step.text("{\"htmlResponseText\": \"cut o")).repeatLast();
-            when(chatModelRegistry.getOrCreate(anyString(), any())).thenReturn(model);
+            when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenReturn(model);
 
             run(rescueTask(false, "wrap", "warn", null));
 

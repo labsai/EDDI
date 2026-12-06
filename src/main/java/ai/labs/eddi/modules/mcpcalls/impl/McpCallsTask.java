@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -256,7 +257,7 @@ public class McpCallsTask implements ILifecycleTask {
         if (ToolMockRegistry.mayRunLive(memory)) {
             // Connect to the MCP server and discover tools (cached)
             McpServerConfig serverConfig = toServerConfig(config);
-            mcpTools = mcpToolProviderManager.discoverTools(List.of(serverConfig));
+            mcpTools = mcpToolProviderManager.discoverTools(List.of(serverConfig), SecretAccess.agent(memory.getAgentId()));
 
             if (mcpTools == null || mcpTools.toolSpecs().isEmpty()) {
                 LOGGER.warnf("No tools discovered from MCP server '%s' — skipping", forLog(config.getMcpServerUrl()));

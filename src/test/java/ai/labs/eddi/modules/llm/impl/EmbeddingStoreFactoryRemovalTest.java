@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory.PgVectorTableInfo;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.github.benmanes.caffeine.cache.Ticker;
 import dev.langchain4j.data.embedding.Embedding;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -53,7 +55,7 @@ class EmbeddingStoreFactoryRemovalTest {
     @BeforeEach
     void setUp() {
         when(variables.resolveAll(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(secrets.resolveSecrets(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secrets.resolveSecrets(any(), any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
     private static RagConfiguration inMemory() {
@@ -90,12 +92,12 @@ class EmbeddingStoreFactoryRemovalTest {
     void inMemoryStoreIsDropped() {
         EmbeddingStoreFactory factory = EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker());
         RagConfiguration config = inMemory();
-        EmbeddingStore<TextSegment> before = factory.getOrCreateForIngestion(KB_ID, config);
+        EmbeddingStore<TextSegment> before = factory.getOrCreateForIngestion(KB_ID, config, SecretAccess.outsideAgentGrants("test"));
         before.add(Embedding.from(new float[]{0.1f, 0.2f}), TextSegment.from("old"));
 
         factory.removeKnowledgeBaseVectors(KB_ID, config);
 
-        EmbeddingStore<TextSegment> after = factory.getOrCreateForIngestion(KB_ID, config);
+        EmbeddingStore<TextSegment> after = factory.getOrCreateForIngestion(KB_ID, config, SecretAccess.outsideAgentGrants("test"));
         assertEquals(0, after.search(EmbeddingSearchRequest.builder().queryEmbedding(Embedding.from(new float[]{0.1f, 0.2f}))
                 .maxResults(10).minScore(0.0).build()).matches().size());
     }
@@ -107,7 +109,7 @@ class EmbeddingStoreFactoryRemovalTest {
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
         EmbeddingStoreFactory factory = new EmbeddingStoreFactory(variables, secrets) {
             @Override
-            EmbeddingStore<TextSegment> build(String ragConfigId, RagConfiguration config) {
+            EmbeddingStore<TextSegment> build(String ragConfigId, RagConfiguration config, Map<String, String> expanded, SecretAccess access) {
                 return store;
             }
         };
@@ -130,7 +132,7 @@ class EmbeddingStoreFactoryRemovalTest {
         doThrow(new UnsupportedFeatureException("no")).when(store).removeAll(any(Filter.class));
         EmbeddingStoreFactory factory = new EmbeddingStoreFactory(variables, secrets) {
             @Override
-            EmbeddingStore<TextSegment> build(String ragConfigId, RagConfiguration config) {
+            EmbeddingStore<TextSegment> build(String ragConfigId, RagConfiguration config, Map<String, String> expanded, SecretAccess access) {
                 return store;
             }
         };
@@ -167,10 +169,10 @@ class EmbeddingStoreFactoryRemovalTest {
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
         // What each lookup returns where the table does not exist yet.
-        doReturn(EmbeddingStoreFactory.ABSENT_TABLE).when(factory).getOrCreate(KB_ID, config, false);
-        doReturn(store).when(factory).getOrCreate(KB_ID, config, true);
+        doReturn(EmbeddingStoreFactory.ABSENT_TABLE).when(factory).getOrCreate(eq(KB_ID), eq(config), any(), eq(false));
+        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), any(), eq(true));
 
-        assertSame(store, factory.getOrCreateKeepingDocuments(KB_ID, config));
+        assertSame(store, factory.getOrCreateKeepingDocuments(KB_ID, config, SecretAccess.outsideAgentGrants("test")));
     }
 
     @Test
@@ -187,7 +189,7 @@ class EmbeddingStoreFactoryRemovalTest {
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
         doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
-        doReturn(store).when(factory).getOrCreate(KB_ID, config, false);
+        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), any(), eq(false));
         doThrow(new IllegalArgumentException("not an EDDI table")).when(factory).dropPgVectorTableIfEmpty(KB_ID, config);
 
         RuntimeException failure = assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));

@@ -14,6 +14,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory.RemovalOutcome;
 import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
 import ai.labs.eddi.modules.rag.RagFailures;
+import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.embedding.Embedding;
@@ -547,7 +548,9 @@ public class KnowledgeBaseReembedService {
      */
     private Embedding probe(RagConfiguration knowledgeBase) {
         try {
-            Embedding embedding = embeddingModelFactory.getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT).embed("vector size probe")
+            Embedding embedding = embeddingModelFactory
+                    .getOrCreate(knowledgeBase, EmbeddingInputType.DOCUMENT, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+                    .embed("vector size probe")
                     .content();
             if (embedding == null || embedding.dimension() <= 0) {
                 throw new IllegalStateException("the embedding model returned an empty vector");
@@ -640,7 +643,8 @@ public class KnowledgeBaseReembedService {
     /** Whether one search with the probe vector is accepted; never throws. */
     private boolean acceptsSize(String ragConfigId, RagConfiguration knowledgeBase, Embedding probe) {
         try {
-            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase);
+            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase,
+                    RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             store.search(EmbeddingSearchRequest.builder().queryEmbedding(probe).maxResults(1).minScore(0.0)
                     .filter(EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase)).build());
             return true;
@@ -659,7 +663,8 @@ public class KnowledgeBaseReembedService {
      */
     private void requireStoreAcceptsSize(String ragConfigId, RagConfiguration knowledgeBase, Embedding probe, String location) {
         try {
-            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase);
+            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase,
+                    RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             store.search(EmbeddingSearchRequest.builder().queryEmbedding(probe).maxResults(1).minScore(0.0)
                     .filter(EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase)).build());
         } catch (RuntimeException e) {
