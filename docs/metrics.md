@@ -341,6 +341,21 @@ with an `outcome` (`ANSWERED`, `NO_ANSWER` or `FAILED`) and a `reason`; see
   whose member turns ran and all failed is `FAILED` with reason `NO_MEMBER_ANSWERED`, and so it
   is in both meters.
 
+### Standalone Sub-agent Metrics
+
+```text
+eddi_subagents_standalone_cleanup_total{outcome}  # Sub-agents create_sub_agent deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted: deleted, retained, skipped, failed
+```
+
+`deleted` is a sub-agent undeployed and permanently deleted. `retained` is one kept by its retain
+flag. `skipped` is one left for a later cleanup because its lease was unavailable or degraded,
+or it changed while it was being torn down. `failed` is one whose version or deployment records
+could not be read or written, or whose teardown failed. A skipped or failed sub-agent stays
+deployed and counts against its user's
+`eddi.dynamic-agents.standalone.max-live-per-user` cap, so a steady rate of either means
+sub-agents are accumulating. The log names each one; the counter carries no conversation or user
+label.
+
 ### Standing Team (Cadence) Metrics
 
 ```text

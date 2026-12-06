@@ -42,6 +42,7 @@ import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.scheduler.Scheduled;
@@ -262,6 +263,14 @@ public class RestConversationStore implements IRestConversationStore {
      */
     @Inject
     Instance<IUserConversationStore> userConversationStoreInstance;
+
+    /**
+     * Lets a bulk end tear down the sub-agents of all the conversations it ended
+     * from one read of the deployed agents ({@link #endActive}); optional for the
+     * same reason. Absent, each end tears its own down.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgentsInstance;
 
     /**
      * The operator's confirmation that 6.x's retention may delete ended
@@ -1668,32 +1677,14 @@ public class RestConversationStore implements IRestConversationStore {
 
             List<String> ended = new LinkedList<>();
             List<String> failed = new LinkedList<>();
-            for (String conversationId : toEnd) {
-                try {
-                    if (leavePaused) {
-                        // The state read above is advisory; the compare-and-set inside decides.
-                        if (!conversationService.endConversationUnlessAwaitingHuman(conversationId, actor, reason)) {
-                            skipped.add(conversationId);
-                            continue;
-                        }
-                    } else if (reason == null) {
-                        conversationService.endConversation(conversationId, actor);
-                    } else {
-                        conversationService.endConversation(conversationId, actor, reason);
-                    }
-                } catch (RuntimeException e) {
-                    log.error(format("Could not end conversation %s in bulk end", sanitize(conversationId)), e);
-                    failed.add(conversationId);
-                    continue;
-                }
-                ended.add(conversationId);
-                try {
-                    markDescriptorEnded(conversationId);
-                } catch (RuntimeException e) {
-                    log.warn(format("Conversation %s was ended but its descriptor could not be marked ENDED: %s",
-                            sanitize(conversationId), sanitize(e.getMessage())));
-                }
-                log.info(format("conversation (%s) has been set to ENDED", sanitize(conversationId)));
+            // Each end tears down its conversation's standalone sub-agents, and finding
+            // those by origin reads every deployed agent. Batched, the reads happen once,
+            // after the last end, for all the conversations ended here.
+            Runnable endAll = () -> endEach(toEnd, leavePaused, actor, reason, ended, skipped, failed);
+            if (standaloneDynamicAgentsInstance != null && standaloneDynamicAgentsInstance.isResolvable()) {
+                standaloneDynamicAgentsInstance.get().batchCleanups(endAll);
+            } else {
+                endAll.run();
             }
 
             var result = new LinkedHashMap<String, List<String>>();
@@ -1704,6 +1695,37 @@ public class RestConversationStore implements IRestConversationStore {
             return Response.status(status).entity(result).type(MediaType.APPLICATION_JSON).build();
         } catch (ResourceStoreException e) {
             throw sneakyThrow(e);
+        }
+    }
+
+    private void endEach(List<String> toEnd, boolean leavePaused, String actor, String reason, List<String> ended, List<String> skipped,
+                         List<String> failed) {
+        for (String conversationId : toEnd) {
+            try {
+                if (leavePaused) {
+                    // The state read above is advisory; the compare-and-set inside decides.
+                    if (!conversationService.endConversationUnlessAwaitingHuman(conversationId, actor, reason)) {
+                        skipped.add(conversationId);
+                        continue;
+                    }
+                } else if (reason == null) {
+                    conversationService.endConversation(conversationId, actor);
+                } else {
+                    conversationService.endConversation(conversationId, actor, reason);
+                }
+            } catch (RuntimeException e) {
+                log.error(format("Could not end conversation %s in bulk end", sanitize(conversationId)), e);
+                failed.add(conversationId);
+                continue;
+            }
+            ended.add(conversationId);
+            try {
+                markDescriptorEnded(conversationId);
+            } catch (RuntimeException e) {
+                log.warn(format("Conversation %s was ended but its descriptor could not be marked ENDED: %s",
+                        sanitize(conversationId), sanitize(e.getMessage())));
+            }
+            log.info(format("conversation (%s) has been set to ENDED", sanitize(conversationId)));
         }
     }
 

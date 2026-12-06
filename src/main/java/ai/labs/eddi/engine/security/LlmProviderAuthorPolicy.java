@@ -5,9 +5,12 @@
 package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.CascadeCredentialPolicy;
 import ai.labs.eddi.modules.llm.impl.builder.JlamaModelDirectory;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -313,6 +316,10 @@ public class LlmProviderAuthorPolicy {
      * into its slot with the approved setting switched on. So an id-less element
      * carries a privileged setting over only while it is unchanged — an unchanged
      * save still passes; any edit to such an element needs an administrator.
+     * "Unchanged" is judged on the content, not its spelling: object members are
+     * digested in key order ({@link #canonical}), so a client that writes the same
+     * object with its keys in another order keeps the approval. Array order and
+     * every value still count.
      */
     static String elementKey(JsonNode element, int index) {
         JsonNode id = element != null && element.isObject() ? element.get("id") : null;
@@ -322,7 +329,27 @@ public class LlmProviderAuthorPolicy {
             // '[', ']', '/', '#' or '|' in it.
             return "id=" + URLEncoder.encode(id.asText().trim(), StandardCharsets.UTF_8);
         }
-        return index + "#" + digest(element == null ? "" : element.toString());
+        return index + "#" + digest(element == null ? "" : canonical(element).toString());
+    }
+
+    /**
+     * {@code node} with the members of every object, at any depth, in key order;
+     * arrays keep their order.
+     */
+    static JsonNode canonical(JsonNode node) {
+        if (node.isObject()) {
+            ObjectNode sorted = TREE_MAPPER.createObjectNode();
+            Map<String, JsonNode> members = new TreeMap<>();
+            node.fields().forEachRemaining(field -> members.put(field.getKey(), field.getValue()));
+            members.forEach((key, value) -> sorted.set(key, canonical(value)));
+            return sorted;
+        }
+        if (node.isArray()) {
+            ArrayNode copy = TREE_MAPPER.createArrayNode();
+            node.forEach(element -> copy.add(canonical(element)));
+            return copy;
+        }
+        return node;
     }
 
     private static String digest(String content) {
@@ -343,6 +370,15 @@ public class LlmProviderAuthorPolicy {
      * Bedrock task could re-point its model, or a Bedrock step could inherit a
      * changed model name from its task, unseen. The same holds for the Jlama paths,
      * judged whenever the effective provider is Jlama, restricted or not.
+     * <p>
+     * Which task parameters reach the step follows the runtime merge
+     * ({@code CascadingModelExecutor.mergeParams}): a step of the task's own
+     * provider inherits all of them, a step of another provider only those
+     * {@link CascadeCredentialPolicy#mayCrossProviders} lets through (the model
+     * name among them, never an endpoint or a credential). While either type is a
+     * variable or template, which provider it names is unknown here, so the step is
+     * judged on all of them. A step whose provider is a variable or template is
+     * judged for the Jlama paths too, since it may resolve to Jlama.
      */
     private void inspectCascadeSteps(JsonNode task, String path, Facts facts) {
         JsonNode cascade = task.get("modelCascade");
@@ -367,12 +403,20 @@ public class LlmProviderAuthorPolicy {
             if (provider == null) {
                 continue;
             }
-            Map<String, String> effective = new TreeMap<>(taskSettings);
+            String ownType = stepType != null && stepType.isTextual() && !stepType.asText().isBlank() ? stepType.asText() : null;
+            boolean typesKnown = !isIndirect(taskProvider) && !isIndirect(ownType);
+            boolean inheritsAll = !typesKnown || CascadeCredentialPolicy.sameProvider(taskProvider, ownType);
+            Map<String, String> effective = new TreeMap<>();
+            taskSettings.forEach((key, value) -> {
+                if (inheritsAll || CascadeCredentialPolicy.mayCrossProviders(key)) {
+                    effective.put(key, value);
+                }
+            });
             JsonNode parameters = step.get("parameters");
             if (parameters != null && parameters.isObject()) {
                 scalars(parameters, effective);
             }
-            if (JLAMA.equals(provider)) {
+            if (JLAMA.equals(provider) || isIndirect(provider)) {
                 // Before the restriction filter: Jlama is unrestricted by default, and an
                 // untyped step under a Jlama task (or a Jlama step under another task)
                 // runs on the paths it merges from both, which inspect() sees on neither.
@@ -381,7 +425,7 @@ public class LlmProviderAuthorPolicy {
             if (!restrictedProviders.contains(provider)) {
                 continue;
             }
-            facts.privileged.add("provider|" + provider + "|" + pointing(effective) + AT + stepPath);
+            facts.privileged.add("provider|" + provider + "|" + encode(pointing(effective)) + AT + stepPath);
         }
     }
 
@@ -405,7 +449,7 @@ public class LlmProviderAuthorPolicy {
         JsonNode summarizerModel = limits != null && limits.isObject() ? limits.get("summarizerModel") : null;
         if (summarizerModel != null && summarizerModel.isValueNode() && !summarizerModel.isNull()
                 && !summarizerModel.asText().isBlank()) {
-            facts.privileged.add("provider|" + provider + "|{summarizerModel=" + summarizerModel.asText() + "}" + AT + path
+            facts.privileged.add("provider|" + provider + "|" + encode(Map.of("summarizerModel", summarizerModel.asText())) + AT + path
                     + "/toolResponseLimits");
         }
         JsonNode summary = task.get("conversationSummary");
@@ -414,13 +458,25 @@ public class LlmProviderAuthorPolicy {
             boolean inherits = own == null || own.isNull() || (own.isValueNode() && own.asText().isBlank());
             Map<String, String> pointing = pointing(settingsOf(summary));
             if (inherits && !pointing.isEmpty()) {
-                facts.privileged.add("provider|" + provider + "|" + pointing + AT + path + "/conversationSummary");
+                facts.privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path + "/conversationSummary");
             }
         }
     }
 
     /** Separates a fact's value from the path of the element that sets it. */
     private static final String AT = " @ ";
+
+    /**
+     * A fact's settings as one unambiguous string: a JSON object, keys sorted, keys
+     * and values escaped. A map's display text ({@code {a=1, b=2}}) is not: a value
+     * holding {@code ", b=2"} reads the same as a second entry, so an editor could
+     * spell an approved fact with a different setting.
+     */
+    static String encode(Map<String, String> settings) {
+        ObjectNode object = TREE_MAPPER.createObjectNode();
+        new TreeMap<>(settings).forEach((key, value) -> object.put(key, value));
+        return object.toString();
+    }
 
     private static Map<String, String> pointing(Map<String, String> settings) {
         Map<String, String> pointing = new TreeMap<>();
@@ -445,6 +501,7 @@ public class LlmProviderAuthorPolicy {
         // in an LLM task's, cascade step's and judge's type, so "${vars:p}" could name
         // a restricted provider the scan above never sees. A template ("{...}") is
         // refused the same way — no provider ever needs one.
+        boolean indirectProvider = false;
         for (String field : INDIRECTION_FIELDS) {
             JsonNode value = node.get(field);
             // "type" is a generic field name: it counts only on an object that also
@@ -452,7 +509,15 @@ public class LlmProviderAuthorPolicy {
             boolean modelSpec = !"type".equals(field) || node.has("parameters");
             if (modelSpec && value != null && value.isTextual() && isIndirect(value.asText())) {
                 facts.privileged.add("indirect|" + field + "|" + value.asText().trim() + AT + path);
+                indirectProvider = true;
             }
+        }
+        if (indirectProvider && !JLAMA.equals(provider)) {
+            // The variable may resolve to Jlama (unrestricted where an operator took it
+            // off the list), whose paths the indirect fact above does not cover: that
+            // fact names the reference, not the path, so a carried-over reference
+            // would otherwise let an editor change the path freely.
+            jlamaPaths(settings, path, facts);
         }
 
         if (!contentLoggingEditorsAllowed) {
@@ -469,7 +534,7 @@ public class LlmProviderAuthorPolicy {
             jlamaPaths(settings, path, facts);
         }
         if (isRestricted(node, provider)) {
-            facts.privileged.add("provider|" + provider + "|" + pointing(settings) + AT + path);
+            facts.privileged.add("provider|" + provider + "|" + encode(pointing(settings)) + AT + path);
         }
     }
 

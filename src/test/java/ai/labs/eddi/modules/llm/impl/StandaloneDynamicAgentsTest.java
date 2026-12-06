@@ -31,6 +31,7 @@ import ai.labs.eddi.engine.setup.SetupResult;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.mockito.InOrder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -791,5 +792,84 @@ class StandaloneDynamicAgentsTest {
 
         assertEquals("unavailable", reply.get());
         verify(leases).release(late);
+    }
+
+    @Test
+    @DisplayName("creation is refused while the conversation's state cannot be read; nothing is torn down on it")
+    void unreadableStateRefusesCreation() throws Exception {
+        agent("late", released());
+        when(memoryStore.getConversationState(CONVERSATION)).thenThrow(new IllegalStateException("down"));
+        var standalone = service(20);
+
+        String refusal = standalone.endedRefusal(CONVERSATION);
+
+        assertNotNull(refusal, "unknown is not open: the agent would be deployed before any later check");
+        assertTrue(refusal.contains("could not be checked"), refusal);
+        assertFalse(standalone.tearDownIfEnded(CONVERSATION, "late"), "and unknown is not ended either");
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a child being torn down keeps its slot under the cap until its deletion is final")
+    void childBeingTornDownKeepsItsSlot() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        // Once its record is flipped the deployment scan no longer counts it.
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
+        var standalone = service(1);
+        AtomicReference<String> duringTeardown = new AtomicReference<>();
+        doAnswer(invocation -> {
+            duringTeardown.set(standalone.reserveCreation("user-1"));
+            return null;
+        }).when(agentFactory).undeployAgent(eq(Environment.production), eq("sub-1"), any());
+
+        standalone.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        assertNotNull(duringTeardown.get(), "the slot is still taken while the teardown can roll back");
+        verify(agentStore).deleteAllPermanently("sub-1");
+        assertNull(standalone.capRefusal("user-1"), "free once the child is deleted");
+    }
+
+    @Test
+    @DisplayName("a bulk end tears its conversations' sub-agents down after the last end, from one read of the deployed agents")
+    void batchedCleanupsShareOneOriginIndex() throws Exception {
+        String other = "fedcba9876543210fedcba98";
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(memoryStore.loadConversationMemorySnapshot(other))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(other, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(List.of(deployed("first"), deployed("second")));
+        agent("first", new DynamicOrigin("parent", CONVERSATION, null, "user-1"));
+        agent("second", new DynamicOrigin("parent", other, null, "user-1"));
+        var service = service(20);
+
+        service.batchCleanups(() -> {
+            service.cleanup(CONVERSATION);
+            service.cleanup(other);
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+        });
+
+        verify(agentStore).deleteAllPermanently("first");
+        verify(agentStore).deleteAllPermanently("second");
+        verify(deploymentStore, times(1)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+    }
+
+    @Test
+    @DisplayName("each cleanup outcome is counted, without conversation or user labels")
+    void cleanupOutcomesAreCounted() throws Exception {
+        agent("sub-1", released());
+        var kept = new DynamicOrigin("parent", CONVERSATION, null, "user-1");
+        kept.setRetained(true);
+        agent("sub-kept", kept);
+        var standalone = service(20);
+        var registry = new SimpleMeterRegistry();
+        standalone.meterRegistry = registry;
+
+        standalone.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1", "sub-kept"), Set.of()));
+
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "deleted").count());
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "retained").count());
+        assertEquals(1, registry.find(StandaloneDynamicAgents.CLEANUP_METRIC).counter().getId().getTags().size());
     }
 }

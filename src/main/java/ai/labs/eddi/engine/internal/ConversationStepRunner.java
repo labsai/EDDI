@@ -1248,6 +1248,12 @@ class ConversationStepRunner {
                                     // The turn ended the conversation (CONVERSATION_END): its
                                     // standalone sub-agents go with it, as on an explicit end.
                                     conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
+                                    // Also those found by their dynamicOrigin, as the explicit
+                                    // end does: an earlier turn that was cancelled and never
+                                    // stored may have created one that only its discarded
+                                    // memory named. Its retain flag is read again under the
+                                    // agent's lease, so a retained one stays.
+                                    conversationService.tearDownStandaloneSubAgents(conversationId);
                                 }
                             }
                         } catch (ConversationFencedException e) {

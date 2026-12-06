@@ -1357,6 +1357,14 @@ public class ConversationService implements IConversationService, UserErasurePar
             // this end may have deferred its own timeout delete.
             conversationHitlService.deleteHitlTimeoutSchedule(conversationId);
             disarmContinuations(conversationId);
+            // As endConversation: once ENDED is stored, its standalone sub-agents go with
+            // it. A READY conversation has no turn whose completion would do it. Never on
+            // the paths above that leave the conversation open.
+            try {
+                tearDownStandaloneSubAgents(conversationId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
             recordMetrics(timerConversationEnd, counterConversationEnd, startTime);
             return true;
         }

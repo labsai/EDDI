@@ -19,6 +19,8 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -107,12 +109,50 @@ public class StandaloneDynamicAgents {
     }
 
     /**
+     * What a cleanup did with one sub-agent; the {@code outcome} tag of
+     * {@link #CLEANUP_METRIC}.
+     */
+    static final String CLEANUP_METRIC = "eddi.subagents.standalone.cleanup";
+
+    // Field-injected per the AGENTS.md metrics pattern; the SimpleMeterRegistry
+    // default keeps it non-null where this bean is constructed directly (tests).
+    @Inject
+    MeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+    /**
+     * Counts one cleanup outcome: {@code deleted}, {@code retained} (kept by its
+     * retain flag), {@code skipped} (its lease was unavailable or degraded, or it
+     * changed meanwhile; a later cleanup tries again) or {@code failed}. No
+     * conversation or user label: the counter shows skipped and failed cleanups
+     * accumulating, the log names them.
+     */
+    private void countCleanup(String outcome) {
+        if (meterRegistry != null) {
+            meterRegistry.counter(CLEANUP_METRIC, "outcome", outcome).increment();
+        }
+    }
+
+    /**
      * Why this user may not create another standalone agent now, or {@code null}
      * when they may. A cap of {@code 0} or less switches the cap off. Fails closed:
      * when the deployments cannot be counted, creation is refused.
      */
     public String capRefusal(String userId) {
-        return capRefusal(userId, 0);
+        return capRefusal(userId, tearingDown(userId));
+    }
+
+    /**
+     * Teardowns of a user's sub-agents running on this node, from just before their
+     * deployment records are flipped to undeployed until the agent is deleted or
+     * its records are put back. In that window the records no longer count the
+     * agent, and a teardown that fails restores them: counted here, the agent keeps
+     * its slot until its deletion is final.
+     */
+    private final ConcurrentHashMap<String, AtomicInteger> tearingDownByUser = new ConcurrentHashMap<>();
+
+    private int tearingDown(String userId) {
+        AtomicInteger count = tearingDownByUser.get(userId == null ? "" : userId);
+        return count == null ? 0 : Math.max(0, count.get());
     }
 
     /**
@@ -133,7 +173,7 @@ public class StandaloneDynamicAgents {
         }
         AtomicInteger pending = pendingCreations.computeIfAbsent(userId == null ? "" : userId, key -> new AtomicInteger());
         synchronized (pending) {
-            String refusal = capRefusal(userId, pending.get());
+            String refusal = capRefusal(userId, pending.get() + tearingDown(userId));
             if (refusal == null) {
                 pending.incrementAndGet();
             }
@@ -224,7 +264,50 @@ public class StandaloneDynamicAgents {
      * stored memory. For the end and delete paths that hold only the id.
      */
     public void cleanup(String conversationId) {
+        List<String> batch = batchedCleanups.get();
+        if (batch != null) {
+            if (conversationId != null) {
+                batch.add(conversationId);
+            }
+            return;
+        }
         cleanupInSweep(conversationId, null);
+    }
+
+    /**
+     * The conversations whose {@link #cleanup(String)} is deferred to the end of
+     * the {@link #batchCleanups} running on this thread, or {@code null}.
+     */
+    private final ThreadLocal<List<String>> batchedCleanups = new ThreadLocal<>();
+
+    /**
+     * Runs {@code work} — a bulk end — deferring every {@link #cleanup(String)} it
+     * makes on this thread until it is over, then serves them all from one
+     * {@link OriginIndex}: each deployed agent is read once for the whole batch,
+     * not once per ended conversation. The index is built after the last end, as a
+     * sweep's is. A nested call runs inside the outer batch.
+     */
+    public void batchCleanups(Runnable work) {
+        if (batchedCleanups.get() != null) {
+            work.run();
+            return;
+        }
+        List<String> deferred = new ArrayList<>();
+        batchedCleanups.set(deferred);
+        try {
+            work.run();
+        } finally {
+            batchedCleanups.remove();
+            OriginIndex index = newOriginIndex();
+            for (String conversationId : new LinkedHashSet<>(deferred)) {
+                try {
+                    cleanupInSweep(conversationId, index);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("[DYNAMIC] Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                            sanitize(e.getMessage()));
+                }
+            }
+        }
     }
 
     /**
@@ -398,10 +481,14 @@ public class StandaloneDynamicAgents {
      * agent created while the end ran is caught by {@link #tearDownIfEnded}.
      */
     public String endedRefusal(String conversationId) {
-        if (isEnded(conversationId)) {
-            return "⚠️ This conversation has ended or no longer exists, so no sub-agent was created.";
-        }
-        return null;
+        return switch (endState(conversationId)) {
+            case ENDED -> "⚠️ This conversation has ended or no longer exists, so no sub-agent was created.";
+            // Not known to be open: the agent would be deployed before the post-setup
+            // check, which may then fail to read the state the same way.
+            case UNKNOWN -> "⚠️ Whether this conversation is still open could not be checked right now, so no sub-agent was created. "
+                    + "Try again shortly.";
+            case OPEN -> null;
+        };
     }
 
     /**
@@ -453,21 +540,34 @@ public class StandaloneDynamicAgents {
      * — nothing is torn down then (logged).
      */
     private boolean isEnded(String conversationId) {
+        return endState(conversationId) == EndState.ENDED;
+    }
+
+    /**
+     * Whether the conversation is open, over ({@link #isEnded}) or could not be
+     * read. Unknown never counts as ended (nothing is torn down on it); the
+     * pre-creation check refuses on it ({@link #endedRefusal}).
+     */
+    private enum EndState {
+        OPEN, ENDED, UNKNOWN
+    }
+
+    private EndState endState(String conversationId) {
         if (conversationId == null) {
-            return false;
+            return EndState.OPEN;
         }
         try {
             ConversationState state = conversationMemoryStore.getConversationState(conversationId);
             if (state != null) {
-                return state == ConversationState.ENDED;
+                return state == ConversationState.ENDED ? EndState.ENDED : EndState.OPEN;
             }
-            return conversationMemoryStore.loadConversationMemorySnapshot(conversationId) == null;
+            return conversationMemoryStore.loadConversationMemorySnapshot(conversationId) == null ? EndState.ENDED : EndState.OPEN;
         } catch (IResourceStore.ResourceNotFoundException gone) {
-            return true;
+            return EndState.ENDED;
         } catch (Exception e) {
-            LOGGER.warnf("[DYNAMIC] Could not read the state of conversation %s; treating it as open: %s", sanitize(conversationId),
+            LOGGER.warnf("[DYNAMIC] Could not read the state of conversation %s; not treating it as ended: %s", sanitize(conversationId),
                     sanitize(e.getMessage()));
-            return false;
+            return EndState.UNKNOWN;
         }
     }
 
@@ -532,6 +632,7 @@ public class StandaloneDynamicAgents {
                     // out, so the agent is kept (fail safe) for a later cleanup.
                     LOGGER.warnf("[DYNAMIC] Cluster lease of sub-agent '%s' is unfenced (degraded) — not torn down this time (conversation %s)",
                             sanitize(agentId), sanitize(conversationId));
+                    countCleanup("skipped");
                     return true;
                 }
                 deleted[0] = teardownLocked(agentId, conversationId, held);
@@ -542,6 +643,7 @@ public class StandaloneDynamicAgents {
                 // is left for the next cleanup of this conversation.
                 LOGGER.warnf("[DYNAMIC] Sub-agent '%s' is being changed elsewhere — not torn down this time (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
+                countCleanup("skipped");
             }
         } finally {
             SubAgentLocks.clearTearingDown(agentId);
@@ -557,6 +659,7 @@ public class StandaloneDynamicAgents {
             // The flag on the agent is the authority (retain_agent / unretain_agent
             // write it at once); it may be newer than any stored memory.
             LOGGER.debugf("[DYNAMIC] Agent '%s' is retained — kept", sanitize(agentId));
+            countCleanup("retained");
             return false;
         }
         if (origin == null || origin.getCreatedInGroupConversationId() != null || !conversationId.equals(origin.getCreatedInConversationId())) {
@@ -570,15 +673,22 @@ public class StandaloneDynamicAgents {
         if (versionRead == null) {
             LOGGER.warnf("[DYNAMIC] The version of sub-agent '%s' cannot be read — kept (conversation %s)", sanitize(agentId),
                     sanitize(conversationId));
+            countCleanup("failed");
             return false;
         }
         SubAgentLocks.markTearingDown(agentId);
         List<FlippedRecord> flipped = new ArrayList<>();
         boolean deleted = false;
+        // Counted against its user's cap until the delete is final: from here the
+        // records stop counting it, and a failed teardown puts them back.
+        AtomicInteger tearing = tearingDownByUser.computeIfAbsent(
+                origin.getCreatedForUserId() == null ? "" : origin.getCreatedForUserId(), key -> new AtomicInteger());
+        tearing.incrementAndGet();
         try {
             if (!guard.stillHeld()) {
                 LOGGER.warnf("[DYNAMIC] Lost the lease of sub-agent '%s' before undeploying it — kept (conversation %s)", sanitize(agentId),
                         sanitize(conversationId));
+                countCleanup("skipped");
                 return false;
             }
             // The records first, the registry second (as TeardownAgentTool does): the
@@ -590,6 +700,7 @@ public class StandaloneDynamicAgents {
             // read or flipped stops the teardown (the finally puts back what was
             // flipped): undeploying under a record still saying deployed is the race.
             if (!markRecordsUndeployed(agentId, versionRead, flipped)) {
+                countCleanup("failed");
                 return false;
             }
             for (Environment environment : Environment.values()) {
@@ -601,6 +712,7 @@ public class StandaloneDynamicAgents {
             if (!guard.stillHeld()) {
                 LOGGER.warnf("[DYNAMIC] Lost the lease of sub-agent '%s' before deleting it — undeployed, not deleted (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
+                countCleanup("skipped");
                 return false;
             }
             DynamicOrigin latest = originOf(agentId);
@@ -608,6 +720,7 @@ public class StandaloneDynamicAgents {
             if (latest == null || latest.isRetained() || !versionRead.equals(versionNow)) {
                 LOGGER.warnf("[DYNAMIC] Sub-agent '%s' was retained or changed while it was undeployed — not deleted (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
+                countCleanup(latest != null && latest.isRetained() ? "retained" : "skipped");
                 return false;
             }
             agentStore.deleteAllPermanently(agentId);
@@ -618,10 +731,12 @@ public class StandaloneDynamicAgents {
                 LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
             }
             LOGGER.infof("[DYNAMIC] Tore down sub-agent '%s' when conversation %s ended", sanitize(agentId), sanitize(conversationId));
+            countCleanup("deleted");
             return true;
         } catch (Exception e) {
             LOGGER.warnf("[DYNAMIC] Could not tear down sub-agent '%s' of conversation %s: %s", sanitize(agentId), sanitize(conversationId),
                     sanitize(e.getMessage()));
+            countCleanup(deleted ? "deleted" : "failed");
             return false;
         } finally {
             if (!deleted) {
@@ -629,6 +744,7 @@ public class StandaloneDynamicAgents {
                 // with a record saying undeployed.
                 restoreRecords(agentId, flipped);
             }
+            tearing.decrementAndGet();
         }
     }
 

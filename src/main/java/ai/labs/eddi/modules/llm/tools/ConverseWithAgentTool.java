@@ -487,19 +487,22 @@ public class ConverseWithAgentTool {
             inputData.setContext(new HashMap<>(delegationContext));
             DelegationBudget.addCeiling(inputData.getContext(), messageAllowance);
 
+            // Settled against this conversation from here on only if it was started here
+            // (its start turn is this delegation's spend) or once the message has been
+            // submitted: a continuation whose say(...) is refused ran nothing for this
+            // call, and the conversation-wide delta would charge other turns' spend.
+            // Set before the files are shared: a share that fails must still settle the
+            // start turn's spend against this conversation.
+            if (startedHere) {
+                delegatedConversation = conversationId;
+            }
+
             // --- Files: shared after every guardrail, before the message is sent ---
             shareFiles(agentId, conversationId, continuation, attachments, inputData.getContext(), filesNote);
 
             CompletableFuture<SimpleConversationMemorySnapshot> responseFuture = new CompletableFuture<>();
             final AtomicBoolean skipped = new AtomicBoolean();
             final String convId = conversationId;
-            // Settled against this conversation from here on only if it was started here
-            // (its start turn is this delegation's spend) or once the message has been
-            // submitted: a continuation whose say(...) is refused ran nothing for this
-            // call, and the conversation-wide delta would charge other turns' spend.
-            if (startedHere) {
-                delegatedConversation = convId;
-            }
 
             // Finding H7: a busy-skip (onSkipped, e.g. IN_PROGRESS) must NOT be
             // treated as a fresh response — the default onSkipped→onComplete would
@@ -537,9 +540,12 @@ public class ConverseWithAgentTool {
             // the caller's ceiling early, never charge the tenant twice.
             boolean ranHere = !skipped.get() || startedHere;
             double spent = ranHere ? DelegationBudget.spentSince(costBefore, snapshot) : 0.0;
-            if (ranHere && snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+            if (ranHere && snapshot != null
+                    && (snapshot.getConversationState() == ConversationState.AWAITING_HUMAN || mayHaveBeenStored(snapshot))) {
                 // Paused for approval, not finished: a reviewer can resume the turn within
-                // the allowance it was handed, so the rest stays held for this turn.
+                // the allowance it was handed, so the rest stays held for this turn. The
+                // same for a turn whose write was never confirmed: it may have been stored
+                // paused, so it is settled as a pause would be.
                 DelegationBudget.settlePaused(budget, hold, spent, delegatedAllowance);
             } else {
                 budget.charge(spent);
@@ -641,6 +647,21 @@ public class ConverseWithAgentTool {
                         false);
             }
         }
+    }
+
+    /**
+     * Whether the delegated turn ran but its write was never confirmed
+     * ({@link TurnNotStored.Reason#OUTCOME_UNKNOWN},
+     * {@link TurnNotStored.Reason#STORE_FAILURE}): the conversation may have been
+     * stored as the turn left it, paused for approval included, and a reviewer
+     * could then resume it within the allowance it was handed.
+     */
+    private static boolean mayHaveBeenStored(SimpleConversationMemorySnapshot snapshot) {
+        if (!TurnNotStored.isNotStored(snapshot.getError())) {
+            return false;
+        }
+        TurnNotStored.Reason reason = TurnNotStored.reasonOf(snapshot.getError());
+        return reason == TurnNotStored.Reason.OUTCOME_UNKNOWN || reason == TurnNotStored.Reason.STORE_FAILURE;
     }
 
     /**

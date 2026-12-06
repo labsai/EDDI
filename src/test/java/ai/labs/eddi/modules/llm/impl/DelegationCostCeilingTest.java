@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentCon
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -20,6 +21,8 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
+import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
+import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -798,5 +802,58 @@ class DelegationCostCeilingTest {
         assertTrue(result.contains("Stopped waiting"), result);
         assertEquals(0.1, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9);
         assertEquals(0.0, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "the rest stays held");
+    }
+
+    @Test
+    @DisplayName("a delegated turn whose write was never confirmed is settled as a possible pause: the rest of its allowance stays held")
+    void unconfirmedWriteKeepsTheRestHeld() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.0));
+        TurnNotStored.withoutAnswer(calleeTurn, TurnNotStored.Reason.OUTCOME_UNKNOWN.error());
+        calleeTurn.setConversationCost(0.25);
+
+        String result = tool().converseWithAgent("agent-b", "hello", null);
+
+        assertFalse(result.contains("✅"), result);
+        assertEquals(0.25, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9);
+        // 0.5 allowance: 0.25 charged, 0.25 held — the callee may have been stored
+        // paused, and a reviewer could resume it within that allowance.
+        assertEquals(0.0, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a delegated turn that was definitely not stored releases the rest of its allowance")
+    void definitelyNotStoredReleasesTheRest() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.0));
+        TurnNotStored.withoutAnswer(calleeTurn, TurnNotStored.Reason.CONFLICT.error());
+        calleeTurn.setConversationCost(0.25);
+
+        tool().converseWithAgent("agent-b", "hello", null);
+
+        assertEquals(0.25, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "charged 0.25, nothing held");
+    }
+
+    @Test
+    @DisplayName("sharing files that fails after a paid start still charges the start against the started conversation")
+    void failedShareChargesTheStart() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        spent(0.5);
+        when(conversationService.getConversationMemorySnapshot("conv-b")).thenReturn(spentSoFar(0.2));
+        AttachmentShareBinding binding = mock(AttachmentShareBinding.class);
+        when(binding.shareTo(anyString(), anyString(), any())).thenThrow(new IllegalStateException("attachment store down"));
+        var config = new DynamicAgentConfig();
+        config.setEnabled(true);
+        config.setAllowDelegation(true);
+        var tool = new ConverseWithAgentAndFilesTool(
+                new ConverseWithAgentTool(conversationService, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(memory), binding));
+
+        String result = tool.converseWithAgent("agent-b", "hello", null, List.of("report.pdf"));
+
+        assertTrue(result.contains("Error"), result);
+        assertEquals(0.2, ((Number) memory.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST).getResult()).doubleValue(), 1e-9);
+        assertEquals(0.3, new MemoryDelegationBudget(memory).remainingUsd().getAsDouble(), 1e-9, "the start is charged, nothing held");
     }
 }

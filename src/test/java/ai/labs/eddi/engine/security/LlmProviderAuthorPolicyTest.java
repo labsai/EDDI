@@ -24,6 +24,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -304,13 +305,18 @@ class LlmProviderAuthorPolicyTest {
         }
 
         @Test
-        @DisplayName("a Jlama cascade step inherits its task's path, which another provider's task never judged")
-        void jlamaStepInheritsTaskPath() {
+        @DisplayName("a Jlama step under another provider's task does not inherit the task's path, as at run time; its own path is judged")
+        void jlamaStepOfAnotherProviderJudgedOnItsOwnPath() {
             String cascade = "{\"tasks\":[{\"id\":\"t1\",\"type\":\"openai\",\"parameters\":{\"modelCachePath\":\"/var/models\"},"
                     + "\"modelCascade\":{\"steps\":[{\"type\":\"jlama\",\"parameters\":{\"modelName\":\"m\"}}]}}]}";
-            assertThrows(ForbiddenException.class, () -> editorWithBase(null).requireMayAuthor(cascade, null, "langchain"));
+            // CascadingModelExecutor.mergeParams hands a step of another provider no
+            // path of its task's: the step never runs on /var/models.
+            assertDoesNotThrow(() -> editorWithBase(null).requireMayAuthor(cascade, null, "langchain"));
+            String ownPath = "{\"tasks\":[{\"id\":\"t1\",\"type\":\"openai\",\"parameters\":{},"
+                    + "\"modelCascade\":{\"steps\":[{\"type\":\"jlama\",\"parameters\":{\"modelCachePath\":\"/var/models\"}}]}}]}";
+            assertThrows(ForbiddenException.class, () -> editorWithBase(null).requireMayAuthor(ownPath, null, "langchain"));
             // Carried over unchanged, as any administrator's path.
-            assertDoesNotThrow(() -> editorWithBase(null).requireMayAuthor(cascade, cascade, "langchain"));
+            assertDoesNotThrow(() -> editorWithBase(null).requireMayAuthor(ownPath, ownPath, "langchain"));
         }
     }
 
@@ -520,6 +526,80 @@ class LlmProviderAuthorPolicyTest {
             String oci = task("oracle-genai", "\"modelName\":\"m\",\"compartmentId\":\"c\",\"servingType\":\"ON_DEMAND\"");
             assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(oci.replace("ON_DEMAND", "DEDICATED"), oci, "langchain"));
             assertDoesNotThrow(() -> asEditor().requireMayAuthor(oci, oci, "langchain"));
+        }
+    }
+
+    @Nested
+    @DisplayName("review round 3: canonical content, unambiguous facts, cascade parity, indirect Jlama paths")
+    class ReviewRound3 {
+
+        @Test
+        @DisplayName("an unchanged id-less task keeps its approval when its keys are written in another order")
+        void reorderedIdLessTaskKeepsItsApproval() {
+            String stored = "{\"tasks\":[{\"type\":\"bedrock\",\"parameters\":{\"modelId\":\"m1\",\"region\":\"eu-west-1\"}}]}";
+            String reordered = "{\"tasks\":[{\"parameters\":{\"region\":\"eu-west-1\",\"modelId\":\"m1\"},\"type\":\"bedrock\"}]}";
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(reordered, stored, "langchain"));
+            // A changed value is still a changed element.
+            String changed = "{\"tasks\":[{\"parameters\":{\"region\":\"eu-west-1\",\"modelId\":\"m2\"},\"type\":\"bedrock\"}]}";
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(changed, stored, "langchain"));
+        }
+
+        @Test
+        @DisplayName("a value that spells a second entry does not match an approved fact")
+        void valueCannotSpellAnotherEntry() {
+            String stored = task("bedrock", "\"endpoint\":\"https://a.example\",\"model\":\"gpt-4o\"");
+            String forged = task("bedrock", "\"endpoint\":\"https://a.example, model=gpt-4o\"");
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(forged, stored, "langchain"));
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(stored, stored, "langchain"));
+        }
+
+        @Test
+        @DisplayName("an encoded fact keeps keys and values apart")
+        void encodingIsUnambiguous() {
+            assertNotEquals(LlmProviderAuthorPolicy.encode(Map.of("endpoint", "https://a.example, model=gpt-4o")),
+                    LlmProviderAuthorPolicy.encode(Map.of("endpoint", "https://a.example", "model", "gpt-4o")));
+        }
+
+        private String openAiWithBedrockStep(String taskParameters) {
+            return "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{" + taskParameters + "},"
+                    + "\"modelCascade\":{\"steps\":[{\"id\":\"s\",\"type\":\"bedrock\",\"parameters\":{\"region\":\"eu-west-1\"}}]}}]}";
+        }
+
+        @Test
+        @DisplayName("a step of another provider is judged only on what reaches it: the task's endpoint does not, its model name does")
+        void otherProviderStepInheritsWhatTheRuntimeMerges() {
+            String stored = openAiWithBedrockStep("\"modelName\":\"m1\",\"baseUrl\":\"https://one.example\"");
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(openAiWithBedrockStep("\"modelName\":\"m1\",\"baseUrl\":\"https://two.example\""),
+                    stored, "langchain"));
+            assertThrows(ForbiddenException.class, () -> asEditor()
+                    .requireMayAuthor(openAiWithBedrockStep("\"modelName\":\"m2\",\"baseUrl\":\"https://one.example\""), stored, "langchain"));
+        }
+
+        @Test
+        @DisplayName("while the task's type is a variable, its step is judged on every task parameter")
+        void indirectTaskTypeInheritsEverything() {
+            String stored = "{\"tasks\":[{\"id\":\"t\",\"type\":\"${vars:p}\",\"parameters\":{\"baseUrl\":\"https://one.example\"},"
+                    + "\"modelCascade\":{\"steps\":[{\"id\":\"s\",\"type\":\"bedrock\",\"parameters\":{\"region\":\"eu-west-1\"}}]}}]}";
+            assertThrows(ForbiddenException.class,
+                    () -> asEditor().requireMayAuthor(stored.replace("one.example", "two.example"), stored, "langchain"));
+        }
+
+        /** Jlama taken off the restricted list, so only the path rule speaks. */
+        private LlmProviderAuthorPolicy jlamaUnrestricted() {
+            return policy(editor, true, List.of("bedrock"), false, null);
+        }
+
+        @Test
+        @DisplayName("a provider given as a variable is judged for the Jlama paths: a carried-over reference does not carry a changed path")
+        void indirectProviderJudgedForJlamaPaths() {
+            String stored = task("${vars:p}", "\"modelCachePath\":\"/var/models\"");
+            assertDoesNotThrow(() -> jlamaUnrestricted().requireMayAuthor(stored, stored, "langchain"));
+            assertThrows(ForbiddenException.class,
+                    () -> jlamaUnrestricted().requireMayAuthor(task("${vars:p}", "\"modelCachePath\":\"/elsewhere\""), stored, "langchain"));
+            String cascade = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{},\"modelCascade\":{\"steps\":[{\"id\":\"s\","
+                    + "\"type\":\"${vars:p}\",\"parameters\":{\"modelCachePath\":\"/var/models\"}}]}}]}";
+            assertThrows(ForbiddenException.class,
+                    () -> jlamaUnrestricted().requireMayAuthor(cascade.replace("/var/models", "/elsewhere"), cascade, "langchain"));
         }
     }
 }
