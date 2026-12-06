@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button, Badge } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
-import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
+import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import {
   discordEventsEndpointUrl,
   discordInteractionsEndpointUrl,
@@ -115,12 +115,22 @@ export function DiscordSetup({ integrationId, platformConfig, dirty, version, on
         }
       }
       setNewer(null);
-      const registration = await registerDiscordCommands(integrationId);
+      // The version shown goes along: a save between the check above and this call is
+      // refused by the backend (409) instead of registered.
+      const registration = await registerDiscordCommands(integrationId, version);
       setResult(registration);
       const failed = registration.guilds.filter((g) => g.status < 200 || g.status >= 300).length;
       if (failed === 0) toast.success(t("discordChannel.registered", "Slash command registered"));
       else toast.error(t("discordChannel.registerPartial", "Registration failed in {{failed}} of {{total}} servers", { failed, total: registration.guilds.length }));
     } catch (err) {
+      if (isApiError(err) && err.status === 409 && version !== undefined) {
+        try {
+          setNewer(await getChannelCurrentVersion(integrationId));
+          return;
+        } catch {
+          // fall through to the error toast
+        }
+      }
       toast.error(getErrorMessage(err));
     } finally {
       setRegistering(false);

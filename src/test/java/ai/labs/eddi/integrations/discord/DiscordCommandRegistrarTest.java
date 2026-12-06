@@ -4,10 +4,15 @@
  */
 package ai.labs.eddi.integrations.discord;
 
+import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.integrations.discord.rest.RestDiscordCommands;
 import ai.labs.eddi.integrations.discord.DiscordCommandRegistrar.GuildResult;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.ClientErrorException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -90,5 +97,36 @@ class DiscordCommandRegistrarTest {
         pc.remove("applicationId");
         integration.setPlatformConfig(pc);
         assertThrows(IllegalArgumentException.class, () -> new DiscordCommandRegistrar(mock(DiscordApiClient.class)).register(integration));
+    }
+
+    /**
+     * {@link RestDiscordCommands}, the endpoint over the registrar: an expected
+     * version that is not the current one is refused, and the version it checked is
+     * the one it registers.
+     */
+    @Test
+    @DisplayName("registration with the displayed version: refused with 409 when another version was saved, the checked version otherwise")
+    void theEndpointRegistersOnlyTheExpectedVersion() throws Exception {
+        IRestChannelIntegrationStore channels = mock(IRestChannelIntegrationStore.class);
+        DiscordCommandRegistrar registrar = mock(DiscordCommandRegistrar.class);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(4);
+        when(channels.getCurrentResourceId("ch-1")).thenReturn(current);
+        var stored = integration("123456789012345678");
+        stored.setChannelType("discord");
+        when(channels.readChannel("ch-1", 4)).thenReturn(stored);
+        when(registrar.register(stored)).thenReturn(List.of());
+        var endpoint = new RestDiscordCommands(channels, mock(ResourceAccessGuard.class), registrar);
+
+        var refused = assertThrows(ClientErrorException.class, () -> endpoint.registerCommands("ch-1", 3));
+        assertEquals(409, refused.getResponse().getStatus());
+        verify(registrar, never()).register(any());
+
+        endpoint.registerCommands("ch-1", 4);
+        verify(channels).readChannel("ch-1", 4);
+        verify(registrar).register(stored);
+
+        endpoint.registerCommands("ch-1", null);
+        verify(registrar, times(2)).register(stored);
     }
 }

@@ -200,3 +200,57 @@ check, worked in one batch.
 - Make `SharedKvCache.remove(key, value)` a revision-checked delete, as `replace` already is.
 - A persisted decision state for Discord approval cards, so "still resuming" and "restoring after
   a failed resume" can be told apart, and a durable retry for a failed deauthorization erasure.
+
+## Discord D1 + D2 — third review round on PR 1601 (2026-12-06)
+
+Repo `labsai/EDDI`, branch `feat/discord-d2`. CodeRabbit's review of `40304e0e81`: four findings
+re-opened, eighteen new, two outside the diff and three nitpicks. The PR stays at 100 files, the
+limit above which CodeRabbit does not review, so two fixes were shaped to fit it (noted below).
+
+### What changed
+
+- **Group threads** (`DiscordGroupThreads`). A continuation now claims the thread too: the link
+  is swapped for a claim naming the discussion and swapped back when the round ends, so a command
+  that would replace the discussion (the thread's target changed) waits instead of starting a
+  second one mid-round. A stale continuation claim is judged by the discussion it names (still
+  running: wait). A start whose claim was taken over while it was starting cancels the discussion
+  it started (`outcome="superseded"`). A failed start releases its claim with a compare-and-set to
+  a released claim, not `remove(key, value)`, which `SharedKvCache` implements as a read followed
+  by a delete. The `discord-group-threads` cache fails closed in a cluster
+  (`CacheFactory.failsClosed`), and a command is refused with a notice while it cannot be read
+  (`outcome="cluster_unavailable"`). Its single-node cap is 100,000 links, far beyond the traffic
+  it serves. A continuation refused before it ran (no phases) now posts the failure once.
+- **Discord dedup cache** is rate-sized (`DISCORD_PEAK_DEDUP_KEYS_PER_SECOND`, 60,000 keys for the
+  10-minute window), like Slack's and the webhook cache.
+- **Interaction handler.** The first command in a thread claims its target lock atomically
+  (`ChannelTargetRouter.claimThreadTarget`, a `putIfAbsent`), and a racing command goes to the
+  winner. A lock is checked against the integration the router holds now. The channel fallback
+  (no thread) reads and writes no lock. A pointer edit Discord refuses is posted as a follow-up.
+  A skipped turn's notice that fails no longer skips the approval card.
+- **`max-concurrent-turns`** is documented as what it is: it bounds the commands being waited on,
+  and a turn that outlives `request-timeout-seconds` runs on without a slot.
+- **Approval cards** (`DiscordHitlSupport`). A decision's claim carries a token, so a worker that
+  released early (a refused resume, before its correction repeat) cannot later end the claim of a
+  decision taken from a newer card. A refusal deletes the card record only while it is still this
+  card's: the record is read first, since the store deletes by pause (a card-bound delete in both
+  stores is a follow-up, outside the 100 files). A correction Discord refuses is sent as a private
+  follow-up (`outcome="correction_failed"`). The notices name the slash command, since an ordinary
+  message does not reach EDDI.
+- **Resumed turns that pause again** get their card from `HitlPauseCommittedEvent`
+  (`DiscordHitlResumeObserver.onPauseCommitted`), checked against the stored pause. The engine
+  never fires `HitlResumeCompletedEvent` for them, so the old branch there was dead and is gone.
+- **Erasure** tries every integration's credential until one confirms the application and key.
+- **`ChatThreadConversations`**: a failed claim whose mapping cannot be read either keeps the
+  conversation (it may be the thread's) and propagates the failure.
+- **Slack placeholders**: `SlackHitlSupport.producedNoText` recognises both placeholders, and
+  every caller that suppresses one uses it.
+- **Command registration** takes `?version=`: the endpoint registers only while that is the
+  current version (409 otherwise), and registers the version it checked. The channel page sends
+  the version it shows.
+
+### Next
+
+- A card-bound delete in `ISlackApprovalRecordStore` (Mongo and PostgreSQL), replacing the
+  read-then-delete in `DiscordHitlSupport.forget`.
+- Make `SharedKvCache.remove(key, value)` a revision-checked delete (still open from round two).
+

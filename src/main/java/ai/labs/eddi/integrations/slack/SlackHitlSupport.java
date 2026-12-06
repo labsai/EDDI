@@ -481,6 +481,22 @@ public final class SlackHitlSupport {
     public static final String NO_RESPONSE_TEXT = "_No response from agent._";
 
     /**
+     * What {@link #extractSlackResponseText} answers when the turn has outputs but
+     * none of them is text (actions only, an empty output list): a placeholder too.
+     */
+    public static final String NO_TEXT_OUTPUT = "_Agent completed but produced no text output._";
+
+    /**
+     * Whether {@code text} is one of {@link #extractSlackResponseText}'s
+     * placeholders rather than the agent's words — the one comparison every caller
+     * that suppresses a placeholder (a paused turn, a continuation) makes. An
+     * answer that merely starts with {@code _} (italics) is not a placeholder.
+     */
+    public static boolean producedNoText(String text) {
+        return NO_RESPONSE_TEXT.equals(text) || NO_TEXT_OUTPUT.equals(text);
+    }
+
+    /**
      * Extract the text response from a conversation snapshot, returning a
      * Slack-friendly placeholder (never null) when no meaningful output exists.
      * Handles output items stored as {@link OutputItem} POJOs (live memory callback
@@ -549,6 +565,6 @@ public final class SlackHitlSupport {
             return String.join("\n", texts);
         }
 
-        return "_Agent completed but produced no text output._";
+        return NO_TEXT_OUTPUT;
     }
 }

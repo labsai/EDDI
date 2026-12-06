@@ -1758,7 +1758,7 @@ public class McpAdminTools {
         if (resourceId == null || resourceId.isBlank())
             return errorJson("resourceId is required");
         try {
-            var registration = getRestStore(IRestDiscordCommands.class).registerCommands(resourceId);
+            var registration = getRestStore(IRestDiscordCommands.class).registerCommands(resourceId, null);
             var result = new LinkedHashMap<String, Object>();
             result.put("resourceId", resourceId);
             result.put("commandName", registration.commandName());

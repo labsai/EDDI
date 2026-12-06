@@ -5,7 +5,10 @@
 package ai.labs.eddi.integrations.discord;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.engine.events.HitlPauseCommittedEvent;
 import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -14,12 +17,14 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
+import ai.labs.eddi.integrations.slack.SlackHitlSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -116,12 +121,77 @@ class DiscordHitlResumeObserverTest {
         verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
     }
 
+    private static final Instant PAUSED_AT = Instant.parse("2026-12-06T10:00:00Z");
+
+    private ConversationMemorySnapshot pausedBookmark() {
+        var bookmark = new ConversationMemorySnapshot();
+        bookmark.setConversationState(ConversationState.AWAITING_HUMAN);
+        bookmark.setHitlPausedAt(PAUSED_AT);
+        when(hitl.loadBookmark("conv-1")).thenReturn(bookmark);
+        return bookmark;
+    }
+
     @Test
-    @DisplayName("a resumed turn that paused again gets its approval card in the same thread")
+    @DisplayName("a resumed turn that paused again — the engine announces that as a committed pause — gets its card in the same thread")
     void aNewPauseGetsACard() throws Exception {
+        var bookmark = pausedBookmark();
+        observer.onPauseCommitted(new HitlPauseCommittedEvent("conv-1", HitlDecision.pauseIdOf(PAUSED_AT)));
+        verify(hitl).notifyApprovers(integration, THREAD, "conv-1", "agent-1", bookmark);
+        verify(api, never()).createMessage(any(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a committed pause that is no longer the stored one (decided meanwhile, or paused again) gets no card")
+    void aStalePauseGetsNoCard() throws Exception {
+        pausedBookmark();
+        observer.onPauseCommitted(new HitlPauseCommittedEvent("conv-1", HitlDecision.pauseIdOf(PAUSED_AT.minusSeconds(5))));
+        var settled = new ConversationMemorySnapshot();
+        settled.setConversationState(ConversationState.READY);
+        settled.setHitlPausedAt(PAUSED_AT);
+        when(hitl.loadBookmark("conv-1")).thenReturn(settled);
+        observer.onPauseCommitted(new HitlPauseCommittedEvent("conv-1", HitlDecision.pauseIdOf(PAUSED_AT)));
+        verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a committed pause of a conversation that is not a Discord user's gets no card")
+    void aPauseOfAnotherOwnerGetsNoCard() throws Exception {
+        pausedBookmark();
+        mapping("slack:U123", DiscordHitlResumeObserver.intent(APP, CHANNEL, THREAD, "agent-1"));
+        observer.onPauseCommitted(new HitlPauseCommittedEvent("conv-1", HitlDecision.pauseIdOf(PAUSED_AT)));
+        verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a settled outcome posts no card: a resume that paused again is not announced as completed")
+    void aSettledOutcomePostsNoCard() throws Exception {
         observer.deliver(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
-                snapshot(ConversationState.AWAITING_HUMAN, "Step one done.")));
-        verify(hitl).notifyApprovers(eq(integration), eq(THREAD), eq("conv-1"), eq("agent-1"), any());
+                snapshot(ConversationState.READY, "Done.")));
+        verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
+        verify(hitl, never()).loadBookmark(anyString());
+    }
+
+    @Test
+    @DisplayName("an approval whose turn produced outputs but no text posts the summary only, not a placeholder")
+    void noTextContinuationIsNotPosted() throws Exception {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        var output = new ConversationOutput();
+        output.put("output", List.of());
+        snapshot.setConversationOutputs(List.of(output));
+        observer.deliver(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222", snapshot));
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
+        assertTrue(text.getValue().startsWith("✅ Approved by <@222222222222222222>"), text.getValue());
+        assertTrue(!text.getValue().contains("\n\n"), "no continuation appended: " + text.getValue());
+    }
+
+    @Test
+    void bothPlaceholdersAreRecognised() {
+        assertTrue(SlackHitlSupport.producedNoText(SlackHitlSupport.NO_RESPONSE_TEXT));
+        assertTrue(SlackHitlSupport.producedNoText(SlackHitlSupport.NO_TEXT_OUTPUT));
+        assertTrue(!SlackHitlSupport.producedNoText("_Invoice sent._"));
+        assertTrue(!SlackHitlSupport.producedNoText(null));
     }
 
     @Test

@@ -343,9 +343,13 @@ public class DiscordInteractionHandler {
 
     /**
      * Processes a deferred interaction in the background, unless
-     * {@code eddi.discord.max-concurrent-turns} turns are already running: every
-     * member of an allowed server can run the command, and each turn may hold its
-     * thread for {@code request-timeout-seconds}.
+     * {@code eddi.discord.max-concurrent-turns} commands are already being waited
+     * on: every member of an allowed server can run the command, and each may hold
+     * a slot for {@code request-timeout-seconds}. The slot is released when the
+     * wait ends, not when the engine turn does: a turn that outlives the wait runs
+     * on without one (the engine does not cancel it), as a group discussion past
+     * its completion timeout does. The cap bounds this node's waiting threads, not
+     * its live engine turns; the documentation of the property says so.
      *
      * @return {@code false} when it was not taken; the caller refuses it
      */
@@ -432,12 +436,36 @@ public class DiscordInteractionHandler {
             metrics.threadCreated("failed");
             return new Reply(accepted, ref, null, false, MISSING_THREAD_PERMISSIONS);
         }
+        pointTo(integration, ref, threadId);
+        return new Reply(accepted, ref, threadId, false, "");
+    }
+
+    /**
+     * Turns the deferred response into the pointer to the thread. When Discord
+     * refuses the edit, the pointer goes out as a follow-up in the channel instead,
+     * so the command is not left without a link to where its answer is.
+     */
+    private void pointTo(ChannelIntegrationConfiguration integration, InteractionRef ref, String threadId) {
+        String pointer = POINTER_TEXT.formatted(threadId);
         try {
-            api.editOriginal(integration, ref, POINTER_TEXT.formatted(threadId));
+            DiscordResponse edited = api.editOriginal(integration, ref, pointer);
+            if (edited != null && edited.ok()) {
+                return;
+            }
+            LOGGER.debugf("[DISCORD] Discord refused the pointer edit (HTTP %s); following up instead",
+                    edited == null ? "?" : String.valueOf(edited.status()));
         } catch (DiscordDeliveryException e) {
             LOGGER.debugf("[DISCORD] Could not edit the deferred response into a pointer: %s", e.getMessage());
         }
-        return new Reply(accepted, ref, threadId, false, "");
+        try {
+            DiscordResponse followed = api.followup(integration, ref, pointer, false);
+            if (followed == null || !followed.ok()) {
+                LOGGER.debugf("[DISCORD] The pointer follow-up was refused too (HTTP %s)",
+                        followed == null ? "?" : String.valueOf(followed.status()));
+            }
+        } catch (DiscordDeliveryException e) {
+            LOGGER.debugf("[DISCORD] Could not post the pointer as a follow-up either: %s", e.getMessage());
+        }
     }
 
     /**
@@ -476,9 +504,15 @@ public class DiscordInteractionHandler {
         String routingChannel = interaction.routingChannelId();
         String threadKey = interaction.applicationId() + "|" + conversationKey;
 
+        // Only a real thread keeps a target. Without one (the channel fallback) the key
+        // would be the channel itself, and one command's trigger would route every
+        // later command there.
+        boolean inThread = reply.threadId() != null;
         ResolvedTarget resolved = null;
-        ResolvedTarget locked = router.resolveThreadTarget(DiscordChannelType.ID, routingChannel, threadKey);
-        if (locked != null && sameIntegration(locked.integration(), integration) && stillBound(integration, locked.target())) {
+        ResolvedTarget locked = inThread ? router.resolveThreadTarget(DiscordChannelType.ID, routingChannel, threadKey) : null;
+        // Checked against the integration the router holds now (the lock's), not the
+        // copy triage read: a refresh in between may have removed the target.
+        if (locked != null && sameIntegration(locked.integration(), integration) && stillBound(locked.integration(), locked.target())) {
             resolved = locked;
         }
         if (resolved == null) {
@@ -488,7 +522,9 @@ public class DiscordInteractionHandler {
             trySend(reply, HELP_TEXT.formatted(DiscordChannelType.commandName(integration.getPlatformConfig())));
             return;
         }
-        router.lockThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, resolved.target());
+        if (inThread && resolved != locked) {
+            resolved = lock(routingChannel, threadKey, locked, resolved);
+        }
         ChannelTarget target = resolved.target();
         String message = resolved.strippedMessage() != null ? resolved.strippedMessage() : interaction.text();
         switch (target.getType()) {
@@ -496,6 +532,29 @@ public class DiscordInteractionHandler {
             case GROUP -> discussInThread(reply, interaction, conversationKey, target.getTargetId(), message);
             default -> LOGGER.warnf("[DISCORD] Unsupported target type %s", target.getType());
         }
+    }
+
+    /**
+     * Locks the thread to {@code resolved}'s target. A thread without a lock is
+     * claimed atomically: when two first commands race, the one whose lock landed
+     * decides, and this command goes to that target too (with its whole text: the
+     * trigger it named is not the winner's). A lock whose target is no longer bound
+     * is replaced.
+     */
+    private ResolvedTarget lock(String routingChannel, String threadKey, ResolvedTarget locked, ResolvedTarget resolved) {
+        if (locked != null) {
+            router.lockThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, resolved.target());
+            return resolved;
+        }
+        ChannelTarget winner = router.claimThreadTarget(DiscordChannelType.ID, routingChannel, threadKey, resolved.target());
+        if (winner == null || sameTarget(winner, resolved.target()) || !stillBound(resolved.integration(), winner)) {
+            return resolved;
+        }
+        return new ResolvedTarget(winner, null, resolved.integration(), resolved.legacyBotToken(), resolved.legacySigningSecret());
+    }
+
+    static boolean sameTarget(ChannelTarget a, ChannelTarget b) {
+        return a != null && b != null && a.getType() == b.getType() && Objects.equals(a.getTargetId(), b.getTargetId());
     }
 
     /**
@@ -603,10 +662,14 @@ public class DiscordInteractionHandler {
             throw new IConversationService.ConversationEndedException("Conversation has ended!");
         }
         if (snapshot == SKIPPED_STILL_AWAITING) {
-            send(reply, AWAITING_NOTICE);
-            // A card for this pause is posted once; a pause that has none yet (its
-            // first card failed, or it is a new pause) gets one now.
-            postApprovalCard(reply, conversationId, agentId);
+            try {
+                send(reply, AWAITING_NOTICE);
+            } finally {
+                // A card for this pause is posted once; a pause that has none yet (its
+                // first card failed, or it is a new pause) gets one now — whether or not
+                // the notice could be posted.
+                postApprovalCard(reply, conversationId, agentId);
+            }
             return;
         }
         if (snapshot == SKIPPED_NOT_ACTIVE) {

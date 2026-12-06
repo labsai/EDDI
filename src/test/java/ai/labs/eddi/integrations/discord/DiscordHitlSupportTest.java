@@ -68,6 +68,8 @@ class DiscordHitlSupportTest {
     static final String PLAN = DiscordHitlCardsTest.PLAN;
     static final Instant PAUSED_AT = Instant.ofEpochMilli(1_700_000_000_000L);
     static final String PAUSE_EPOCH = "1700000000000";
+    static final String PLAN_CHANGED = DiscordHitlSupport.PLAN_CHANGED.formatted("eddi");
+    static final String NOT_APPLIED = DiscordHitlSupport.NOT_APPLIED.formatted("eddi");
 
     private final ObjectMapper mapper = new ObjectMapper();
     private ChannelTargetRouter router;
@@ -102,6 +104,7 @@ class DiscordHitlSupportTest {
         when(records.findBySubject("discord|dev", CONV)).thenReturn(List.of(record(CARD, PAUSE_EPOCH)));
         when(conversations.getConversationMemorySnapshot(CONV)).thenReturn(paused());
         when(api.followup(any(), any(), anyString(), anyBoolean())).thenReturn(new DiscordResponse(200, mapper.createObjectNode(), 0));
+        when(api.editOriginal(any(), any(), anyString())).thenReturn(new DiscordResponse(200, mapper.createObjectNode(), 0));
     }
 
     @AfterEach
@@ -361,7 +364,7 @@ class DiscordHitlSupportTest {
         void planChanged() throws Exception {
             doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
-            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
             verify(records, timeout(2000)).delete("discord|dev", CONV, PAUSE_EPOCH);
             verify(api, never()).followup(any(), any(), anyString(), anyBoolean());
         }
@@ -372,7 +375,7 @@ class DiscordHitlSupportTest {
             hitl.correctionRepeat = Duration.ofMillis(50);
             doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
-            verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+            verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
         }
 
         @Test
@@ -381,14 +384,14 @@ class DiscordHitlSupportTest {
             hitl.correctionRepeat = Duration.ofSeconds(30);
             doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
-            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
             long until = System.currentTimeMillis() + 2000;
             while (!hitl.deciding.isEmpty() && System.currentTimeMillis() < until) {
                 Thread.sleep(10);
             }
             // Still inside the 30 s repeat window, yet nothing is being decided.
             assertTrue(hitl.deciding.isEmpty());
-            verify(api, times(1)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+            verify(api, times(1)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
         }
 
         @Test
@@ -406,7 +409,7 @@ class DiscordHitlSupportTest {
         void notAppliedWhileStillPaused() throws Exception {
             doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
-            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.NOT_APPLIED));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(NOT_APPLIED));
             verify(records, timeout(2000)).delete("discord|dev", CONV, PAUSE_EPOCH);
         }
 
@@ -422,6 +425,73 @@ class DiscordHitlSupportTest {
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.DECIDED_ELSEWHERE));
             verify(records, after(200).never()).delete(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("the recovery notice names the integration's slash command: an ordinary message does not reach EDDI")
+        void theNoticeNamesTheCommand() throws Exception {
+            Map<String, String> pc = new HashMap<>(integration.getPlatformConfig());
+            pc.put("commandName", "ask");
+            integration.setPlatformConfig(pc);
+            doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            String notice = DiscordHitlSupport.NOT_APPLIED.formatted("ask");
+            assertTrue(notice.contains("`/ask`"));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(notice));
+        }
+
+        @Test
+        @DisplayName("a refused card whose pause has another card's record by now leaves that record, so the new card's buttons work")
+        void aRefusalKeepsAReplacementCardsRecord() throws Exception {
+            // The click is checked against this card's record; by the time the refusal
+            // cleans up, a replacement card has been recorded for the same pause.
+            when(records.findBySubject("discord|dev", CONV)).thenReturn(List.of(record(CARD, PAUSE_EPOCH)),
+                    List.of(record("replacement-card-0000000000000", PAUSE_EPOCH)));
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
+            verify(records, after(200).never()).delete(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("a correction Discord refuses is sent as a private follow-up instead, and counted")
+        void aRefusedCorrectionIsSentAsAFollowup() throws Exception {
+            when(api.editOriginal(any(), any(), anyString())).thenReturn(new DiscordResponse(404, mapper.createObjectNode(), 0));
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            verify(api, timeout(2000)).followup(eq(integration), any(), eq(PLAN_CHANGED), eq(true));
+            for (int i = 0; i < 200 && count("correction_failed") == 0; i++) {
+                Thread.sleep(10);
+            }
+            assertEquals(1, count("correction_failed"));
+        }
+
+        @Test
+        @DisplayName("a worker that released its claim early does not remove the claim of a decision taken from a newer card")
+        void anEarlyReleaseOnlyEndsItsOwnClaim() throws Exception {
+            hitl.correctionRepeat = Duration.ofMillis(300);
+            var second = new CountDownLatch(1);
+            doThrow(new IConversationService.PlanMismatchException("changed")).doAnswer(inv -> {
+                second.await(5, TimeUnit.SECONDS);
+                return null;
+            }).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            try {
+                handle(click(DiscordHitlCards.APPROVE, APPROVER));
+                verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
+                for (int i = 0; i < 200 && !hitl.deciding.isEmpty(); i++) {
+                    Thread.sleep(10);
+                }
+                // Within the first worker's repeat window, a decision for the same pause.
+                assertEquals(7, handle(click(DiscordHitlCards.REJECT, APPROVER)).path("type").asInt());
+                // The first worker finishes its repeat and ends.
+                verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
+                Thread.sleep(100);
+                assertFalse(hitl.deciding.isEmpty(), "the second decision still holds its claim");
+                assertEquals(DiscordHitlSupport.BEING_DECIDED,
+                        handle(click(DiscordHitlCards.APPROVE, APPROVER)).path("data").path("content").asText());
+            } finally {
+                second.countDown();
+            }
         }
 
         @Test

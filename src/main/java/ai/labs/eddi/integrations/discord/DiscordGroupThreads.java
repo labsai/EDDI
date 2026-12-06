@@ -11,6 +11,8 @@ import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.integrations.discord.DiscordGroupPauseNotices.Poster;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -51,15 +53,31 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * ended without completing ({@code FAILED}, {@code CANCELLED},
  * {@code REJECTED}, {@code CLOSED}) is dropped and a new one starts.</li>
  * </ul>
- * A new discussion is started only after the thread is claimed: a claim is
- * written to the link with {@code putIfAbsent} before the start and swapped for
- * the discussion's id after it, so two first commands (on any nodes) cannot
- * both start one; the second is told to wait. A claim its node never swapped
- * (it stopped mid-start) is given up after {@link #CLAIM_STALE_AFTER}.
+ * Every change to a thread's discussion goes through a claim on its link, a
+ * compare-and-set on the shared cache, so two commands (on any nodes) never act
+ * on one thread at once; the second is told to wait:
+ * <ul>
+ * <li>a start writes a claim with {@code putIfAbsent} (or over the stopped
+ * discussion it replaces) and swaps it for the new discussion's id;</li>
+ * <li>a continuation swaps the discussion's id for a claim that names it, and
+ * swaps it back when the round ends, so a command that would replace the
+ * discussion (the thread's target changed) cannot do so mid-round.</li>
+ * </ul>
+ * A claim older than {@link #CLAIM_STALE_AFTER} is one whose node may have
+ * stopped: a continuation's claim is judged by the discussion it names (still
+ * running: wait), a start's claim is taken over. A start whose claim was taken
+ * over meanwhile cancels the discussion it started, so a thread never ends up
+ * with two. A failed start releases its claim by a compare-and-set to
+ * {@link #RELEASED}, a claim that is stale at once, so it cannot remove a claim
+ * that replaced its own (the shared cache's {@code remove(key, value)} reads,
+ * then deletes unconditionally).
  * <p>
  * The link lives in the shared {@link CacheFactory#DISCORD_GROUP_THREADS} cache
  * for {@link #MAPPING_TTL} (its own cluster bucket, so its age is not another
- * cache's), ids only; once it expires a command starts a new discussion.
+ * cache's), ids only; once it expires a command starts a new discussion. The
+ * cache fails closed: while the cluster's shared state cannot be reached, a
+ * command is refused ({@link #CLUSTER_UNAVAILABLE}) rather than decided on one
+ * node's copy.
  * <p>
  * {@link #run} returns when the run stops or
  * {@code eddi.discord.group-completion-timeout-seconds} pass, whichever comes
@@ -81,6 +99,12 @@ public class DiscordGroupThreads {
     static final String CLAIM_PREFIX = "claim:";
 
     /**
+     * What a released claim leaves: stale from the start, so the next command takes
+     * it over.
+     */
+    static final String RELEASED = CLAIM_PREFIX + "0:released";
+
+    /**
      * How long a claim keeps others waiting. A start returns in well under this
      * (the discussion itself runs asynchronously); an older claim is one whose node
      * stopped before swapping it.
@@ -95,6 +119,8 @@ public class DiscordGroupThreads {
     static final String STILL_RUNNING = "⏳ The discussion is still running or waiting for a person; ask again once it has finished.";
     static final String NOT_YOURS = "This discussion was started by someone else, so only they can continue it. Run the command in "
             + "the channel to start your own.";
+    static final String CLUSTER_UNAVAILABLE = "⚠️ EDDI cannot reach its shared state right now, so it cannot tell whether this "
+            + "thread's discussion is running. Please try again in a minute.";
     static final String TOOK_TOO_LONG = "⏳ The discussion is taking longer than %d seconds; it keeps running, and its result is "
             + "kept in EDDI.";
 
@@ -138,20 +164,37 @@ public class DiscordGroupThreads {
      *            {@code discord:<userId>}: who asks
      */
     public void run(String threadKey, String groupId, String eddiUserId, String question, Poster thread) throws InterruptedException {
+        try {
+            runClaimed(threadKey, groupId, eddiUserId, question, thread);
+        } catch (ClusterUnavailableException e) {
+            // Fail closed: one node's copy of the link cannot say whether another node is
+            // starting or running this thread's discussion.
+            LOGGER.warnf("[DISCORD] Group thread links unavailable: %s", e.getMessage());
+            metrics.groupRun("cluster_unavailable");
+            thread.post(CLUSTER_UNAVAILABLE);
+        }
+    }
+
+    private void runClaimed(String threadKey, String groupId, String eddiUserId, String question, Poster thread)
+            throws InterruptedException {
         DiscordGroupThreadListener listener = new DiscordGroupThreadListener(thread, pauses);
         String existing = threadDiscussions.get(threadKey);
+        String linked = existing;
         if (existing != null && existing.startsWith(CLAIM_PREFIX)) {
             if (!staleClaim(existing)) {
-                // Another command is starting this thread's discussion right now.
+                // Another command is starting or continuing this thread's discussion now.
                 metrics.groupRun("busy");
                 thread.post(STILL_RUNNING);
                 return;
             }
-            // A stale claim is taken over below, by a compare-and-set on it.
-        } else if (existing != null) {
-            switch (judge(existing, groupId, eddiUserId)) {
+            // A stale continuation claim is judged by its discussion; a stale start claim
+            // is taken over below. Either way by a compare-and-set on the claim.
+            linked = claimedDiscussion(existing);
+        }
+        if (linked != null) {
+            switch (judge(linked, groupId, eddiUserId)) {
                 case CONTINUE -> {
-                    continueExisting(existing, question, listener, thread);
+                    continueClaimed(threadKey, existing, linked, question, listener, thread);
                     return;
                 }
                 case BUSY -> {
@@ -169,13 +212,12 @@ public class DiscordGroupThreads {
                 }
             }
         }
-        // Claim the thread before anything starts, so a concurrent first command (on
-        // this node or another: the cache is shared) cannot start a second discussion.
-        // Both are compare-and-set on the shared cache: a free thread with
-        // putIfAbsent, a stale claim or a stopped discussion with replace against the
-        // value read above. (Not remove-then-put: the shared remove(key, value) is a
-        // read followed by a delete, so two nodes could both clear and both claim.)
-        String claim = CLAIM_PREFIX + clock.millis() + ":" + UUID.randomUUID();
+        // Claim the thread before anything starts, so a concurrent command (on this
+        // node
+        // or another: the cache is shared) cannot start a second discussion. Both are
+        // compare-and-set on the shared cache: a free thread with putIfAbsent, a stale
+        // claim or a stopped discussion with replace against the value read above.
+        String claim = newClaim(null);
         boolean claimed = existing == null
                 ? threadDiscussions.putIfAbsent(threadKey, claim) == null
                 : threadDiscussions.replace(threadKey, existing, claim);
@@ -188,19 +230,67 @@ public class DiscordGroupThreads {
         try {
             started = groups.startAndDiscussAsync(groupId, question, eddiUserId, listener);
         } catch (Exception e) {
-            threadDiscussions.remove(threadKey, claim);
+            release(threadKey, claim);
             LOGGER.warnf("[DISCORD] Could not start group %s: %s", sanitize(groupId), e.getMessage());
             metrics.groupRun("start_failed");
             thread.post(START_FAILED);
             return;
         }
         if (started == null || started.getId() == null) {
-            threadDiscussions.remove(threadKey, claim);
-        } else if (!threadDiscussions.replace(threadKey, claim, started.getId())) {
-            LOGGER.debugf("[DISCORD] The thread's claim was gone before the link to %s could replace it", sanitize(started.getId()));
+            release(threadKey, claim);
+        } else if (!link(threadKey, claim, started.getId())) {
+            // This start took longer than CLAIM_STALE_AFTER and another command took the
+            // thread over meanwhile (or the link could not be written): the discussion it
+            // started would run where no command reaches it, next to the other one.
+            LOGGER.warnf("[DISCORD] The thread's claim was taken over before discussion %s was linked; cancelling it",
+                    sanitize(started.getId()));
+            cancelUnlinked(started.getId());
+            metrics.groupRun("superseded");
+            return;
         }
         metrics.groupRun("started");
         await(listener, thread);
+    }
+
+    private String newClaim(String groupConversationId) {
+        return CLAIM_PREFIX + clock.millis() + ":" + UUID.randomUUID() + (groupConversationId == null ? "" : ":" + groupConversationId);
+    }
+
+    /**
+     * The discussion a continuation's claim names, or {@code null} for a start's
+     * claim.
+     */
+    static String claimedDiscussion(String claim) {
+        String[] parts = claim.substring(CLAIM_PREFIX.length()).split(":", 3);
+        return parts.length == 3 && !parts[2].isBlank() ? parts[2] : null;
+    }
+
+    /** Swaps the claim for the discussion's id; false if the claim was gone. */
+    private boolean link(String threadKey, String claim, String groupConversationId) {
+        try {
+            return threadDiscussions.replace(threadKey, claim, groupConversationId);
+        } catch (ClusterUnavailableException e) {
+            LOGGER.warnf("[DISCORD] Could not link discussion %s to its thread: %s", sanitize(groupConversationId), e.getMessage());
+            return false;
+        }
+    }
+
+    /** Releases this command's claim, and only while it is still this command's. */
+    private void release(String threadKey, String claim) {
+        try {
+            threadDiscussions.replace(threadKey, claim, RELEASED);
+        } catch (ClusterUnavailableException e) {
+            // The claim goes stale and is taken over.
+            LOGGER.warnf("[DISCORD] Could not release a group thread claim: %s", e.getMessage());
+        }
+    }
+
+    private void cancelUnlinked(String groupConversationId) {
+        try {
+            groups.cancelDiscussion(groupConversationId, ControlSignal.CANCEL_IMMEDIATE);
+        } catch (Exception e) {
+            LOGGER.warnf("[DISCORD] Could not cancel unlinked discussion %s: %s", sanitize(groupConversationId), e.getMessage());
+        }
     }
 
     /**
@@ -208,10 +298,9 @@ public class DiscordGroupThreads {
      * unreadable.
      */
     boolean staleClaim(String claim) {
-        String rest = claim.substring(CLAIM_PREFIX.length());
-        int colon = rest.indexOf(':');
+        String at0 = claim.substring(CLAIM_PREFIX.length()).split(":", 2)[0];
         try {
-            long at = Long.parseLong(colon < 0 ? rest : rest.substring(0, colon));
+            long at = Long.parseLong(at0);
             return clock.millis() - at > CLAIM_STALE_AFTER.toMillis();
         } catch (NumberFormatException e) {
             return true;
@@ -252,12 +341,28 @@ public class DiscordGroupThreads {
     }
 
     /**
-     * Continues on this bean's executor — the group service runs a continue on the
-     * caller's thread — and waits for it within the completion timeout.
+     * Swaps the link for a claim naming the discussion, then continues on this
+     * bean's executor — the group service runs a continue on the caller's thread —
+     * and waits for it within the completion timeout. The claim is swapped back
+     * when the round ends, also after the timeout: until then no other command can
+     * continue or replace the discussion.
      */
-    private void continueExisting(String groupConversationId, String question, DiscordGroupThreadListener listener, Poster thread)
+    private void continueClaimed(String threadKey, String current, String groupConversationId, String question,
+                                 DiscordGroupThreadListener listener, Poster thread)
             throws InterruptedException {
-        Future<GroupConversation> round = executor.submit(() -> groups.continueDiscussion(groupConversationId, question, listener));
+        String claim = newClaim(groupConversationId);
+        if (!threadDiscussions.replace(threadKey, current, claim)) {
+            metrics.groupRun("busy");
+            thread.post(STILL_RUNNING);
+            return;
+        }
+        Future<GroupConversation> round = executor.submit(() -> {
+            try {
+                return groups.continueDiscussion(groupConversationId, question, listener);
+            } finally {
+                link(threadKey, claim, groupConversationId);
+            }
+        });
         try {
             round.get(completionTimeoutSeconds, TimeUnit.SECONDS);
             metrics.groupRun("continued");
@@ -267,7 +372,10 @@ public class DiscordGroupThreads {
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof IGroupConversationService.GroupExecutionException) {
-                // The run started and failed: the listener has posted the failure.
+                // A run that started and failed was reported by the listener; one refused
+                // before it ran (no phases, say) was not — the listener posts the failure
+                // once either way.
+                listener.onGroupError(null);
                 metrics.groupRun("failed");
             } else if (cause instanceof IGroupConversationService.GroupDiscussionException) {
                 // Lost a race with another operation on the same discussion.

@@ -42,10 +42,14 @@ export interface DiscordCommandRegistration {
 
 /**
  * Creates or updates the integration's slash command in each allowed server,
- * one command at a time (never Discord's replace-all PUT).
+ * one command at a time (never Discord's replace-all PUT). With
+ * `expectedVersion`, the backend registers only while that is the current
+ * version and answers 409 otherwise, so a version saved after the page's own
+ * check cannot be registered from a page showing an older one.
  */
-export async function registerDiscordCommands(id: string): Promise<DiscordCommandRegistration> {
-  return api.post<DiscordCommandRegistration>(`/channelstore/discord/${seg(id)}/commands`, {});
+export async function registerDiscordCommands(id: string, expectedVersion?: number): Promise<DiscordCommandRegistration> {
+  const query = expectedVersion !== undefined ? `?version=${encodeURIComponent(String(expectedVersion))}` : "";
+  return api.post<DiscordCommandRegistration>(`/channelstore/discord/${seg(id)}/commands${query}`, {});
 }
 
 export type TargetType = "AGENT" | "GROUP";

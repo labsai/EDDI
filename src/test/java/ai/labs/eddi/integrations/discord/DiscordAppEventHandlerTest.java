@@ -168,6 +168,24 @@ class DiscordAppEventHandlerTest {
     }
 
     @Test
+    @DisplayName("a credential that answers for another application does not end the check: the next integration's confirms")
+    void aMismatchedCredentialIsNotTheLastWord() throws Exception {
+        var first = new ChannelIntegrationConfiguration();
+        first.setName("a");
+        first.setPlatformConfig(DiscordChannelTypeTest.valid());
+        var second = new ChannelIntegrationConfiguration();
+        second.setName("b");
+        second.setPlatformConfig(DiscordChannelTypeTest.valid());
+        when(router.integrationsDeclaringApplication("discord", APP)).thenReturn(List.of(first, second));
+        when(api.currentApplication(first)).thenReturn(application("999999999999999999", "ef".repeat(32)));
+        when(api.currentApplication(second)).thenReturn(application(APP, KEY));
+        when(gdpr.deleteUserData(anyString())).thenReturn(result(List.of()));
+        handle(true, "{\"type\":\"APPLICATION_DEAUTHORIZED\",\"data\":{\"user\":{\"id\":\"" + USER + "\"}}}");
+        verify(gdpr).deleteUserData("discord:" + USER);
+        assertEquals(1, count("application_deauthorized", "erased"));
+    }
+
+    @Test
     void otherEventsAreIgnored() throws Exception {
         handler(true).handle(APP, KEY, event("{\"type\":\"ENTITLEMENT_CREATE\",\"data\":{}}"));
         assertEquals(1, count("other", "ignored"));

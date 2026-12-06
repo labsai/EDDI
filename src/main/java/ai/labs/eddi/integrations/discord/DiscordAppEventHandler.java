@@ -198,7 +198,10 @@ public class DiscordAppEventHandler {
      * Whether Discord itself confirms, asked with an integration's bot token, that
      * {@code verifyingKey} is the application's key. Run before the one
      * irreversible thing an event can cause, so a key that only ever passed through
-     * an import cannot erase anyone.
+     * an import cannot erase anyone. Every integration's credential is tried until
+     * one confirms both: a credential that answers for another application (a vault
+     * secret since replaced with another bot's token) proves nothing either way,
+     * and the same application asked with another credential reports the same key.
      */
     private boolean keyIsDiscords(String applicationId, String verifyingKey, List<ChannelIntegrationConfiguration> integrations) {
         if (api == null) {
@@ -207,9 +210,9 @@ public class DiscordAppEventHandler {
         for (ChannelIntegrationConfiguration integration : integrations) {
             try {
                 DiscordResponse response = api.currentApplication(integration);
-                if (response.ok()) {
-                    return applicationId.equals(response.body().path("id").asText(""))
-                            && verifyingKey.equalsIgnoreCase(response.body().path("verify_key").asText(""));
+                if (response.ok() && applicationId.equals(response.body().path("id").asText(""))
+                        && verifyingKey.equalsIgnoreCase(response.body().path("verify_key").asText(""))) {
+                    return true;
                 }
             } catch (DiscordDeliveryException e) {
                 LOGGER.debugf("[DISCORD] Could not confirm application %s's key: %s", sanitize(applicationId), e.getMessage());

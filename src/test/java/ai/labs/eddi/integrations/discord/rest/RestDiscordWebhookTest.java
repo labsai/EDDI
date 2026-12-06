@@ -273,8 +273,19 @@ class RestDiscordWebhookTest {
             assertEquals(4, body.path("type").asInt());
             assertEquals("Not here.", body.path("data").path("content").asText());
             assertEquals(64, body.path("data").path("flags").asInt());
-            assertTrue(body.path("data").path("allowed_mentions").path("parse").isEmpty());
+            JsonNode parse = body.path("data").path("allowed_mentions").path("parse");
+            assertTrue(parse.isArray(), "the no-mentions policy is sent, not merely absent: " + body);
+            assertTrue(parse.isEmpty());
             verify(interactions, never()).handleAsync(any());
+        }
+
+        @Test
+        @DisplayName("the dedup cache fails closed in a cluster and is rate-sized for its window, not a fixed 10,000")
+        void theDedupCacheHoldsItsWindow() {
+            assertTrue(CacheFactory.failsClosed(CacheFactory.DISCORD_INTERACTION_DEDUP));
+            assertEquals(60_000L, CacheFactory.maximumSizeFor(CacheFactory.DISCORD_INTERACTION_DEDUP, RestDiscordWebhook.DEDUP_WINDOW));
+            assertEquals((long) CacheFactory.DISCORD_PEAK_DEDUP_KEYS_PER_SECOND * RestDiscordWebhook.DEDUP_WINDOW.toSeconds() * 2,
+                    CacheFactory.maximumSizeFor(CacheFactory.DISCORD_INTERACTION_DEDUP, RestDiscordWebhook.DEDUP_WINDOW));
         }
 
         @Test

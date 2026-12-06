@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter.ResolvedTarget;
@@ -356,7 +357,75 @@ class DiscordInteractionHandlerTest {
         void conversationIsKeyedByTheThread() throws Exception {
             handler.handle(accepted(command("hello")));
             verify(threads).open("agent-1", "discord:" + USER, "channel:discord:" + APP + ":" + CHANNEL + ":" + ORIGINAL + ":agent-1");
-            verify(router).lockThreadTarget("discord", CHANNEL, APP + "|" + ORIGINAL, agentTarget);
+            verify(router).claimThreadTarget("discord", CHANNEL, APP + "|" + ORIGINAL, agentTarget);
+        }
+
+        @Test
+        @DisplayName("two first commands in one thread: the lock that landed first decides, and this command goes to that target too")
+        void theFirstLockWins() throws Exception {
+            ChannelTarget sales = new ChannelTarget();
+            sales.setName("sales");
+            sales.setType(ChannelTarget.TargetType.AGENT);
+            sales.setTargetId("agent-sales");
+            integration.setTargets(List.of(agentTarget, sales));
+            // A copy, as a shared cache returns it: compared by type and id, not identity.
+            ChannelTarget winner = new ChannelTarget();
+            winner.setName("sales");
+            winner.setType(ChannelTarget.TargetType.AGENT);
+            winner.setTargetId("agent-sales");
+            when(router.resolveTarget("discord", CHANNEL, "assistant: hello")).thenReturn(new ResolvedTarget(agentTarget, "hello", integration,
+                    null, null));
+            when(router.claimThreadTarget("discord", CHANNEL, APP + "|" + ORIGINAL, agentTarget)).thenReturn(winner);
+            handler.handle(accepted(command("assistant: hello")));
+            verify(threads).open(eq("agent-sales"), anyString(), anyString());
+            verify(threads, never()).open(eq("agent-1"), anyString(), anyString());
+            verify(router, never()).lockThreadTarget(anyString(), anyString(), anyString(), any());
+            var input = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(anyString(), any(), any(), any(), input.capture(), anyBoolean(), any());
+            assertEquals("assistant: hello", input.getValue().getInput(), "the whole text: the trigger named is not the winner's");
+        }
+
+        @Test
+        @DisplayName("without a thread (the channel fallback) no target lock is read or written: each command routes by its own trigger")
+        void theChannelFallbackKeepsNoLock() throws Exception {
+            ObjectNode node = command("hello");
+            node.put("app_permissions", "0");
+            handler.handle(accepted(node));
+            verify(threads).open(eq("agent-1"), anyString(), anyString());
+            verify(router, never()).resolveThreadTarget(anyString(), anyString(), anyString());
+            verify(router, never()).claimThreadTarget(anyString(), anyString(), anyString(), any());
+            verify(router, never()).lockThreadTarget(anyString(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a pointer edit Discord refuses is posted as a follow-up, so the command still links to its thread")
+        void aRefusedPointerIsFollowedUp() throws Exception {
+            String pointer = "Answering in the thread <#" + ORIGINAL + ">.";
+            when(api.editOriginal(any(), any(), eq(pointer))).thenReturn(new DiscordResponse(404, mapper.createObjectNode(), 10008));
+            handler.handle(accepted(command("hello")));
+            verify(api).followup(eq(integration), any(), eq(pointer), eq(false));
+            verify(api).createMessage(integration, ORIGINAL, "agent says hi");
+        }
+
+        @Test
+        @DisplayName("an accepted pointer edit is the only pointer")
+        void anAcceptedPointerIsNotRepeated() throws Exception {
+            handler.handle(accepted(command("hello")));
+            verify(api, never()).followup(any(), any(), eq("Answering in the thread <#" + ORIGINAL + ">."), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a turn skipped because the conversation is still paused gets its card even when the notice cannot be posted")
+        void cardDespiteAFailedSkipNotice() throws Exception {
+            doAnswer(inv -> {
+                var snapshot = new SimpleConversationMemorySnapshot();
+                snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            when(api.createMessage(any(), eq(ORIGINAL), anyString())).thenThrow(new DiscordDeliveryException("HTTP 500"));
+            handler.handle(accepted(command("again?")));
+            verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), eq("conv-1"), eq("agent-1"), any());
         }
 
         @Test
@@ -438,14 +507,24 @@ class DiscordInteractionHandlerTest {
         @Test
         @DisplayName("the parent-channel fallback posts the whole answer, not only the chunk holding the thread link")
         void parentFallbackPostsEveryPart() throws Exception {
-            String full = "x".repeat(1990);
+            // Distinct text everywhere, the split point included, so a part that is
+            // changed, lost or reordered shows.
+            StringBuilder text = new StringBuilder();
+            for (int i = 0; text.length() < 1990; i++) {
+                text.append(String.format("%04d|", i));
+            }
+            String full = text.substring(0, 1990);
             answerWith(full);
             DiscordResponse locked = new DiscordResponse(403, mapper.createObjectNode(), 160005);
             when(api.createMessage(integration, ORIGINAL, full)).thenReturn(locked);
             handler.handle(accepted(command("hello")));
             var parts = ArgumentCaptor.forClass(String.class);
             verify(api, times(2)).createMessage(eq(integration), eq(CHANNEL), parts.capture());
-            assertEquals(full.length(), String.join("", parts.getAllValues()).replace("<#" + ORIGINAL + ">", "").strip().length());
+            // Every part, in order and unchanged: the linked answer as the chunker splits
+            // it
+            // (it drops the line break it splits at), and nothing but the link added.
+            assertEquals(DiscordMessageChunker.chunk("<#" + ORIGINAL + ">\n" + full), parts.getAllValues());
+            assertEquals("<#" + ORIGINAL + ">" + full, String.join("", parts.getAllValues()));
         }
 
         @Test
@@ -493,11 +572,16 @@ class DiscordInteractionHandlerTest {
         void originalIsMarkedAsSoonAsItIsEdited() throws Exception {
             ObjectNode node = command("hello");
             node.put("app_permissions", "0");
-            answerWith(("line\n").repeat(800));
-            when(api.followup(any(), any(), anyString(), anyBoolean())).thenReturn(new DiscordResponse(500, mapper.createObjectNode(), 0));
+            String answer = ("line\n").repeat(800);
+            answerWith(answer);
+            // As the transport reports an HTTP 500: it throws, it returns no response.
+            when(api.followup(any(), any(), anyString(), anyBoolean())).thenThrow(new DiscordDeliveryException("HTTP 500"));
             handler.handle(accepted(node));
-            // The first chunk went into the original; the failure notice is a follow-up.
-            verify(api, times(1)).editOriginal(any(), any(), anyString());
+            // The first chunk went into the original, and the failure notice did not
+            // replace it.
+            var edits = ArgumentCaptor.forClass(String.class);
+            verify(api, times(1)).editOriginal(any(), any(), edits.capture());
+            assertEquals(DiscordMessageChunker.chunk(answer).getFirst(), edits.getValue());
         }
 
         @Test
@@ -619,6 +703,27 @@ class DiscordInteractionHandlerTest {
         verify(threads, never()).open(eq("agent-removed"), anyString(), anyString());
         verify(threads).open(eq("agent-1"), anyString(), anyString());
         verify(router, never()).lockThreadTarget(anyString(), anyString(), anyString(), eq(removed));
+    }
+
+    @Test
+    @DisplayName("a lock is checked against the integration the router holds now, not the copy triage read")
+    void aLockIsCheckedAgainstTheRefreshedIntegration() throws Exception {
+        ChannelTarget removed = new ChannelTarget();
+        removed.setName("removed");
+        removed.setType(ChannelTarget.TargetType.AGENT);
+        removed.setTargetId("agent-removed");
+        // Triage's copy still binds the target; a refresh since removed it.
+        integration.setTargets(List.of(agentTarget, removed));
+        var refreshed = new ChannelIntegrationConfiguration();
+        refreshed.setName(integration.getName());
+        refreshed.setChannelType("discord");
+        refreshed.setPlatformConfig(new HashMap<>(integration.getPlatformConfig()));
+        refreshed.setTargets(List.of(agentTarget));
+        when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD))
+                .thenReturn(new ResolvedTarget(removed, null, refreshed, null, null));
+        handler.handle(triage(inThread("more")).accepted());
+        verify(threads, never()).open(eq("agent-removed"), anyString(), anyString());
+        verify(threads).open(eq("agent-1"), anyString(), anyString());
     }
 
     @Test

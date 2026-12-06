@@ -205,6 +205,28 @@ describe("DiscordSetup", () => {
     expect(open).toHaveBeenCalledWith(2);
   });
 
+  it("sends the displayed version, and a save between the check and the request is refused, not registered", async () => {
+    let current = 2;
+    let sentVersion: string | null = null;
+    server.use(
+      http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(current)),
+      http.post("*/channelstore/discord/:id/commands", ({ request }) => {
+        sentVersion = new URL(request.url).searchParams.get("version");
+        // Another admin saved version 3 after the page's own check.
+        current = 3;
+        return HttpResponse.json({ message: "Version 2 is not the current version" }, { status: 409 });
+      }),
+    );
+    const open = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty={false} version={2} onOpenVersion={open} />);
+    await user.click(screen.getByTestId("discord-register-commands"));
+    await waitFor(() => expect(screen.getByTestId("discord-register-stale")).toBeInTheDocument());
+    expect(sentVersion).toBe("2");
+    await user.click(screen.getByTestId("discord-open-current"));
+    expect(open).toHaveBeenCalledWith(3);
+  });
+
   it("registers from the current version", async () => {
     let registered = false;
     server.use(

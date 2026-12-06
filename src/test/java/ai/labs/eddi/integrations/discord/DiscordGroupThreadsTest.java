@@ -9,7 +9,11 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationStat
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
+import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupErrorEvent;
+import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.GroupCompleteEvent;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -22,9 +26,11 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -178,14 +184,28 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
-    @DisplayName("a continuation that runs and fails is reported once, by the listener, not as busy")
+    @DisplayName("a continuation refused before it ran (no listener callback) is reported once, not as busy")
     void continuationFailureIsNotBusy() throws Exception {
         linked("g", USER, GroupConversationState.COMPLETED);
-        doThrow(new IGroupConversationService.GroupExecutionException("boom")).when(groups).continueDiscussion(eq("gc-1"), anyString(), any());
+        doThrow(new IGroupConversationService.GroupExecutionException("no phases")).when(groups).continueDiscussion(eq("gc-1"), anyString(),
+                any());
         threads.run(THREAD, "g", USER, "q", posted::add);
-        assertTrue(posted.isEmpty(), posted.toString());
+        assertEquals(List.of(DiscordGroupThreadListener.FAILED_NOTICE), posted);
         assertEquals(1, runs("failed"));
         assertEquals(0, runs("busy"));
+        assertEquals("gc-1", mapping.get(THREAD), "the continuation's claim is swapped back");
+    }
+
+    @Test
+    @DisplayName("a continuation that ran and failed, reported by the listener already, is not reported twice")
+    void aReportedContinuationFailureIsNotRepeated() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        doAnswer(inv -> {
+            inv.getArgument(2, GroupDiscussionEventListener.class).onGroupError(new GroupErrorEvent("boom"));
+            throw new IGroupConversationService.GroupExecutionException("boom");
+        }).when(groups).continueDiscussion(eq("gc-1"), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(List.of(DiscordGroupThreadListener.FAILED_NOTICE), posted);
     }
 
     @Test
@@ -202,16 +222,28 @@ class DiscordGroupThreadsTest {
     void continuationTimeout() throws Exception {
         linked("g", USER, GroupConversationState.COMPLETED);
         var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
         doAnswer(inv -> {
             release.await();
+            finished.countDown();
             return null;
         }).when(groups).continueDiscussion(eq("gc-1"), anyString(), any());
         var quick = new DiscordGroupThreads(groups, cache, null, new DiscordMetrics(meters), 0);
-        quick.run(THREAD, "g", USER, "q", posted::add);
-        release.countDown();
-        assertEquals(List.of(DiscordGroupThreads.TOOK_TOO_LONG.formatted(0)), posted);
-        assertEquals(1, runs("timeout"));
-        quick.shutdown();
+        try {
+            quick.run(THREAD, "g", USER, "q", posted::add);
+            assertEquals(List.of(DiscordGroupThreads.TOOK_TOO_LONG.formatted(0)), posted);
+            assertEquals(1, runs("timeout"));
+            assertTrue(mapping.get(THREAD).startsWith(DiscordGroupThreads.CLAIM_PREFIX), "the round still holds the thread");
+            release.countDown();
+            assertTrue(finished.await(5, TimeUnit.SECONDS), "the round runs on after the notice");
+            for (int i = 0; i < 100 && !"gc-1".equals(mapping.get(THREAD)); i++) {
+                Thread.sleep(20);
+            }
+            assertEquals("gc-1", mapping.get(THREAD), "and gives the thread back when it ends");
+        } finally {
+            release.countDown();
+            quick.shutdown();
+        }
     }
 
     @Test
@@ -220,8 +252,10 @@ class DiscordGroupThreadsTest {
                 .startAndDiscussAsync(anyString(), anyString(), anyString(), any());
         threads.run(THREAD, "g", USER, "q", posted::add);
         assertEquals(List.of(DiscordGroupThreads.START_FAILED), posted);
-        assertTrue(mapping.isEmpty());
-        assertEquals(1, runs("start_failed"));
+        assertEquals(DiscordGroupThreads.RELEASED, mapping.get(THREAD), "the claim is released");
+        assertTrue(threads.staleClaim(DiscordGroupThreads.RELEASED), "and the next command takes it over");
+        threads.run(THREAD, "g", USER, "again", posted::add);
+        assertEquals(2, runs("start_failed"), "taken over, not refused as busy");
     }
 
     @Test
@@ -284,9 +318,6 @@ class DiscordGroupThreadsTest {
         // own.
         mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:fresh");
         doReturn(stale).when(cache).get(THREAD);
-        // The shared cache's remove(key, value) compares against a read, then deletes
-        // unconditionally: it would clear the other node's fresh claim.
-        doAnswer(inv -> stale.equals(inv.getArgument(1)) && mapping.remove(inv.getArgument(0)) != null).when(cache).remove(any(), any());
         threads.run(THREAD, "g", USER, "q", posted::add);
         verifyNoStart();
         assertEquals(DiscordGroupThreads.STILL_RUNNING, posted.getFirst());
@@ -300,5 +331,98 @@ class DiscordGroupThreadsTest {
         verifyNoStart();
         assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
         assertEquals("gc-1", mapping.get(THREAD));
+    }
+
+    @Test
+    @DisplayName("while the shared links cannot be reached, the command is refused and starts nothing")
+    void aDegradedCacheRefuses() throws Exception {
+        doThrow(new ClusterUnavailableException("NATS is down (test)")).when(cache).get(any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);
+        assertEquals(1, runs("cluster_unavailable"));
+
+        posted.clear();
+        doReturn(null).when(cache).get(any());
+        doThrow(new ClusterUnavailableException("NATS is down (test)")).when(cache).putIfAbsent(any(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted);
+    }
+
+    @Test
+    @DisplayName("a start so slow that another command took the thread over cancels the discussion it started")
+    void aSupersededStartCancelsItsDiscussion() throws Exception {
+        String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
+        doAnswer(inv -> {
+            // The claim went stale while this start ran, and another node took it over.
+            mapping.put(THREAD, other);
+            return conversation("gc-slow", "g", USER, GroupConversationState.IN_PROGRESS);
+        }).when(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups).cancelDiscussion("gc-slow", ControlSignal.CANCEL_IMMEDIATE);
+        assertEquals(other, mapping.get(THREAD), "the other command's claim stays");
+        assertEquals(1, runs("superseded"));
+        assertEquals(0, runs("started"));
+    }
+
+    @Test
+    @DisplayName("a failed start releases only its own claim, not one that replaced it")
+    void aFailedStartKeepsAClaimThatReplacedItsOwn() throws Exception {
+        String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
+        doAnswer(inv -> {
+            mapping.put(THREAD, other);
+            throw new IGroupConversationService.GroupDiscussionException("no such group");
+        }).when(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(other, mapping.get(THREAD));
+        assertEquals(List.of(DiscordGroupThreads.START_FAILED), posted);
+    }
+
+    @Test
+    @DisplayName("a round in progress holds the thread: a command that would replace its discussion waits")
+    void aContinuationIsSerializedWithReplacement() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        var during = new CopyOnWriteArrayList<String>();
+        doAnswer(inv -> {
+            // The thread's target changed to another group while this round runs: the
+            // discussion would be replaced, were the thread not claimed.
+            threads.run(THREAD, "other-group", USER, "replace it", during::add);
+            return null;
+        }).when(groups).continueDiscussion(eq("gc-1"), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), during);
+        verifyNoStart();
+        assertEquals("gc-1", mapping.get(THREAD));
+    }
+
+    @Test
+    @DisplayName("a stale continuation claim is judged by the discussion it names, not taken over")
+    void aStaleContinuationClaimIsJudged() throws Exception {
+        linked("g", USER, GroupConversationState.IN_PROGRESS);
+        mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "0:abandoned:gc-1");
+        threads.run(THREAD, "other-group", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
+
+        posted.clear();
+        doReturn(conversation("gc-1", "g", USER, GroupConversationState.COMPLETED)).when(groups).readGroupConversation("gc-1");
+        threads.run(THREAD, "g", USER, "again", posted::add);
+        verify(groups).continueDiscussion(eq("gc-1"), eq("again"), any());
+        assertEquals("gc-1", mapping.get(THREAD));
+    }
+
+    @Test
+    @DisplayName("the links fail closed in a cluster and sit far below their single-node cap")
+    void theLinkCacheIsFailClosedAndSized() {
+        assertTrue(CacheFactory.failsClosed(CacheFactory.DISCORD_GROUP_THREADS));
+        assertEquals(100_000L, CacheFactory.maximumSizeFor(CacheFactory.DISCORD_GROUP_THREADS, DiscordGroupThreads.MAPPING_TTL));
+    }
+
+    @Test
+    void aClaimNamesItsDiscussionOnlyForAContinuation() {
+        assertNull(DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "1:uuid"));
+        assertNull(DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "abandoned"));
+        assertEquals("gc-1", DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "1:uuid:gc-1"));
     }
 }

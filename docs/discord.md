@@ -62,9 +62,13 @@ thread, over the same REST calls as an agent answer — no Gateway:
   member, the thread says so instead of starting a second one; one that failed, was cancelled,
   rejected or closed is replaced by a new discussion, as is one of another group once it has
   stopped (changing the thread's target does not abandon a discussion that is still going). The
-  thread is claimed before a discussion starts, so two first commands — on any nodes — start one;
-  the second is told to wait. The thread → discussion link is kept for seven days
-  (`discord-group-threads`, its own cluster bucket); after that a command starts a new discussion.
+  thread is claimed before a discussion starts and while a round continues, so two commands — on
+  any nodes — never start, continue or replace its discussion at once; the second is told to wait.
+  A start that took so long that another command took the thread over cancels the discussion it
+  started. The thread → discussion link is kept for seven days (`discord-group-threads`, its own
+  cluster bucket; up to 100,000 links on a single node); after that a command starts a new
+  discussion. While the cluster's shared state cannot be reached the command is refused with a
+  notice, rather than decided on one node's copy.
 - A group discussion needs its own thread. When the bot cannot open one (missing thread
   permissions), the command is answered with a line naming them and no discussion starts.
 - A pause for approval or for a human member's turn posts a notice (the member is not named: an
@@ -95,7 +99,7 @@ one form. The card follows the same rules as Slack's and Teams':
   answered privately and changes nothing.
 - One card per pause. It is recorded for its pause before it is posted (in the approval-record store
   Slack uses, under `discord|<integration name>`), so a retried turn does not post a second one; a
-  card Discord refused is forgotten so the next message can post it.
+  card Discord refused is forgotten so the next command can post it.
 - A click is checked against the card and the **current** pause: the card id must be one this
   integration posted for the conversation, the conversation must still be paused, by the pause the
   card was posted for. A card of an earlier pause, or of a pause already decided elsewhere, is
@@ -103,16 +107,19 @@ one form. The card follows the same rules as Slack's and Teams':
   that verified the click — never read from the button.
 - The decision carries the pause id and the plan hash the card was posted with (kept in the signed
   message), so a plan that changed since is refused rather than approved blind; the thread is told,
-  and the next message posts a card for the current request. An edited answer is validated before
+  and the conversation owner's next slash command in the thread (an ordinary message does not reach
+  EDDI) posts a card for the current request. An edited answer is validated before
   the click is acknowledged.
 - The card is updated in place with who decided; the conversation resumes in the background, and
   the outcome and, after an approval, the continuation are posted into the thread — that message is
   the record of what happened. The decision is audited as `discord:<userId>`, channel `DISCORD`.
 - A second click while a decision is being applied is refused privately. When the resume is refused
-  after all, the card is corrected in place: the plan changed (the next message posts a card for the
+  after all, the card is corrected in place: the plan changed (the next command posts a card for the
   current request), the pause was already decided elsewhere (the outcome is in the thread), or the
   decision could not be applied while the conversation is still paused — the agent is not deployed,
-  say — in which case the next message posts a new card.
+  say — in which case the next command posts a new card. Only this card's record is cleared, never
+  a newer card's for the same pause. A correction Discord refuses is sent to the reviewer as a
+  private follow-up instead (`eddi_discord_hitl_total{outcome="correction_failed"}`).
 
 Every message EDDI sends carries `allowed_mentions: {"parse": []}`: an `@everyone` or a role mention
 in an agent's output does not ping anyone.
@@ -238,8 +245,11 @@ It creates or updates **that one command** in each allowed server with
 `POST /applications/{applicationId}/guilds/{guildId}/commands` — an upsert by name — and never uses
 the bulk `PUT`, which would replace every other command the server has for the application. It needs
 edit access to the integration and answers one result per server (`guildId`, HTTP `status`,
-`commandId`, `error`). Run it again when `commandName` or `allowedGuildIds` change. Discord allows 200
-command creates per server per day.
+`commandId`, `error`). It registers the integration's current version; `?version=<n>` registers only
+while `n` is still the current version and answers 409 otherwise — the channel page sends the version
+it shows, so a version saved by someone else meanwhile is not registered from an older page. Run it
+again when `commandName` or `allowedGuildIds` change. Discord allows 200 command creates per server
+per day.
 
 The command is a guild command with one required string option, `message` (up to 4,000 characters).
 `integration_types` and `contexts` are not sent: Discord applies them to global commands only.
@@ -255,7 +265,7 @@ The command is a guild command with one required string option, `message` (up to
 | User installs | An interaction whose `authorizing_integration_owners` does not name the server under the guild-install key is refused |
 | Token sent to an attacker | The bot token goes only to `https://discord.com` — the connection's `baseUrlAllowlist`, re-checked per call — with no redirects followed |
 | Spending the shared invalid-request budget | Discord temporarily bans an IP after 10,000 401/403/429 answers in ten minutes, shared by every integration behind that IP. Five 401/403 answers in a row to an integration's bot-token calls pause those calls for ten minutes (logged, `eddi_discord_circuit_opened_total`); only a success closes the breaker, and interaction follow-ups, which carry their own token, are not paused. Rate-limit headers are honoured per route, and a 429 is retried once only when its wait is short |
-| Command flooding | At most `eddi.discord.max-concurrent-turns` turns run at once; further commands get a private "try again" answer |
+| Command flooding | At most `eddi.discord.max-concurrent-turns` commands are waited on at once; further commands get a private "try again" answer. The cap bounds Discord's waits, not engine turns: an agent turn that runs past `eddi.discord.request-timeout-seconds` (or a group discussion past `eddi.discord.group-completion-timeout-seconds`) runs on without a slot, so a run of slow turns can leave more of them working than the cap. Each conversation still runs one turn at a time |
 | Mass mentions | `allowed_mentions` parses nothing on every message |
 | Approving someone else's pause | Only `hitlApproverUserIds` decide; the card id, the conversation and the current pause are checked against the record the integration wrote when it posted the card; the integration is the channel's, never named by the button |
 | Prompt injection | Discord text is untrusted user input, as with every channel |
@@ -288,7 +298,7 @@ so one application's deauthorization would erase what the user keeps with anothe
 | `eddi.discord.max-body-bytes` | `262144` | Largest request body accepted (413 above), checked before verification |
 | `eddi.discord.request-timeout-seconds` | `300` | How long one turn may run before EDDI stops waiting and says so |
 | `eddi.discord.group-completion-timeout-seconds` | `900` | How long a group discussion's thread waits for it to stop before saying it is still running |
-| `eddi.discord.max-concurrent-turns` | `32` | Turns running at once across all Discord integrations of the node; more get a private busy answer |
+| `eddi.discord.max-concurrent-turns` | `32` | Commands waited on at once across all Discord integrations of the node; more get a private busy answer. A turn that outlives its wait keeps running without a slot |
 | `eddi.discord.erase-on-deauthorize` | `false` | Erase `discord:<userId>` on `APPLICATION_DEAUTHORIZED` (see above) |
 
 ## Metrics

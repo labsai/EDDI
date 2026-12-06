@@ -828,6 +828,21 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * Locks {@code target} for a thread that has no lock yet, atomically: of two
+     * first messages in one thread (on any nodes — the lock cache is shared in a
+     * cluster), one lock lands and both route to it.
+     *
+     * @return the target the thread is locked to now: {@code target}, or the one
+     *         another message locked first
+     */
+    public ChannelTarget claimThreadTarget(String channelType, String platformChannelId, String threadTs, ChannelTarget target) {
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        String lockKey = normalizedType + ":" + platformChannelId + ":" + threadTs;
+        ChannelTarget existing = threadTargetLock.putIfAbsent(lockKey, target);
+        return existing != null ? existing : target;
+    }
+
+    /**
      * Get all signing secrets for a given platform type. Used by webhook signature
      * verifiers.
      */

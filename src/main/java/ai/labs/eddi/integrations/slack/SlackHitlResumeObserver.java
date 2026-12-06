@@ -134,7 +134,7 @@ public class SlackHitlResumeObserver {
         List<String> continuationChunks = List.of();
         if (event.verdict() == HitlVerdict.APPROVED && !isError(event.snapshot())) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
-            if (continuation != null && !SlackHitlSupport.NO_RESPONSE_TEXT.equals(continuation)) {
+            if (continuation != null && !SlackHitlSupport.producedNoText(continuation)) {
                 // The agent's text, after EDDI's own summary (which may mention the
                 // approver): only the continuation is escaped, and split so Slack does
                 // not truncate it. The summary and its mention stay in the first message.

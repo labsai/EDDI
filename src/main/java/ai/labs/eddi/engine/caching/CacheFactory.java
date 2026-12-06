@@ -136,6 +136,17 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
         return clusterConfig != null && clusterConfig.isNats();
     }
 
+    /**
+     * Whether {@code cacheName} is a shared cache that refuses (throws
+     * {@code ClusterUnavailableException}) instead of answering from a node-local
+     * copy while the cluster's shared state is unreachable, under
+     * {@code eddi.cluster.degraded.nonces=reject}.
+     */
+    public static boolean failsClosed(String cacheName) {
+        return "nonce-replay-protection".equals(cacheName) || WEBHOOK_DEDUP.equals(cacheName) || DISCORD_INTERACTION_DEDUP.equals(cacheName)
+                || DISCORD_GROUP_THREADS.equals(cacheName);
+    }
+
     @SuppressWarnings("unchecked")
     private <K, V> ICache<K, V> clusterAware(String name, String localKey, Duration ttl, ICache<K, V> local) {
         if (!clustered()) {
@@ -151,10 +162,10 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // replayed
             // against another node while NATS was down.
             // Discord's interaction de-duplication too: a redelivered interaction that
-            // reached another node would otherwise run a second agent turn.
-            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name)
-                    || DISCORD_INTERACTION_DEDUP.equals(name))
-                    && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
+            // reached another node would otherwise run a second agent turn. And the
+            // Discord group-thread links: their claims are what keeps two nodes from
+            // starting two discussions in one thread, which node-local copies cannot.
+            boolean failClosed = failsClosed(name) && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
             return (ICache<K, V>) sharedWrappers.computeIfAbsent(localKey,
                     k -> new SharedKvCache<>(local, natsSharedState.get().bucket(new SharedBucket(bucket, bucketTtl, -1)), failClosed));
         }
@@ -316,12 +327,20 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // evicted another's keys, and a captured request then ran again.
             Map.entry("webhook-event-dedup", 10_000L),
 
-            // One key per verified Discord interaction or event for its 10-minute window,
-            // shared by every Discord integration of the deployment.
+            // Floor only, like the webhook cache - the real capacity is derived from the
+            // TTL, see RATE_SIZED_CACHES. One key per verified Discord interaction or event
+            // for its 10-minute window, shared by every Discord integration of the
+            // deployment; an evicted key lets a redelivery run a second turn.
             Map.entry(DISCORD_INTERACTION_DEDUP, 10_000L),
 
-            // One key per Discord thread that runs a group discussion, kept for a week.
-            Map.entry(DISCORD_GROUP_THREADS, 10_000L),
+            // One key per Discord thread that runs a group discussion, kept for a week. An
+            // evicted link is a missing link: the thread's next command starts a second
+            // discussion, even while the first is still waiting for a person. Each entry
+            // is two ids (about 200 bytes with the key), so the cap is set far beyond the
+            // traffic it serves - 7 days of a new group thread every 6 seconds - rather
+            // than near it; in a cluster the link is in its NATS bucket, which has no
+            // entry cap.
+            Map.entry(DISCORD_GROUP_THREADS, 100_000L),
 
             // Floor only, like the webhook cache - the real capacity is derived from
             // the TTL, see RATE_SIZED_CACHES. Every event of every Slack app takes a
@@ -362,6 +381,13 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     public static final int SLACK_PEAK_DEDUP_KEYS_PER_SECOND = 100;
 
     /**
+     * Peak sustained rate of dedup keys the Discord interaction cache is sized to
+     * hold, per second across ALL Discord integrations: one key per verified
+     * interaction or event. At the 10-minute TTL the cache holds 60,000 keys.
+     */
+    public static final int DISCORD_PEAK_DEDUP_KEYS_PER_SECOND = 50;
+
+    /**
      * Head-room multiplier applied on top of the steady-state occupancy of a
      * rate-sized cache.
      * <p>
@@ -389,7 +415,8 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     private static final Map<String, Integer> RATE_SIZED_CACHES = Map.of(
             "nonce-replay-protection", NONCE_PEAK_SIGNED_RPS,
             "webhook-event-dedup", WEBHOOK_PEAK_DEDUP_KEYS_PER_SECOND,
-            "slack-event-dedup", SLACK_PEAK_DEDUP_KEYS_PER_SECOND);
+            "slack-event-dedup", SLACK_PEAK_DEDUP_KEYS_PER_SECOND,
+            DISCORD_INTERACTION_DEDUP, DISCORD_PEAK_DEDUP_KEYS_PER_SECOND);
 
     /**
      * Maximum entry count for {@code cacheName} when built with {@code ttl}

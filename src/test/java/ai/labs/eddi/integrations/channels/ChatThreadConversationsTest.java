@@ -90,4 +90,14 @@ class ChatThreadConversationsTest {
         assertThrows(IResourceStore.ResourceStoreException.class, () -> threads.open(AGENT, USER, INTENT));
         verify(conversations).endConversation("mine", "system:lost-create-race");
     }
+
+    @Test
+    @DisplayName("a failed claim whose mapping cannot be read either keeps the conversation (it may be the thread's) and fails")
+    void unreadableMappingAfterAFailedClaimKeepsTheCandidate() throws Exception {
+        when(store.createOrAdopt(any())).thenThrow(new IResourceStore.ResourceStoreException("timeout"));
+        when(store.readUserConversation(INTENT, USER)).thenReturn(null).thenThrow(new IResourceStore.ResourceStoreException("unreadable"));
+        var thrown = assertThrows(IResourceStore.ResourceStoreException.class, () -> threads.open(AGENT, USER, INTENT));
+        assertEquals("timeout", thrown.getMessage(), "the claim's own failure propagates");
+        verify(conversations, never()).endConversation(anyString(), anyString());
+    }
 }

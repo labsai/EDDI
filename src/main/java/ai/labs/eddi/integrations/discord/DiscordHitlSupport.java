@@ -28,9 +28,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -84,11 +86,16 @@ public class DiscordHitlSupport {
     static final String NOT_THIS_CARD = "This card does not belong to this channel's integration.";
     static final String ALREADY_RESOLVED = "✔️ This approval was already resolved.";
     static final String RETRY = "The approval could not be checked right now. Please try again.";
-    static final String PLAN_CHANGED = "⚠️ The pending action changed since this card was posted. The next message in the thread "
-            + "posts a card for the current request.";
+    /**
+     * Interactions mode receives no ordinary messages, so a new card comes from the
+     * slash command (its name is the {@code %s}): the conversation's owner running
+     * it in the thread reaches the pause and posts one.
+     */
+    static final String PLAN_CHANGED = "⚠️ The pending action changed since this card was posted. The conversation's owner can run "
+            + "`/%s` in this thread for a card for the current request, or decide in the Manager.";
     static final String DECIDED_ELSEWHERE = "✔️ This approval was already decided — the outcome is posted in the thread.";
-    static final String NOT_APPLIED = "⚠️ The decision could not be applied. Send a message in the thread for a new card, or decide "
-            + "in the Manager.";
+    static final String NOT_APPLIED = "⚠️ The decision could not be applied. The conversation's owner can run `/%s` in this thread "
+            + "for a new card, or decide in the Manager.";
     static final String BEING_DECIDED = "Another decision on this card is being applied.";
     static final String NO_DECISION = "Choose approve or reject.";
 
@@ -102,16 +109,17 @@ public class DiscordHitlSupport {
     private final DiscordMetrics metrics;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     /**
-     * Pauses whose decision is being applied on this node: a second click (another
-     * approver, or a double click) is refused instead of overwriting the card with
-     * an outcome that did not happen. Across nodes the resume's own pause check
-     * decides, and the losing card is corrected afterwards.
-     */
-    /**
-     * Decisions being applied (integration, conversation, pause). Package-private
+     * Pauses whose decision is being applied on this node, (integration,
+     * conversation, pause) to the token of the worker applying it: a second click
+     * (another approver, or a double click) is refused instead of overwriting the
+     * card with an outcome that did not happen. A worker removes the entry only
+     * while it still holds its own token, so one that released its claim early (a
+     * refused resume, before its correction repeat) cannot later remove the claim
+     * of a decision taken from a newer card. Across nodes the resume's own pause
+     * check decides, and the losing card is corrected afterwards. Package-private
      * for tests.
      */
-    final Set<String> deciding = ConcurrentHashMap.newKeySet();
+    final Map<String, String> deciding = new ConcurrentHashMap<>();
 
     /**
      * When a refused resume's correction is written again. The card's verdict is
@@ -318,20 +326,23 @@ public class DiscordHitlSupport {
             }
         }
         String claim = key + "|" + subject + "|" + decision.getPauseId();
-        if (!deciding.add(claim)) {
+        String token = UUID.randomUUID().toString();
+        if (deciding.putIfAbsent(claim, token) != null) {
             return refused("decision in flight", BEING_DECIDED, integration, interaction);
         }
+        Runnable release = () -> deciding.remove(claim, token);
         InteractionRef ref = refOf(verifiedApplicationId, interaction);
+        String cardId = action.cardId();
         try {
             executor.submit(() -> {
                 try {
-                    resume(integration, ref, key, subject, decision, () -> deciding.remove(claim));
+                    resume(integration, ref, key, subject, cardId, decision, release);
                 } finally {
-                    deciding.remove(claim);
+                    release.run();
                 }
             });
         } catch (RuntimeException e) {
-            deciding.remove(claim);
+            release.run();
             LOGGER.warnf("[DISCORD] Could not schedule the decision for %s: %s", sanitize(subject), e.getMessage());
             return ephemeral(RETRY);
         }
@@ -351,8 +362,8 @@ public class DiscordHitlSupport {
      * is refused the card is corrected in place (it is the interaction's original
      * message) to what actually happened:
      * <ul>
-     * <li>the plan changed — the pause stays, its record is deleted so the next
-     * message posts a card for the current plan;</li>
+     * <li>the plan changed — the pause stays, this card's record is deleted so the
+     * next command posts a card for the current plan;</li>
      * <li>the pause was decided elsewhere (another approver, another channel) — the
      * outcome is posted into the thread by {@link DiscordHitlResumeObserver};</li>
      * <li>anything else while the conversation is still paused (the agent is not
@@ -360,18 +371,20 @@ public class DiscordHitlSupport {
      * so the decision can be made again from a new card.</li>
      * </ul>
      * {@code release} ends this decision's claim before the correction is repeated,
-     * so a card posted for the same pause meanwhile can be decided at once.
+     * so a card posted for the same pause meanwhile can be decided at once. When
+     * Discord refuses the last correction (the card keeps the optimistic verdict),
+     * the correction is sent as a private follow-up instead.
      */
-    void resume(ChannelIntegrationConfiguration integration, InteractionRef ref, String key, String subject, HitlDecision decision,
-                Runnable release) {
+    void resume(ChannelIntegrationConfiguration integration, InteractionRef ref, String key, String subject, String cardId,
+                HitlDecision decision, Runnable release) {
         String correction;
         try {
             conversationService.resumeConversation(subject, decision, null);
             return;
         } catch (IConversationService.PlanMismatchException e) {
             metrics.hitl("plan_changed");
-            correction = PLAN_CHANGED;
-            forget(key, subject, decision.getPauseId());
+            correction = PLAN_CHANGED.formatted(DiscordChannelType.commandName(integration.getPlatformConfig()));
+            forget(key, subject, decision.getPauseId(), cardId);
         } catch (IConversationService.PauseMismatchException | IResourceStore.ResourceNotFoundException e) {
             correction = DECIDED_ELSEWHERE;
         } catch (Exception e) {
@@ -383,14 +396,14 @@ public class DiscordHitlSupport {
             } else {
                 LOGGER.warnf("[DISCORD] Could not resume conversation %s: %s", sanitize(subject), e.getMessage());
                 metrics.hitl("decision_failed");
-                correction = NOT_APPLIED;
-                forget(key, subject, decision.getPauseId());
+                correction = NOT_APPLIED.formatted(DiscordChannelType.commandName(integration.getPlatformConfig()));
+                forget(key, subject, decision.getPauseId(), cardId);
             }
         }
         if (ref == null) {
             return;
         }
-        correct(integration, ref, correction);
+        boolean corrected = correct(integration, ref, correction);
         if (!correctionRepeat.isZero()) {
             release.run();
             try {
@@ -399,22 +412,57 @@ public class DiscordHitlSupport {
                 Thread.currentThread().interrupt();
                 return;
             }
-            correct(integration, ref, correction);
+            corrected = correct(integration, ref, correction);
+        }
+        if (!corrected) {
+            // The card still shows the click's verdict: say what happened privately.
+            metrics.hitl("correction_failed");
+            try {
+                DiscordResponse notice = api.followup(integration, ref, correction, true);
+                if (notice == null || !notice.ok()) {
+                    LOGGER.warnf("[DISCORD] Could not correct the approval card for %s, nor send the correction (HTTP %s)",
+                            sanitize(subject), notice == null ? "?" : String.valueOf(notice.status()));
+                }
+            } catch (DiscordDeliveryException e) {
+                LOGGER.warnf("[DISCORD] Could not correct the approval card for %s, nor send the correction: %s", sanitize(subject),
+                        e.getMessage());
+            }
         }
     }
 
-    private void correct(ChannelIntegrationConfiguration integration, InteractionRef ref, String correction) {
+    /** Whether Discord took the card's correction. */
+    private boolean correct(ChannelIntegrationConfiguration integration, InteractionRef ref, String correction) {
         try {
-            api.editOriginal(integration, ref, correction);
+            DiscordResponse response = api.editOriginal(integration, ref, correction);
+            if (response != null && response.ok()) {
+                return true;
+            }
+            LOGGER.debugf("[DISCORD] Discord refused the approval card's correction (HTTP %s)",
+                    response == null ? "?" : String.valueOf(response.status()));
+            return false;
         } catch (DiscordDeliveryException e) {
             LOGGER.debugf("[DISCORD] Could not correct the approval card: %s", e.getMessage());
+            return false;
         }
     }
 
-    /** Deletes a pause's card record, so the next message can post a new card. */
-    private void forget(String key, String subject, String pauseEpoch) {
+    /**
+     * Deletes this card's record, so the next command can post a new card for the
+     * pause — and nothing when the pause's record is another card's already (one
+     * posted after this card was refused elsewhere, whose buttons must keep
+     * working). The record is read first: the store deletes by pause, so this
+     * leaves only the instant between the read and the delete.
+     */
+    private void forget(String key, String subject, String pauseEpoch, String cardId) {
         try {
             // The pause id is the pause epoch the card was recorded under.
+            List<ISlackApprovalRecordStore.SlackApprovalRecord> records = approvalRecords.findBySubject(key, subject);
+            boolean ours = records != null && records.stream()
+                    .anyMatch(r -> pauseEpoch != null && pauseEpoch.equals(r.pauseEpoch()) && r.matchesCard(cardId));
+            if (!ours) {
+                LOGGER.debugf("[DISCORD] The approval record of %s belongs to another card now; kept", sanitize(subject));
+                return;
+            }
             approvalRecords.delete(key, subject, pauseEpoch);
         } catch (RuntimeException e) {
             // a stale record only suppresses the next card for this pause

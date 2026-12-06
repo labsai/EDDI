@@ -10,8 +10,10 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import org.eclipse.microprofile.openapi.annotations.Operation;
+import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 /**
@@ -28,7 +30,9 @@ public interface IRestDiscordCommands {
      * Creates or updates the integration's slash command ({@code commandName},
      * default {@code eddi}) in each of its {@code allowedGuildIds}, one command at
      * a time, never replacing a guild's other commands. Needs edit access to the
-     * integration.
+     * integration. It registers the current version; with {@code version}, only
+     * when that is still the current one (409 otherwise), so a page showing an
+     * older version cannot register a newer one saved meanwhile.
      *
      * @return the command name and one result per guild ({@code guildId},
      *         {@code status}, {@code commandId}, {@code error})
@@ -38,5 +42,8 @@ public interface IRestDiscordCommands {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Register the Discord integration's slash command in each allowed server (one command per call to "
             + "Discord, never the replace-all PUT).")
-    CommandRegistration registerCommands(@PathParam("id") String id);
+    CommandRegistration registerCommands(@PathParam("id") String id,
+                                         @Parameter(description = "The version the caller shows; refused with 409 when it is not the "
+                                                 + "current one")
+                                         @QueryParam("version") Integer version);
 }

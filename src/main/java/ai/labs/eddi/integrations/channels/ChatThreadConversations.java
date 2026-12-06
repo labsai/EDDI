@@ -140,12 +140,17 @@ public class ChatThreadConversations {
             claimed = userConversationStore.createOrAdopt(mapping);
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             // Not known to be claimed. The write may still have landed (a timeout after
-            // the insert): the stored mapping decides. Only a conversation nothing points
-            // at is retired; it is never handed back as if it were linked.
-            if (storedMappingNames(intent, eddiUserId, result.conversationId())) {
+            // the insert): the stored mapping decides. Only a conversation the mapping is
+            // known not to point at is retired; one whose mapping cannot be read is left
+            // running (it may be the thread's now) and the failure propagates. Either way
+            // it is never handed back as if it were linked.
+            Boolean ours = storedMappingNames(intent, eddiUserId, result.conversationId());
+            if (Boolean.TRUE.equals(ours)) {
                 return new CreatedConversation(result.conversationId(), true);
             }
-            endOrphaned(result.conversationId());
+            if (Boolean.FALSE.equals(ours)) {
+                endOrphaned(result.conversationId());
+            }
             throw e;
         }
         if (!result.conversationId().equals(claimed.getConversationId())) {
@@ -158,16 +163,18 @@ public class ChatThreadConversations {
     }
 
     /**
-     * Whether the stored mapping points at {@code conversationId}; {@code false}
-     * when it cannot be read.
+     * Whether the stored mapping points at {@code conversationId}: {@code true},
+     * {@code false} (no mapping, or another conversation's), or {@code null} when
+     * it cannot be read — then nothing is known, and nothing may be ended.
      */
-    private boolean storedMappingNames(String intent, String eddiUserId, String conversationId) {
+    private Boolean storedMappingNames(String intent, String eddiUserId, String conversationId) {
         try {
             UserConversation stored = userConversationStore.readUserConversation(intent, eddiUserId);
             return stored != null && conversationId.equals(stored.getConversationId());
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-            LOGGER.debugf("Could not read the mapping of %s after a failed claim: %s", sanitize(intent), e.getMessage());
-            return false;
+            LOGGER.warnf("Could not read the mapping of %s after a failed claim; conversation %s is kept: %s", sanitize(intent),
+                    sanitize(conversationId), e.getMessage());
+            return null;
         }
     }
 

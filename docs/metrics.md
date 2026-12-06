@@ -1215,8 +1215,8 @@ eddi_discord_api_requests_total             # Outbound Discord calls; tags: rout
 eddi_discord_circuit_opened_total           # Per-integration breakers opened after five consecutive 401/403 answers to bot-token calls
 eddi_discord_app_events_total               # Webhook events; tags: event (application_authorized|application_deauthorized|other), outcome (allowed|guild_not_allowed|user_install|erased|erasure_disabled|erasure_unproven|erasure_failed|key_disagreement|ignored)
 eddi_discord_key_disagreement_total         # Requests for an application whose integrations carry different public keys
-eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout)
-eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed)
+eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout|superseded|cluster_unavailable)
+eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed|correction_failed)
 ```
 
 `bad_signature` at a low, steady rate is Discord itself: it probes the
@@ -1234,7 +1234,7 @@ save-time proof (an import); only the integrations holding the key that
 verified a request answer it, webhook events are ignored for that application
 (`app_events_total{outcome="key_disagreement"}`), and the odd integration
 should be re-saved. `interactions_total{outcome="busy"}` is a command refused
-because `eddi.discord.max-concurrent-turns` turns were already running. See
+because `eddi.discord.max-concurrent-turns` commands were already being waited on. See
 [Discord](discord.md).
 
 ### Backup, Export & Sync Metrics

@@ -16,7 +16,9 @@ import ai.labs.eddi.integrations.discord.DiscordCommandRegistrar.GuildResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.core.Response;
 
 import java.util.List;
 
@@ -41,7 +43,7 @@ public class RestDiscordCommands implements IRestDiscordCommands {
     }
 
     @Override
-    public CommandRegistration registerCommands(String id) {
+    public CommandRegistration registerCommands(String id, Integer expectedVersion) {
         if (id == null || id.isBlank()) {
             throw new BadRequestException("An integration id is required.");
         }
@@ -53,6 +55,12 @@ public class RestDiscordCommands implements IRestDiscordCommands {
             version = channels.getCurrentResourceId(id).getVersion();
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Channel integration " + id + " not found.");
+        }
+        // Checked against the version read here, and that same version is registered
+        // below: a save after this point cannot change what is registered.
+        if (expectedVersion != null && expectedVersion != version) {
+            throw new ClientErrorException("Version " + expectedVersion + " is not the current version of channel integration " + id
+                    + " (" + version + "); open the current version to register it.", Response.Status.CONFLICT);
         }
         ChannelIntegrationConfiguration integration = channels.readChannel(id, version);
         if (integration == null || !DiscordChannelType.ID.equals(integration.getChannelType())) {

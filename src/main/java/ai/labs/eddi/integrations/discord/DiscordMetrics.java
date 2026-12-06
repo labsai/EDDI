@@ -132,7 +132,10 @@ public class DiscordMetrics {
     /**
      * {@code eddi_discord_group_runs_total{outcome}}: group discussions in a thread
      * ({@code started}, {@code continued}, {@code busy}, {@code not_owner},
-     * {@code failed}, {@code start_failed}, {@code timeout}).
+     * {@code failed}, {@code start_failed}, {@code timeout}, {@code superseded}: a
+     * start whose claim was taken over, so it cancelled its discussion;
+     * {@code cluster_unavailable}: refused while the shared links could not be
+     * read).
      */
     public void groupRun(String outcome) {
         if (meterRegistry != null && outcome != null) {
@@ -143,7 +146,9 @@ public class DiscordMetrics {
     /**
      * {@code eddi_discord_hitl_total{outcome}}: approval cards and decisions
      * ({@code card_posted}, {@code modal_opened}, {@code decision_accepted},
-     * {@code decision_refused}, {@code plan_changed}, {@code decision_failed}).
+     * {@code decision_refused}, {@code plan_changed}, {@code decision_failed},
+     * {@code correction_failed}: Discord refused a refused decision's card
+     * correction).
      */
     public void hitl(String outcome) {
         if (meterRegistry != null && outcome != null) {
