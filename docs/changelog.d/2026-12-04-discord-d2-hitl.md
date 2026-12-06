@@ -161,6 +161,19 @@ check, worked in one batch.
   covered by GDPR export or erasure, the fail-closed 503, and the group-thread rules above.
 - **Merge:** `origin/main` merged a fourth time; the Kubernetes dashboard copies regenerated for
   #1567's panel (the stale copies were the `Deployment Manifests` failure).
+- **Second round** (CodeRabbit on `6a0a69a1f4`, and a local review):
+  - Registering the slash command from an older version of the integration is refused at the
+    click. Registration uses the stored current version, so the page says which version that is
+    and offers to open it.
+  - Taking over a stale group-thread claim, or replacing a stopped discussion, is a
+    compare-and-set (`replace`). The shared cache's `remove(key, value)` is a read followed by a
+    delete, so two nodes could both clear the claim and both start a discussion.
+  - A refused approval releases its in-flight claim before the correction is repeated.
+  - The "group needs a thread" notice no longer repeats the missing-permissions note.
+- **Merges:** `origin/main` merged a fifth and a sixth time. `main` took operator revisions 89
+  and 90, so this branch is at 91. The Discord block of the operator prompt was cut to the
+  symptoms and points to the "discord" page, because the merged prompt was 820 characters over
+  its cost budget.
 
 ### Answered without a change
 
@@ -180,3 +193,6 @@ check, worked in one batch.
 - The same locked-target revalidation for Slack threads (`ChannelTargetRouter.resolveThreadTarget`
   returns the cached target there too).
 - Make the lineage generator refuse a shallow clone and never drop a previously listed hash.
+- Make `SharedKvCache.remove(key, value)` a revision-checked delete, as `replace` already is.
+- A persisted decision state for Discord approval cards, so "still resuming" and "restoring after
+  a failed resume" can be told apart, and a durable retry for a failed deauthorization erasure.

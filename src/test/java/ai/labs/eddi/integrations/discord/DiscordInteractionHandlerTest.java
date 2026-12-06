@@ -484,8 +484,8 @@ class DiscordInteractionHandlerTest {
             node.put("app_permissions", "0");
             handler.handle(accepted(node));
             verify(groups, never()).run(anyString(), anyString(), anyString(), anyString(), any());
-            verify(api).editOriginal(eq(integration), any(),
-                    eq(DiscordInteractionHandler.GROUP_NEEDS_THREAD + DiscordInteractionHandler.MISSING_THREAD_PERMISSIONS));
+            // Said once: the notice already names the missing permissions.
+            verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.GROUP_NEEDS_THREAD));
         }
 
         @Test

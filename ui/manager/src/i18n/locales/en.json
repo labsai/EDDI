@@ -6383,6 +6383,8 @@
     "installLink": "Open the install link",
     "installHint": "Installs the app in a server with the bot and applications.commands scopes and the thread permissions it needs. Turn off User Install in the Developer Portal: user-installed commands are refused.",
     "registerHint": "Register the slash command in every allowed server after saving, and again when the command name or the server list changes.",
+    "registerStale": "This page shows version {{version}}; registration would use the current version {{current}}. Open the current version to register.",
+    "openCurrent": "Open version {{current}}",
     "register": "Register slash command",
     "registered": "Slash command registered",
     "registerPartial": "Registration failed in {{failed}} of {{total}} servers"

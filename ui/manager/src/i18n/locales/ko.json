@@ -6383,6 +6383,8 @@
     "installLink": "설치 링크 열기",
     "installHint": "bot 및 applications.commands 범위와 필요한 스레드 권한으로 앱을 서버에 설치합니다. Developer Portal에서 User Install을 끄세요. 사용자가 설치한 명령은 거부됩니다.",
     "registerHint": "저장한 뒤 허용된 모든 서버에 슬래시 명령을 등록하고, 명령 이름이나 서버 목록이 바뀌면 다시 등록하세요.",
+    "registerStale": "이 페이지는 버전 {{version}}을(를) 표시합니다. 등록에는 현재 버전 {{current}}이(가) 사용됩니다. 등록하려면 현재 버전을 여세요.",
+    "openCurrent": "버전 {{current}} 열기",
     "register": "슬래시 명령 등록",
     "registered": "슬래시 명령이 등록되었습니다",
     "registerPartial": "{{total}}개 서버 중 {{failed}}개에서 등록에 실패했습니다"

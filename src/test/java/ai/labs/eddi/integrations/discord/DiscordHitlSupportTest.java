@@ -49,6 +49,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -372,6 +373,22 @@ class DiscordHitlSupportTest {
             doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+        }
+
+        @Test
+        @DisplayName("the decision's claim is released before the repeat, so a new card for the pause can be decided at once")
+        void claimReleasedBeforeTheRepeat() throws Exception {
+            hitl.correctionRepeat = Duration.ofSeconds(30);
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+            long until = System.currentTimeMillis() + 2000;
+            while (!hitl.deciding.isEmpty() && System.currentTimeMillis() < until) {
+                Thread.sleep(10);
+            }
+            // Still inside the 30 s repeat window, yet nothing is being decided.
+            assertTrue(hitl.deciding.isEmpty());
+            verify(api, times(1)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
         }
 
         @Test

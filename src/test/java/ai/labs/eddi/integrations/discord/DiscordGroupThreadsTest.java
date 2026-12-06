@@ -277,6 +277,22 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    @DisplayName("a stale claim another node took over first is not taken over again")
+    void aStaleClaimIsTakenOverOnce() throws Exception {
+        String stale = DiscordGroupThreads.CLAIM_PREFIX + "0:abandoned";
+        // This node read the stale claim; another node has since replaced it with its
+        // own.
+        mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:fresh");
+        doReturn(stale).when(cache).get(THREAD);
+        // The shared cache's remove(key, value) compares against a read, then deletes
+        // unconditionally: it would clear the other node's fresh claim.
+        doAnswer(inv -> stale.equals(inv.getArgument(1)) && mapping.remove(inv.getArgument(0)) != null).when(cache).remove(any(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals(DiscordGroupThreads.STILL_RUNNING, posted.getFirst());
+    }
+
+    @Test
     @DisplayName("a target change does not abandon a discussion that is still going")
     void aTargetChangeKeepsARunningDiscussion() throws Exception {
         linked("other-group", USER, GroupConversationState.AWAITING_APPROVAL);

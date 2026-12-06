@@ -541,6 +541,8 @@ public class DiscordInteractionHandler {
         if (reply.threadId() == null) {
             // No thread could be opened: keyed by the channel, every group command there
             // would share one discussion, and the next person's would be refused as theirs.
+            // The notice names the missing permissions itself: the suffix is spent first.
+            reply.takeSuffix();
             trySend(reply, GROUP_NEEDS_THREAD);
             return;
         }

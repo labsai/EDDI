@@ -6383,6 +6383,8 @@
     "installLink": "打开安装链接",
     "installHint": "以 bot 和 applications.commands 范围及所需的子区权限将应用安装到服务器。请在 Developer Portal 中关闭 User Install：用户安装的命令会被拒绝。",
     "registerHint": "保存后在每个允许的服务器中注册斜杠命令；命令名称或服务器列表变化时再注册一次。",
+    "registerStale": "此页面显示的是版本 {{version}}；注册将使用当前版本 {{current}}。请打开当前版本后再注册。",
+    "openCurrent": "打开版本 {{current}}",
     "register": "注册斜杠命令",
     "registered": "斜杠命令已注册",
     "registerPartial": "在 {{total}} 个服务器中有 {{failed}} 个注册失败"

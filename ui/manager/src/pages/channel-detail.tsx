@@ -675,7 +675,13 @@ export function ChannelDetailPage() {
       {isDiscord && (
         <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3" data-testid="discord-setup-section">
           <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("discordChannel.setupTitle", "Discord setup")}</h2>
-          <DiscordSetup integrationId={id} platformConfig={draft.platformConfig} dirty={isDirty} />
+          <DiscordSetup
+            integrationId={id}
+            platformConfig={draft.platformConfig}
+            dirty={isDirty}
+            version={version}
+            onOpenVersion={(current) => setSearchParams({ version: String(current) })}
+          />
         </section>
       )}
 

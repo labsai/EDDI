@@ -6438,6 +6438,8 @@
     "installLink": "Abrir a ligação de instalação",
     "installHint": "Instala a aplicação num servidor com os scopes bot e applications.commands e as permissões de tópico necessárias. Desative User Install no Developer Portal: comandos instalados por utilizadores são recusados.",
     "registerHint": "Registe o comando de barra em cada servidor permitido depois de guardar, e novamente quando o nome do comando ou a lista de servidores mudar.",
+    "registerStale": "Esta página mostra a versão {{version}}; o registro usaria a versão atual {{current}}. Abra a versão atual para registrar.",
+    "openCurrent": "Abrir a versão {{current}}",
     "register": "Registar comando de barra",
     "registered": "Comando de barra registado",
     "registerPartial": "O registo falhou em {{failed}} de {{total}} servidores"

@@ -7,6 +7,7 @@ import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import {
   discordEventsEndpointUrl,
   discordInteractionsEndpointUrl,
+  getChannelCurrentVersion,
   registerDiscordCommands,
   type DiscordCommandRegistration,
 } from "@/lib/api/channels";
@@ -76,15 +77,24 @@ interface DiscordSetupProps {
   platformConfig: Record<string, string>;
   /** Whether the page has unsaved edits: registration uses the stored version. */
   dirty: boolean;
+  /**
+   * The version on screen. Registration always uses the CURRENT stored version,
+   * so it is refused when this one is older.
+   */
+  version?: number;
+  /** Opens another version of this integration. */
+  onOpenVersion?: (version: number) => void;
 }
 
 /**
  * The Discord setup steps on a saved integration: the two endpoint URLs for the
  * Developer Portal, the install link, and slash-command registration.
  */
-export function DiscordSetup({ integrationId, platformConfig, dirty }: DiscordSetupProps) {
+export function DiscordSetup({ integrationId, platformConfig, dirty, version, onOpenVersion }: DiscordSetupProps) {
   const { t } = useTranslation();
   const [registering, setRegistering] = useState(false);
+  // The current version, when it turned out newer than the one on screen.
+  const [newer, setNewer] = useState<number | null>(null);
   const [result, setResult] = useState<DiscordCommandRegistration | null>(null);
   const applicationId = platformConfig.applicationId ?? "";
   // The URLs carry the id as a path segment: anything but a snowflake shows none.
@@ -95,6 +105,16 @@ export function DiscordSetup({ integrationId, platformConfig, dirty }: DiscordSe
     if (!integrationId) return;
     setRegistering(true);
     try {
+      // The backend registers the current version: checked at the click, so a
+      // version saved elsewhere since the page opened is caught too.
+      if (version !== undefined) {
+        const current = await getChannelCurrentVersion(integrationId);
+        if (current !== version) {
+          setNewer(current);
+          return;
+        }
+      }
+      setNewer(null);
       const registration = await registerDiscordCommands(integrationId);
       setResult(registration);
       const failed = registration.guilds.filter((g) => g.status < 200 || g.status >= 300).length;
@@ -139,6 +159,27 @@ export function DiscordSetup({ integrationId, platformConfig, dirty }: DiscordSe
         <Button size="sm" variant="outline" data-testid="discord-register-commands" disabled={!integrationId || dirty || registering} onClick={register}>
           {t("discordChannel.register", "Register slash command")}
         </Button>
+        {newer !== null ? (
+          <div className="space-y-1" data-testid="discord-register-stale">
+            <p className="text-destructive">
+              {t("discordChannel.registerStale", "This page shows version {{version}}; registration would use the current version {{current}}. Open the current version to register.", { version, current: newer })}
+            </p>
+            {onOpenVersion ? (
+              <Button
+                size="sm"
+                variant="link"
+                className="h-auto p-0"
+                data-testid="discord-open-current"
+                onClick={() => {
+                  onOpenVersion(newer);
+                  setNewer(null);
+                }}
+              >
+                {t("discordChannel.openCurrent", "Open version {{current}}", { current: newer })}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {result ? (
           <ul className="space-y-1" data-testid="discord-register-result">
             {result.guilds.map((g) => (

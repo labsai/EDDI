@@ -185,4 +185,39 @@ describe("DiscordSetup", () => {
     renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty />);
     expect(screen.getByTestId("discord-register-commands")).toBeDisabled();
   });
+
+  it("refuses to register from an older version and offers the current one", async () => {
+    let registered = false;
+    server.use(
+      http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(2)),
+      http.post("*/channelstore/discord/:id/commands", () => {
+        registered = true;
+        return HttpResponse.json({ commandName: "eddi", guilds: [] });
+      }),
+    );
+    const open = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty={false} version={1} onOpenVersion={open} />);
+    await user.click(screen.getByTestId("discord-register-commands"));
+    await waitFor(() => expect(screen.getByTestId("discord-register-stale")).toBeInTheDocument());
+    expect(registered).toBe(false);
+    await user.click(screen.getByTestId("discord-open-current"));
+    expect(open).toHaveBeenCalledWith(2);
+  });
+
+  it("registers from the current version", async () => {
+    let registered = false;
+    server.use(
+      http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(2)),
+      http.post("*/channelstore/discord/:id/commands", () => {
+        registered = true;
+        return HttpResponse.json({ commandName: "eddi", guilds: [{ guildId: GUILD, status: 201, commandId: "9", error: null }] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={valid()} dirty={false} version={2} />);
+    await user.click(screen.getByTestId("discord-register-commands"));
+    await waitFor(() => expect(registered).toBe(true));
+    expect(screen.queryByTestId("discord-register-stale")).not.toBeInTheDocument();
+  });
 });

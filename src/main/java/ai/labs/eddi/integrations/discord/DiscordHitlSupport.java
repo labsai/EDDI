@@ -325,7 +325,7 @@ public class DiscordHitlSupport {
         try {
             executor.submit(() -> {
                 try {
-                    resume(integration, ref, key, subject, decision);
+                    resume(integration, ref, key, subject, decision, () -> deciding.remove(claim));
                 } finally {
                     deciding.remove(claim);
                 }
@@ -359,8 +359,11 @@ public class DiscordHitlSupport {
      * deployed, a store failure, a refused decision) — the record is deleted too,
      * so the decision can be made again from a new card.</li>
      * </ul>
+     * {@code release} ends this decision's claim before the correction is repeated,
+     * so a card posted for the same pause meanwhile can be decided at once.
      */
-    void resume(ChannelIntegrationConfiguration integration, InteractionRef ref, String key, String subject, HitlDecision decision) {
+    void resume(ChannelIntegrationConfiguration integration, InteractionRef ref, String key, String subject, HitlDecision decision,
+                Runnable release) {
         String correction;
         try {
             conversationService.resumeConversation(subject, decision, null);
@@ -389,6 +392,7 @@ public class DiscordHitlSupport {
         }
         correct(integration, ref, correction);
         if (!correctionRepeat.isZero()) {
+            release.run();
             try {
                 Thread.sleep(correctionRepeat.toMillis());
             } catch (InterruptedException e) {

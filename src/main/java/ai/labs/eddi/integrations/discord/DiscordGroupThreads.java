@@ -147,7 +147,7 @@ public class DiscordGroupThreads {
                 thread.post(STILL_RUNNING);
                 return;
             }
-            threadDiscussions.remove(threadKey, existing);
+            // A stale claim is taken over below, by a compare-and-set on it.
         } else if (existing != null) {
             switch (judge(existing, groupId, eddiUserId)) {
                 case CONTINUE -> {
@@ -164,13 +164,22 @@ public class DiscordGroupThreads {
                     thread.post(NOT_YOURS);
                     return;
                 }
-                case REPLACE -> threadDiscussions.remove(threadKey, existing);
+                case REPLACE -> {
+                    // the stopped discussion is replaced by the claim below
+                }
             }
         }
         // Claim the thread before anything starts, so a concurrent first command (on
         // this node or another: the cache is shared) cannot start a second discussion.
+        // Both are compare-and-set on the shared cache: a free thread with
+        // putIfAbsent, a stale claim or a stopped discussion with replace against the
+        // value read above. (Not remove-then-put: the shared remove(key, value) is a
+        // read followed by a delete, so two nodes could both clear and both claim.)
         String claim = CLAIM_PREFIX + clock.millis() + ":" + UUID.randomUUID();
-        if (threadDiscussions.putIfAbsent(threadKey, claim) != null) {
+        boolean claimed = existing == null
+                ? threadDiscussions.putIfAbsent(threadKey, claim) == null
+                : threadDiscussions.replace(threadKey, existing, claim);
+        if (!claimed) {
             metrics.groupRun("busy");
             thread.post(STILL_RUNNING);
             return;

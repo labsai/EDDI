@@ -6438,6 +6438,8 @@
     "installLink": "Ouvrir le lien d'installation",
     "installHint": "Installe l'application dans un serveur avec les scopes bot et applications.commands et les permissions de fil nécessaires. Désactivez User Install dans le Developer Portal : les commandes installées par un utilisateur sont refusées.",
     "registerHint": "Enregistrez la commande slash dans chaque serveur autorisé après l'enregistrement, puis à nouveau quand le nom de la commande ou la liste des serveurs change.",
+    "registerStale": "Cette page affiche la version {{version}} ; l'enregistrement utiliserait la version actuelle {{current}}. Ouvrez la version actuelle pour enregistrer.",
+    "openCurrent": "Ouvrir la version {{current}}",
     "register": "Enregistrer la commande slash",
     "registered": "Commande slash enregistrée",
     "registerPartial": "Échec de l'enregistrement dans {{failed}} serveurs sur {{total}}"

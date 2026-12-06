@@ -6383,6 +6383,8 @@
     "installLink": "Installationslink öffnen",
     "installHint": "Installiert die App in einem Server mit den Scopes bot und applications.commands und den nötigen Thread-Berechtigungen. Schalten Sie User Install im Developer Portal aus: von Nutzern installierte Befehle werden abgelehnt.",
     "registerHint": "Registrieren Sie den Slash-Befehl nach dem Speichern in jedem erlaubten Server, und erneut, wenn sich der Befehlsname oder die Serverliste ändert.",
+    "registerStale": "Diese Seite zeigt Version {{version}}; die Registrierung würde die aktuelle Version {{current}} verwenden. Öffnen Sie die aktuelle Version, um zu registrieren.",
+    "openCurrent": "Version {{current}} öffnen",
     "register": "Slash-Befehl registrieren",
     "registered": "Slash-Befehl registriert",
     "registerPartial": "Registrierung in {{failed}} von {{total}} Servern fehlgeschlagen"
