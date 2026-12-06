@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import jakarta.ws.rs.core.HttpHeaders;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import io.quarkus.security.Authenticated;
 import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
@@ -110,6 +113,13 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
     @Context
     ResourceInfo resourceInfo;
 
+    /**
+     * The request's change context, for the changeset id; {@code null} in tests
+     * built with {@code new}.
+     */
+    @Inject
+    ConfigChangeContext changeContext;
+
     @Inject
     public AdminActionAuditFilter(AdminActionRecorder recorder) {
         this.recorder = recorder;
@@ -131,7 +141,9 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             if (!isAdministrative(path) && !adminOnly(resourceMethod)) {
                 return;
             }
-            recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus());
+            ChangeContext change = changeContext == null ? null : changeContext.current();
+            recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus(),
+                    response.getHeaderString(HttpHeaders.LOCATION), change == null ? null : change.changesetId());
         } catch (Exception e) {
             // Recording an action must never change its outcome. The recorder never
             // throws; this guards the request-side lookups above.

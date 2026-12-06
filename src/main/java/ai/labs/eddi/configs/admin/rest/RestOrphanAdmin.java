@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.admin.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.admin.IRestOrphanAdmin;
 import ai.labs.eddi.configs.admin.model.OrphanInfo;
 import ai.labs.eddi.configs.admin.model.OrphanReport;
@@ -543,7 +544,7 @@ public class RestOrphanAdmin implements IRestOrphanAdmin {
             return;
         }
         try {
-            documentDescriptorStore.deleteAllDescriptor(resourceId.getId());
+            documentDescriptorStore.deleteAllDescriptor(resourceId.getId(), ChangeKind.DELETE_PERMANENT);
         } catch (Exception e) {
             log.warnf("Purged resource %s but could not remove its descriptor; it will be re-reported as an orphan: %s", resourceId.getId(),
                     e.getMessage());

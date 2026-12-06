@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
@@ -1283,10 +1284,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // Stamped like any newly created resource, or the channel is left unowned.
             resourceAccessGuard.stampNewDescriptor(descriptor);
             try {
-                documentDescriptorStore.createDescriptor(resourceId, version, descriptor);
+                documentDescriptorStore.createDescriptor(resourceId, version, descriptor, ChangeKind.CREATE);
             } catch (IResourceStore.ResourceStoreException raced) {
                 // The descriptor filter created it between our lookup and this write.
-                documentDescriptorStore.setDescriptor(resourceId, version, descriptor);
+                // NONE: whoever created it first recorded the CREATE.
+                documentDescriptorStore.setDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
             }
             return;
         }
@@ -1304,7 +1306,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
         if (changed) {
             descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
-            documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor);
+            // NONE: mirrors the integration's own name onto its descriptor; the save itself
+            // is recorded by DocumentDescriptorFilter as the version's UPDATE.
+            documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
         }
     }
 

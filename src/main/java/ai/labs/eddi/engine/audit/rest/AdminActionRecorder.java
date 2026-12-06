@@ -89,7 +89,35 @@ public class AdminActionRecorder {
      *            the HTTP status of the response
      */
     public void record(String method, String path, Map<String, List<String>> pathParameters, String resource, int status) {
-        submit(method, resource, status, auditLedger -> pseudonymise(auditLedger, path, pathParameters));
+        record(method, path, pathParameters, resource, status, null, null);
+    }
+
+    /**
+     * Like {@link #record(String, String, Map, String, int)}, linking the record to
+     * the configuration change log: {@code resultUri} is the configuration version
+     * the request produced (its {@code Location}) and {@code changesetId} the id
+     * its change-log rows carry. Either may be {@code null}. Neither holds a body
+     * or a note.
+     *
+     * @param resultUri
+     *            an {@code eddi://} configuration URI; anything else is left out
+     */
+    public void record(String method, String path, Map<String, List<String>> pathParameters, String resource, int status, String resultUri,
+                       String changesetId) {
+        submit(method, resource, status, auditLedger -> pseudonymise(auditLedger, path, pathParameters), configUri(resultUri),
+                changesetId);
+    }
+
+    /**
+     * A configuration version URI, or {@code null}: a conversation or any other
+     * location is not recorded.
+     */
+    static String configUri(String location) {
+        if (location == null || !location.startsWith("eddi://ai.labs.") || location.startsWith("eddi://ai.labs.conversation")
+                || location.length() > 512) {
+            return null;
+        }
+        return location.replaceAll("\\p{Cntrl}", "");
     }
 
     /**
@@ -127,7 +155,7 @@ public class AdminActionRecorder {
             }
         }
         submit(MCP_METHOD, resource, status, auditLedger -> "/mcp/" + tool + targetPath
-                + (subjectUserId == null || subjectUserId.isBlank() ? "" : "/" + auditLedger.pseudonymOf(subjectUserId)));
+                + (subjectUserId == null || subjectUserId.isBlank() ? "" : "/" + auditLedger.pseudonymOf(subjectUserId)), null, null);
     }
 
     static String pathSegment(String id) {
@@ -137,7 +165,8 @@ public class AdminActionRecorder {
         return cleaned.length() > 128 ? cleaned.substring(0, 128) : cleaned;
     }
 
-    private void submit(String method, String resource, int status, Function<AuditLedgerService, String> recordedPath) {
+    private void submit(String method, String resource, int status, Function<AuditLedgerService, String> recordedPath, String resultUri,
+                        String changesetId) {
         if (!enabled) {
             return;
         }
@@ -149,7 +178,7 @@ public class AdminActionRecorder {
             if (!auditLedger.isEnabled()) {
                 return;
             }
-            auditLedger.submit(buildEntry(method, recordedPath.apply(auditLedger), resource, status, actor()));
+            auditLedger.submit(buildEntry(method, recordedPath.apply(auditLedger), resource, status, actor(), resultUri, changesetId));
         } catch (Exception e) {
             // Recording an action must never change its outcome. Neither the path
             // (it can hold the raw id this record pseudonymises) nor the caller's
@@ -231,10 +260,26 @@ public class AdminActionRecorder {
     }
 
     static AuditEntry buildEntry(String method, String recordedPath, String resource, int status, String actor) {
+        return buildEntry(method, recordedPath, resource, status, actor, null, null);
+    }
+
+    /**
+     * The two links are added only when present, so a record without them is the
+     * same entry it always was. The canonical form sorts {@code input}'s keys, so
+     * adding keys needs no new canonical-form version and old entries still verify.
+     */
+    static AuditEntry buildEntry(String method, String recordedPath, String resource, int status, String actor, String resultUri,
+                                 String changesetId) {
         var input = new LinkedHashMap<String, Object>();
         input.put("method", method);
         input.put("path", recordedPath);
         input.put("resource", resource);
+        if (resultUri != null) {
+            input.put("resultUri", resultUri);
+        }
+        if (changesetId != null) {
+            input.put("changesetId", changesetId);
+        }
         Map<String, Object> output = Map.of("status", status);
         return new AuditEntry(UUID.randomUUID().toString(), null, null, null, actor, null, 0, AuditLedgerService.ADMIN_ACTION_TASK_ID, TASK_TYPE,
                 0, 0, input, output, null, null, List.of("ADMIN_" + method), 0.0, Instant.now(), null, null);

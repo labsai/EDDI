@@ -94,6 +94,7 @@
 - [Secrets Vault](secrets-vault.md)
 - [Global Variables](global-variables.md)
 - [Audit Ledger](audit-ledger.md)
+- [Configuration Change History](config-change-history.md)
 - [Tenant Quotas](tenant-quotas.md)
   - [Team Budgets](team-budgets.md)
   - [Spend-Control Changes](spend-control-changes.md)

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolCallException;
@@ -41,8 +43,24 @@ public class McpAuditInterceptor {
     @Inject
     AdminActionRecorder recorder;
 
+    @Inject
+    ConfigChangeContext changeContext;
+
+    /**
+     * Binds origin {@code MCP}, with the tool name as {@code via}, for the whole
+     * tool call, so every configuration version it writes, through the loopback
+     * included, is recorded as an MCP change. A call nested in one that already
+     * bound a context keeps the outer one.
+     */
     @AroundInvoke
     Object audit(InvocationContext context) throws Exception {
+        if (changeContext == null || ConfigChangeContext.bound() != null) {
+            return auditCall(context);
+        }
+        return ConfigChangeContext.with(changeContext.derive(ChangeOrigin.MCP, toolName(context.getMethod())), () -> auditCall(context));
+    }
+
+    private Object auditCall(InvocationContext context) throws Exception {
         Method method = context.getMethod();
         if (!method.isAnnotationPresent(McpAudited.class)) {
             return context.proceed();

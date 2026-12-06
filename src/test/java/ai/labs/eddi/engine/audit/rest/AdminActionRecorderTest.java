@@ -81,6 +81,26 @@ class AdminActionRecorderTest {
     }
 
     @Test
+    @DisplayName("a configuration write links to the change log: the version it produced and its changeset")
+    void aConfigurationWriteCarriesItsResultAndChangeset() {
+        recorder.record("PUT", "/llmstore/llms/abc123", Map.of(), "RestLlmStore#updateLlm", 200, "eddi://ai.labs.llm/llmstore/llms/abc123?version=5",
+                "cs-1");
+
+        assertEquals(Map.of("method", "PUT", "path", "/llmstore/llms/abc123", "resource", "RestLlmStore#updateLlm", "resultUri",
+                "eddi://ai.labs.llm/llmstore/llms/abc123?version=5", "changesetId", "cs-1"), recorded().input());
+    }
+
+    @Test
+    @DisplayName("only a configuration URI is recorded as the result, never a conversation or another location")
+    void onlyAConfigurationUriIsAResult() {
+        assertNull(AdminActionRecorder.configUri("eddi://ai.labs.conversation/conversationstore/conversations/c1?version=1"));
+        assertNull(AdminActionRecorder.configUri("https://example.com/agents/x"));
+        assertNull(AdminActionRecorder.configUri(null));
+        assertEquals("eddi://ai.labs.agent/agentstore/agents/a1?version=2",
+                AdminActionRecorder.configUri("eddi://ai.labs.agent/agentstore/agents/a1?version=2"));
+    }
+
+    @Test
     @DisplayName("the id of the person an action is about is pseudonymised — no raw id enters the immutable ledger")
     void pseudonymisesTheSubjectOfTheAction() {
         recorder.record("DELETE", "/admin/gdpr/alice@example.com", Map.of("userId", List.of("alice@example.com")), "RestGdprAdmin#deleteUserData",

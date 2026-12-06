@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.oversight.samples.SampledAuditRecorder;
@@ -284,6 +285,12 @@ class AgentOrchestrator implements IAgentOrchestrator {
     // no deployment record the runtime keeps trying to redeploy.
     @Inject
     volatile IDeploymentStore deploymentStore;
+
+    /**
+     * For the teardown tool's permanent delete, which flags the agent's descriptor.
+     */
+    @Inject
+    volatile IDocumentDescriptorStore documentDescriptorStore;
 
     @Inject
     volatile AttachmentTextExtractor attachmentTextExtractor;
@@ -1376,7 +1383,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         ? (agentId, principal) -> guard.principalMayUse(agentId, principal,
                                 caller != null && caller.isAdminActingAs(principal))
                         : null,
-                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn));
+                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
+                .withDescriptorStore(documentDescriptorStore);
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by

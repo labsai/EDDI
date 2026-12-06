@@ -75,7 +75,7 @@ class RestAgentGroupStoreExtendedTest {
 
             restStore.updateGroup("group1", 2, config);
 
-            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(2), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(2), any(DocumentDescriptor.class), any());
         }
 
         @Test
@@ -119,7 +119,7 @@ class RestAgentGroupStoreExtendedTest {
 
             restStore.updateGroup("group1", 1, config);
 
-            verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(DocumentDescriptor.class), any());
         }
     }
 
@@ -147,7 +147,7 @@ class RestAgentGroupStoreExtendedTest {
             when(groupStore.update(eq("newGroupId"), eq(1), any())).thenReturn(2);
             restStore.updateGroup("newGroupId", 1, config);
 
-            verify(documentDescriptorStore).createDescriptor(eq("newGroupId"), eq(1), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore).createDescriptor(eq("newGroupId"), eq(1), any(DocumentDescriptor.class), any());
         }
 
         @Test
@@ -169,7 +169,7 @@ class RestAgentGroupStoreExtendedTest {
 
             restStore.updateGroup("group1", 2, config);
 
-            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class), any());
         }
 
         @Test
@@ -197,12 +197,12 @@ class RestAgentGroupStoreExtendedTest {
             when(documentDescriptorStore.readDescriptor("group1", 1))
                     .thenThrow(new IResourceStore.ResourceNotFoundException("not found"));
             doThrow(new IResourceStore.ResourceStoreException("already exists"))
-                    .when(documentDescriptorStore).createDescriptor(anyString(), anyInt(), any());
+                    .when(documentDescriptorStore).createDescriptor(anyString(), anyInt(), any(), any());
             when(groupStore.update("group1", 1, config)).thenReturn(2);
 
             // Should not throw — falls back to setDescriptor
             assertDoesNotThrow(() -> restStore.updateGroup("group1", 1, config));
-            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class), any());
         }
 
         @Test
@@ -222,7 +222,7 @@ class RestAgentGroupStoreExtendedTest {
             long after = System.currentTimeMillis();
 
             var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-            verify(documentDescriptorStore).createDescriptor(eq("tsGroup"), eq(1), captor.capture());
+            verify(documentDescriptorStore).createDescriptor(eq("tsGroup"), eq(1), captor.capture(), any());
 
             DocumentDescriptor captured = captor.getValue();
             assertNotNull(captured.getCreatedOn(), "createdOn must be set on new descriptors");
@@ -254,7 +254,7 @@ class RestAgentGroupStoreExtendedTest {
             restStore.updateGroup("group1", 1, config);
 
             var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), captor.capture());
+            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), captor.capture(), any());
 
             DocumentDescriptor captured = captor.getValue();
             assertEquals(originalDate, captured.getCreatedOn(),
@@ -351,7 +351,7 @@ class RestAgentGroupStoreExtendedTest {
             restStore.updateGroup("group1", 1, config);
 
             // Description changed, name unchanged
-            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class), any());
         }
 
         @Test
@@ -373,7 +373,7 @@ class RestAgentGroupStoreExtendedTest {
             restStore.updateGroup("group1", 1, config);
 
             // Name changed, description unchanged
-            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class));
+            verify(documentDescriptorStore).setDescriptor(eq("group1"), eq(1), any(DocumentDescriptor.class), any());
         }
     }
 

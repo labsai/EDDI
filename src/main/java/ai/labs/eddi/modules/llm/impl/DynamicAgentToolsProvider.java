@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -188,6 +189,16 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
 
     /** File sharing through delegation, or {@code null} for none. */
     private final FileSharing fileSharing;
+
+    /**
+     * For the teardown tool's permanent delete; {@code null} in hand-built tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    DynamicAgentToolsProvider withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+        return this;
+    }
 
     DynamicAgentToolsProvider(AgentSetupService agentSetupService, CapabilityRegistryService capabilityRegistryService,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
@@ -481,7 +492,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         if (allows(whitelist, whitelistOmitted, "teardown_agent") && dynamicConfig.isEnabled()
                 && agentFactory != null && agentStore != null) {
             tools.add(new TeardownAgentTool(agentFactory, agentStore, deploymentStore, sharedCreatedIds, sharedRetainedIds,
-                    sharedTornDownIds, callerConversationId, groupConversationId));
+                    sharedTornDownIds, callerConversationId, groupConversationId).withDescriptorStore(descriptorStore));
             LOGGER.debugf("[DYNAMIC] TeardownAgentTool enabled for agent='%s'", sanitize(parentAgentId));
             anyDynamicToolAdded = true;
         }

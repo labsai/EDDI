@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.descriptors;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
@@ -52,4 +53,39 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
      */
     DocumentDescriptor readCurrentDescriptor(String resourceId)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
+
+    // ─── Writes ──────────────────────────────────────────────────────────────
+    //
+    // Each one names the ChangeKind it records in the configuration change log
+    // (IConfigChangeStore), after the write succeeded. ChangeKind.NONE records
+    // nothing, and every use of it says why at the call site. The kind is a
+    // required
+    // parameter so that a new writer cannot compile without deciding what it
+    // records.
+
+    /**
+     * Writes the next descriptor version (historized).
+     *
+     * @param version
+     *            the descriptor version being replaced
+     * @param kind
+     *            what the write records; for {@link ChangeKind#UPDATE} the row's
+     *            {@code basedOnVersion} is the resource version before
+     *            {@code descriptor.resource}'s
+     */
+    Integer updateDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException;
+
+    /** Rewrites a descriptor version in place. */
+    void setDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
+
+    void createDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
+            throws IResourceStore.ResourceStoreException;
+
+    void deleteDescriptor(String resourceId, Integer version, ChangeKind kind)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException;
+
+    /** Removes every version of a descriptor; the change-log rows stay. */
+    void deleteAllDescriptor(String resourceId, ChangeKind kind);
 }

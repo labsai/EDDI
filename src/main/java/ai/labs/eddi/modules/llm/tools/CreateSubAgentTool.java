@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import java.util.UUID;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -316,8 +320,13 @@ public class CreateSubAgentTool {
 
             SetupResult result;
             try {
-                result = agentSetupService.setupAgent(request,
-                        new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId));
+                // Recorded as the parent agent's change on its user's behalf: the
+                // sub-agent's versions are written through the loopback, which forwards
+                // this context, signed.
+                ChangeContext agentContext = new ChangeContext(userId != null && !userId.isBlank() ? userId : ChangeContext.SYSTEM_ACTOR,
+                        ChangeOrigin.AGENT, null, "sub-agent of " + parentAgentId, null, UUID.randomUUID().toString(), null, null);
+                result = ConfigChangeContext.with(agentContext, () -> agentSetupService.setupAgent(request,
+                        new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId)));
             } catch (AgentSetupException e) {
                 // Inheritance was asked for but supplied no key: say why, instead of
                 // leaving the model with a bare "API key is required" it cannot act on.

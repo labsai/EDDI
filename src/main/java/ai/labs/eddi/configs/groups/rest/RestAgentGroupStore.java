@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
@@ -394,12 +395,13 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
                 // would leave the group unowned.
                 resourceAccessGuard.stampNewDescriptor(descriptor);
                 try {
-                    documentDescriptorStore.createDescriptor(resourceId, version, descriptor);
+                    documentDescriptorStore.createDescriptor(resourceId, version, descriptor, ChangeKind.CREATE);
                 } catch (IResourceStore.ResourceStoreException ignored) {
                     // Another request/response filter may have created the descriptor
                     // after our lookup but before createDescriptor. Apply the same data
                     // to the existing descriptor instead of treating this as a failure.
-                    documentDescriptorStore.setDescriptor(resourceId, version, descriptor);
+                    // NONE: whoever created it first recorded the CREATE.
+                    documentDescriptorStore.setDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
                 }
                 return;
             }
@@ -417,7 +419,9 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
 
             if (changed) {
                 descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
-                documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor);
+                // NONE: mirrors the group's own name onto its descriptor; the save itself is
+                // recorded by DocumentDescriptorFilter as the version's UPDATE.
+                documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
             }
         } catch (Exception e) {
             LOG.warnf(e, "Failed to sync group descriptor name/description for id=%s", sanitize(resourceId));

@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
@@ -85,6 +90,15 @@ public class TeardownAgentTool {
      * @param groupConversationId
      *            the discussion that conversation belongs to, or {@code null}
      */
+    /** Flags a deleted agent's descriptor; {@code null} in hand-built tests. */
+    private IDocumentDescriptorStore descriptorStore;
+
+    /** The descriptor store a permanent delete flags and records through. */
+    public TeardownAgentTool withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+        return this;
+    }
+
     public TeardownAgentTool(IAgentFactory agentFactory,
             IAgentStore agentStore,
             IDeploymentStore deploymentStore,
@@ -155,6 +169,10 @@ public class TeardownAgentTool {
             if (Boolean.TRUE.equals(delete)) {
                 try {
                     agentStore.deleteAllPermanently(agentId);
+                    // An agent's own decision, in the conversation that created it.
+                    ConfigChangeContext.run(ChangeContext.system("teardown_agent in conversation " + conversationId, null)
+                            .withOrigin(ChangeOrigin.AGENT, "teardown_agent in conversation " + conversationId),
+                            () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
                     retireDeploymentRecords(agentId);
                 } catch (Exception e) {
                     // Deliberately BEFORE forgetting the agent: an agent whose config

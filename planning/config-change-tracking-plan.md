@@ -1,6 +1,6 @@
 # Configuration Change Tracking — Who Changed an Agent, and Why
 
-> **Status:** PLAN, nothing implemented. Written 2026-12-05 against `origin/main` @ `fec18d4`. **Revised the same day** after a critical review: the first draft stored the record on the descriptor version. That fails (§2), so this version keeps it in its own append-only change log.
+> **Status:** phase 1 (record) implemented on `feat/config-change-log`, 2026-12-06; phases 2–4 open. Written 2026-12-05 against `origin/main` @ `fec18d4` and revised the same day after a critical review: the first draft stored the record on the descriptor version. That fails (§2), so this version keeps it in its own append-only change log. Where phase 1 settled something differently from the text below, the text was updated.
 > **Related:** [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) (the admin-action record this links to), `configs/agents/AgentCascadeService.java` (one action, many versions), [`agent-version-following-plan.md`](agent-version-following-plan.md) (the `compatible` flag shown next to a change), `engine/security/CallerIdentityContext.java` (the thread-binding pattern §5 copies).
 > Paths are relative to `src/main/java/ai/labs/eddi/` unless they start with `src/`, `docs/`, `ui/` or `planning/`.
 
@@ -59,7 +59,6 @@ One append-only row per event:
 | `basedOnVersion` | The version an update started from |
 | `restoredFrom` | Set when the client says the content was copied from an older version (Manager "restore"). Lets the history say "restored v3" |
 | `compatible` | For agent versions: the `compatible` flag of the save, which decides whether running conversations follow it |
-| `ledgerRef` | Optional: the admin-action entry id written for the same request |
 
 No descriptor field changes. The `URI`-typed `createdBy` / `lastModifiedBy` on `ResourceDescriptor` are marked `@Deprecated` and stay unset. Removing them is separate cleanup.
 
@@ -67,7 +66,7 @@ No descriptor field changes. The `URI`-typed `createdBy` / `lastModifiedBy` on `
 
 - **A dedicated store with twins:** `IConfigChangeStore`, with a MongoDB implementation and a `PostgresConfigChangeStore`, following `IAlertEventStore` / `PostgresAlertEventStore`. `IResourceStorageFactory` is a versioned-document storage and the wrong shape for an append-only log.
 - **PostgreSQL:** a real table, `config_changes`, with typed columns and indexes on `(resource_id, resource_version)`, `(resource_type, at DESC)`, `changeset_id` and `actor`.
-- **MongoDB:** the same indexes on a `configChanges` collection.
+- **MongoDB:** the same indexes on a `configchanges` collection (lower case, like `alertevents`).
 - **Append-only API:** `append`, `history(resourceId, page)`, `forVersions(Set<(id, version)>)`, `latestFor(Set<id>)` for listings, `byActor(actor)` for GDPR, and `rewriteActor` for erasure. There is no update or delete except the retention sweep and erasure.
 - **Growth:** one small row per config write. A busy deployment with 10 000 config writes a day stays well under 100 MB a year. `eddi.config-changes.retention-days` (default `0` = keep forever) drives a sweep through `ScheduleFireExecutor`, never a custom scheduler (AGENTS.md §4.2).
 - **Rows outlive their resource,** including a permanent delete and `deleteAllDescriptor`. Who deleted an agent is exactly what someone will ask after it is gone.
@@ -88,7 +87,7 @@ It holds actor, origin, client, via, note, changesetId and an optional `restored
 | External REST | A `ContainerRequestFilter` that runs **before** the resource method. It reads `SecurityIdentity`, `X-EDDI-Client`, and the optional `X-EDDI-Change-Note`, `X-EDDI-Changeset` and `X-EDDI-Restored-From` headers. Origin is `API`. The note policy is enforced here (§7) |
 | MCP | One interceptor next to `McpAuditInterceptor` (same binding style as `@McpAudited`), not code in each tool: origin `MCP`, `via` = tool name, note from the tool's `changeNote` argument |
 | Worker threads | Whoever schedules the work captures the context and binds it around the execution: the conversation coordinator for dynamic agents, `ScheduleFireExecutor` for scheduled syncs |
-| Import, sync, migrations | Bind explicitly: origin `IMPORT` / `SYNC` / `SYSTEM`, `via` and a generated note |
+| Import, sync, migrations | Import and sync run on their own request, so the request filter sets origin `IMPORT` or `SYNC` from the endpoint path (`/backup/import`, `/backup/import/sync…`), with `via` = `zip import` or `sync from host:port`. Migrations bind `SYSTEM` with their name as `via` |
 | No context bound | The recorder writes origin `SYSTEM`, actor `system`, and increments a `config_changes.unbound` counter. A non-zero counter means a writer path the plan missed |
 
 ### 5.2 Loopback forwarding
@@ -121,7 +120,7 @@ This is what makes `origin` server-established. Without the signature, any exter
   - `RestImportService`, `UpgradeExecutor`, `RestOrphanAdmin`
   - `ChannelConnectorMigration`, `WorkspaceAccessIndexMigration`
 - **Housekeeping writes are not changes.** A caller passes `ChangeKind.NONE` for writes that alter nothing a person would call a change: the access-index migration, a descriptor catch-up step during sync, and the group and channel name syncs that only mirror the resource's own name. `NONE` records nothing, and its use is reviewed in each PR like any other judgement.
-- **Resource writes that bypass descriptors are fixed at the source.** `TeardownAgentTool`, `GroupLifecycleOps` and `ChannelConnectorMigration` call `store.create` or `deleteAllPermanently` directly. They also leave descriptors inconsistent today. Each either goes through the descriptor API or calls the recorder explicitly, with a test.
+- **Resource writes that bypass descriptors are fixed at the source.** `TeardownAgentTool` and `GroupLifecycleOps` call `deleteAllPermanently` directly and left the descriptor saying `deleted=false`. Both now flag it through `DescriptorRetirement`, which records `DELETE_PERMANENT`. `ChannelConnectorMigration` turned out to create its descriptors itself, so it records `CREATE` through the descriptor API like everyone else.
 - **Ordering.** The recorder runs after the descriptor write succeeds. A refused write (`ResourceModifiedException`, a `403`) produces no row; the ledger has the attempt.
 
 *Considered and rejected:* recording inside `HistorizedResourceStore`. It is generic storage shared by conversations, descriptors and configs, and it has no notion of who is asking.
@@ -155,7 +154,7 @@ eddi.config-changes.note.max-length=280
 | none | nothing: the history endpoint answers `404` like a read of the resource |
 | VIEW (including `published`) | `kind`, `at`, `resourceVersion`, `origin`, and the actor **as a directory label** (`ResourceAccessGuard.ownerLabel`, the same resolution `ownerName` uses) |
 | EDIT and above | + `note`, `client`, `via`, `changesetId`, `basedOnVersion`, `restoredFrom`, `compatible` |
-| `eddi-admin` | + the raw `actor` principal and `ledgerRef` |
+| `eddi-admin` | + the raw `actor` principal |
 
 - Descriptor listings do not carry change rows. A listing that wants "last changed by … · …" calls `latestFor(ids)` once for the page, with the same redaction.
 - OIDC principals are often opaque `sub` values, which is another reason the label, not the principal, is what people see.
@@ -173,7 +172,7 @@ eddi.config-changes.note.max-length=280
 - **Canonical form:** `input` is canonicalised recursively with sorted keys, so this needs no new canonical-form version, and old entries still verify.
 - **Plumbing:** `AdminActionAuditFilter` has the response and passes `Location` through a new `record(...)` parameter.
 - **What stays out:** the ledger still never holds a body or a note. [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) says records never hold the query string; that sentence is updated, because `resultUri` carries `?version=`.
-- **Back-link:** the change row stores the ledger entry id as `ledgerRef` when one was written for the same request.
+- **Link:** the ledger record and the change rows of one request share its `changesetId`. A `ledgerRef` column was dropped in phase 1: the ledger entry is written by a later response filter, so the id is not known when the row is appended.
 
 ## 11. Import, sync, export
 

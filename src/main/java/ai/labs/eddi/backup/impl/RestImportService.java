@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IRestImportService;
@@ -1766,7 +1767,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             current.setDescription(previousDescriptor.getDescription());
             current.setOriginId(previousDescriptor.getOriginId());
             current.setSyncedVersion(previousDescriptor.getSyncedVersion());
-            documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current);
+            // The restore wrote a new version through the REST bean directly, past
+            // DocumentDescriptorFilter, so this write is its only record.
+            documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
+                    ChangeKind.ROLLBACK);
         } catch (Exception e) {
             LOGGER.warnf("Restored %s '%s' but could not restore its descriptor: %s", storeClass.getSimpleName(),
                     LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
@@ -1792,8 +1796,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             || !Objects.equals(written, descriptor.getSyncedVersion()))) {
                         descriptor.setOriginId(originId);
                         descriptor.setSyncedVersion(written);
+                        // NONE: the import's own bookkeeping on a version recorded already.
                         documentDescriptorStore.setDescriptor(
-                                currentDescId.getId(), currentDescId.getVersion(), descriptor);
+                                currentDescId.getId(), currentDescId.getVersion(), descriptor, ChangeKind.NONE);
                     }
                 }
             }
@@ -1851,7 +1856,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // ownership stamp, or every imported resource would be unowned.
             documentDescriptorStore.createDescriptor(
                     resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)));
+                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)), ChangeKind.IMPORT);
 
             return createdUri;
         } catch (IResourceStore.ResourceStoreException e) {
@@ -2518,7 +2523,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         try {
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(resourceUri)));
+                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(resourceUri)), ChangeKind.IMPORT);
         } catch (Exception e) {
             throw new ConnectionImportFailure("Connection '" + connection.getName() + "' (id " + resourceId.getId() + ") was created, but its "
                     + "descriptor could not be written, so ${connection:" + connection.getName() + "} would never resolve to it. The import "
@@ -2754,7 +2759,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             descriptor.setName(snippetName);
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
         } catch (Exception e) {
             LOGGER.warnf("Imported snippet %s has no descriptor, so it will not resolve in templates: %s",
                     LogSanitizer.sanitize(resourceId.getId()), LogSanitizer.sanitize(e.getMessage()));
@@ -3362,7 +3367,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), LogSanitizer.sanitize(e.getMessage()));
             }
             try {
-                documentDescriptorStore.deleteAllDescriptor(resource.id());
+                documentDescriptorStore.deleteAllDescriptor(resource.id(), ChangeKind.ROLLBACK);
             } catch (Exception e) {
                 LOGGER.warnf("Rollback could not delete descriptor of '%s': %s", LogSanitizer.sanitize(resource.id()),
                         LogSanitizer.sanitize(e.getMessage()));
@@ -3468,14 +3473,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                     // DocumentDescriptorFilter from creating a duplicate when it
                                     // sees the 201 response with the new resource version.
                                     documentDescriptorStore.updateDescriptor(
-                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor);
+                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor,
+                                            ChangeKind.IMPORT);
                                 } else {
                                     // CREATE path: descriptor version already matches the resource
                                     // version (both v1). Use setDescriptor for an in-place update
                                     // without archiving to history. This avoids conflicts with
                                     // subsequent setOriginIdOnDescriptor calls.
+                                    // NONE: the create was recorded when the descriptor was born.
                                     documentDescriptorStore.setDescriptor(
-                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor);
+                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor,
+                                            ChangeKind.NONE);
                                 }
                             }
                         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -3490,7 +3498,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             // an import is owned by whoever performed it.
                             zipDescriptor.setResource(newUri);
                             documentDescriptorStore.createDescriptor(newResourceId.getId(), newResourceId.getVersion(),
-                                    resourceAccessGuard.stampNewDescriptor(DescriptorAccess.stripOwnership(zipDescriptor)));
+                                    resourceAccessGuard.stampNewDescriptor(DescriptorAccess.stripOwnership(zipDescriptor)), ChangeKind.IMPORT);
                         }
                     }
                 }

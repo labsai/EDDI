@@ -1,0 +1,92 @@
+# Configuration Change History
+
+Every write to an agent's configuration creates a new version. EDDI records who made each version, how the change arrived, when, and, if the author gave one, why. The record is an append-only change log, kept apart from the configurations and their descriptors.
+
+> **Status:** recording is in place. Reading the history through REST, MCP and the Manager follows in later releases. Until then the rows can be read in the database: the `configchanges` collection on MongoDB, the `config_changes` table on PostgreSQL. The plan is [`planning/config-change-tracking-plan.md`](../planning/config-change-tracking-plan.md).
+
+## What a row holds
+
+One row per event:
+
+| Field | Meaning |
+| --- | --- |
+| `resourceType` | The `eddi://` authority, e.g. `ai.labs.agent`, `ai.labs.workflow`, `ai.labs.llm` |
+| `resourceId`, `resourceVersion` | The resource version the event produced or touched |
+| `kind` | `CREATE`, `UPDATE`, `DELETE`, `DELETE_PERMANENT`, `RENAME`, `SHARING` (owner, space, visibility, grants), `IMPORT`, `SYNC`, `ROLLBACK` (an import or a failed create undoing its own write) |
+| `at` | Server time, to the millisecond |
+| `actor` | The principal, as in `ownerId`; `anonymous` when authentication is off; `system` for EDDI itself |
+| `origin` | How the change arrived: `API`, `MCP`, `CASCADE`, `IMPORT`, `SYNC`, `AGENT` or `SYSTEM` |
+| `client` | The `X-EDDI-Client` header (`manager`, `operator`, …): the caller's claim, for display |
+| `via` | Detail: the MCP tool, `sync from host:port`, `zip import`, `sub-agent of <agent>`, a migration's name |
+| `note` | The author's reason, or empty |
+| `changesetId` | Groups the rows of one action, such as one Manager save or one cascade |
+| `basedOnVersion` | For an update, the version it started from |
+| `restoredFrom` | The version the caller says the content was copied from (`X-EDDI-Restored-From`) |
+| `compatible` | For an agent save, its `compatible` flag |
+
+Rows outlive their resource, a permanent delete included. Nothing updates or deletes them.
+
+## Giving a reason
+
+A REST write carries its reason in a header:
+
+```http
+PUT /llmstore/llms/6740832a2b0f614abcaee7a1?version=4
+X-EDDI-Change-Note: Lower%20temperature%20for%20the%20support%20bot
+X-EDDI-Client: my-deploy-script
+X-EDDI-Changeset: 0f8e6c1e-2b8d-4d5e-9a57-3c1f4b0a9e21
+```
+
+- **`X-EDDI-Change-Note`**: percent-encoded UTF-8 (what `encodeURIComponent` produces). At most `eddi.config-changes.note.max-length` characters (280 by default). A longer note is refused with `400`, not cut. Control and invisible formatting characters are removed. A note that looks like a credential (a whole token or key) is refused with `400`. The check catches a value that is a key, not a key inside a sentence, so do not paste secrets into notes.
+- **`X-EDDI-Changeset`**: one id for all the writes of one action, up to 64 characters of letters, digits and `. _ : -`. Without it, each request gets its own.
+- **`X-EDDI-Client`**: a name for the tool making the change.
+- **`X-EDDI-Restored-From`**: the version whose content this write puts back.
+
+Notes are stored as plain text and never processed as templates.
+
+### Requiring a reason
+
+```properties
+# off | optional | required
+eddi.config-changes.note.mode=optional
+eddi.config-changes.note.max-length=280
+```
+
+With `required`, a `POST`, `PUT`, `PATCH` or `DELETE` on a configuration collection (agents, workflows and their extensions, snippets, groups, channel integrations, connections) without a note answers `400` before anything is written. Imports, syncs, agents and EDDI's own writes are never asked. The mode applies to the whole deployment. MCP tools pass a note in a later release; until then, `required` applies to REST writes only.
+
+## Where the origin comes from
+
+`actor`, `origin`, `via`, `kind`, the time and the version are established by the server. `client`, `note`, `changesetId` and `restoredFrom` are what the caller said.
+
+MCP tools, the cascade, dynamic agents and the setup tools write by calling EDDI's own REST API from inside the process. That inner request carries the outer context in an `X-EDDI-Change-Context` header, signed with HMAC-SHA256 under a key EDDI generates at startup and never stores. A header with a missing or wrong signature, or older than five minutes, is ignored, so a client outside EDDI cannot claim to be an import or an agent. If the loopback address cannot be resolved (`quarkus.http.host` names another address), nothing is forwarded and those writes are recorded as `API` writes by the forwarded bearer token's principal.
+
+| Path | Origin | Actor |
+| --- | --- | --- |
+| REST request | `API` | the authenticated principal |
+| MCP tool | `MCP`, `via` = tool name | the MCP caller |
+| `POST /agentstore/agents/{id}/cascade`, `apply_agent_changes` | `CASCADE` | the caller, with the request's note and changeset |
+| `POST /backup/import` | `IMPORT`, `via` = `zip import` | the importing user |
+| `POST /backup/import/sync…` | `SYNC`, `via` = `sync from host:port` | the user running the sync |
+| A sub-agent created by `create_sub_agent` | `AGENT`, `via` = `sub-agent of <parent>` | the user of the conversation |
+| `teardown_agent`, a group's ephemeral cleanup | `AGENT` / `SYSTEM` | `system` |
+| A startup migration | `SYSTEM`, `via` = migration name | `system` |
+
+A write that runs with no context at all is recorded as `SYSTEM` by `system` and counted in the `config_changes_unbound_total` metric. A non-zero value means a writer path that sets no context. Please report it.
+
+## Metrics
+
+| Metric | Meaning |
+| --- | --- |
+| `config_changes_recorded_total` | Rows written |
+| `config_changes_unbound_total` | Rows written with no context in effect |
+| `config_changes_append_failures_total` | Rows that could not be written. The configuration write itself still succeeded, so alert on this |
+
+## Relation to the audit ledger
+
+The [audit ledger](audit-ledger.md#administrative-actions) records every administrative request, refusals included, and is tamper-evident. It never holds a body or a note. The change history records what was written, with the reason, in a shape that can be listed per resource. A ledger record of a configuration write names the version it produced (`resultUri`) and the same `changesetId` as its change-history rows.
+
+## Limits
+
+- **Old versions show nothing.** Versions written before this release have no rows, and none are reconstructed.
+- **Rolling upgrades.** Writes handled by a replica still on an older release during a rollout produce no rows.
+- **A note is the author's claim.** It is shown as written. It can be wrong or misleading.

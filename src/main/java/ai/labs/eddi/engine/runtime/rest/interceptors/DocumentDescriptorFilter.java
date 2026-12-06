@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.engine.runtime.rest.interceptors;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceDescriptor;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
@@ -105,7 +107,8 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
                                         // The only place a configuration descriptor is born, and therefore the only
                                         // place ownership can be stamped without every store having to remember to.
                                         documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                                                resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdResourceURI)));
+                                                resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdResourceURI)),
+                                                ChangeKind.CREATE);
                                     }
                                 }
                             }
@@ -127,7 +130,7 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
                             if (resourceDescriptor instanceof DocumentDescriptor documentDescriptor) {
                                 DescriptorAccess.rebuildIndex(documentDescriptor);
                             }
-                            descriptorStore.updateDescriptor(resourceId.getId(), resourceId.getVersion() - 1, resourceDescriptor);
+                            updateDescriptor(resourceLocationUri, resourceId.getId(), resourceId.getVersion() - 1, resourceDescriptor);
                         }
                     }
                 }
@@ -144,8 +147,12 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
                         // like another owner's configuration id marked THAT descriptor deleted.
                         URI described = resourceDescriptor.getResource();
                         if (described == null || described.getPath() == null || deletedResource.getPath().endsWith(described.getPath())) {
+                            // RestVersionInfo has normally flagged it already and recorded the
+                            // delete; repeating the write must not record a second one.
+                            boolean alreadyDeleted = resourceDescriptor.isDeleted();
                             resourceDescriptor.setDeleted(true);
-                            descriptorStore.setDescriptor(resourceId.getId(), resourceId.getVersion(), resourceDescriptor);
+                            markDeleted(deletedResource.getPath(), resourceId.getId(), resourceId.getVersion(), resourceDescriptor,
+                                    alreadyDeleted ? ChangeKind.NONE : ChangeKind.DELETE);
                         }
                     }
                 }
@@ -187,9 +194,40 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
     }
 
     @SuppressWarnings("rawtypes")
+    /**
+     * Writes the next descriptor version through the store that owns it: a
+     * configuration descriptor write records an {@link ChangeKind#UPDATE} in the
+     * change log, a conversation descriptor write records nothing.
+     */
+    private void updateDescriptor(String resourceUri, String id, Integer fromVersion, ResourceDescriptor descriptor)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        if (isConversationResource(resourceUri)) {
+            conversationDescriptorStore.updateDescriptor(id, fromVersion, (ConversationDescriptor) descriptor);
+        } else {
+            documentDescriptorStore.updateDescriptor(id, fromVersion, (DocumentDescriptor) descriptor, ChangeKind.UPDATE);
+        }
+    }
+
+    /**
+     * {@link #updateDescriptor} for the deleted flag, rewritten in place, recording
+     * {@code kind}.
+     */
+    private void markDeleted(String resourceUri, String id, Integer version, ResourceDescriptor descriptor, ChangeKind kind)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        if (isConversationResource(resourceUri)) {
+            conversationDescriptorStore.setDescriptor(id, version, (ConversationDescriptor) descriptor);
+        } else {
+            documentDescriptorStore.setDescriptor(id, version, (DocumentDescriptor) descriptor, kind);
+        }
+    }
+
+    private static boolean isConversationResource(String uri) {
+        return uri.contains("conversation");
+    }
+
     private IDescriptorStore getDescriptorStore(String createdResourceURIString) {
         IDescriptorStore descriptorStore;
-        if (createdResourceURIString.contains("conversation")) {
+        if (isConversationResource(createdResourceURIString)) {
             descriptorStore = conversationDescriptorStore;
         } else {
             descriptorStore = documentDescriptorStore;

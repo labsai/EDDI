@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolCallException;
@@ -23,9 +27,11 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -88,6 +94,45 @@ class McpAuditInterceptorTest {
         assertEquals("{\"status\":\"deleted\"}", interceptor.audit(context));
 
         verify(recorder).recordToolCall(eq("erase_things"), eq("user-1"), eq(List.of("group-9", "item-3")), eq("Fixture#erase"), eq(200));
+    }
+
+    @Test
+    @DisplayName("the call runs with origin MCP and the tool as via, and the binding is gone afterwards")
+    void theCallIsBoundAsAnMcpChange() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        ChangeContext mcp = new ChangeContext("alice", ChangeOrigin.MCP, null, "erase_things", null, "cs", null, null);
+        when(changes.derive(ChangeOrigin.MCP, "erase_things")).thenReturn(mcp);
+        interceptor.changeContext = changes;
+        var context = context("erase", "group-9", "user-1", "item-3");
+        AtomicReference<ChangeContext> seen = new AtomicReference<>();
+        when(context.proceed()).thenAnswer(invocation -> {
+            seen.set(ConfigChangeContext.bound());
+            return "ok";
+        });
+
+        interceptor.audit(context);
+
+        assertEquals(mcp, seen.get());
+        assertNull(ConfigChangeContext.bound(), "restored in a finally");
+    }
+
+    @Test
+    @DisplayName("a nested call keeps the outer tool's binding")
+    void aNestedCallKeepsTheOuterBinding() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        interceptor.changeContext = changes;
+        ChangeContext outer = new ChangeContext("bob", ChangeOrigin.MCP, null, "apply_agent_changes", null, "cs", null, null);
+        var context = context("erase", "group-9", "user-1", "item-3");
+        AtomicReference<ChangeContext> seen = new AtomicReference<>();
+        when(context.proceed()).thenAnswer(invocation -> {
+            seen.set(ConfigChangeContext.bound());
+            return "ok";
+        });
+
+        ConfigChangeContext.with(outer, () -> interceptor.audit(context));
+
+        assertEquals(outer, seen.get());
+        verify(changes, never()).derive(any(), any());
     }
 
     @Test
