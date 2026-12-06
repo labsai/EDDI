@@ -1196,6 +1196,12 @@ if no TLS certificate is detected.
 Configure your reverse proxy to terminate TLS and forward traffic to EDDI
 on `localhost:7070`. This is the standard production pattern.
 
+**Offer hybrid post-quantum key exchange (`X25519MLKEM768`) and TLS 1.3 at the
+proxy.** It decides what every browser and API client gets, and traffic recorded
+today with a classical key exchange can be decrypted later. The proxy needs OpenSSL
+3.5 or later, or BoringSSL. How to set and verify it, and which certificates to
+present: [Cryptography → Operator guidance](cryptography.md#operator-guidance).
+
 **HSTS.** Once the public origin is https only, set
 `eddi.security.hsts.enabled=true` (`EDDI_SECURITY_HSTS_ENABLED`): every response then
 carries `Strict-Transport-Security: max-age=31536000` (`eddi.security.hsts.max-age`), so
@@ -1215,7 +1221,11 @@ quarkus.http.ssl-port=8443
 quarkus.http.insecure-requests=disabled
 ```
 
-For post-quantum key exchange (`X25519MLKEM768`) and what the JDK supports today, see [Cryptography → TLS key exchange](cryptography.md#tls-key-exchange).
+The groups the server offers are the JVM's defaults: with the production image's JDK a
+client that supports it negotiates `X25519MLKEM768`. A `jdk.tls.namedGroups` setting
+changes the list for the whole JVM, this server included. See
+[Cryptography → TLS key exchange](cryptography.md#tls-key-exchange) and
+[Operator guidance](cryptography.md#operator-guidance).
 
 ### Internal Traffic
 

@@ -3311,10 +3311,43 @@ class DeploymentManifestsTest {
         }
 
         /**
+         * {@code eddi.jvm.extraJdkJavaOptions} sets {@code JDK_JAVA_OPTIONS} on the
+         * pod, which replaces the image's value instead of appending to it. The
+         * template therefore restates the image's flags (the Jlama Vector API module,
+         * exit on OOM, the Java4Shell mitigation) before the operator's options. If the
+         * Dockerfile's line changes and the chart's copy does not, every deployment
+         * that sets the value silently loses or keeps the wrong flags.
+         */
+        @Test
+        @DisplayName("the chart's JDK_JAVA_OPTIONS restates the image's flags exactly, and only when the value is set")
+        void extraJdkJavaOptionsRestatesImageFlags() throws IOException {
+            String dockerfileLine = read(Path.of("src", "main", "docker", "Dockerfile")).lines()
+                    .filter(line -> line.startsWith("ENV JDK_JAVA_OPTIONS="))
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("no active ENV JDK_JAVA_OPTIONS= line in the Dockerfile"));
+            Matcher image = Pattern.compile("^ENV JDK_JAVA_OPTIONS=\"([^\"]+)\"$").matcher(dockerfileLine);
+            assertTrue(image.matches(), "unexpected ENV JDK_JAVA_OPTIONS form: " + dockerfileLine);
+
+            String deployment = read(HELM_TEMPLATES.resolve("deployment.yaml"));
+            Matcher chart = Pattern.compile("- name: JDK_JAVA_OPTIONS\\s+value: \\{\\{ printf \"(.+?) %s\" \\. \\| quote }}").matcher(deployment);
+            assertTrue(chart.find(), "deployment.yaml must set JDK_JAVA_OPTIONS as printf \"<image flags> %s\" of eddi.jvm.extraJdkJavaOptions");
+            assertEquals(image.group(1), chart.group(1),
+                    "deployment.yaml restates the image's JDK_JAVA_OPTIONS for eddi.jvm.extraJdkJavaOptions; keep it equal to the Dockerfile");
+
+            int guard = deployment.indexOf("{{- with (dig \"jvm\" \"extraJdkJavaOptions\" \"\" .Values.eddi) }}");
+            assertTrue(guard >= 0 && guard < chart.start(),
+                    "JDK_JAVA_OPTIONS must render only when eddi.jvm.extraJdkJavaOptions is set, so the default install keeps the image's value");
+
+            JsonNode values = YAML.readTree(HELM.resolve("values.yaml").toFile());
+            assertEquals("", values.path("eddi").path("jvm").path("extraJdkJavaOptions").asText("missing"),
+                    "eddi.jvm.extraJdkJavaOptions must default to empty: unset leaves the image's JDK_JAVA_OPTIONS alone");
+        }
+
+        /**
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "2.14.4";
+        private static final String EXPECTED_CHART_VERSION = "2.15.0";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and
