@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -876,7 +877,7 @@ class PostgresUserMemoryStoreUnitTest {
     // ─── ensureSchema failure ───────────────────────────────────
 
     @Test
-    void ensureSchema_sqlException_logsButDoesNotThrow() throws Exception {
+    void ensureSchema_sqlException_surfacesToTheCaller() throws Exception {
         // given
         DataSource failDs = mock(DataSource.class);
         when(failDs.getConnection()).thenThrow(new SQLException("Schema error"));
@@ -887,10 +888,10 @@ class PostgresUserMemoryStoreUnitTest {
 
         var freshStore = new PostgresUserMemoryStore(failInstance);
 
-        // when/then — ensureSchema logs the error but does not throw
-        // (unlike other stores, this one catches the exception)
-        // The next call that tries to get a connection will also fail
-        assertThrows(IResourceStore.ResourceStoreException.class,
+        // when/then — a failed schema creation is no longer swallowed: the caller sees
+        // it
+        // (and the next call retries it)
+        assertThrows(IllegalStateException.class,
                 () -> freshStore.readProperties("user1"));
     }
 
@@ -954,6 +955,24 @@ class PostgresUserMemoryStoreUnitTest {
                 () -> sut.getAllEntries("user1"));
     }
 
+    // ─── getEntriesPage ─────────────────────────────────────────
+
+    @Test
+    void getEntriesPage_ordersStablyAndBindsTheUserTheLimitAndAClampedOffset() throws Exception {
+        // given
+        when(resultSet.next()).thenReturn(false);
+
+        // when
+        sut.getEntriesPage("user1", -5, 20);
+
+        // then — the id breaks ties on equal updated_at, so no entry moves between
+        // pages
+        verify(connection).prepareStatement("SELECT * FROM usermemories WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?");
+        verify(preparedStatement).setString(1, "user1");
+        verify(preparedStatement).setInt(2, 20);
+        verify(preparedStatement).setInt(3, 0);
+    }
+
     // ─── Helpers ────────────────────────────────────────────────
 
     private void setupResultSetForEntry() throws Exception {
@@ -1014,5 +1033,37 @@ class PostgresUserMemoryStoreUnitTest {
         verify(preparedStatement).setString(10, "agent-1");
         verify(preparedStatement).setString(11, "id-1");
         verify(preparedStatement).setTimestamp(12, Timestamp.from(readAt));
+    }
+
+    // ─── a role without DDL rights (schema step refused) ────────
+
+    private PreparedStatement catalogueAnswers(boolean present) throws SQLException {
+        ResultSet found = mock(ResultSet.class);
+        when(found.next()).thenReturn(present);
+        PreparedStatement probe = mock(PreparedStatement.class,
+                invocation -> "executeQuery".equals(invocation.getMethod().getName()) ? found : RETURNS_DEFAULTS.answer(invocation));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
+        return probe;
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithTheProvisionedTablePresent_usesIt() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        PreparedStatement probe = catalogueAnswers(true);
+        when(resultSet.next()).thenReturn(false);
+
+        assertDoesNotThrow(() -> sut.readProperties("user-1"), "the read runs although the CREATE was refused");
+
+        verify(probe, atLeastOnce()).setString(1, "usermemories");
+        verify(probe, atLeastOnce()).setString(2, "last_writer_agent_id");
+        verify(probe, atLeastOnce()).setString(2, "source_entry_ids");
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithTheTableMissing_stillFails() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        catalogueAnswers(false);
+
+        assertThrows(IllegalStateException.class, () -> sut.readProperties("user-1"));
     }
 }

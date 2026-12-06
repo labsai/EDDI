@@ -48,7 +48,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -173,6 +178,44 @@ class ConversationServiceToolResultBridgeTest {
         runQueuedTurns();
 
         verify(handler).onToolResult("lookup", "c1", "error", 12L, "upstream said no");
+    }
+
+    @Test
+    @DisplayName("a streamed turn reports its handle, and that handle signals exactly this turn while it runs")
+    void streamedTurnReportsItsHandle() throws Exception {
+        assertHandleReachesTheStream(new InputData("hello", new HashMap<>()));
+    }
+
+    @Test
+    @DisplayName("the turn handle reaches the stream through the idempotency wrapper too")
+    void keyedStreamedTurnReportsItsHandle() throws Exception {
+        var input = new InputData("hello", new HashMap<>());
+        input.setIdempotencyKey("k-handle");
+        assertHandleReachesTheStream(input);
+    }
+
+    private void assertHandleReachesTheStream(InputData input) throws Exception {
+        StreamingResponseHandler handler = mock(StreamingResponseHandler.class);
+        var bound = new AtomicReference<Object>();
+        var signalledWhileRunning = new AtomicBoolean();
+        doAnswer(inv -> {
+            bound.set(inv.getArgument(0));
+            return null;
+        }).when(handler).onTurnBound(any());
+        doAnswer(inv -> {
+            IConversationMemory memory = builtOver.getLast();
+            signalledWhileRunning.set(conversationService.signalLocalTurn(CONVERSATION_ID, bound.get()));
+            renderers.getLast().renderOutput(memory);
+            return null;
+        }).when(conversation).say(anyString(), any());
+
+        conversationService.sayStreaming(CONVERSATION_ID, false, true, List.of(), input, handler);
+        runQueuedTurns();
+
+        assertSame(builtOver.getLast(), bound.get(), "the handle is the turn's own memory");
+        assertTrue(signalledWhileRunning.get());
+        assertFalse(conversationService.signalLocalTurn(CONVERSATION_ID, bound.get()),
+                "once the turn ended, its handle signals nothing");
     }
 
     private void runQueuedTurns() throws Exception {

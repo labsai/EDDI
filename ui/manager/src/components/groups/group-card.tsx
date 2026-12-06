@@ -95,6 +95,7 @@ export function GroupCard({
                 )}
                 {onDelete && (
                   <button
+                    data-testid={`group-menu-delete-${group.id}`}
                     onClick={() => {
                       onDelete(group.id, group.version);
                       setMenuOpen(false);

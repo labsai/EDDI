@@ -73,8 +73,10 @@ public class AuthStartupGuard {
     String workspacesGroupsClaim;
 
     /**
-     * Outbound SSRF protection for httpcalls, MCP and A2A targets. Off by default;
-     * production gets a startup WARN when it is — see {@link #ssrfDiagnostic()}.
+     * Outbound SSRF protection for every configured target: httpcalls, LLM and
+     * embedding endpoints, vector stores, MCP servers, A2A peers and OpenAPI specs.
+     * Off by default; production gets a startup WARN when it is — see
+     * {@link #ssrfDiagnostic()}.
      */
     @ConfigProperty(name = "eddi.security.ssrf-protection.enabled", defaultValue = "false")
     boolean ssrfProtectionEnabled;
@@ -229,10 +231,12 @@ public class AuthStartupGuard {
         if (ssrfProtectionEnabled) {
             return Optional.empty();
         }
-        return Optional.of("[SECURITY] eddi.security.ssrf-protection.enabled is false. Outbound httpcalls, MCP and A2A targets may "
-                + "reach loopback and private addresses, including EDDI's own admin API, so anyone who can edit an agent can "
-                + "reach internal services from this host. Set EDDI_SECURITY_SSRF_PROTECTION_ENABLED=true and list the internal hosts "
-                + "your httpcalls need in EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS (host or host:port, comma-separated).");
+        return Optional.of("[SECURITY] eddi.security.ssrf-protection.enabled is false. Configured outbound targets (httpcalls, "
+                + "LLM and embedding endpoints, vector stores, MCP servers, A2A peers, OpenAPI specs) may reach loopback and "
+                + "private addresses, including EDDI's own admin API, so anyone who can edit an agent can reach internal services "
+                + "from this host. Set EDDI_SECURITY_SSRF_PROTECTION_ENABLED=true and list the internal hosts your agents need in "
+                + "EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS (host or host:port, comma-separated; MCP server and A2A peer URLs "
+                + "are matched against it too).");
     }
 
     /**

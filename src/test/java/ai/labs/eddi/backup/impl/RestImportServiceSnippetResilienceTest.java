@@ -69,6 +69,7 @@ import static org.mockito.Mockito.when;
  * out, so the wizard still has something to show.
  */
 @DisplayName("RestImportService — snippet resilience")
+@SharedWorkingDirTmp
 class RestImportServiceSnippetResilienceTest {
 
     private static final String AGENT_ORIGIN_ID = "aabb11112222333344445555";
@@ -337,6 +338,51 @@ class RestImportServiceSnippetResilienceTest {
 
         assertEquals(201, response.getStatus(), "snippets are best-effort: the refusal costs the snippet, not the agent");
         verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+        verify(restSnippetStore, never()).createSnippet(any());
+    }
+
+    /**
+     * Two archive files carrying one snippet name both merge into the local
+     * snippet. The second must update the version the first just wrote: sent the
+     * version read before the loop, the store refuses it as stale and the per-file
+     * catch drops that file's content with only a log line.
+     */
+    @Test
+    @DisplayName("a second same-name snippet file in a merge updates the version the first one wrote")
+    void secondSameNameSnippetUpdatesTheNewVersion() throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSnippet(dir, "first", "{\"name\":\"cautious_mode\",\"content\":\"be careful\"}");
+            writeSnippet(dir, "second", "{\"name\":\"cautious_mode\",\"content\":\"be very careful\"}");
+        });
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(
+                "eddi://ai.labs.snippet/snippetstore/snippets/" + EXISTING_SNIPPET_ID + "?version=2"));
+        when(restSnippetStore.readSnippetDescriptors("", 0, 0)).thenReturn(List.of(descriptor));
+        var existing = new PromptSnippet();
+        existing.setName("cautious_mode");
+        when(restSnippetStore.readSnippet(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+        // Only the current version can be updated: v2 once, then v3.
+        doReturn(Response.status(200).build(), Response.status(409).build()).when(restSnippetStore)
+                .updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+        doReturn(Response.status(200).build()).when(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(3), any());
+        var snippetStore = mock(IPromptSnippetStore.class);
+        when(snippetStore.read(EXISTING_SNIPPET_ID, 2)).thenReturn(existing);
+
+        var agentStore = mock(IAgentStore.class);
+        when(agentStore.create(any())).thenReturn(resourceId(NEW_AGENT_ID, 1));
+        when(documentDescriptorStore.getCurrentResourceId(NEW_AGENT_ID)).thenReturn(resourceId(NEW_AGENT_ID, 1));
+        var agentDescriptor = new DocumentDescriptor();
+        agentDescriptor.setResource(URI.create("eddi://ai.labs.agent/agentstore/agents/" + NEW_AGENT_ID + "?version=1"));
+        when(documentDescriptorStore.readDescriptor(NEW_AGENT_ID, 1)).thenReturn(agentDescriptor);
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestPromptSnippetStore.class, restSnippetStore,
+                IPromptSnippetStore.class, snippetStore)) {
+            importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null);
+        }
+
+        verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
+        verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(3), any());
         verify(restSnippetStore, never()).createSnippet(any());
     }
 
